@@ -871,7 +871,10 @@ def test_scope_led_by_the_root_name_many_times_is_a_plain_miss(
     root = tmp_path / 'w'
     root.mkdir()
     _make_wiki(root, folders={'core': ['mod']})
-    name = '/'.join(['w'] * 350 + ['core'])
+    # enough leading root names that a hint lookup per name would pass the
+    # interpreter's recursion limit
+    depth = 350
+    name = '/'.join(['w'] * depth + ['core'])
     with pytest.raises(FileNotFoundError) as excinfo:
         Wiki(root).lint(name)
     assert str(excinfo.value) == f'Wiki folder not found: {name!r}'

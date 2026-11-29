@@ -265,7 +265,13 @@ def test_match_names_a_page_it_cannot_decode(
 
 @pytest.mark.parametrize(
     argnames='pattern',
-    argvalues=['[[a/p', 'a{4294967296}', '(' * 3000 + 'a' + ')' * 3000],
+    argvalues=[
+        '[[a/p',
+        # one past the parser's repeat cap of 2**32 - 1
+        'a{4294967296}',
+        # nesting deeper than the interpreter's recursion limit
+        '(' * 3000 + 'a' + ')' * 3000,
+    ],
     ids=['syntax', 'repeat-count', 'nesting'],
 )
 def test_match_refuses_a_pattern_that_does_not_compile(
