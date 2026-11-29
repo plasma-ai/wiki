@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["crates/wiki-yaml/unsafe-libyaml-norway"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +18,7 @@ clap = "4.6.10"
 clap_complete = "4.6.12"
 include_dir = "0.7.4"
 insta = "1.49.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43.0", default-features = false }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
@@ -25,10 +27,12 @@ thiserror = "2.0.21"
 # The crate's tables are Unicode 16.0, the version of the oracle's interpreter:
 # what a wiki's names and links normalize to is part of the output.
 unicode-normalization = "=0.1.24"
-# The crate is libyaml as c2rust translates it, and the reader holds its events
-# and errors to libyaml 0.2.5 as the oracle's loader shows them: what a
-# frontmatter block parses to is part of the output.
-unsafe-libyaml-norway = "=0.2.15"
+# libyaml as c2rust translates it: the library source of the crate's 0.2.15
+# release, with one line changed so that it reads as libyaml 0.2.5 does (the
+# limit of a simple key, under a NOTE there). The reader holds its events and
+# errors to libyaml 0.2.5 as the oracle's loader shows them: what a frontmatter
+# block parses to is part of the output.
+unsafe-libyaml-norway = { path = "crates/wiki-yaml/unsafe-libyaml-norway" }
 
 wiki-core = { path = "crates/wiki-core" }
 wiki-format = { path = "crates/wiki-format" }

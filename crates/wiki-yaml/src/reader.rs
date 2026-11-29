@@ -11,7 +11,6 @@ use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::slice;
-use std::str::Utf8Error;
 
 use unsafe_libyaml_norway::yaml_error_type_t;
 use unsafe_libyaml_norway::yaml_event_delete;
@@ -32,6 +31,7 @@ use crate::event::EventKind;
 use crate::event::Mark;
 use crate::event::ScalarStyle;
 use crate::event::TagDirective;
+use crate::event::TagText;
 use crate::event::VersionDirective;
 
 /// The mark that may open a text to state its encoding.
@@ -105,7 +105,8 @@ impl<'text> Reader<'text> {
             initialized.ok,
             "libyaml's initializer should report no failure: it aborts when memory runs out"
         );
-        let length = text.len() as u64;
+        let length =
+            u64::try_from(text.len()).expect("the length of a text in memory should fit 64 bits");
         // SAFETY: the parser is initialized and has no input yet. The text is
         // `length` bytes that stay borrowed for as long as the reader lives,
         // and libyaml only reads them.
@@ -143,7 +144,7 @@ impl<'text> Reader<'text> {
         // SAFETY: the call succeeded, so it zeroed every byte of the event and
         // then filled it.
         let event = ParsedEvent(unsafe { event.assume_init() });
-        event.to_event(self.bom)
+        Ok(event.to_event(self.bom))
     }
 
     /// Copies the error that the parser holds after a parse has failed.
@@ -261,17 +262,6 @@ pub enum ReadError {
         /// What libyaml was reading, or `None` when it names nothing.
         context: Option<ReadContext>,
     },
-    /// An event with a text that is not UTF-8: a tag, or the prefix of a
-    /// `%TAG` directive, whose percent escapes spell other bytes. libyaml
-    /// yields the event, and the oracle's loader fails when it decodes the
-    /// text.
-    #[error("the percent escapes of a tag spell bytes that are not UTF-8")]
-    Decode {
-        /// The bytes of the text.
-        bytes: Vec<u8>,
-        /// Where the bytes stop being UTF-8.
-        source: Utf8Error,
-    },
     /// A text past a limit that libyaml holds in 32 bits, such as the depth
     /// of its flow collections or the column of an indentation. It is
     /// libyaml's memory error.
@@ -295,14 +285,11 @@ struct ParsedEvent(yaml_event_t);
 impl ParsedEvent {
     /// Copies the event into an owned one, with each mark moved past the
     /// `bom` bytes of a byte order mark that opens the text.
-    ///
-    /// The texts are decoded in the order the oracle's loader decodes them,
-    /// so the error is for the text that loader fails on.
     #[expect(
         unsafe_code,
         reason = "libyaml's parser gives an event as a C union of raw pointers"
     )]
-    fn to_event(&self, bom: usize) -> Result<Event, ReadError> {
+    fn to_event(&self, bom: usize) -> Event {
         let raw = &self.0;
         let kind = match raw.type_ {
             yaml_event_type_t::YAML_STREAM_START_EVENT => EventKind::StreamStart,
@@ -339,8 +326,8 @@ impl ParsedEvent {
                         let handle = handle.expect("libyaml should give a directive its handle");
                         let prefix = prefix.expect("libyaml should give a directive its prefix");
                         tags.push(TagDirective {
-                            handle: decode(handle)?,
-                            prefix: decode(prefix)?,
+                            handle: text(handle),
+                            prefix: tag_text(prefix),
                         });
                     }
                 }
@@ -370,7 +357,7 @@ impl ParsedEvent {
                 let anchor = unsafe { copy_c_string(data.anchor) };
                 let anchor = anchor.expect("libyaml should give an alias its anchor");
                 EventKind::Alias {
-                    anchor: decode(anchor)?,
+                    anchor: text(anchor),
                 }
             }
             yaml_event_type_t::YAML_SCALAR_EVENT => {
@@ -389,9 +376,9 @@ impl ParsedEvent {
                 // until it is deleted.
                 let value = unsafe { slice::from_raw_parts(data.value, length) };
                 EventKind::Scalar {
-                    anchor: anchor.map(decode).transpose()?,
-                    tag: tag.map(decode).transpose()?,
-                    value: decode(value.to_vec())?,
+                    anchor: anchor.map(text),
+                    tag: tag.map(tag_text),
+                    value: text(value.to_vec()),
                     plain_implicit: data.plain_implicit,
                     quoted_implicit: data.quoted_implicit,
                     style: match data.style {
@@ -421,8 +408,8 @@ impl ParsedEvent {
                 // in a NUL byte.
                 let tag = unsafe { copy_c_string(data.tag) };
                 EventKind::SequenceStart {
-                    anchor: anchor.map(decode).transpose()?,
-                    tag: tag.map(decode).transpose()?,
+                    anchor: anchor.map(text),
+                    tag: tag.map(tag_text),
                     implicit: data.implicit,
                     flow: data.style == yaml_sequence_style_t::YAML_FLOW_SEQUENCE_STYLE,
                 }
@@ -439,8 +426,8 @@ impl ParsedEvent {
                 // in a NUL byte.
                 let tag = unsafe { copy_c_string(data.tag) };
                 EventKind::MappingStart {
-                    anchor: anchor.map(decode).transpose()?,
-                    tag: tag.map(decode).transpose()?,
+                    anchor: anchor.map(text),
+                    tag: tag.map(tag_text),
                     implicit: data.implicit,
                     flow: data.style == yaml_mapping_style_t::YAML_FLOW_MAPPING_STYLE,
                 }
@@ -448,11 +435,11 @@ impl ParsedEvent {
             yaml_event_type_t::YAML_MAPPING_END_EVENT => EventKind::MappingEnd,
             _ => unreachable!("libyaml should give a parsed event one of its ten types"),
         };
-        Ok(Event {
+        Event {
             kind,
             start: mark(raw.start_mark, bom),
             end: mark(raw.end_mark, bom),
-        })
+        }
     }
 }
 
@@ -486,12 +473,16 @@ unsafe fn copy_c_string(pointer: *const u8) -> Option<Vec<u8>> {
     Some(string.to_bytes().to_vec())
 }
 
-/// Decodes a text of an event.
-fn decode(bytes: Vec<u8>) -> Result<String, ReadError> {
-    String::from_utf8(bytes).map_err(|error| ReadError::Decode {
-        source: error.utf8_error(),
-        bytes: error.into_bytes(),
-    })
+/// Decodes an anchor, a handle or the value of a scalar.
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .expect("libyaml should give an anchor, a handle and a value as UTF-8, as the text is")
+}
+
+/// Decodes a tag or the prefix of a `%TAG` directive, whose percent escapes
+/// may spell bytes that are no UTF-8.
+fn tag_text(bytes: Vec<u8>) -> TagText {
+    String::from_utf8(bytes).map_or_else(TagText::Undecodable, TagText::Text)
 }
 
 /// Decodes a string literal of libyaml's, each of which is ASCII.

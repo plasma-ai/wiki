@@ -1,6 +1,7 @@
 //! The events of a YAML stream, as owned values.
 
 use std::fmt;
+use std::string::FromUtf8Error;
 
 /// One event of a YAML stream, with the span of the text it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub enum EventKind {
         anchor: Option<String>,
         /// The tag as the text states it, with its handle resolved, or `None`
         /// without one. No tag is resolved from the value.
-        tag: Option<String>,
+        tag: Option<TagText>,
         /// The text of the scalar: a plain one folded across its lines, a
         /// quoted one decoded, a block one with the line breaks it keeps.
         value: String,
@@ -64,7 +65,7 @@ pub enum EventKind {
         anchor: Option<String>,
         /// The tag as the text states it, with its handle resolved, or `None`
         /// without one.
-        tag: Option<String>,
+        tag: Option<TagText>,
         /// Whether the tag may be left out when the sequence is written.
         implicit: bool,
         /// Whether the text spells the sequence between `[` and `]`, and not
@@ -79,7 +80,7 @@ pub enum EventKind {
         anchor: Option<String>,
         /// The tag as the text states it, with its handle resolved, or `None`
         /// without one.
-        tag: Option<String>,
+        tag: Option<TagText>,
         /// Whether the tag may be left out when the mapping is written.
         implicit: bool,
         /// Whether the text spells the mapping between `{` and `}`, and not
@@ -120,7 +121,23 @@ pub struct TagDirective {
     /// The handle, with its `!` marks, such as `!e!`.
     pub handle: String,
     /// The prefix the handle stands for in a tag.
-    pub prefix: String,
+    pub prefix: TagText,
+}
+
+/// A tag, or the prefix of a `%TAG` directive, as the bytes its percent
+/// escapes spell.
+///
+/// libyaml checks the escapes of a tag only for the form of UTF-8, so they may
+/// spell bytes that are no UTF-8, such as an overlong form or a surrogate. The
+/// oracle's loader fails on such a text only when it decodes it, and what it
+/// reports turns on what it read before, so an event keeps the bytes and the
+/// reader reads on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagText {
+    /// The text, which is UTF-8.
+    Text(String),
+    /// The bytes, which are no UTF-8, with where they stop being UTF-8.
+    Undecodable(FromUtf8Error),
 }
 
 /// A position in the text a reader was given.
@@ -147,8 +164,9 @@ pub struct Mark {
 /// Writes the line and the column counted from 1, as a person reads them.
 impl fmt::Display for Mark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let line = self.line.saturating_add(1);
-        let column = self.column.saturating_add(1);
+        // A line or a column of a text in memory is below `usize::MAX`.
+        let line = self.line + 1;
+        let column = self.column + 1;
         write!(f, "line {line}, column {column}")
     }
 }

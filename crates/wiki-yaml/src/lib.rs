@@ -17,6 +17,7 @@ pub use crate::event::EventKind;
 pub use crate::event::Mark;
 pub use crate::event::ScalarStyle;
 pub use crate::event::TagDirective;
+pub use crate::event::TagText;
 pub use crate::event::VersionDirective;
 pub use crate::reader::ReadContext;
 pub use crate::reader::ReadError;
