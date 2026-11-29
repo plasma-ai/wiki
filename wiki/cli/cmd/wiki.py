@@ -210,9 +210,12 @@ def version(app: typer.Typer) -> typer.Typer:
         help=version_help,
     )
 
-    # the group runs with no command only to refuse the run, so its usage line
-    # names the command as required, whatever click would derive from
-    # invoke_without_command
+    # NOTE: unlike the version-flag pattern's otherwise empty root callback,
+    #   this one has a body: a run with no command is a usage error whose
+    #   message is the help page, which an empty callback cannot produce. The
+    #   group runs with no command only to refuse the run, so its usage line
+    #   names the command as required, whatever click would derive from
+    #   invoke_without_command
     @app.callback(
         invoke_without_command=True,
         subcommand_metavar='COMMAND [ARGS]...',
