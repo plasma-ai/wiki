@@ -83,8 +83,8 @@ _INDICATOR_CHARS = ',[]{}#&*!|>\'"%@`'
 _Fields = dict[str, Optional[tuple[str, Optional[str], str]]]
 
 # a strict-reader finding on a block: (1-based file line, reason, cause), the
-# cause one of 'parse', 'escape', 'nonmapping', 'nonscalar_key',
-# 'duplicate_key'
+# cause one of 'parse', 'escape',
+# 'nonmapping', 'nonscalar_key', 'duplicate_key'
 _Issue = tuple[int, str, str]
 
 # the top-level keys of a block in document order, each with the 0-based line

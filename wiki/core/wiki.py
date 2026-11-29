@@ -1301,7 +1301,6 @@ class Wiki:
             self.on_merge_driver_unconfigured()
         # the ignored-wiki test runs the fence's batch probe, which lint's walk
         # then reuses, so only a wiki whose walk weighs no entry pays a git call
-        # for it
         if (f'{_PAGE_PROBE}: merge: wiki' not in lines) and not self._gitignored_wiki:
             self.on_page_merge_unmapped()
 
@@ -2294,8 +2293,8 @@ class Wiki:
         self._warn_merge_wiring()
         # inside a repository the untrackable-row note walks the scope and the
         # plan reads that walk (nothing between the walk and the plan touches
-        # the walked tree); outside one there is no note, and the plan walks
-        # for itself
+        # the walked tree); outside one there is no note, and the plan
+        # walks for itself
         walk = None
         if self._in_repository():
             walk = self._walk(folder)
@@ -7241,8 +7240,8 @@ class DescOverwriteEvent(Event):
     @property
     def description(self: DescOverwriteEvent) -> str:
         """Return the overwritten-desc notice line."""
-        # an event built without its page names the target plus the .md it
-        # strips
+        # an event built without its page names the target plus the
+        # .md it strips
         page = self.page or f'{self.target}.md'
         return (
             f'Overwrote desc: [[{self.target}|{self.label}]] in {self.path}'

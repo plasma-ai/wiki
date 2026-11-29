@@ -147,8 +147,8 @@ _UPDATE_CATEGORIES = [
     ),
 ]
 
-# the count row update and lint share for indexed paths this machine's git
-# ignores
+# the count row update and lint share for indexed paths this
+# machine's git ignores
 _PATH_UNTRACKABLE_CATEGORY = (
     PathUntrackableEvent,
     "{n} indexed paths this machine's git ignores; their rows ship where the"
@@ -210,12 +210,10 @@ def version(app: typer.Typer) -> typer.Typer:
         help=version_help,
     )
 
-    # NOTE: unlike the version-flag pattern's otherwise empty root callback,
-    #   this one has a body: a run with no command is a usage error whose
-    #   message is the help page, which an empty callback cannot produce. The
-    #   group runs with no command only to refuse the run, so its usage line
-    #   names the command as required, whatever click would derive from
-    #   invoke_without_command
+    # the version-flag pattern's root callback is empty; this one refuses a
+    # run with no command, with the help page as its usage error, so the group
+    # runs without a command and its usage line names the command as required,
+    # whatever click would derive from invoke_without_command
     @app.callback(
         invoke_without_command=True,
         subcommand_metavar='COMMAND [ARGS]...',
@@ -1214,8 +1212,8 @@ def merge(app: typer.Typer) -> typer.Typer:
     # a %P pathname may lead with a dash; never parse it as an option
     context_settings = {'ignore_unknown_options': True}
 
-    # NOTE: a help option is one too: -h.md read as a help flag would exit 0
-    #   with nothing merged, which git takes for a clean merge
+    # NOTE: no help option -- a pathname such as -h.md read as a help flag
+    #   would exit 0 with nothing merged, which git takes for a clean merge
     @command(app, '_merge', context_settings=context_settings, add_help_option=False)
     def _merge(
         base: str = base,

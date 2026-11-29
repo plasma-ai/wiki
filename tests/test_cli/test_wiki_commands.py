@@ -247,8 +247,8 @@ _NOTING_HOOK = (
     "        raise RuntimeError('boom')\n"
 )
 
-# a hook whose update announces an overwritten desc of its own, by entry and
-# index alone
+# a hook whose update announces an overwritten desc of its own, by
+# entry and index alone
 _ANNOUNCING_HOOK = (
     'from wiki.core.wiki import Wiki\n\n'
     "__all__ = ['Announcing']\n\n\n"
