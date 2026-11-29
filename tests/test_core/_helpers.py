@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 from typing import Any, Optional
 
@@ -17,7 +16,6 @@ from wiki.core.wiki import Wiki
 __all__ = [
     'page_index',
     'bare_anchored',
-    '_needs_git',
     '_git',
     '_git_repo',
     '_capture_notices',
@@ -33,9 +31,6 @@ bare_anchored = pytest.mark.parametrize(
     argvalues=['', '#context'],
     ids=['bare', 'anchored'],
 )
-
-# gates the tests that drive a real git repository
-_needs_git = pytest.mark.skipif(shutil.which('git') is None, reason='requires git')
 
 
 def _git(cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
