@@ -10,6 +10,9 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+fancy-regex.workspace = true
+regex.workspace = true
+thiserror.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
