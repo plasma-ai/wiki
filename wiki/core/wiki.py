@@ -194,16 +194,7 @@ class Wiki:
     #: read inside it. A key outside the table draws a settings warning, so
     #: a subclass that reads a key of its own lists it here
     settings_keys: dict[str, tuple[str, ...]] = {
-        'naming': (
-            'validate',
-            'allow',
-            'deny',
-            'pattern',
-            'min_length',
-            'max_length',
-            'leading_digits',
-            'reserved',
-        ),
+        'naming': tuple(_NAMING_DEFAULTS),
         'timestamp': ('timezone', 'format'),
         'map': ('desc_limit', 'indent', 'ellipsis'),
         'titles': ('required',),
