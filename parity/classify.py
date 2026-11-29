@@ -194,8 +194,9 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
     if _REFUSAL.match(second.stderr) is None:
         return False
     settings = _settings(command.first.settings, judge)
-    # hold the refusal of a settings field to the field's name: v1 reads the
-    # field in some commands only, so any other error would pass for one
+    # hold the refusal of a settings field to the field's name: v1 checks the
+    # fields in every command that reads policy, so any other error of those
+    # commands would pass for one
     if any(field.encode('utf-8') in second.stderr for field in settings['fields']):
         return True
     pattern = _pattern(command.args, judge)

@@ -1258,13 +1258,14 @@ harness did not choose: D1, D2 and D3.
   commands, options, defaults and sentences are v1's is a test's to check.
 - **D3, inputs.** The settings file's `naming.pattern` and `timestamp.timezone`,
   and the pattern of a `match` command.
-- **D3, the refusal's line.** v1 reads the two settings fields only in the
-  commands that use them, so a tree whose field is outside the set would
-  otherwise excuse any one-line error of any command. A refusal of a field must
-  hold the field's name as v1's own settings errors spell it (`naming.pattern`,
-  `timestamp.timezone`), and the field must be one the judge calls unsupported.
-  The line that refuses the pattern of a `match` command is not held to any
-  words: the input is that command's own argument.
+- **D3, the refusal's line.** v1 checks both settings fields as each command
+  that reads policy starts (`init`, `update`, `new`, `lint`, `map`, `search` and
+  `match`), and in no other command, so a tree whose field is outside the set
+  would otherwise excuse any one-line error of those commands. A refusal of a
+  field must hold the field's name as v1's own settings errors spell it
+  (`naming.pattern`, `timestamp.timezone`), and the field must be one the judge
+  calls unsupported. The line that refuses the pattern of a `match` command is
+  not held to any words: the input is that command's own argument.
 
 The supported set, as the judge decides it:
 
