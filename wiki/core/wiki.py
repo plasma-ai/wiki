@@ -4064,7 +4064,10 @@ class Wiki:
                     raise ValueError(f'Path is inside an excluded directory: {path!r}')
             return resolved
         hint = self._suggest_scope(path)
-        raise self._folder_not_found(path, hint)
+        message = f'Wiki folder not found: {path!r}'
+        if hint is not None:
+            message += f' ({hint})'
+        raise FileNotFoundError(message)
 
     def _suggest_scope(self: Wiki, path: str) -> Optional[str]:
         """Suggest the fix for a scope name that reaches no folder.
@@ -4110,17 +4113,6 @@ class Wiki:
         except ValueError:
             return False
         return True
-
-    def _folder_not_found(
-        self: Wiki,
-        path: str,
-        hint: Optional[str] = None,
-    ) -> FileNotFoundError:
-        """Build the folder not-found error, carrying any hint in parentheses."""
-        message = f'Wiki folder not found: {path!r}'
-        if hint is not None:
-            message += f' ({hint})'
-        return FileNotFoundError(message)
 
     def _true_case(self: Wiki, resolved: pathlib.Path) -> pathlib.Path:
         """Return ``resolved`` with every component in its on-disk casing.
