@@ -22,6 +22,7 @@ import subprocess
 import tomllib
 
 import wiki
+from tests._helpers import _needs_git
 from wiki.core import _obsidian
 
 __all__ = [
@@ -109,6 +110,7 @@ def test_package_data_ships_in_build() -> None:
         )
 
 
+@_needs_git
 def test_gitignore_spares_tracked_lookalike_paths(tmp_path: pathlib.Path) -> None:
     """The ignore patterns spare the tracked paths they nearly name.
 
