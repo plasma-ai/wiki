@@ -839,9 +839,8 @@ class Wiki:
         """
         for folder, joined in self._links_policy:
             if pathlib.Path(os.path.realpath(joined)).is_relative_to(self._root):
-                raise _link_folder_error(
-                    folder, 'resolves inside the wiki root through an alias'
-                )
+                reason = 'resolves inside the wiki root through an alias'
+                raise _link_folder_error(folder, reason)
 
     @functools.cached_property
     def _gitignore_matches(self: Wiki) -> Optional[frozenset[str]]:
@@ -4793,7 +4792,12 @@ class Wiki:
         except UnicodeDecodeError as e:
             relpath = str(path.relative_to(self._root))
             raise PageDecodeError(
-                e.encoding, e.object, e.start, e.end, e.reason, path=relpath
+                e.encoding,
+                e.object,
+                e.start,
+                e.end,
+                e.reason,
+                path=relpath,
             ) from e
 
     def _has_crlf(self: Wiki, path: pathlib.Path) -> bool:
