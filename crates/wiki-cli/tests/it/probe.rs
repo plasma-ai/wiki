@@ -1,0 +1,153 @@
+//! Tests for the `_probe` command.
+
+use std::fs;
+use std::fs::File;
+
+use insta::assert_snapshot;
+
+use crate::support::RunOutput;
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// Checks the long help of the probe. The help of the root does not list the
+/// command, which is for a harness.
+#[test]
+fn help_describes_the_probe() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    assert_snapshot!(sandbox.run(&["_probe", "--help"])?, @"
+    Answer for single functions of the engine, for a differential harness
+
+    Reads one request from each line of stdin, a JSON object that names a function and its arguments, and writes one line of JSON for it to stdout: what the function returned, or why the request is not one the probe takes. The answer to a request is written before the next request is read.
+
+    Usage: wiki _probe [OPTIONS]
+
+    Options:
+          --list
+              List the functions the probe answers for and read no request
+
+      -h, --help
+              Print help (see a summary with '-h')
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages
+    ");
+    Ok(())
+}
+
+/// Checks that `--list` names every function the probe answers for, each
+/// with the Rust path of what it answers from, and reads no request.
+#[test]
+fn list_names_every_function_with_its_rust_path() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    assert_snapshot!(sandbox.run(&["_probe", "--list"])?, @r#"
+    {"name":"format_link","rust":"wiki_format::index::format_link"}
+    {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
+    {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
+    {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
+    {"name":"ALPHA","rust":"wiki_pytext::unicode::ALPHA"}
+    {"name":"ALNUM","rust":"wiki_pytext::unicode::ALNUM"}
+    {"name":"DECIMAL","rust":"wiki_pytext::unicode::DECIMAL"}
+    {"name":"IDENTIFIER_START","rust":"wiki_pytext::unicode::IDENTIFIER_START"}
+    {"name":"IDENTIFIER_CONTINUE","rust":"wiki_pytext::unicode::IDENTIFIER_CONTINUE"}
+    {"name":"CASED","rust":"wiki_pytext::unicode::CASED"}
+    {"name":"CASE_IGNORABLE","rust":"wiki_pytext::unicode::CASE_IGNORABLE"}
+    {"name":"LOWER","rust":"wiki_pytext::unicode::LOWER"}
+    {"name":"CASEFOLD","rust":"wiki_pytext::unicode::CASEFOLD"}
+    {"name":"DECIMAL_VALUE","rust":"wiki_pytext::unicode::DECIMAL_VALUE"}
+    {"name":"RE_LOWER","rust":"wiki_pytext::unicode::RE_LOWER"}
+    {"name":"RE_UPPER","rust":"wiki_pytext::unicode::RE_UPPER"}
+    {"name":"RE_CASES","rust":"wiki_pytext::unicode::RE_CASES"}
+    {"name":"nfc","rust":"wiki_pytext::unicode::nfc"}
+    "#);
+    Ok(())
+}
+
+/// Checks that each request gets the value its function returns, on a line
+/// of its own and in the order of the requests: a text for a text, the code
+/// points a set holds as ranges, and those a mapping holds with what each
+/// maps to.
+#[test]
+fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "format_link", "args": {"target": "a/b", "label": "b", "description": ""}}"#,
+        r#"{"name": "WHITESPACE", "args": {"first": 0, "last": 160}}"#,
+        r#"{"name": "DECIMAL_VALUE", "args": {"first": 55, "last": 1633}}"#,
+        r#"{"name": "RE_CASES", "args": {"first": 0, "last": 200}}"#,
+        r#"{"name": "LOWER", "args": {"first": 304, "last": 304}}"#,
+        r#"{"name": "nfc", "args": {"text": "e\u0301"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":"[[a/b|b]]: ..."}
+    {"returned":[[9,13],[28,32],[133,133],[160,160]]}
+    {"returned":[[55,[7]],[56,[8]],[57,[9]],[1632,[0]],[1633,[1]]]}
+    {"returned":[[105,[305]],[115,[383]],[181,[956]]]}
+    {"returned":[[304,[105,775]]]}
+    {"returned":"é"}
+    "#);
+    Ok(())
+}
+
+/// Checks that a surrogate, which no character has, is in no table: a span
+/// from the last character before the surrogates through the first one after
+/// them answers for no code point between the two.
+#[test]
+fn a_span_across_the_surrogates_holds_none_of_them() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [r#"{"name": "PRINTABLE", "args": {"first": 55291, "last": 57344}}"#];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[[55291,55291]]}
+    "#);
+    Ok(())
+}
+
+/// Checks that a request the probe does not take is answered with the
+/// reason, on its own line, and that the probe reads on: a harness pairs
+/// each answer with its request by the line.
+#[test]
+fn a_request_the_probe_does_not_take_is_answered_and_the_next_one_read() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        "no json",
+        "",
+        r#"["nfc", "a"]"#,
+        r#"{"name": "nfc", "args": {"text": "a"}, "more": 1}"#,
+        r#"{"name": "no_such_function", "args": {}}"#,
+        r#"{"name": "nfc", "args": {}}"#,
+        r#"{"name": "nfc", "args": {"text": 1}}"#,
+        r#"{"name": "nfc", "args": {"text": "a", "form": "NFD"}}"#,
+        r#"{"name": "nfc", "args": {"text": "\ud800"}}"#,
+        r#"{"name": "ALPHA", "args": {"first": 0, "last": 1114112}}"#,
+        r#"{"name": "nfc", "args": {"text": "a"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"invalid":"the line is no JSON text: expected ident at line 1 column 2"}
+    {"invalid":"the line is no JSON text: EOF while parsing a value at line 1 column 0"}
+    {"invalid":"the line is no object of a `name` and its `args`"}
+    {"invalid":"the line is no object of a `name` and its `args`"}
+    {"invalid":"the probe answers for no function named \"no_such_function\""}
+    {"invalid":"the request gives no argument for `text`"}
+    {"invalid":"the argument for `text` is not a string"}
+    {"invalid":"the request gives 2 arguments, and the function takes 1"}
+    {"invalid":"the line is no JSON text: unexpected end of hex escape at line 1 column 41"}
+    {"invalid":"the argument for `last` is not a code point"}
+    {"returned":"a"}
+    "#);
+    Ok(())
+}
+
+/// Runs the probe on `requests`, one line each.
+fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
+    let path = sandbox.work().join("requests");
+    fs::write(&path, requests.join("\n") + "\n")?;
+    let mut command = sandbox.command(&["_probe"]);
+    command.stdin(File::open(path)?);
+    sandbox.observe(command)
+}

@@ -16,9 +16,12 @@ path = "src/main.rs"
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
-clap = { workspace = true, features = ["derive"] }
+clap = { workspace = true, features = ["derive", "string"] }
 clap_complete.workspace = true
+serde_json.workspace = true
 wiki-core.workspace = true
+wiki-format.workspace = true
+wiki-pytext.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -16,6 +16,7 @@ usage: python -m parity matrix --a NAME --b NAME [--registered] [--sides FILE] -
        python -m parity oracle check [--skip NAME]
        python -m parity formatmap
        python -m parity tables [--write]
+       python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--every] --work DIR --out DIR
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
@@ -153,6 +154,17 @@ render, byte for byte. It exits 0 when they are and 1 when they are not.
 ``tables --write`` writes both files from the answers instead. Either exits
 2 on a side the oracle rules refuse, and on answers no table can hold.
 
+``probe`` puts each function a probe answers for to the same cases on two
+sides: the calls v1's format tests make, cases drawn from a seed, the blocks
+and the indexes of the corpora ``--corpora`` names, and each character
+table over every code point. With no ``--engine`` the second side is v1
+under another hash seed; with one it is that side's own probe, whose list
+of functions is also held to the format map. It exits 0 when no case is
+answered differently and the run has no finding, and 1 otherwise;
+``--every`` makes a finding of each function that still waits for the
+engine. It exits 2 as ``suite`` does, on a function ``--name`` gives that
+the second side does not answer for, and on ``--every`` with no engine.
+
 ``container`` runs a command in the Linux container: a clone of the
 repository at ``HEAD``, or at the commit ``--commit`` names, on a file system
 that keeps case and bytes. It exits with the exit code of the command, and
@@ -205,6 +217,7 @@ from . import (
     perturb,
     points,
     ported,
+    probe,
     record,
     registry,
     replay,
@@ -241,8 +254,8 @@ _YEARS = (1001, 9998)
 _DESCRIPTION = """\
 Run two wiki engines on the same trees and report what they do differently.
 
-matrix, selfcheck, registry, suite, replay, fixtures, perturb, interpreters, merges, gate and
-contracts exit 0 when every result is the expected one, and 1 otherwise. A run that would compare nothing exits 2 with a message,
+matrix, selfcheck, registry, suite, replay, fixtures, perturb, interpreters, merges, gate,
+probe and contracts exit 0 when every result is the expected one, and 1 otherwise. A run that would compare nothing exits 2 with a message,
 before it snapshots anything or runs a test. oracle ensure exits 2 when it
 refuses a checkout or a venv, and oracle check exits 1 when a check fails.
 formatmap exits 1 when the format map does not cover v1, and tables exits 1
@@ -277,6 +290,15 @@ _GATE = 'gate'
 _FORMATMAP = 'formatmap'
 # the command that holds the character tables to the oracle's interpreter
 _TABLES = 'tables'
+# the command that compares single functions, its folder below the work
+# folder and its result file
+_PROBE = 'probe'
+# how many cases a run draws for each function, unless the caller says
+_CASES = 10_000
+# how many differences of one function a run prints, and how much of each;
+# the result file holds more of them, whole
+_SHOWN = 3
+_WIDTH = 400
 # the command that runs another in the Linux container
 _CONTAINER = 'container'
 # the command that checks the contracts of the built files, and its folder
@@ -646,6 +668,47 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # write flag
     write_help = 'Write the tables from the interpreter instead of checking them.'
     command.add_argument('--write', action='store_true', help=write_help)
+    summary = 'Put the functions a probe answers for to the same cases on two sides.'
+    command = commands.add_parser(_PROBE, help=summary, description=summary)
+    # engine name option
+    engine_help = 'Name of the side compared against v1 (default: v1 against itself).'
+    command.add_argument('--engine', help=engine_help)
+    # sides file option
+    sides_help = 'TOML file with one table per side, beside the v1 sides.'
+    command.add_argument('--sides', type=pathlib.Path, help=sides_help)
+    # corpora file option
+    corpora_help = 'TOML file with one table per corpus (default: no corpus).'
+    command.add_argument('--corpora', type=pathlib.Path, help=corpora_help)
+    # corpus label option
+    corpus_help = 'Label of a corpus to read (repeatable; default: every corpus).'
+    command.add_argument('--corpus', action='append', help=corpus_help)
+    # function name option
+    name_help = (
+        'Name of a function to compare, as the probe answers for it (repeatable;'
+        ' default: every function).'
+    )
+    command.add_argument('--name', action='append', help=name_help)
+    # case count option
+    cases_help = f'How many cases are drawn for each function (default: {_CASES}).'
+    command.add_argument('--cases', type=_seed, default=_CASES, help=cases_help)
+    # seed option
+    seed_help = 'Seed the cases are drawn from (default: 0).'
+    command.add_argument('--seed', type=_seed, help=seed_help)
+    # fresh seed option
+    fresh_help = 'Draw the cases from a fresh seed.'
+    command.add_argument('--fresh', action='store_true', help=fresh_help)
+    # every function option
+    every_help = (
+        'Fail while a function or a pattern the format map names, or a test'
+        ' routed to the probe, waits for the engine.'
+    )
+    command.add_argument('--every', action='store_true', help=every_help)
+    # work folder option
+    work_help = 'Folder the harness makes one new folder in.'
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
+    # output folder option
+    out_help = 'Folder for the result file.'
+    command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
     summary = 'Run a command in the Linux container, in a clone of the repository.'
     command = commands.add_parser(_CONTAINER, help=summary, description=summary)
     # commit option
@@ -764,6 +827,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _formatmap(parser)
     if options.command == _TABLES:
         return _tables(parser, options)
+    if options.command == _PROBE:
+        return _probe(parser, options)
     if options.command == _CONTAINER:
         return _container(parser, options)
     if options.command == _CONTRACTS:
@@ -1957,6 +2022,157 @@ def _tables(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     return 0
 
 
+def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Compare the functions a probe answers for and return the exit code."""
+    # read the format map, the routing table, the sides and the corpora
+    try:
+        held = formatmap.load()
+        routes = routing.load(entries=registry.load())
+        declared = {}
+        if options.sides is not None:
+            declared = config.load_sides(options.sides)
+        corpora = {}
+        if options.corpora is not None:
+            corpora = config.load_corpora(options.corpora)
+    except ValueError as e:
+        parser.error(f'{e}')
+    labels = options.corpus or list(corpora)
+    unknown = [label for label in labels if label not in corpora]
+    if unknown:
+        parser.error(f'{options.corpora} declares no corpus named {unknown!r}.')
+    if options.fresh and (options.seed is not None):
+        parser.error('--fresh draws the seed, and --seed names one.')
+    seed = options.seed or 0
+    if options.fresh:
+        seed = random.SystemRandom().randrange(_SEEDS)
+    # resolve the sides: v1, and the engine if the run names one
+    names = [suite.REFERENCE]
+    if options.engine is not None:
+        if options.engine == suite.REFERENCE:
+            parser.error(f'--engine names {options.engine!r}, the side v1 runs as.')
+        names.append(options.engine)
+    elif options.every:
+        parser.error(
+            '--every holds an engine to the format map, and no --engine is named.'
+        )
+    # refuse the work folder and the corpora, and probe every side, before a
+    # test runs
+    work = options.work.resolve() / _PROBE
+    try:
+        chosen = _sides(names, declared, path=options.sides)
+        suite.validate(work)
+        for label in labels:
+            snapshot.validate(corpora[label].checkout, work / label)
+        header = _header(chosen, now=_NOW)
+    except ValueError as e:
+        parser.error(f'{e}')
+    del header['now']
+    reference, *engines = chosen
+    work.mkdir(parents=True)
+    # record the calls of v1's format tests, which are cases, under a fixed
+    # clock: the draws change the values of those calls, so a stamp of the
+    # run's own moment would give one seed other cases on every run
+    named = suite.source(oracle.load())
+    dispatcher = dispatch.build(work / 'bin', reference=reference)
+    recording = record.run(
+        named,
+        dispatcher,
+        work=work / 'record',
+        only=record.FORMAT_TESTS,
+        clock=_NOW,
+    )
+    try:
+        result = probe.run(
+            reference,
+            engines[0] if engines else None,
+            python=named.python,
+            named=held,
+            formats=recording.formats,
+            corpora=[corpora[label] for label in labels],
+            routes=routes,
+            routed=routes,
+            cases=options.cases,
+            seed=seed,
+            only=options.name or (),
+            every=options.every,
+            work=work / 'cases',
+        )
+    except ValueError as e:
+        parser.error(f'{e}')
+    # a test of v1 that does not pass has made calls no engine is held to
+    findings = [
+        probe.Finding(item.kind, item.subject)
+        for item in recording.tests.findings
+        if item.kind != 'unused'
+    ]
+    findings.extend(result.findings)
+    document = {
+        **header,
+        **result.report,
+        'findings': [dataclasses.asdict(finding) for finding in findings],
+        'differences': [dataclasses.asdict(item) for item in result.differences],
+    }
+    options.out.mkdir(parents=True, exist_ok=True)
+    path = options.out / f'{_PROBE}.json'
+    path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    # print how much was compared, then what is not the expected result
+    answering = chosen[-1].name
+    functions = result.report['functions']
+    counts = {
+        source: sum(tally['cases'][source] for tally in functions.values())
+        for source in probe.SOURCES
+    }
+    total = sum(counts.values())
+    by_source = ', '.join(f'{count:,} {source}' for source, count in counts.items())
+    print(
+        f'{_PROBE}: {answering}: {len(functions)} functions, {total:,} cases: {by_source}'
+    )
+    print(f'{_PROBE}: seed {seed}, {options.cases:,} cases drawn for each function')
+    waiting = result.report['waiting']
+    if waiting:
+        print(
+            f'{_PROBE}: {len(waiting["functions"])} functions and'
+            f' {len(waiting["patterns"])} patterns of the format map wait for'
+            f' {answering}, and {len(waiting["routed"])} routed tests'
+        )
+    for label, count in result.report['corpora'].items():
+        print(
+            f'{_PROBE}: {label}: {count["files"]:,} files, {count["blocks"]:,}'
+            f' blocks, {count["indexes"]:,} indexes, {count["unread"]:,} no text'
+        )
+    for key in ('unheld', 'excused', 'unasked'):
+        count = sum(tally[key] for tally in functions.values())
+        if count:
+            print(f'{_PROBE}: {count:,} cases {key}')
+    # each function that differs, with the first of its differences
+    shown: dict[str, list[probe.Difference]] = {}
+    for item in result.differences:
+        shown.setdefault(item.case.name, []).append(item)
+    for name, tally in functions.items():
+        if not tally['differences']:
+            continue
+        s = 's' if tally['differences'] != 1 else ''
+        print(f'{_PROBE}: {name}: {tally["differences"]:,} difference{s}')
+        for item in shown[name][:_SHOWN]:
+            answers = (
+                f'{json.dumps(item.expected)} expected, got {json.dumps(item.got)}'
+            )
+            parts = (item.case.source, item.case.origin, item.detail or answers)
+            line = ': '.join(part for part in parts if part)
+            print(f'  {line[:_WIDTH]}')
+    for finding in findings:
+        line = _line(finding)
+        print(f'  {line}')
+    count = sum(tally['differences'] for tally in functions.values())
+    s = 's' if count != 1 else ''
+    print(f'{_PROBE}: {count:,} difference{s}')
+    print(f'{_PROBE}: {path}')
+    if findings or count:
+        return 1
+    shutil.rmtree(work, ignore_errors=True)
+    return 0
+
+
 def _container(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     """Run a command in the Linux container and return its exit code."""
     # a `--` that parts the command from the options is not part of it
@@ -2158,7 +2374,13 @@ def _save(streams: Mapping[str, bytes], folder: pathlib.Path) -> None:
 
 
 def _line(
-    difference: Union[Difference, Excused, replay.Finding, contracts.Finding],
+    difference: Union[
+        Difference,
+        Excused,
+        replay.Finding,
+        contracts.Finding,
+        probe.Finding,
+    ],
 ) -> str:
     """Return one difference, excused command or finding as a line of the summary.
 

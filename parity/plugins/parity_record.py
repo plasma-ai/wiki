@@ -15,8 +15,10 @@ call meets, and the kinds the engine has.
 copies, ``wiki`` the engine class as ``module:Class``, ``issue`` the class of
 a ``lint`` issue in the same form, ``format`` the module of the format
 functions, ``formats`` the ids of the tests whose format calls are recorded
-(each a prefix), and ``helper`` the module of the helper that runs the
-console script for the CLI tests. The plugin runs inside a v1 side's
+(each a prefix), ``helper`` the module of the helper that runs the console
+script for the CLI tests, and ``clock`` the instant of every call, and of
+every other read of the engine's clock, whose test fixed no clock, or
+``null`` for the moment each starts at. The plugin runs inside a v1 side's
 interpreter, so it imports nothing from ``parity``; its folder holds the
 harness's other plugins and nothing else.
 """
@@ -224,7 +226,7 @@ class _Recorder:
         except (_Unformed, OSError, TypeError) as e:
             record['unformed'] = f'{e}'
         # make the call under a fixed clock, and keep what it did
-        clock = _Clock(wiki, self.original)
+        clock = _Clock(wiki, self.original, _start(self.plan))
         self.owner = threading.get_ident()
         self.notices = []
         self.noticed = []
@@ -283,7 +285,7 @@ class _Recorder:
         env = dict(kwargs.get('env') or os.environ)
         pinned = CLOCK not in env
         if pinned:
-            env[CLOCK] = _instant(dt.datetime.now(dt.UTC))
+            env[CLOCK] = _instant(_start(self.plan))
         cwd = f'{kwargs.get("cwd") or os.getcwd()}'
         record: dict[str, Any] = {
             'test': self.test,
@@ -477,12 +479,15 @@ class _Clock:
     """
 
     def __init__(
-        self: _Clock, wiki: Any, original: Optional[Callable[..., Any]]
+        self: _Clock,
+        wiki: Any,
+        original: Optional[Callable[..., Any]],
+        started: dt.datetime,
     ) -> None:
-        """Initialize the clock of a call on ``wiki``."""
+        """Initialize the clock of a call on ``wiki`` that starts at ``started``."""
         self.wiki = wiki
         self.stamps: list[str] = []
-        self.started = dt.datetime.now(dt.UTC)
+        self.started = started
         # where the clock method the call reads is held: the instance, or
         # the first class that defines it
         holders = [wiki, *type(wiki).__mro__]
@@ -597,6 +602,9 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     # wrap the engine's methods and its notice hooks, one hook for each kind
     module, _, name = plan['wiki'].partition(':')
     wiki = getattr(importlib.import_module(module), name)
+    # fix the clock of a run that names one, for a read outside a recorded call
+    if plan['clock'] is not None:
+        setattr(wiki, _NOW, _fixed(vars(wiki)[_NOW], _instant(_start(plan))))
     recorder.original = vars(wiki)[_NOW]
     for method in _METHODS:
         setattr(wiki, method, _engine(recorder, method, getattr(wiki, method)))
@@ -720,6 +728,33 @@ def _engine(
         return recorder.engine(method, original, self, args, kwargs)
 
     return recorded
+
+
+def _fixed(original: Callable[..., Any], instant: str) -> Callable[..., Any]:
+    """Return the clock method ``original``, fixed at ``instant`` where no clock is.
+
+    A recorded call fixes its own clock. A method the recorder does not
+    record reads the clock too, and what it writes reaches the calls that
+    follow, so the method reads ``instant`` there. A test that set the
+    variable to an instant keeps its own.
+    """
+
+    @functools.wraps(original)
+    def fixed(self: Any) -> Any:
+        """Read the clock at the instant unless the variable holds one."""
+        kept = os.environ.get(CLOCK)
+        if (kept or '').strip():
+            return original(self)
+        os.environ[CLOCK] = instant
+        try:
+            return original(self)
+        finally:
+            if kept is None:
+                del os.environ[CLOCK]
+            else:
+                os.environ[CLOCK] = kept
+
+    return fixed
 
 
 def _issues(named: str) -> list[str]:
@@ -930,6 +965,13 @@ def _summary(method: str, result: Any) -> dict[str, Any]:
 def _instant(moment: dt.datetime) -> str:
     """Return ``moment`` in the form ``WIKI_FREEZE_TIME`` takes."""
     return moment.astimezone(dt.UTC).isoformat()
+
+
+def _start(plan: Mapping[str, Any]) -> dt.datetime:
+    """Return the instant a call starts at: the one ``plan`` names, or the clock's."""
+    if plan['clock'] is None:
+        return dt.datetime.now(dt.UTC)
+    return dt.datetime.fromisoformat(plan['clock'])
 
 
 def _entries(folder: pathlib.Path) -> dict[str, int]:

@@ -111,6 +111,10 @@ uv run --no-sync python -m parity formatmap
 # hold the character tables of wiki-pytext to the oracle's interpreter
 uv run --no-sync python -m parity tables
 
+# put each function the binary's probe answers for to the same cases as v1's
+cargo build --release --locked
+uv run --no-sync python -m parity probe --engine rust --work <dir> --out <dir>
+
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
 
@@ -501,21 +505,21 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `perturbation`,
-`suite`, `miri`, `nightly` and `issue` in `tests.yaml`; `contracts` and the
-build-id step of the `wheels` job in `build.yaml`; one block of entries after
-the template's in `clippy.toml`; its hooks in `.pre-commit-config.yaml`; and its
-entries in `pyproject.toml` and `.gitattributes`. These changes replace a
-rendered line and do not sit beside one: the `needs` line of the `publish` job
-in `build.yaml`, which names `contracts`; the `mdformat-wiki` swap in
-`.pre-commit-config.yaml`; and the stylesheet and icon-link settings of
-`docs/conf.py`. In `tests.yaml` each of the added jobs that runs on a pull
-request carries a guard that keeps it off the schedule and a dispatch, and the
-`nightly` job carries the opposite guard; no added job carries a YAML comment.
-The three other crates are the repository's own files. A seed file takes a
-change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. `cruft update` and
-`cruft diff` render the template, whose hooks call `cargo fmt`, so they need
-`cargo` on `PATH`; `cruft check` does not.
+`suite`, `miri`, `nightly`, `differential` and `issue` in `tests.yaml`;
+`contracts` and the build-id step of the `wheels` job in `build.yaml`; one block
+of entries after the template's in `clippy.toml`; its hooks in
+`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`.gitattributes`. These changes replace a rendered line and do not sit beside
+one: the `needs` line of the `publish` job in `build.yaml`, which names
+`contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; and the
+stylesheet and icon-link settings of `docs/conf.py`. In `tests.yaml` each of the
+added jobs that runs on a pull request carries a guard that keeps it off the
+schedule and a dispatch, and the `nightly` and `differential` jobs carry the
+opposite guard; no added job carries a YAML comment. The three other crates are
+the repository's own files. A seed file takes a change only where no file of the
+repository's own can hold it, such as a `mod` line, an `#[expect]` or a field of
+the configuration. `cruft update` and `cruft diff` render the template, whose
+hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
 
 The root manifest allows one warning the template denies with the rest,
 `cargo::unused_workspace_dependencies`, in a `[workspace.lints.cargo]` table of
@@ -613,6 +617,41 @@ full-text table, so a binary whose C code does not work leaves none.
   text of the module, or a function that builds one for a key, and it has no
   compiled static and no probe. A hand scanner that stands for a pattern carries
   the pattern's name, and its doc comment states the text.
+- **A ported function lands with its probe entry and its cases.** `wiki _probe`
+  is a hidden command that answers for one function of the engine at a time
+  (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
+  spec): a line of stdin names a function and gives each parameter its argument,
+  and a line of stdout holds what the function returned.
+  `python -m parity probe --engine rust` puts every function the probe lists to
+  the same cases as v1's and fails on a difference, in the `suite` job of every
+  pull request. So the change that writes a function also writes, in order: its
+  entry in `probe/format.rs` or `probe/pytext.rs`, under the name its row of the
+  format map states as `probe`, with `home` as `any::type_name_of_val` of the
+  function, which is the path the harness holds to the row; an adapter that
+  reads each parameter of v1's function under v1's name and returns the value as
+  Python holds it, so a tuple, a set and a mapping take the marked forms of the
+  spec, a position is a count of code points, and a sentinel of v1's is that
+  sentinel; the function's line in the listing the CLI tests pin
+  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
+  which names a kind for each parameter, with a new kind where none draws what a
+  parameter takes. A parameter that takes a frontmatter block or the text of an
+  index gets a kind that names that pool, so the function is put to every one
+  the corpora hold; a function that takes neither is named in `UNPOOLED` beside
+  the rows, and a run on corpora fails for a function that is neither. The
+  harness compares two answers by their JSON text, so an adapter writes a float
+  with a float's spelling and an integer with an integer's. A function that
+  ports Python's own behavior, with no function of v1 behind it, also gets its
+  function in `OWN` of `parity/plugins/parity_probe.py`. `Outcome` holds the
+  answers the functions so far give: the first function that raises in v1, and
+  the first whose input the engine refuses, adds its variant with the answer the
+  spec states. No code outside the probe keeps a Python shape for it.
+- **A completion script names no hidden command.** `clap_complete` writes every
+  subcommand it is handed, hidden or not, and clap has no call that takes one
+  out of a tree. The `completion` command therefore builds the tree again from
+  the root's name, version, about line and arguments and from the subcommands
+  that show, which needs clap's `string` feature; a setting of the root that a
+  script reads joins that function. This departs from the template's
+  `completion.rs`, which hands clap the whole tree.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -724,6 +763,35 @@ refuses answers that hold them apart, and it refuses a surrogate in a table.
 `--write` writes the engine's source file and the file its tests read; without
 it the command fails until both are the files the answers render. A change to a
 table changes `TABLES`, the spec's table and both files in the same commit.
+
+`python -m parity probe` is the function differential (`parity/probe.py`, and
+Function Differential in the spec). It asks two probes for the same cases and
+compares the answers: the reference side's (`parity/plugins/parity_probe.py`,
+which calls v1's functions, and Python's own under the names of `OWN`, in the
+oracle's interpreter) and the engine's (`wiki _probe`); with no `--engine`, v1
+under a second hash seed is the second side. The cases are the calls v1's format
+tests make, which the run records itself; cases drawn from a seed; with
+`--corpora`, every frontmatter block and every index of the corpora; and each
+character table at every code point. `parity/inputs.py` states what each
+parameter of a function takes, as a kind that draws it and may name the pool of
+a corpus the parameter is given whole; an engine's function with no row there
+fails the run, as does a row that does not name v1's parameters, so a sync that
+changes a signature changes the row. A name of the format map the engine does
+not answer for waits, and `--every` fails while one does, which is what a
+release asks. The `suite` job draws the default count of cases from seed zero on
+every pull request, and each of the four shards of the `differential` job, which
+runs on the schedule, draws 250,000 for each function from a fresh seed. The job
+is its own, so its hours are not the perturbation loop's; when the functions
+outgrow them, the job gets more shards, each with some of the functions
+(`--name`), and no longer limit. A draw turns on the seed, on the calls the run
+records and, with `--corpora`, on the pools: the run records the format tests
+under one fixed clock, so a seed gives the same cases again wherever the
+recorded calls and the corpora are the same, which is how the seed a failed run
+prints brings its cases back. Give a kind whose values an engine may refuse
+under registry entry D3 its `judged` input, and the judge then decides each
+refusal; any other refusal is a difference. A change to a rule of the
+differential changes the spec and its test in `parity/tests/test_probe.py` in
+the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

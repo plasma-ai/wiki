@@ -149,12 +149,18 @@ jobs:
         run: >-
           uv run --no-sync python -m parity suite --engine rust
           --work "$RUNNER_TEMP/suite-work" --out "$RUNNER_TEMP/suite-out"
+      - name: Compare the binary's functions with v1's
+        run: >-
+          uv run --no-sync python -m parity probe --engine rust
+          --work "$RUNNER_TEMP/probe-work" --out "$RUNNER_TEMP/probe-out"
       - name: Keep the output of a failed run of the harness
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: suite-out-${{ matrix.os }}
-          path: ${{ runner.temp }}/suite-out
+          path: |
+            ${{ runner.temp }}/suite-out
+            ${{ runner.temp }}/probe-out
           if-no-files-found: ignore
   miri:
     name: miri
@@ -204,10 +210,48 @@ jobs:
           name: nightly-out-${{ matrix.shard }}
           path: ${{ runner.temp }}/perturb-out
           if-no-files-found: ignore
+  differential:
+    name: differential
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Install harness test dependencies
+        run: uv sync --only-group parity
+      - name: Build the oracle checkout
+        run: uv run --no-sync python -m parity oracle ensure --side oracle
+      - name: Build the binary
+        run: cargo build --release --locked
+      - name: Compare the binary's functions with v1's on fresh cases
+        timeout-minutes: 330
+        run: >-
+          uv run --no-sync python -m parity probe --engine rust --fresh --cases 250000
+          --work "$RUNNER_TEMP/probe-work" --out "$RUNNER_TEMP/probe-out"
+      - name: Keep the output of a failed run of the harness
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: differential-out-${{ matrix.shard }}
+          path: ${{ runner.temp }}/probe-out
+          if-no-files-found: ignore
   issue:
     name: issue
     if: failure()
-    needs: nightly
+    needs:
+      - nightly
+      - differential
     runs-on: ubuntu-latest
     permissions:
       issues: write

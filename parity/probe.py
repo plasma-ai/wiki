@@ -1,0 +1,961 @@
+"""Functions for the function differential.
+
+A second engine ports v1's functions one for one, and its probe answers for
+one function at a time (``wiki _probe``). The differential puts each function
+the probe answers for to the same arguments on both engines and compares
+what they return: v1's function, or Python's own, in the interpreter of the
+reference side (``parity/plugins/parity_probe.py``), and the engine's through
+its probe. The arguments come from four sources: the calls v1's format tests
+make, cases drawn from a seed, the blocks and the indexes of the corpora,
+and every code point for the character tables.
+
+:class:`Probe` asks one side, :func:`hold` holds what an engine's probe
+lists to the format map, and :func:`run` makes the whole comparison.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import json
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import Any, Optional
+
+from . import inputs, replay, side, snapshot, tables
+from .classify import Judge
+from .formatmap import Map
+from .inputs import Kind
+from .routing import Route
+from .runner import Corpus
+from .side import Side
+
+__all__ = []
+
+#: the sources of the cases a function is put to
+SUITE = 'suite'
+GENERATED = 'generated'
+CORPUS = 'corpus'
+TABLES = 'tables'
+SOURCES = (SUITE, GENERATED, CORPUS, TABLES)
+
+# the hash seeds the reference side answers under: the first gives what is
+# expected, and with no second engine the second is compared with it
+_SEEDS = ('1', '2')
+# the script a v1 side answers through, which its interpreter runs from the
+# folder of the modules it loads
+_SCRIPT = pathlib.Path(__file__).parent / 'plugins' / 'parity_probe.py'
+# the module whose functions the recorder records the calls of
+_RECORDED = 'wiki.core.format'
+# the function that cuts the frontmatter block from a file
+_EXTRACT = 'extract_frontmatter'
+#: the answers of a probe that are findings and no outcome of a call
+FINDINGS = frozenset({'unformed', 'invalid'})
+
+# how many cases are asked in one run of a probe
+_BATCH = 20_000
+# how many differences of one function a result holds whole
+_SHOWN = 20
+# how many deaths of an engine's probe end the asking of one function: each
+# shows whole, and a probe that dies on most of its requests is not started
+# again for every one of them
+_DEATHS = 20
+# how many values of a pool the draws of a parameter may change
+_SAMPLE = 256
+# how many bytes of a dead probe's stderr a difference quotes
+_TAIL = 2_000
+# seconds one run of a probe may take -- a run this long has hung
+_TIMEOUT = 3_600
+# the last code point
+_LAST = 0x10FFFF
+
+
+@dataclasses.dataclass(frozen=True)
+class Case:
+    """One call a function is put to.
+
+    Attributes:
+        name: The name the probe answers for the function under.
+        args: The argument of every parameter, by name, as JSON data.
+        source: One of :data:`SOURCES`.
+        origin: Where the case comes from: the test that made the call, the
+            number of the draw, or the corpus and the file.
+
+    """
+
+    name: str
+    args: Mapping[str, Any]
+    source: str
+    origin: str = ''
+
+
+@dataclasses.dataclass(frozen=True, order=True)
+class Finding:
+    """One way a run is not the expected one, other than a difference.
+
+    Attributes:
+        kind: ``listing`` (a probe names a function twice); ``counterpart``
+            (an engine answers for a function that nothing of v1 stands
+            behind); ``home`` (an engine's function is not where the format
+            map sends it); ``unported`` (a function the format map or the
+            routing table names is not answered, under ``every``);
+            ``routed`` (the routing table sends a test to a function the
+            engine does not answer for); ``parameters`` (the parameters
+            :data:`parity.inputs.PARAMETERS` states for a function are not
+            those of v1's); ``ungenerated`` (an answered function has no
+            such row, so no case is drawn for it); ``unbound`` (a recorded
+            call is one v1's signature does not take); ``unformed`` (an
+            argument of a recorded call, or a value v1 returns, has no
+            JSON form); ``unheld`` (an argument of a recorded call holds a
+            text the engine cannot hold); ``invalid`` (a probe does not
+            take a request); ``identity`` (a run of the engine's probe
+            left no record of the engine it is); ``exit`` (a probe that
+            answered every request ended with a failure); ``unasked`` (an
+            engine's probe died so often on the cases of a function that
+            the rest were not asked); or ``unpooled`` (a function was given
+            no block and no index of the corpora, and
+            :data:`parity.inputs.UNPOOLED` does not name it).
+        subject: The function.
+        detail: What was found.
+
+    """
+
+    kind: str
+    subject: str
+    detail: str = ''
+
+
+@dataclasses.dataclass(frozen=True)
+class Difference:
+    """One case two sides answer differently.
+
+    Attributes:
+        case: The case.
+        expected: The answer of the reference side.
+        got: The answer of the other side: of the engine, or of the
+            reference side under another hash seed.
+        detail: Where a character table differs, which stands for the two
+            answers; empty for any other case.
+
+    """
+
+    case: Case
+    expected: Mapping[str, Any]
+    got: Mapping[str, Any]
+    detail: str = ''
+
+
+@dataclasses.dataclass(frozen=True)
+class Result:
+    """What one run of the differential found.
+
+    Attributes:
+        findings: Every finding, sorted.
+        differences: The differences, at most a fixed number for each
+            function; the report counts them all.
+        report: The run as JSON data: the functions with the cases each
+            was put to by source, and what waits for an engine.
+
+    """
+
+    findings: tuple[Finding, ...]
+    differences: tuple[Difference, ...]
+    report: Mapping[str, Any]
+
+
+class Probe:
+    """The probe of one side, ready to be asked."""
+
+    def __init__(
+        self: Probe,
+        item: Side,
+        *,
+        work: pathlib.Path,
+        python: Optional[pathlib.Path] = None,
+        counterparts: Optional[Mapping[str, str]] = None,
+        seed: str = '',
+    ) -> None:
+        """Initialize the probe.
+
+        Args:
+            item: The side.
+            work: New folder for the requests, the answers and a scratch
+                home.
+            python: The interpreter of a v1 side, which answers through
+                the script that interpreter runs. ``None`` for any other
+                side, which answers through its own command line, as
+                ``_probe``.
+            counterparts: The function of v1 behind each name, for a v1
+                side, from :func:`counterparts`.
+            seed: The hash seed a v1 side answers under.
+
+        """
+        self.item = item
+        self.scripted = python is not None
+        self.findings: set[Finding] = set()
+        self._work = work
+        self._runs = itertools.count()
+        home = work / 'home'
+        home.mkdir(parents=True)
+        self._home = home
+        self.env = side.environment(item, home, now='')
+        del self.env['WIKI_FREEZE_TIME']
+        self._command: tuple[str, ...] = (*item.argv, '_probe')
+        if python is not None:
+            names = work / 'names.json'
+            names.write_text(json.dumps(counterparts or {}), encoding='utf-8')
+            self._command = (f'{python}', f'{_SCRIPT}', f'{names}')
+            self.env['PYTHONHASHSEED'] = seed
+
+    def listing(self: Probe) -> dict[str, dict[str, Any]]:
+        """Return what the probe lists for each function it answers for.
+
+        Raises:
+            RuntimeError: If the probe does not list its functions.
+
+        """
+        lines, code, error = self._run(['--list'], [])
+        if code != 0:
+            raise RuntimeError(
+                f'Side {self.item.name!r}: the probe did not list its functions'
+                f' (exit {code}): {error!r}'
+            )
+        listed: dict[str, dict[str, Any]] = {}
+        for line in lines:
+            if line['name'] in listed:
+                self.findings.add(Finding('listing', line['name'], 'listed twice'))
+            listed[line['name']] = line
+        return listed
+
+    def ask(
+        self: Probe,
+        cases: Sequence[Case],
+        *,
+        deaths: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        """Return the answer of the probe to each case.
+
+        A probe that ends before it has answered every request died on the
+        first one it left: that case is answered ``died``, with the exit
+        code and the end of stderr, and the cases after it are asked again.
+
+        Args:
+            cases: The cases.
+            deaths: How many deaths end the asking, so that the cases after
+                the last of them have no answer; ``None`` asks every case.
+
+        Raises:
+            RuntimeError: If a v1 side's probe dies, or if a probe answers
+                more often than it is asked.
+
+        """
+        answers: list[dict[str, Any]] = []
+        died = 0
+        while (len(answers) < len(cases)) and (died != deaths):
+            left = cases[len(answers) :]
+            requests = [{'name': case.name, 'args': case.args} for case in left]
+            lines, code, error = self._run([], requests)
+            answers.extend(lines)
+            if len(lines) < len(left):
+                if self.scripted:
+                    raise RuntimeError(
+                        f'Side {self.item.name!r}: the probe died (exit {code}): {error!r}'
+                    )
+                answers.append({'died': code, 'stderr': error})
+                died += 1
+            elif code != 0:
+                self.findings.add(
+                    Finding('exit', left[-1].name, f'exit {code}: {error}')
+                )
+        return answers
+
+    def bind(self: Probe, calls: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Return the request that makes each recorded call, from a v1 side."""
+        return self._whole(['--bind'], calls)
+
+    def blocks(self: Probe, paths: Sequence[pathlib.Path]) -> list[dict[str, Any]]:
+        """Return the frontmatter block of each file, as a v1 side cuts it."""
+        return self._whole(['--blocks'], [f'{path}' for path in paths])
+
+    def _whole(self: Probe, options: Sequence[str], lines: Sequence[Any]) -> list[Any]:
+        """Return the answers of one run that must answer every line.
+
+        Raises:
+            RuntimeError: If the run fails or leaves a line unanswered.
+
+        """
+        answers, code, error = self._run(options, lines)
+        if (code != 0) or (len(answers) != len(lines)):
+            raise RuntimeError(
+                f'Side {self.item.name!r}: the probe failed under {options!r}'
+                f' (exit {code}): {error!r}'
+            )
+        return answers
+
+    def _run(
+        self: Probe,
+        options: Sequence[str],
+        lines: Sequence[Any],
+    ) -> tuple[list[Any], int, str]:
+        """Run the probe on ``lines`` and return its answers, exit code and stderr.
+
+        The folder of the run is removed once its files are read: a result
+        holds each case that differs with both answers, and a run of many
+        cases would otherwise keep every request it wrote.
+
+        Raises:
+            RuntimeError: If the probe writes more lines than it reads, or
+                a line that is no JSON.
+
+        """
+        folder = self._work / f'{next(self._runs)}'
+        folder.mkdir()
+        asked = folder / 'in.jsonl'
+        with open(asked, 'w', encoding='utf-8') as handle:
+            for line in lines:
+                handle.write(json.dumps(line) + '\n')
+        env = dict(self.env)
+        trace = folder / 'trace'
+        if self.item.identity and not self.scripted:
+            env[side.TRACE] = f'{trace}'
+        with (
+            open(asked, 'rb') as stdin,
+            open(folder / 'out.jsonl', 'wb') as stdout,
+            open(folder / 'err.txt', 'wb') as stderr,
+        ):
+            done = subprocess.run(
+                [*self._command, *options],
+                cwd=self._home,
+                env=env,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                timeout=_TIMEOUT,
+            )
+        if (side.TRACE in env) and not side._identified(trace, self.item.identity):
+            detail = f'a run left no record of {dict(self.item.identity)}'
+            self.findings.add(Finding('identity', self.item.name, detail))
+        error = (folder / 'err.txt').read_bytes()[-_TAIL:].decode('utf-8', 'replace')
+        written = (folder / 'out.jsonl').read_bytes().splitlines()
+        shutil.rmtree(folder)
+        answers = []
+        for number, line in enumerate(written):
+            try:
+                answers.append(json.loads(line))
+            except ValueError:
+                raise RuntimeError(
+                    f"Side {self.item.name!r}: line {number + 1} of the probe's"
+                    f' answers is no JSON: {line[:200]!r}'
+                ) from None
+        if (len(answers) > len(lines)) and ('--list' not in options):
+            raise RuntimeError(
+                f'Side {self.item.name!r}: the probe wrote {len(answers)} answers'
+                f' to {len(lines)} requests.'
+            )
+        return answers, done.returncode, error
+
+
+def counterparts(named: Map) -> dict[str, str]:
+    """Return the function of v1 behind each probe name of the format map.
+
+    Returns:
+        For each function row that names a probe, the name with the
+        function's module and name, a colon between them.
+
+    """
+    behind = {}
+    for qualified, home in named.functions.items():
+        if home.probe:
+            module, _, name = qualified.rpartition('.')
+            behind[home.probe] = f'{module}:{name}'
+    return behind
+
+
+def hold(
+    listed: Mapping[str, Mapping[str, Any]],
+    known: Mapping[str, Mapping[str, Any]],
+    named: Map,
+    *,
+    routes: Mapping[str, Route],
+    every: bool = False,
+) -> tuple[list[Finding], dict[str, list[str]]]:
+    """Hold what an engine's probe lists to the format map and the routing table.
+
+    Every function the engine answers for needs something of v1 behind it:
+    a function of the reference side's probe, or a character table. A
+    function of the format map must be where its row sends it. A name of the
+    map that the engine does not answer for waits, and so does a row of the
+    routing table that sends its tests to the probe and names no function.
+
+    Args:
+        listed: What the engine's probe lists, from :meth:`Probe.listing`.
+        known: What the reference side's probe lists.
+        named: The format map.
+        routes: The routing table, by test.
+        every: Whether a name that waits is a finding.
+
+    Returns:
+        The findings, and the names that wait: the ``functions`` and the
+        ``patterns`` of the format map, and the tests ``routed`` to a
+        function no row names.
+
+    """
+    findings = []
+    homes = {home.probe: home for home in named.functions.values() if home.probe}
+    patterns = {home.probe for _, home in named.patterns if home.probe}
+    for name, line in listed.items():
+        if (name not in known) and (name not in _charts()):
+            findings.append(
+                Finding('counterpart', name, 'nothing of v1 stands behind it')
+            )
+        if (name in homes) and (line.get('rust') not in homes[name].rust):
+            detail = f'at {line.get("rust")}, and the format map names {list(homes[name].rust)}'
+            findings.append(Finding('home', name, detail))
+    waiting = {
+        'functions': sorted(set(homes) - set(listed)),
+        'patterns': sorted(patterns - set(listed)),
+        'routed': [],
+    }
+    for test, route in sorted(routes.items()):
+        if route.to != 'probe':
+            continue
+        if not route.target:
+            waiting['routed'].append(test)
+        elif route.target not in listed:
+            detail = f'{test} is routed to it, and the probe does not answer for it'
+            findings.append(Finding('routed', route.target, detail))
+    if every:
+        for kind, names in waiting.items():
+            findings.extend(
+                Finding('unported', name, f'one of the {kind}') for name in names
+            )
+    return findings, waiting
+
+
+def pools(
+    corpora: Iterable[Corpus],
+    reference: Probe,
+    *,
+    work: pathlib.Path,
+) -> tuple[dict[str, list[tuple[str, str]]], dict[str, dict[str, int]]]:
+    """Read the pools of the corpora: every block and every index.
+
+    Each corpus is snapshotted and read from the snapshot, which is removed
+    once the pools hold its values. A pool holds a value for every Markdown
+    file below the wiki root that is UTF-8 text, outside the folders whose
+    names open with a dot: the frontmatter block the reference side cuts
+    from the file, where it cuts one, and the whole text of an index.
+
+    Args:
+        corpora: The corpora.
+        reference: The probe of the reference side, which cuts the blocks.
+        work: New folder for the snapshots.
+
+    Returns:
+        Each pool of :data:`parity.inputs.POOLS` as pairs of a value and
+        where it comes from, and for each corpus how many ``files`` were
+        read, how many are no text (``unread``), and how many values each
+        pool took.
+
+    """
+    held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
+    counts = {}
+    work.mkdir(parents=True)
+    # one snapshot serves every wiki of a checkout
+    snapshots: dict[pathlib.Path, pathlib.Path] = {}
+    for corpus in corpora:
+        if corpus.checkout not in snapshots:
+            snapshots[corpus.checkout] = work / corpus.label
+            snapshot.snapshot(corpus.checkout, work / corpus.label)
+        root = snapshots[corpus.checkout] / corpus.root
+        paths = []
+        for folder, folders, names in os.walk(root):
+            folders[:] = sorted(name for name in folders if not name.startswith('.'))
+            for name in sorted(names):
+                path = pathlib.Path(folder, name)
+                if name.endswith('.md') and not (
+                    name.startswith('.') or path.is_symlink()
+                ):
+                    paths.append(path)
+        count = {'files': len(paths), 'unread': 0, **dict.fromkeys(inputs.POOLS, 0)}
+        for path, cut in zip(paths, reference.blocks(paths)):
+            origin = f'{corpus.label}: {path.relative_to(root).as_posix()}'
+            if 'unread' in cut:
+                count['unread'] += 1
+                continue
+            if cut['block']:
+                held[inputs.BLOCKS].append((cut['block'], origin))
+                count[inputs.BLOCKS] += 1
+            if path.name == inputs.INDEX_NAME:
+                held[inputs.INDEXES].append((path.read_text(encoding='utf-8'), origin))
+                count[inputs.INDEXES] += 1
+        counts[corpus.label] = count
+    for tree in snapshots.values():
+        shutil.rmtree(tree)
+    return held, counts
+
+
+def run(
+    reference: Side,
+    engine: Optional[Side],
+    *,
+    python: pathlib.Path,
+    named: Map,
+    formats: Sequence[Mapping[str, Any]] = (),
+    corpora: Sequence[Corpus] = (),
+    routes: Optional[Mapping[str, Route]] = None,
+    routed: Iterable[str] = (),
+    parameters: Optional[Mapping[str, Mapping[str, Kind]]] = None,
+    unpooled: Optional[Iterable[str]] = None,
+    cases: int = 0,
+    seed: int = 0,
+    only: Sequence[str] = (),
+    every: bool = False,
+    work: pathlib.Path,
+) -> Result:
+    """Put every function a probe answers for to its cases on two sides.
+
+    With an engine, the reference side under one hash seed answers what is
+    expected and the engine's probe is held to it. With none, the reference
+    side under a second hash seed takes the engine's place, so a function
+    whose answer turns on something its arguments do not hold shows as a
+    difference.
+
+    Args:
+        reference: The v1 side.
+        engine: The second engine, or ``None``.
+        python: The interpreter of the reference side, which runs the
+            script it answers through.
+        named: The format map.
+        formats: The calls of v1's format tests, from
+            :attr:`parity.record.Recording.formats`.
+        corpora: The corpora whose blocks and indexes are cases.
+        routes: The routing table, by test.
+        routed: The tests another check holds: a call of theirs that
+            cannot be put to an engine is no finding.
+        parameters: What each parameter of a function takes; the default
+            is :data:`parity.inputs.PARAMETERS`.
+        unpooled: The functions that take no block and no index; the
+            default is :data:`parity.inputs.UNPOOLED`.
+        cases: How many cases are drawn for each function.
+        seed: The seed the cases are drawn from.
+        only: The functions to compare, by probe name; the default is
+            every function the second side answers for.
+        every: Whether a function that waits for the engine is a finding.
+        work: New folder for the run.
+
+    Returns:
+        The result.
+
+    Raises:
+        ValueError: If ``only`` names a function the second side does not
+            answer for.
+        RuntimeError: If a probe fails in a way that is no answer.
+
+    """
+    parameters = inputs.PARAMETERS if parameters is None else parameters
+    unpooled = frozenset(inputs.UNPOOLED if unpooled is None else unpooled)
+    behind = counterparts(named)
+    work.mkdir(parents=True)
+    folder = work / reference.name
+    scripted = {'python': python, 'counterparts': behind}
+    expecting = Probe(reference, work=folder, **scripted, seed=_SEEDS[0])
+    known = expecting.listing()
+    findings: set[Finding] = set()
+    waiting: dict[str, list[str]] = {}
+    if engine is None:
+        folder = work / f'{reference.name} seed {_SEEDS[1]}'
+        answering = Probe(reference, work=folder, **scripted, seed=_SEEDS[1])
+        listed = answering.listing()
+    else:
+        answering = Probe(engine, work=work / engine.name)
+        listed = answering.listing()
+        found, waiting = hold(listed, known, named, routes=routes or {}, every=every)
+        findings.update(found)
+    unknown = sorted(set(only) - set(listed))
+    if unknown:
+        raise ValueError(
+            f'Side {answering.item.name!r} answers for no function named {unknown[0]!r}.'
+        )
+    chosen = [name for name in listed if (not only) or (name in only)]
+    # hold the stated parameters to v1's, and name what no case is drawn for
+    drawn = {}
+    for name in chosen:
+        if name not in known:
+            continue
+        if name not in parameters:
+            if engine is not None:
+                findings.add(
+                    Finding('ungenerated', name, 'no row states its parameters')
+                )
+        elif list(parameters[name]) != known[name]['parameters']:
+            detail = (
+                f'{list(parameters[name])} stated, {known[name]["parameters"]} in v1'
+            )
+            findings.add(Finding('parameters', name, detail))
+        else:
+            drawn[name] = parameters[name]
+    # read the calls of the tests, the pools of the corpora and the tables
+    recorded, found = _recorded(
+        formats,
+        named,
+        expecting,
+        chosen,
+        routed=frozenset(routed),
+        text=engine is not None,
+    )
+    findings.update(found)
+    pooled = any(kind.pool for kinds in drawn.values() for kind in kinds.values())
+    held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
+    counts: dict[str, dict[str, int]] = {}
+    if corpora and pooled:
+        held, counts = pools(corpora, expecting, work=work / 'corpora')
+    charted = [name for name in chosen if name in _charts()]
+    charts = tables.read(reference) if charted else {}
+    judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
+    # put each function to its cases
+    differences: list[Difference] = []
+    functions = {}
+    for name in chosen:
+        tally: dict[str, Any] = {
+            'rust': listed[name].get('rust', ''),
+            'python': known.get(name, {}).get('python', ''),
+            'cases': dict.fromkeys(SOURCES, 0),
+            'unheld': 0,
+            'excused': 0,
+            'unasked': 0,
+            'differences': 0,
+        }
+        functions[name] = tally
+        if name in charts:
+            case, expected = _chart(name, charts[name])
+            tally['cases'][TABLES] += 1
+            (got,) = answering.ask([case])
+            if not _same(got, expected):
+                tally['differences'] += 1
+                detail = _first(charts[name], got)
+                differences.append(Difference(case, {}, {}, detail=detail))
+            continue
+        if name not in known:
+            continue
+        kinds = drawn.get(name, {})
+        seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
+        stream = itertools.chain(
+            recorded.get(name, ()),
+            _generated(name, kinds, seeds, count=cases, seed=seed),
+            _pooled(name, kinds, seeds, held, seed=seed),
+        )
+        found, shown = _compare(
+            stream,
+            expecting,
+            answering,
+            text=engine is not None,
+            kinds=kinds,
+            judge=judge,
+            tally=tally,
+        )
+        findings.update(found)
+        differences.extend(shown)
+        # a function that takes a block or an index is given those of the corpora
+        if corpora and (name in drawn) and (name not in unpooled):
+            if not tally['cases'][CORPUS]:
+                detail = 'no parameter was given a block or an index of a corpus'
+                findings.add(Finding('unpooled', name, detail))
+    findings.update(expecting.findings)
+    findings.update(answering.findings)
+    report = {
+        'seed': seed,
+        'drawn': cases,
+        'functions': functions,
+        'waiting': waiting,
+        'corpora': counts,
+    }
+    return Result(
+        findings=tuple(sorted(findings)),
+        differences=tuple(differences),
+        report=report,
+    )
+
+
+# ------ helper functions
+
+
+def _charts() -> frozenset[str]:
+    """Return the names of the character tables an engine holds."""
+    return frozenset(table.name for table in tables.TABLES if table.engine)
+
+
+def _compare(
+    cases: Iterable[Case],
+    expecting: Probe,
+    answering: Probe,
+    *,
+    text: bool,
+    kinds: Mapping[str, Kind],
+    judge: Optional[Judge],
+    tally: dict[str, Any],
+) -> tuple[list[Finding], list[Difference]]:
+    """Ask two probes for the cases of one function, a batch at a time.
+
+    Args:
+        cases: The cases.
+        expecting: The probe whose answers are expected.
+        answering: The probe that is held to them.
+        text: Whether the answering side is an engine, which is asked only
+            what its text can hold.
+        kinds: What each parameter of the function takes, for a refusal.
+        judge: The judge of the reference side, or ``None``.
+        tally: The counts of the function, which the cases are added to.
+
+    Returns:
+        One finding of each kind the answers hold, and the first
+        differences.
+
+    """
+    found: dict[str, Finding] = {}
+    differences = []
+    stream = iter(cases)
+    died = 0
+    for batch in _batches(stream):
+        kept = [(not text) or inputs.held(case.args) for case in batch]
+        asked = [index for index, keep in enumerate(kept) if keep]
+        given = answering.ask([batch[index] for index in asked], deaths=_DEATHS - died)
+        died += sum('died' in answer for answer in given)
+        # a probe that died too often leaves the cases after its last answer
+        if len(given) < len(asked):
+            tally['unasked'] += len(batch) - asked[len(given)]
+            batch = batch[: asked[len(given)]]
+        answers = iter(given)
+        for case, expected, keep in zip(batch, expecting.ask(batch), kept):
+            tally['cases'][case.source] += 1
+            if not keep:
+                tally['unheld'] += 1
+                continue
+            got = next(answers)
+            # an answer that is no outcome of the call is compared with nothing
+            unanswered = False
+            for item, answer in ((expecting.item, expected), (answering.item, got)):
+                for kind in sorted(FINDINGS & answer.keys()):
+                    unanswered = True
+                    detail = f'{item.name}: {answer[kind]}'
+                    found.setdefault(kind, Finding(kind, case.name, detail))
+            if unanswered or _same(got, expected):
+                continue
+            if ('refused' in got) and _outside(case, kinds, judge):
+                tally['excused'] += 1
+                continue
+            tally['differences'] += 1
+            if tally['differences'] <= _SHOWN:
+                differences.append(Difference(case, expected, got))
+        if died == _DEATHS:
+            tally['unasked'] += sum(1 for _ in stream)
+            if tally['unasked']:
+                detail = (
+                    f'{tally["unasked"]:,} cases, after the probe died {died} times'
+                )
+                found['unasked'] = Finding('unasked', batch[0].name, detail)
+            break
+    return list(found.values()), differences
+
+
+def _same(got: Any, expected: Any) -> bool:
+    """Return whether two answers are one, each value by its own JSON spelling.
+
+    Python calls ``True`` and ``1`` equal, ``1`` and ``1.0``, and ``-0.0``
+    and ``0``, and calls no NaN equal to itself. The JSON text of an answer
+    holds each of those apart from the others and spells every NaN alike.
+    """
+    return json.dumps(got, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def _batches(cases: Iterable[Case]) -> Iterator[list[Case]]:
+    """Yield the cases in the runs one run of a probe is asked."""
+    stream = iter(cases)
+    while batch := list(itertools.islice(stream, _BATCH)):
+        yield batch
+
+
+def _recorded(
+    formats: Sequence[Mapping[str, Any]],
+    named: Map,
+    reference: Probe,
+    chosen: Sequence[str],
+    *,
+    routed: frozenset[str],
+    text: bool,
+) -> tuple[dict[str, list[Case]], list[Finding]]:
+    """Return the recorded calls of the chosen functions as cases, by function.
+
+    A call is bound by v1's own signature, so a case names every parameter,
+    the ones the test left to their defaults among them. A call the
+    signature does not take, one with no JSON form and, where ``text`` says
+    the other side is an engine, one whose arguments hold a text the engine
+    cannot hold are findings unless every test that made the call is
+    routed.
+    """
+    calls = []
+    for entry in formats:
+        home = named.functions.get(f'{_RECORDED}.{entry["function"]}')
+        if (home is None) or (home.probe not in chosen):
+            continue
+        calls.append((home.probe, entry))
+    formed = [(name, entry) for name, entry in calls if not _unformed(entry)]
+    requests = [
+        {'name': name, 'args': entry['args'], 'kwargs': entry['kwargs']}
+        for name, entry in formed
+    ]
+    recorded: dict[str, list[Case]] = {}
+    findings = []
+    for name, entry in calls:
+        if _unformed(entry) and not replay._all_routed(entry['tests'], routed):
+            findings.append(Finding('unformed', name, _unformed(entry)))
+    for (name, entry), bound in zip(
+        formed, reference.bind(requests) if requests else ()
+    ):
+        exempt = replay._all_routed(entry['tests'], routed)
+        test = entry['tests'][0]
+        if 'invalid' in bound:
+            if not exempt:
+                findings.append(Finding('unbound', name, f'{test}: {bound["invalid"]}'))
+            continue
+        if text and not (exempt or inputs.held(bound['args'])):
+            findings.append(Finding('unheld', name, test))
+        case = Case(name=name, args=bound['args'], source=SUITE, origin=test)
+        recorded.setdefault(name, []).append(case)
+    return recorded, findings
+
+
+def _unformed(entry: Mapping[str, Any]) -> str:
+    """Return why a recorded call has no JSON form; empty if it has one."""
+    return entry.get('unformed') or entry['outcome'].get('unformed') or ''
+
+
+def _seeds(
+    recorded: Sequence[Case],
+    kinds: Mapping[str, Kind],
+    held: Mapping[str, Sequence[tuple[str, str]]],
+    *,
+    seed: int,
+) -> dict[str, list[Any]]:
+    """Return the values each parameter is known to take, for the draws to change.
+
+    They are the distinct values the recorded calls give the parameter, in
+    their order, and a sample of the pool of the parameter's kind.
+    """
+    known: dict[str, list[Any]] = {}
+    for parameter, kind in kinds.items():
+        values = {
+            json.dumps(case.args[parameter]): case.args[parameter] for case in recorded
+        }
+        known[parameter] = list(values.values())
+        pool = held.get(kind.pool, ())
+        if pool:
+            generator = random.Random(f'{seed}/{kind.pool}')
+            sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
+            known[parameter].extend(pool[index][0] for index in sample)
+    return known
+
+
+def _generated(
+    name: str,
+    kinds: Mapping[str, Kind],
+    known: Mapping[str, Sequence[Any]],
+    *,
+    count: int,
+    seed: int,
+) -> Iterator[Case]:
+    """Yield ``count`` cases drawn for the function ``name`` from ``seed``."""
+    if not kinds:
+        return
+    generator = random.Random(f'{seed}/{name}')
+    for number in range(count):
+        args = {
+            parameter: kind.draw(generator, known[parameter])
+            for parameter, kind in kinds.items()
+        }
+        yield Case(name=name, args=args, source=GENERATED, origin=f'draw {number}')
+
+
+def _pooled(
+    name: str,
+    kinds: Mapping[str, Kind],
+    known: Mapping[str, Sequence[Any]],
+    held: Mapping[str, Sequence[tuple[str, str]]],
+    *,
+    seed: int,
+) -> Iterator[Case]:
+    """Yield a case for every value of the pool of each parameter that has one.
+
+    The parameter takes the value, and every other parameter is drawn.
+    """
+    generator = random.Random(f'{seed}/{name}/{CORPUS}')
+    for taking, kind in kinds.items():
+        for value, origin in held.get(kind.pool, ()):
+            args = {
+                parameter: (
+                    value
+                    if parameter == taking
+                    else other.draw(generator, known[parameter])
+                )
+                for parameter, other in kinds.items()
+            }
+            yield Case(name=name, args=args, source=CORPUS, origin=origin)
+
+
+def _chart(
+    name: str,
+    entries: Mapping[int, Sequence[int]],
+) -> tuple[Case, dict[str, Any]]:
+    """Return the case that asks for a whole character table, and its answer.
+
+    A set is answered as the ranges of the code points it holds, and a
+    mapping as each code point it holds with what the code point maps to.
+    """
+    table = next(table for table in tables.TABLES if table.name == name)
+    case = Case(name=name, args={'first': 0, 'last': _LAST}, source=TABLES)
+    if table.holds == tables.SET:
+        return case, {'returned': [list(pair) for pair in tables._ranges(entries)]}
+    return case, {
+        'returned': [[point, list(entries[point])] for point in sorted(entries)]
+    }
+
+
+def _first(entries: Mapping[int, Sequence[int]], got: Mapping[str, Any]) -> str:
+    """Return the first code point at which an answer is not a character table."""
+    answered: dict[int, tuple[int, ...]] = {}
+    try:
+        for first, second in got['returned']:
+            if isinstance(second, list):
+                answered[first] = tuple(second)
+            else:
+                answered.update(dict.fromkeys(range(first, second + 1), ()))
+    except (KeyError, TypeError, ValueError):
+        return f'no table: {json.dumps(got)[:200]}'
+    differing = tables._differing(answered, entries)
+    return f'U+{differing[0]:04X}, the first of {len(differing)} code points'
+
+
+def _outside(case: Case, kinds: Mapping[str, Kind], judge: Optional[Judge]) -> bool:
+    """Return whether an engine may refuse the case: an input is outside the set.
+
+    Only a parameter whose kind the registry's refusal entry is about counts,
+    and only where the judge of the reference side calls its argument
+    outside the supported set.
+    """
+    if judge is None:
+        return False
+    for parameter, kind in kinds.items():
+        value = case.args[parameter]
+        if kind.judged == 'regex':
+            verdict = judge.ask(kind='regex', pattern=value, flags='')
+        elif kind.judged == 'zone':
+            verdict = judge.ask(kind='zone', key=value)
+        else:
+            continue
+        if verdict['outside']:
+            return True
+    return False
