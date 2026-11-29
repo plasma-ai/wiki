@@ -3381,7 +3381,7 @@ def test_match_invalid_regex_reports_error(wiki: pathlib.Path, pattern: str) -> 
     same words as a syntax error.
     """
     result = _wiki(wiki, 'match', pattern, '--path', str(wiki))
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     # one line names the pattern as a regex, ahead of the parser's reason
     assert result.stderr.startswith(f'Error: Invalid regex {pattern!r}: ')
     assert result.stderr.count('\n') == 1
@@ -3636,7 +3636,7 @@ def test_search_json_prints_an_empty_list_for_no_match(wiki: pathlib.Path) -> No
     """
     args = ('search', 'zzz_no_such_token', '--json', '--path', str(wiki))
     result = _wiki(wiki, *args)
-    assert result.returncode == 1
+    assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout == '[]\n'
     assert json.loads(result.stdout) == []
     assert result.stderr == 'No matches found.\n'
@@ -3719,7 +3719,7 @@ def test_number_options_take_plain_digits_only(
     """
     option, value = args[-2:]
     result = _wiki(wiki, *args, '--path', str(wiki))
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert result.stdout == ''
     error = f"Error: Invalid value for '{option}': {value!r} is not a valid integer."
     assert result.stderr.splitlines()[-1] == error
@@ -3933,12 +3933,12 @@ def test_read_checks_its_slice_before_the_wiki(tmp_path: pathlib.Path) -> None:
     """
     missing = tmp_path / 'nonexistent'
     result = _wiki(tmp_path, 'read', 'a/p', '--path', str(missing), '--lines', 'zz')
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert "Invalid slice format: 'zz'" in result.stderr
     assert 'No wiki' not in result.stderr
     # a well-formed slice leaves the missing wiki as the error
     result = _wiki(tmp_path, 'read', 'a/p', '--path', str(missing), '--lines', '0:1')
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert 'No wiki' in result.stderr
 
 
@@ -6383,7 +6383,7 @@ def test_short_help_flag_prints_the_help_page(
 def test_usage_error_points_at_the_long_help_flag(tmp_path: pathlib.Path) -> None:
     """A usage error names ``--help`` as the way to the help page."""
     result = _wiki(tmp_path, 'map', '--depth', 'deep')
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert "Try 'wiki map --help' for help.\n" in result.stderr
 
 
@@ -6396,7 +6396,7 @@ def test_wiki_with_no_command_prints_help_as_a_usage_error(
     code tell a script that nothing ran.
     """
     result = _wiki(tmp_path)
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert result.stdout == ''
     assert result.stderr == _wiki(tmp_path, '--help').stdout
     assert result.stderr.startswith('Usage: wiki [OPTIONS] COMMAND [ARGS]...\n')
