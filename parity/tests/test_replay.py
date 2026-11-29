@@ -54,6 +54,7 @@ __all__ = [
     'test_call_of_a_shared_fixture_belongs_to_no_test',
     'test_call_on_input_outside_the_supported_set_is_a_finding',
     'test_clock_a_test_fixes_is_the_clock_of_the_replay',
+    'test_run_that_names_a_clock_records_every_stamp_at_it',
     'test_tree_its_owner_cannot_read_is_replayed_sealed',
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
@@ -292,6 +293,20 @@ def test_clock(tmp_path, monkeypatch):
     monkeypatch.setattr(Wiki, '_utc_now', lambda self: '2001-02-03T04:05:06Z')
     assert wiki.update()
     assert 'created: 2001-02-03T04:05:06Z' in wiki.read('notes/alpha')
+"""
+)
+# a test that reads the stamps of a run that names a clock: the one a
+# method the recorder does not record wrote, and the one a recorded call wrote
+_FIXED = (
+    _HEAD
+    + """
+
+def test_stamps(tmp_path):
+    wiki = _wiki(tmp_path)
+    index = (tmp_path / '_index.md').read_text(encoding='utf-8')
+    assert 'created: 2026-01-02T03:04:05Z' in index
+    assert wiki.update()
+    assert 'created: 2026-01-02T03:04:05Z' in wiki.read('notes/alpha')
 """
 )
 _CLI_CLOCK = """
@@ -1241,6 +1256,36 @@ def test_clock_a_test_fixes_is_the_clock_of_the_replay(
     )
 
 
+def test_run_that_names_a_clock_records_every_stamp_at_it(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+) -> None:
+    """A run that names a clock writes that instant wherever a test fixed none.
+
+    One test reads the stamp of ``init``, which the recorder does not
+    record, and the stamp of an ``update``. Each call of the run, in
+    process and of the helper, is recorded at the instant the run names,
+    but for the call that read the clock its own test put on the engine.
+    The helper's test still reads no notice, and the replay shows nothing.
+    """
+    core = _FIXED + _CLOCK.removeprefix(_HEAD)
+    recording = _record(
+        tmp_path, engine, core=core, cli=_CLI, clock='2026-01-02T03:04:05Z'
+    )
+    assert recording.tests.report['counts']['outcomes'] == {'passed': 3}
+    result = replay.run(recording, selfcheck._seeded(engine))
+    assert (result.findings, result.differences) == ((), ())
+    # the one call that read the clock of its test, and every other call
+    clocks: dict[bool, set[dt.datetime]] = {True: set(), False: set()}
+    for call in recording.calls:
+        own = call.test.endswith('::test_clock') and (call.command == 'update')
+        clocks[own].add(dt.datetime.fromisoformat(call.env['WIKI_FREEZE_TIME']))
+    assert clocks == {
+        True: {dt.datetime(2001, 2, 3, 4, 5, 6, tzinfo=dt.UTC)},
+        False: {dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)},
+    }
+
+
 @_needs_unprivileged
 def test_tree_its_owner_cannot_read_is_replayed_sealed(
     tmp_path: pathlib.Path,
@@ -1858,12 +1903,14 @@ def _record(
     helper: str = _HELPER,
     jobs: Optional[int] = None,
     only: Sequence[str] = (),
+    clock: Optional[str] = None,
 ) -> record.Recording:
     """Record a checkout of tests shaped like v1's.
 
     The checkout holds ``core`` as a core test module, ``formats`` as the
     format test module and ``cli`` as a CLI test module beside ``helper``
     as the helper module. As in v1, each package imports what it holds.
+    ``clock`` is the instant the run names for its calls, if it names one.
     """
     checkout = tmp_path / 'checkout'
     modules = {
@@ -1890,7 +1937,9 @@ def _record(
     )
     work = tmp_path / 'work'
     dispatcher = dispatch.build(work / 'bin', reference=reference)
-    return record.run(source, dispatcher, work=work / 'record', jobs=jobs, only=only)
+    return record.run(
+        source, dispatcher, work=work / 'record', jobs=jobs, only=only, clock=clock
+    )
 
 
 def _problems(

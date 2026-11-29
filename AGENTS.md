@@ -634,12 +634,17 @@ full-text table, so a binary whose C code does not work leaves none.
   sentinel; the function's line in the listing the CLI tests pin
   (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
   which names a kind for each parameter, with a new kind where none draws what a
-  parameter takes. A function that ports Python's own behavior, with no function
-  of v1 behind it, also gets its function in `OWN` of
-  `parity/plugins/parity_probe.py`. `Outcome` holds the answers the functions so
-  far give: the first function that raises in v1, and the first whose input the
-  engine refuses, adds its variant with the answer the spec states. No code
-  outside the probe keeps a Python shape for it.
+  parameter takes. A parameter that takes a frontmatter block or the text of an
+  index gets a kind that names that pool, so the function is put to every one
+  the corpora hold; a function that takes neither is named in `UNPOOLED` beside
+  the rows, and a run on corpora fails for a function that is neither. The
+  harness compares two answers by their JSON text, so an adapter writes a float
+  with a float's spelling and an integer with an integer's. A function that
+  ports Python's own behavior, with no function of v1 behind it, also gets its
+  function in `OWN` of `parity/plugins/parity_probe.py`. `Outcome` holds the
+  answers the functions so far give: the first function that raises in v1, and
+  the first whose input the engine refuses, adds its variant with the answer the
+  spec states. No code outside the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -768,10 +773,13 @@ changes a signature changes the row. A name of the format map the engine does
 not answer for waits, and `--every` fails while one does, which is what a
 release asks. The `suite` job draws the default count of cases from seed zero on
 every pull request, and each shard of the `nightly` job draws 250,000 for each
-function from a fresh seed. A kind draws from its generator alone, so one seed
-gives the same cases on every host. Give a kind whose values an engine may
-refuse under registry entry D3 its `judged` input, and the judge then decides
-each refusal; any other refusal is a difference. A change to a rule of the
+function from a fresh seed. A draw turns on the seed, on the calls the run
+records and, with `--corpora`, on the pools: the run records the format tests
+under one fixed clock, so a seed gives the same cases again wherever the
+recorded calls and the corpora are the same, which is how the seed a failed run
+prints brings its cases back. Give a kind whose values an engine may refuse
+under registry entry D3 its `judged` input, and the judge then decides each
+refusal; any other refusal is a difference. A change to a rule of the
 differential changes the spec and its test in `parity/tests/test_probe.py` in
 the same commit.
 

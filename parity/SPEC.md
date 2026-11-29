@@ -1625,6 +1625,13 @@ and `new`) and for the module the CLI tests' helper starts commands with.
   stderr the test reads, and the record keeps the stream as the command wrote
   it. A command whose test set the variable runs as the test started it, notice
   and all.
+- **Clock of a run.** A run may name one instant for the whole recording
+  (`clock` in the recorder's plan). Every call whose test fixed no clock then
+  runs at that instant. So does a read of the engine's clock outside a recorded
+  call, as by a method the recorder does not record: what such a method stamps
+  reaches the calls that follow. Two such runs record the same stamps. The
+  replay names no instant, and each of its calls runs at the moment it starts;
+  the function differential names one.
 - **Blank clock.** An engine reads a blank `WIKI_FREEZE_TIME` as unset. For a
   call in process the recorder does the same, and sets the variable. A helper
   command under a blank value is a test of that reading: it runs with the clock
@@ -2355,11 +2362,18 @@ turns on something its arguments do not hold shows as a difference.
   for input it does not run; or `invalid` with the reason the request is not one
   the function takes. A probe that ends before it has answered a request died on
   that request, which is a difference, and the requests after it are asked
-  again.
+  again. After twenty deaths on the cases of one function its other cases are
+  not asked: the run counts them, and that is a finding (`unasked`).
 - **Values.** An argument and a returned value have the JSON form of a recorded
   format call (Replay, Format Calls), so a value is spelled as Python holds it:
   a tuple, a set and a mapping as their marked objects, a position as a count of
-  code points, and what v1 states as a sentinel as that sentinel.
+  code points, and what v1 states as a sentinel as that sentinel. Two answers
+  are one when their JSON texts are the same, with the keys of every object in
+  order. Python calls `true` and `1` equal, `1` and `1.0`, and `-0.0` and `0.0`,
+  and calls no NaN equal to itself; the texts hold each pair apart and spell
+  every NaN alike. So an engine writes a float with a float's spelling (`1.0`
+  for the float, `1` for the integer), and a float that is no number as Python's
+  `json` does (`NaN`, `Infinity`, `-Infinity`).
 - **Reference.** The reference side answers through
   `parity/plugins/parity_probe.py`, in its own interpreter and under a fixed
   hash seed. Behind a name stands the function of v1 that the format map gives
@@ -2379,7 +2393,8 @@ turns on something its arguments do not hold shows as a difference.
   binds every call of a function the second side answers for by v1's own
   signature, so the case names each parameter, the defaults among them. A call
   the signature does not take is `unbound`, and one with no JSON form
-  `unformed`.
+  `unformed`. The run names a clock for the recording (Replay, Recorder), so two
+  runs record the same calls, stamps and all.
 - **Drawn cases.** `parity/inputs.py` states what each parameter of a function
   takes, as a kind, and a kind draws a value from the run's seed: it writes one
   from its own grammar, or changes one the parameter is known to take, from the
@@ -2387,7 +2402,10 @@ turns on something its arguments do not hold shows as a difference.
   each function. A row must name the parameters of v1's function, in order
   (`parameters`), and a function an engine answers for with no row is
   `ungenerated`: no ported function goes without drawn cases. `--seed` names the
-  seed, zero by default, and `--fresh` draws one.
+  seed, zero by default, and `--fresh` draws one. A draw turns on the seed, on
+  the recorded calls and, with `--corpora`, on a sample of each pool that the
+  seed chooses. So one seed gives the same cases again wherever the recorded
+  calls and the corpora are the same.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a
@@ -2395,7 +2413,10 @@ turns on something its arguments do not hold shows as a difference.
   `blocks` holds the block the reference side cuts from each file, and `indexes`
   the text of each `_index.md`. A file that is no UTF-8 text is counted and
   gives nothing. The pools are read only when a function of the run has such a
-  parameter.
+  parameter. A function with a row that is given no value of a pool is a finding
+  (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
+  takes no block and no index: a row that states a block as plain text fails the
+  run and does not pass with no corpus case.
 - **Tables.** A character table (Character Tables) is one case over every code
   point: the engine answers the ranges a set holds, or each code point a mapping
   holds with what it maps to, from a lookup of every code point, and the answer
@@ -2414,10 +2435,11 @@ turns on something its arguments do not hold shows as a difference.
   identity record (`identity`), a probe that fails after its last answer
   (`exit`), and a format test of v1 that does not pass.
 - **Result.** `<out>/probe.json` holds the sides, the seed, and for each
-  function its two paths, its cases by source, and how many were unheld, excused
-  and different; what waits; the corpora read; the findings; and up to twenty
-  differences of each function, each with its case and both answers.
-  `--name NAME` (repeatable) compares those functions alone. The command exits 0
-  when there is no difference and no finding and then removes its work folder, 1
-  when there is one, and 2 on a function `--name` gives that the second side
-  does not answer for, on `--every` with no engine, and where `replay` does.
+  function its two paths, its cases by source, and how many were unheld,
+  excused, not asked and different; what waits; the corpora read; the findings;
+  and up to twenty differences of each function, each with its case and both
+  answers. `--name NAME` (repeatable) compares those functions alone. The
+  command exits 0 when there is no difference and no finding and then removes
+  its work folder, 1 when there is one, and 2 on a function `--name` gives that
+  the second side does not answer for, on `--every` with no engine, and where
+  `replay` does.

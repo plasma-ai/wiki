@@ -6,8 +6,10 @@ arguments. This module says what each parameter of a function takes
 grammar of its own, or changes one that a test or a wiki already holds, and
 names the pool of a corpus whose every value its parameter is given.
 
-A draw turns on its generator alone, so one seed gives one sequence of
-cases on every host.
+A draw turns on its generator and on the values it is handed to change: the
+calls of v1's format tests, which a run records under a fixed clock, and a
+sample of the pools of the corpora the run names. So one seed gives one
+sequence of cases wherever those calls and those corpora are the same.
 """
 
 from __future__ import annotations
@@ -157,6 +159,11 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'format_link': {'target': LINE, 'label': LINE, 'description': TEXT},
     'nfc': {'text': MARKS},
 }
+#: the functions that take no frontmatter block and no index, so that no
+#: corpus case is theirs. Any other function with a row is given every value
+#: of a pool, through the kind of the parameter that takes it, and a run on
+#: corpora fails where it is given none.
+UNPOOLED = frozenset({'format_link', 'nfc'})
 
 
 def held(value: Any) -> bool:

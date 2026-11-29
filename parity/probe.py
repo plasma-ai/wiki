@@ -60,6 +60,10 @@ FINDINGS = frozenset({'unformed', 'invalid'})
 _BATCH = 20_000
 # how many differences of one function a result holds whole
 _SHOWN = 20
+# how many deaths of an engine's probe end the asking of one function: each
+# shows whole, and a probe that dies on most of its requests is not started
+# again for every one of them
+_DEATHS = 20
 # how many values of a pool the draws of a parameter may change
 _SAMPLE = 256
 # how many bytes of a dead probe's stderr a difference quotes
@@ -109,8 +113,12 @@ class Finding:
             JSON form); ``unheld`` (an argument of a recorded call holds a
             text the engine cannot hold); ``invalid`` (a probe does not
             take a request); ``identity`` (a run of the engine's probe
-            left no record of the engine it is); or ``exit`` (a probe that
-            answered every request ended with a failure).
+            left no record of the engine it is); ``exit`` (a probe that
+            answered every request ended with a failure); ``unasked`` (an
+            engine's probe died so often on the cases of a function that
+            the rest were not asked); or ``unpooled`` (a function was given
+            no block and no index of the corpora, and
+            :data:`parity.inputs.UNPOOLED` does not name it).
         subject: The function.
         detail: What was found.
 
@@ -223,12 +231,22 @@ class Probe:
             listed[line['name']] = line
         return listed
 
-    def ask(self: Probe, cases: Sequence[Case]) -> list[dict[str, Any]]:
+    def ask(
+        self: Probe,
+        cases: Sequence[Case],
+        *,
+        deaths: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
         """Return the answer of the probe to each case.
 
         A probe that ends before it has answered every request died on the
         first one it left: that case is answered ``died``, with the exit
         code and the end of stderr, and the cases after it are asked again.
+
+        Args:
+            cases: The cases.
+            deaths: How many deaths end the asking, so that the cases after
+                the last of them have no answer; ``None`` asks every case.
 
         Raises:
             RuntimeError: If a v1 side's probe dies, or if a probe answers
@@ -236,7 +254,8 @@ class Probe:
 
         """
         answers: list[dict[str, Any]] = []
-        while len(answers) < len(cases):
+        died = 0
+        while (len(answers) < len(cases)) and (died != deaths):
             left = cases[len(answers) :]
             requests = [{'name': case.name, 'args': case.args} for case in left]
             lines, code, error = self._run([], requests)
@@ -247,6 +266,7 @@ class Probe:
                         f'Side {self.item.name!r}: the probe died (exit {code}): {error!r}'
                     )
                 answers.append({'died': code, 'stderr': error})
+                died += 1
             elif code != 0:
                 self.findings.add(
                     Finding('exit', left[-1].name, f'exit {code}: {error}')
@@ -283,6 +303,10 @@ class Probe:
     ) -> tuple[list[Any], int, str]:
         """Run the probe on ``lines`` and return its answers, exit code and stderr.
 
+        The folder of the run is removed once its files are read: a result
+        holds each case that differs with both answers, and a run of many
+        cases would otherwise keep every request it wrote.
+
         Raises:
             RuntimeError: If the probe writes more lines than it reads, or
                 a line that is no JSON.
@@ -316,8 +340,10 @@ class Probe:
             detail = f'a run left no record of {dict(self.item.identity)}'
             self.findings.add(Finding('identity', self.item.name, detail))
         error = (folder / 'err.txt').read_bytes()[-_TAIL:].decode('utf-8', 'replace')
+        written = (folder / 'out.jsonl').read_bytes().splitlines()
+        shutil.rmtree(folder)
         answers = []
-        for number, line in enumerate((folder / 'out.jsonl').read_bytes().splitlines()):
+        for number, line in enumerate(written):
             try:
                 answers.append(json.loads(line))
             except ValueError:
@@ -484,6 +510,7 @@ def run(
     routes: Optional[Mapping[str, Route]] = None,
     routed: Iterable[str] = (),
     parameters: Optional[Mapping[str, Mapping[str, Kind]]] = None,
+    unpooled: Optional[Iterable[str]] = None,
     cases: int = 0,
     seed: int = 0,
     only: Sequence[str] = (),
@@ -512,6 +539,8 @@ def run(
             cannot be put to an engine is no finding.
         parameters: What each parameter of a function takes; the default
             is :data:`parity.inputs.PARAMETERS`.
+        unpooled: The functions that take no block and no index; the
+            default is :data:`parity.inputs.UNPOOLED`.
         cases: How many cases are drawn for each function.
         seed: The seed the cases are drawn from.
         only: The functions to compare, by probe name; the default is
@@ -529,6 +558,7 @@ def run(
 
     """
     parameters = inputs.PARAMETERS if parameters is None else parameters
+    unpooled = frozenset(inputs.UNPOOLED if unpooled is None else unpooled)
     behind = counterparts(named)
     work.mkdir(parents=True)
     folder = work / reference.name
@@ -597,6 +627,7 @@ def run(
             'cases': dict.fromkeys(SOURCES, 0),
             'unheld': 0,
             'excused': 0,
+            'unasked': 0,
             'differences': 0,
         }
         functions[name] = tally
@@ -604,7 +635,7 @@ def run(
             case, expected = _chart(name, charts[name])
             tally['cases'][TABLES] += 1
             (got,) = answering.ask([case])
-            if got != expected:
+            if not _same(got, expected):
                 tally['differences'] += 1
                 detail = _first(charts[name], got)
                 differences.append(Difference(case, {}, {}, detail=detail))
@@ -629,6 +660,11 @@ def run(
         )
         findings.update(found)
         differences.extend(shown)
+        # a function that takes a block or an index is given those of the corpora
+        if corpora and (name in drawn) and (name not in unpooled):
+            if not tally['cases'][CORPUS]:
+                detail = 'no parameter was given a block or an index of a corpus'
+                findings.add(Finding('unpooled', name, detail))
     findings.update(expecting.findings)
     findings.update(answering.findings)
     report = {
@@ -682,10 +718,18 @@ def _compare(
     """
     found: dict[str, Finding] = {}
     differences = []
-    for batch in _batches(cases):
+    stream = iter(cases)
+    died = 0
+    for batch in _batches(stream):
         kept = [(not text) or inputs.held(case.args) for case in batch]
-        asked = [case for case, keep in zip(batch, kept) if keep]
-        answers = iter(answering.ask(asked))
+        asked = [index for index, keep in enumerate(kept) if keep]
+        given = answering.ask([batch[index] for index in asked], deaths=_DEATHS - died)
+        died += sum('died' in answer for answer in given)
+        # a probe that died too often leaves the cases after its last answer
+        if len(given) < len(asked):
+            tally['unasked'] += len(batch) - asked[len(given)]
+            batch = batch[: asked[len(given)]]
+        answers = iter(given)
         for case, expected, keep in zip(batch, expecting.ask(batch), kept):
             tally['cases'][case.source] += 1
             if not keep:
@@ -699,7 +743,7 @@ def _compare(
                     unanswered = True
                     detail = f'{item.name}: {answer[kind]}'
                     found.setdefault(kind, Finding(kind, case.name, detail))
-            if unanswered or (got == expected):
+            if unanswered or _same(got, expected):
                 continue
             if ('refused' in got) and _outside(case, kinds, judge):
                 tally['excused'] += 1
@@ -707,7 +751,25 @@ def _compare(
             tally['differences'] += 1
             if tally['differences'] <= _SHOWN:
                 differences.append(Difference(case, expected, got))
+        if died == _DEATHS:
+            tally['unasked'] += sum(1 for _ in stream)
+            if tally['unasked']:
+                detail = (
+                    f'{tally["unasked"]:,} cases, after the probe died {died} times'
+                )
+                found['unasked'] = Finding('unasked', batch[0].name, detail)
+            break
     return list(found.values()), differences
+
+
+def _same(got: Any, expected: Any) -> bool:
+    """Return whether two answers are one, each value by its own JSON spelling.
+
+    Python calls ``True`` and ``1`` equal, ``1`` and ``1.0``, and ``-0.0``
+    and ``0``, and calls no NaN equal to itself. The JSON text of an answer
+    holds each of those apart from the others and spells every NaN alike.
+    """
+    return json.dumps(got, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
 def _batches(cases: Iterable[Case]) -> Iterator[list[Case]]:

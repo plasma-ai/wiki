@@ -158,6 +158,7 @@ def run(
     work: pathlib.Path,
     only: Sequence[str] = (),
     jobs: Optional[int] = None,
+    clock: Optional[str] = None,
 ) -> Recording:
     """Run v1's tests under the recorder and return what they called.
 
@@ -170,6 +171,10 @@ def run(
             a file or a test, relative to the checkout.
         jobs: How many processes run the tests; ``None`` leaves the count
             to v1's own pytest settings.
+        clock: The instant of every call, and of every other read of the
+            engine's clock, whose test fixed no clock, as
+            ``WIKI_FREEZE_TIME`` takes it, so that two runs record the same
+            stamps; ``None`` leaves each at the moment it starts at.
 
     Returns:
         The recording.
@@ -191,6 +196,7 @@ def run(
         'format': _FORMAT,
         'formats': list(_FORMATS),
         'helper': source.runner,
+        'clock': clock,
     }
     plan.write_text(json.dumps(document), encoding='utf-8')
     tests = suite.run(

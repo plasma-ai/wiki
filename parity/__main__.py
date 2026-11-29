@@ -2069,7 +2069,9 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     del header['now']
     reference, *engines = chosen
     work.mkdir(parents=True)
-    # record the calls of v1's format tests, which are cases
+    # record the calls of v1's format tests, which are cases, under a fixed
+    # clock: the draws change the values of those calls, so a stamp of the
+    # run's own moment would give one seed other cases on every run
     named = suite.source(oracle.load())
     dispatcher = dispatch.build(work / 'bin', reference=reference)
     recording = record.run(
@@ -2077,6 +2079,7 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         dispatcher,
         work=work / 'record',
         only=record.FORMAT_TESTS,
+        clock=_NOW,
     )
     try:
         result = probe.run(
@@ -2137,7 +2140,7 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             f'{_PROBE}: {label}: {count["files"]:,} files, {count["blocks"]:,}'
             f' blocks, {count["indexes"]:,} indexes, {count["unread"]:,} no text'
         )
-    for key in ('unheld', 'excused'):
+    for key in ('unheld', 'excused', 'unasked'):
         count = sum(tally[key] for tally in functions.values())
         if count:
             print(f'{_PROBE}: {count:,} cases {key}')

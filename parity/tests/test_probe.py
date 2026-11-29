@@ -25,25 +25,33 @@ __all__ = [
     'test_v1_answers_its_recorded_and_drawn_cases_alike_under_two_seeds',
     'test_faithful_engine_shows_no_difference',
     'test_engine_that_answers_otherwise_shows_that_case',
+    'test_answers_are_held_by_their_json_spelling',
     'test_engine_that_dies_shows_the_case_and_answers_the_rest',
+    'test_engine_that_dies_often_is_not_asked_the_rest',
     'test_refusal_is_excused_only_outside_the_supported_set',
     'test_request_an_engine_does_not_take_is_a_finding',
+    'test_recorded_call_that_cannot_be_asked_is_a_finding',
     'test_text_an_engine_cannot_hold_is_not_asked',
     'test_engine_without_its_identity_record_is_a_finding',
+    'test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding',
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
     'test_pools_hold_every_block_and_every_index',
     'test_every_value_of_a_pool_is_a_case',
+    'test_function_given_no_corpus_case_is_a_finding',
     'test_character_table_is_held_at_every_code_point',
     'test_probe_command_compares_v1_with_itself',
     'test_probe_command_fails_on_an_engine_that_differs',
+    'test_one_seed_asks_an_engine_the_same_requests_on_every_run',
     'test_probe_command_refuses_what_compares_nothing',
 ]
 
 # a second engine that answers as v1 does, but for what its settings name:
-# `listed` is what it lists, `edits` the answer it gives to a request in
-# v1's place (`die` ends it there), and `tables` the character tables it
-# answers for, each with the code points it leaves out
+# `listed` is what it lists and `twice` the names it lists a second time,
+# `edits` the answer it gives to a request in v1's place (`die` ends it
+# there), `tables` the character tables it answers for, each with the code
+# points it leaves out, `log` a file it writes every request to, and `exit`
+# the code it ends with once it has answered every request
 _STANDIN = """
 import json, os, pathlib, sys, unicodedata
 sys.path.insert(0, {plugins!r})
@@ -56,6 +64,8 @@ assert sys.argv[2] == '_probe'
 if sys.argv[3:] == ['--list']:
     for name, rust in settings['listed'].items():
         print(json.dumps({{'name': name, 'rust': rust}}))
+    for name in settings['twice']:
+        print(json.dumps({{'name': name, 'rust': settings['listed'][name]}}))
     sys.exit(0)
 functions = parity_probe._functions(pathlib.Path(settings['names']))
 held = {{
@@ -66,6 +76,9 @@ held = {{
 }}
 for line in sys.stdin.buffer:
     request = json.loads(line)
+    if settings['log']:
+        with open(settings['log'], 'ab') as log:
+            log.write(line)
     edit = settings['edits'].get(json.dumps(request, sort_keys=True))
     if edit == 'die':
         sys.stdout.flush()
@@ -90,6 +103,7 @@ for line in sys.stdin.buffer:
     else:
         answer = parity_probe._answer(functions, request)
     print(json.dumps(answer, sort_keys=True), flush=True)
+sys.exit(settings['exit'])
 """
 # the calls of two format tests, as the recorder leaves them: one names
 # every argument by position, and one leaves three parameters to their
@@ -146,9 +160,12 @@ def _engine(
     named: formatmap.Map,
     *,
     listed: Sequence[str] = ('quote', 'repair_frontmatter'),
+    twice: Sequence[str] = (),
     edits: Sequence[tuple[Mapping[str, Any], Any]] = (),
     tables: Optional[Mapping[str, Sequence[int]]] = None,
     identity: Optional[Mapping[str, str]] = None,
+    log: Optional[pathlib.Path] = None,
+    code: int = 0,
 ) -> side.Side:
     """Return a stand-in engine that answers for the functions ``listed``.
 
@@ -158,10 +175,13 @@ def _engine(
         named: The format map, which gives each function its Rust path.
         listed: The functions the stand-in lists, by probe name. A name the
             map does not hold is listed at a path of its own.
+        twice: The functions the stand-in lists a second time.
         edits: Pairs of a request and the answer the stand-in gives it.
         tables: The character tables the stand-in answers for, each with
             the code points it leaves out.
         identity: The identity record the side owes and never writes.
+        log: File the stand-in writes every request it reads to.
+        code: The exit code of a run that answered every request.
 
     """
     homes = {
@@ -172,10 +192,13 @@ def _engine(
     settings = {
         'names': f'{names}',
         'listed': {name: homes.get(name, f'wiki_pytext::{name}') for name in listed},
+        'twice': list(twice),
         'edits': {
             json.dumps(request, sort_keys=True): answer for request, answer in edits
         },
         'tables': tables or {},
+        'log': f'{log}' if log else '',
+        'exit': code,
     }
     path = tmp_path / 'standin.json'
     path.write_text(json.dumps(settings), encoding='utf-8')
@@ -313,6 +336,69 @@ def test_engine_that_answers_otherwise_shows_that_case(
 
 
 @_needs_git
+def test_answers_are_held_by_their_json_spelling(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """An answer is held to v1's by its JSON spelling, not as Python compares.
+
+    Python calls ``True`` and ``1`` equal, and ``2`` and ``2.0``. The
+    engine answers a number where v1 answers a boolean, and a float where
+    v1 answers an integer: each is a difference.
+    """
+    block = '---\nname: a\n---'
+    calls = [
+        {
+            **_FORMATS[0],
+            'function': 'repair_breaks_frontmatter',
+            'args': [block, block],
+            'tests': ['t::breaks'],
+        },
+        {
+            **_FORMATS[0],
+            'function': 'body_words',
+            'args': ['one two'],
+            'tests': ['t::words'],
+        },
+    ]
+    breaks = {
+        'name': 'repair_breaks_frontmatter',
+        'args': {'before': block, 'after': block},
+    }
+    words = {'name': 'body_words', 'args': {'text': 'one two'}}
+    parameters = {
+        'repair_breaks_frontmatter': {'before': inputs.TEXT, 'after': inputs.TEXT},
+        'body_words': {'text': inputs.TEXT},
+    }
+    second = _engine(
+        tmp_path,
+        engine,
+        named,
+        listed=list(parameters),
+        edits=[(breaks, {'returned': 1}), (words, {'returned': 2.0})],
+    )
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        formats=calls,
+        parameters=parameters,
+        work=tmp_path / 'work',
+    )
+    assert result.findings == ()
+    shown = {
+        item.case.name: (json.dumps(item.expected), json.dumps(item.got))
+        for item in result.differences
+    }
+    assert shown == {
+        'repair_breaks_frontmatter': ('{"returned": true}', '{"returned": 1}'),
+        'body_words': ('{"returned": 2}', '{"returned": 2.0}'),
+    }
+
+
+@_needs_git
 def test_engine_that_dies_shows_the_case_and_answers_the_rest(
     tmp_path: pathlib.Path,
     engine: side.Side,
@@ -344,6 +430,51 @@ def test_engine_that_dies_shows_the_case_and_answers_the_rest(
     assert item.got == {'died': 101, 'stderr': 'the engine met a bug\n'}
     assert result.report['functions']['quote']['cases'][probe.SUITE] == 3
     assert result.report['functions']['quote']['differences'] == 1
+
+
+@_needs_git
+def test_engine_that_dies_often_is_not_asked_the_rest(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A probe that dies again and again is not started for every case left.
+
+    Two deaths end the asking here. The engine dies on the second and the
+    third of five calls of one function: both show, and the two calls after
+    them are counted as not asked, which is a finding. No run of the probe
+    leaves its requests behind.
+    """
+    monkeypatch.setattr(probe, '_DEATHS', 2)
+    calls = [
+        {**_FORMATS[0], 'args': [value], 'tests': [f't::{value}']}
+        for value in ('one', 'two', 'three', 'four', 'five')
+    ]
+    edits = [
+        ({'name': 'quote', 'args': {'value': value}}, 'die')
+        for value in ('two', 'three')
+    ]
+    second = _engine(tmp_path, engine, named, listed=['quote'], edits=edits)
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        formats=calls,
+        parameters=_ROWS,
+        work=tmp_path / 'work',
+    )
+    assert [item.case.args for item in result.differences] == [
+        {'value': 'two'},
+        {'value': 'three'},
+    ]
+    tally = result.report['functions']['quote']
+    assert (tally['cases'][probe.SUITE], tally['unasked']) == (3, 2)
+    detail = '2 cases, after the probe died 2 times'
+    assert result.findings == (probe.Finding('unasked', 'quote', detail),)
+    left = [path.name for path in (tmp_path / 'work' / 'standin').iterdir()]
+    assert left == ['home']
 
 
 @_needs_git
@@ -414,6 +545,58 @@ def test_request_an_engine_does_not_take_is_a_finding(
 
 
 @_needs_git
+def test_recorded_call_that_cannot_be_asked_is_a_finding(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A recorded call that makes no request is a finding, and no case.
+
+    One call gives more arguments than v1's signature takes. One has an
+    argument with no JSON form, and one a returned value with none. None is
+    a finding where the routing table names every test that made it.
+    """
+    calls = [
+        {**_FORMATS[0], 'args': ['a', 'b'], 'tests': ['t::two']},
+        {
+            'function': 'quote',
+            'unformed': 'No JSON form for a PosixPath.',
+            'outcome': {'returned': ''},
+            'count': 1,
+            'tests': ['t::path'],
+        },
+        {
+            **_FORMATS[0],
+            'outcome': {'unformed': 'No JSON form for a Match.'},
+            'tests': ['t::match'],
+        },
+    ]
+    arguments = {
+        'python': _python(engine),
+        'named': named,
+        'formats': calls,
+        'only': ['quote'],
+    }
+    result = probe.run(engine, None, **arguments, work=tmp_path / 'work')
+    assert result.findings == (
+        probe.Finding(
+            'unbound', 'quote', 't::two: TypeError: too many positional arguments'
+        ),
+        probe.Finding('unformed', 'quote', 'No JSON form for a Match.'),
+        probe.Finding('unformed', 'quote', 'No JSON form for a PosixPath.'),
+    )
+    assert result.report['functions']['quote']['cases'][probe.SUITE] == 0
+    routed = probe.run(
+        engine,
+        None,
+        **arguments,
+        routed=['t::two', 't::path', 't::match'],
+        work=tmp_path / 'routed',
+    )
+    assert routed.findings == ()
+
+
+@_needs_git
 def test_text_an_engine_cannot_hold_is_not_asked(
     tmp_path: pathlib.Path,
     engine: side.Side,
@@ -470,6 +653,35 @@ def test_engine_without_its_identity_record_is_a_finding(
     )
     detail = f'a run left no record of {owed}'
     assert result.findings == (probe.Finding('identity', 'standin', detail),)
+
+
+@_needs_git
+def test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A name listed twice is a finding, and so is a failure after the last answer.
+
+    The engine lists one function twice, answers its one request as v1 does
+    and then exits 1: no answer differs, and the run still is not the
+    expected one.
+    """
+    second = _engine(tmp_path, engine, named, listed=['quote'], twice=['quote'], code=1)
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        formats=_FORMATS,
+        parameters=_ROWS,
+        work=tmp_path / 'work',
+    )
+    assert result.differences == ()
+    assert result.findings == (
+        probe.Finding('exit', 'quote', 'exit 1: '),
+        probe.Finding('listing', 'quote', 'listed twice'),
+    )
 
 
 @_needs_git
@@ -645,6 +857,40 @@ def test_every_value_of_a_pool_is_a_case(
 
 
 @_needs_git
+def test_function_given_no_corpus_case_is_a_finding(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """On corpora, a function with a row is given a block or an index of theirs.
+
+    The row of a function that reads a block states its parameter as a
+    plain text, so no block of the corpus is put to it: a finding. A
+    function the run names as one that takes no block and no index is not
+    held to it.
+    """
+    parameters = {
+        'read_frontmatter_name': {'frontmatter': inputs.TEXT},
+        'quote': {'value': inputs.LINE},
+    }
+    second = _engine(tmp_path, engine, named, listed=list(parameters))
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        parameters=parameters,
+        unpooled=['quote'],
+        work=tmp_path / 'work',
+    )
+    detail = 'no parameter was given a block or an index of a corpus'
+    assert result.findings == (
+        probe.Finding('unpooled', 'read_frontmatter_name', detail),
+    )
+
+
+@_needs_git
 def test_character_table_is_held_at_every_code_point(
     tmp_path: pathlib.Path,
     engine: side.Side,
@@ -742,6 +988,45 @@ def test_probe_command_fails_on_an_engine_that_differs(
     (item,) = document['differences']
     assert item['case']['name'] == 'WHITESPACE'
     assert (tmp_path / 'work' / 'probe').is_dir()
+
+
+@_needs_git
+def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """Two runs of the command from one seed ask an engine the same requests.
+
+    The calls v1's format tests make of the function hold stamps v1 wrote
+    during the tests, and a draw changes the values of those calls. Each
+    run records the tests under one fixed clock, so the second run, a
+    moment later, records the same calls and draws the same cases.
+    """
+    rows = {'restamp_updated': {'frontmatter': inputs.BLOCK, 'now': inputs.LINE}}
+    monkeypatch.setattr(inputs, 'PARAMETERS', rows)
+    asked = []
+    for number in (1, 2):
+        folder = tmp_path / f'run {number}'
+        folder.mkdir()
+        log = folder / 'requests.jsonl'
+        second = _engine(folder, engine, named, listed=['restamp_updated'], log=log)
+        sides = folder / 'sides.toml'
+        sides.write_text(
+            f'[standin]\nargv = {json.dumps(second.argv)}\n', encoding='utf-8'
+        )
+        argv = ['probe', '--engine', 'standin', '--sides', f'{sides}', '--cases', '50']
+        folders = ['--work', f'{folder / "work"}', '--out', f'{folder / "out"}']
+        code = cli.main([*argv, *folders])
+        assert code == 0, capsys.readouterr().out
+        asked.append(log.read_text(encoding='utf-8').splitlines())
+    first, second = asked
+    assert first == second
+    # the recorded calls, with the stamps of the fixed clock, and the 50 drawn
+    assert len(first) > 50
+    assert any(f'updated: {cli._NOW}' in line for line in first)
 
 
 @pytest.mark.parametrize(
