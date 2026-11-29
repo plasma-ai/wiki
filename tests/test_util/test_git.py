@@ -12,18 +12,18 @@ from __future__ import annotations
 
 import os
 import pathlib
-import shutil
 import subprocess
 import time
 from typing import Optional
 
 import pytest
 
+from tests._helpers import _needs_git
 from wiki.util import git
 
 __all__ = ['test_optional_lock_setting_reaches_git']
 
-pytestmark = pytest.mark.skipif(shutil.which('git') is None, reason='requires git')
+pytestmark = _needs_git
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ from typing import Optional
 import pytest
 import yaml
 
+from tests._helpers import _needs_git
 from wiki.core import format
 from wiki.core.wiki import Wiki
 from wiki.util import filesystem
@@ -33,7 +34,6 @@ from ._helpers import (
     _git_repo,
     _make_category_folder,
     _make_wiki,
-    _needs_git,
     _set_exclude_patterns,
     page_index,
 )

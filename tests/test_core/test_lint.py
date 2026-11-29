@@ -17,7 +17,7 @@ from typing import Optional
 
 import pytest
 
-from tests._helpers import _needs_unprivileged
+from tests._helpers import _needs_git, _needs_unprivileged
 from wiki.core import format
 from wiki.core.wiki import Issue, Wiki
 from wiki.util import markdown
@@ -27,7 +27,6 @@ from ._helpers import (
     _git,
     _git_repo,
     _make_wiki,
-    _needs_git,
     _set_exclude_patterns,
     bare_anchored,
     page_index,

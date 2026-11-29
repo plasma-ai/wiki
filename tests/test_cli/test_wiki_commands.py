@@ -22,7 +22,7 @@ from typing import Optional
 
 import pytest
 
-from tests._helpers import _needs_unprivileged
+from tests._helpers import _needs_git, _needs_unprivileged
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
@@ -1004,7 +1004,7 @@ def test_init_names_a_settings_path_it_cannot_reach(
     assert _tree(root) == before
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='state',
     argvalues=[
@@ -1126,7 +1126,7 @@ def test_lost_settings_file_that_git_holds_stops_every_sweep(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='state',
     argvalues=[
@@ -1336,7 +1336,7 @@ def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
     assert accepted.stderr == notice
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_malformed_block_spares_read_config_and_the_merge_driver(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1500,7 +1500,7 @@ def test_settings_warnings_are_lint_notes(tmp_path: pathlib.Path) -> None:
     assert count.stderr == ''
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_settings_warnings_stay_out_of_readers_and_merges(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1688,7 +1688,7 @@ def test_update_check_reports_changes_without_writing(tmp_path: pathlib.Path) ->
     assert 'Nothing to update.' in clean.stdout
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_update_check_full_words_each_change_as_pending(tmp_path: pathlib.Path) -> None:
     """``update --check --full`` says what would change, never that it did.
 
@@ -2136,7 +2136,7 @@ def test_update_names_a_lone_skip_and_counts_a_repeated_kind(
         assert lines[-1] == pointer
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_update_counts_paths_git_ignores_as_lint_does(tmp_path: pathlib.Path) -> None:
     """Indexed paths this machine's git ignores condense in update as in lint.
 
@@ -4145,7 +4145,7 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
     assert (plugin / 'manifest.json').is_file()
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_config_adopts_undeclared_tree(tmp_path: pathlib.Path) -> None:
     """``config`` gives an adopted index tree the full setup in one run.
 
@@ -4207,7 +4207,7 @@ def test_merge_driver_no_op_without_git(
     configure_git_merge_driver(tmp_path)
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_init_writes_gitattributes_without_committing(tmp_path: pathlib.Path) -> None:
     """``wiki init`` wires the merge driver but never commits ``.gitattributes``.
 
@@ -4233,7 +4233,7 @@ def test_init_writes_gitattributes_without_committing(tmp_path: pathlib.Path) ->
     assert '.gitattributes' not in staged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_init_and_config_append_to_gitattributes_that_is_not_utf8(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -4271,7 +4271,7 @@ def test_init_and_config_append_to_gitattributes_that_is_not_utf8(
     assert attributes.read_bytes() == latin1 + index_block
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_init_and_config_name_a_gitattributes_they_skip(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -4315,7 +4315,7 @@ def test_init_and_config_name_a_gitattributes_they_skip(
     assert attributes.read_bytes() == b'*.png binary\n' + index_block
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -> None:
     """``lint`` notes a wiki whose indexes reach the merge driver and pages do not.
 
@@ -4366,7 +4366,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
     assert 'merge=wiki' not in wired.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_merges_authored_frontmatter(tmp_path: pathlib.Path) -> None:
     """Concurrent ``_index.md`` merges keep authored frontmatter from both sides.
 
@@ -4464,7 +4464,7 @@ def test_merge_driver_merges_authored_frontmatter(tmp_path: pathlib.Path) -> Non
     assert 'title: Theirs retitled' in text
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('side', 'block'),
     argvalues=[
@@ -4564,7 +4564,7 @@ def test_merge_driver_moves_regenerated_keys_with_their_bodies(
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_takes_the_other_sides_row_edit(tmp_path: pathlib.Path) -> None:
     """A row both sides carry takes theirs' text when only theirs changed it against the base.
 
@@ -4619,7 +4619,7 @@ def test_merge_driver_takes_the_other_sides_row_edit(tmp_path: pathlib.Path) -> 
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('base_block', 'crlf'),
     argvalues=[
@@ -4694,7 +4694,7 @@ def test_merge_driver_normalizes_created_over_a_stampless_base(
         assert prose in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('timestamp', 'stamps', 'kept', 'conflict'),
     argvalues=[
@@ -4821,7 +4821,7 @@ def test_merge_driver_keeps_the_later_updated_stamp(
     assert ('<<<<<<< ours' in merged) == conflict
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('ours_stamp', 'theirs_stamp'),
     argvalues=[
@@ -4879,7 +4879,7 @@ def test_merge_driver_keeps_the_earlier_created_over_a_stampless_base(
     assert 'Our prose.' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('endings', 'blank'),
     argvalues=[('\r\n', '\r\n'), ('\n', ' \n')],
@@ -4933,7 +4933,7 @@ def test_merge_driver_keeps_a_row_edit_on_a_crlf_index(
     assert 'Base diagram.' not in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_unions_rows_of_an_add_add_merge(tmp_path: pathlib.Path) -> None:
     """Two indexes created independently merge to both sides' rows, the H1, and the ``***`` line kept.
 
@@ -4974,7 +4974,7 @@ def test_merge_driver_unions_rows_of_an_add_add_merge(tmp_path: pathlib.Path) ->
     assert merged.rstrip().endswith('***')
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_leaves_a_shared_blank_line_alone(tmp_path: pathlib.Path) -> None:
     """A blank line every side shares under ``name:`` never becomes a conflict.
 
@@ -5028,7 +5028,7 @@ def test_merge_driver_leaves_a_shared_blank_line_alone(tmp_path: pathlib.Path) -
     assert 'updated: 2026-01-03T12:00:00Z' in frontmatter
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('separator', 'theirs_extra', 'ours_name', 'survives'),
     argvalues=[
@@ -5118,7 +5118,7 @@ def test_merge_driver_carries_separators_and_comments_verbatim(
     assert 'updated: 2026-01-03T12:00:00Z' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('theirs_comment', 'present', 'absent'),
     argvalues=[
@@ -5187,7 +5187,7 @@ def test_merge_driver_merges_comments_as_authored_lines(
     assert 'updated: 2026-01-03T12:00:00Z' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_replaces_a_block_body_whole(tmp_path: pathlib.Path) -> None:
     """An indented comment inside a block-scalar name is value, replaced with the rest of the body."""
     root = tmp_path / 'wiki'
@@ -5227,7 +5227,7 @@ def test_merge_driver_replaces_a_block_body_whole(tmp_path: pathlib.Path) -> Non
     assert '# note' not in frontmatter
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('theirs', 'ours', 'labels'),
     argvalues=[
@@ -5287,7 +5287,7 @@ def test_merge_orders_rows_as_update_writes_them(
     assert lint.returncode == 0, lint.stdout + lint.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_keeps_each_sides_deletions(tmp_path: pathlib.Path) -> None:
     r"""A row one side deleted and the other left alone stays deleted.
 
@@ -5345,7 +5345,7 @@ def test_merge_keeps_each_sides_deletions(tmp_path: pathlib.Path) -> None:
     assert lint.returncode == 0, lint.stdout + lint.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('title', 'heading'),
     argvalues=[('Core Concepts', 'Core Concepts'), ('null', 'core')],
@@ -5397,7 +5397,7 @@ def test_merge_carries_a_merged_title_into_the_h1(
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('hook', 'trusted', 'labels'),
     argvalues=[
@@ -5472,7 +5472,7 @@ def test_merge_orders_rows_by_the_wikis_hook(
         assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_leaves_an_index_another_class_wrote(tmp_path: pathlib.Path) -> None:
     """Rows the current branch's index holds in another class's order stay as merged.
 
@@ -5514,7 +5514,7 @@ def test_merge_leaves_an_index_another_class_wrote(tmp_path: pathlib.Path) -> No
     assert labels == ['..', '[ref] api', '[guide] extra', 'design', 'zeta', 'beta']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='deleting',
     argvalues=['theirs', 'main'],
@@ -5577,7 +5577,7 @@ def test_merge_keeps_a_row_one_side_changed_and_the_other_deleted(
     assert f'{design}{edited}\n' in merged, merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize('carrier', ['base', 'theirs'])
 def test_merge_leaves_a_non_utf8_index_as_merged(
     tmp_path: pathlib.Path,
@@ -5631,7 +5631,7 @@ def test_merge_leaves_a_non_utf8_index_as_merged(
     assert _row_labels(merged.decode('latin-1')) == ['..', 'design', 'zeta', 'alpha']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_leaves_a_conflicted_index_as_merged(tmp_path: pathlib.Path) -> None:
     """A merge that conflicts keeps its rows where the driver's script put them.
 
@@ -5671,7 +5671,7 @@ def test_merge_leaves_a_conflicted_index_as_merged(tmp_path: pathlib.Path) -> No
     assert _row_labels(merged) == ['..', 'design', 'alpha']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('damaged', 'unread', 'added'),
     argvalues=[
@@ -5788,7 +5788,7 @@ def test_merge_reads_an_escaped_sides_rows(
     assert lint.returncode == 0, lint.stdout + lint.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_keeps_frontmatter_when_side_is_mangled(tmp_path: pathlib.Path) -> None:
     """A mangled or BOM'd opener never corrupts the block.
 
@@ -5868,7 +5868,7 @@ def test_merge_keeps_frontmatter_when_side_is_mangled(tmp_path: pathlib.Path) ->
     assert '\ufeff' not in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_dispatches_on_pathname(tmp_path: pathlib.Path) -> None:
     """The kindless ``_merge`` driver routes by the real pathname (%P).
 
@@ -5933,7 +5933,7 @@ def test_merge_dispatches_on_pathname(tmp_path: pathlib.Path) -> None:
         assert f'{marker} ours\n' in ours.read_text(encoding='utf-8')
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='pathname',
     argvalues=['-h.md', '-h', '--help.md', '--help'],
@@ -5962,7 +5962,7 @@ def test_merge_driver_takes_no_help_option(
     assert ours.read_text(encoding='utf-8') == 'ONE\ntwo\nTHREE\n'
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('pathname', 'later', 'hook', 'eol', 'settled'),
     argvalues=[
@@ -6051,7 +6051,7 @@ def test_merge_settles_the_stamps_of_a_managed_page(
         assert '<<<<<<<' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_of_a_restamped_page_is_clean(tmp_path: pathlib.Path) -> None:
     """Two branches that each edit and restamp a page merge without a conflict.
 
@@ -6092,7 +6092,7 @@ def test_merge_of_a_restamped_page_is_clean(tmp_path: pathlib.Path) -> None:
     assert 'Their last line.' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_markdown_outside_the_wiki_keeps_its_own_merge(tmp_path: pathlib.Path) -> None:
     """Markdown outside the wiki merges by git's rules and its own, untouched.
 
@@ -6134,7 +6134,7 @@ def test_markdown_outside_the_wiki_keeps_its_own_merge(tmp_path: pathlib.Path) -
     assert '>>>>>>> theirs' in readme
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_without_the_wiki_cli_falls_back_to_a_text_merge(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -6178,7 +6178,7 @@ def test_merge_without_the_wiki_cli_falls_back_to_a_text_merge(
     assert 'Their line.' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_skips_non_wiki_index_files(tmp_path: pathlib.Path) -> None:
     """A non-wiki ``_index.md`` merges with git's default, never the driver.
 
@@ -6222,7 +6222,7 @@ def test_merge_driver_skips_non_wiki_index_files(tmp_path: pathlib.Path) -> None
     assert '<<<<<<<' not in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_conflicts_when_side_loses_separator(tmp_path: pathlib.Path) -> None:
     """A side that lost its ``***`` separator conflicts loudly, never cleanly.
 
@@ -6282,7 +6282,7 @@ def test_merge_conflicts_when_side_loses_separator(tmp_path: pathlib.Path) -> No
     assert 'separator missing' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_hints_add_add_body_conflicts(tmp_path: pathlib.Path) -> None:
     """An add/add body conflict gains a one-line hint above the markers.
 
@@ -6832,7 +6832,7 @@ def test_wiki_freeze_time_is_read_when_a_command_runs(
     assert '--full and --count are mutually exclusive.' in usage.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='now',
     argvalues=[None, '2026-01-02T03:04:05Z', 'now'],
