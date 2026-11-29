@@ -1,0 +1,133 @@
+//! A request of the probe: the function it names and the arguments it gives.
+
+use serde_json::Map;
+use serde_json::Value;
+
+/// One request: a JSON object that holds `name`, the name of a function, and
+/// `args`, an object that gives each argument under the name of its
+/// parameter.
+pub(super) struct Request {
+    name: String,
+    arguments: Map<String, Value>,
+}
+
+impl Request {
+    /// Reads the request one line holds.
+    pub(super) fn parse(line: &[u8]) -> Result<Self, InvalidRequestError> {
+        let Value::Object(mut request) =
+            serde_json::from_slice(line).map_err(InvalidRequestError::NotJson)?
+        else {
+            return Err(InvalidRequestError::NotARequest);
+        };
+        let (Some(Value::String(name)), Some(Value::Object(arguments)), true) = (
+            request.remove("name"),
+            request.remove("args"),
+            request.is_empty(),
+        ) else {
+            return Err(InvalidRequestError::NotARequest);
+        };
+        Ok(Self { name, arguments })
+    }
+
+    /// Returns the name of the function the request asks for.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the arguments of the request, none of them read yet.
+    pub(super) fn arguments(&self) -> Arguments<'_> {
+        Arguments {
+            given: &self.arguments,
+            read: 0,
+        }
+    }
+}
+
+/// The arguments of one request, which a function reads by parameter.
+pub(super) struct Arguments<'a> {
+    given: &'a Map<String, Value>,
+    /// How many parameters the function has read. A function reads each of
+    /// its parameters once, so this is how many of the arguments it took.
+    read: usize,
+}
+
+impl<'a> Arguments<'a> {
+    /// Returns the argument of the parameter `name`, a text.
+    pub(super) fn text(&mut self, name: &'static str) -> Result<&'a str, InvalidRequestError> {
+        match self.argument(name)? {
+            Value::String(text) => Ok(text),
+            _ => Err(InvalidRequestError::WrongType {
+                name,
+                expected: "a string",
+            }),
+        }
+    }
+
+    /// Returns the argument of the parameter `name`, a code point: a
+    /// surrogate is one, though no character has it.
+    pub(super) fn code_point(&mut self, name: &'static str) -> Result<u32, InvalidRequestError> {
+        self.argument(name)?
+            .as_u64()
+            .and_then(|point| u32::try_from(point).ok())
+            .filter(|point| *point <= u32::from(char::MAX))
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a code point",
+            })
+    }
+
+    /// Checks that the function read every argument the request gives.
+    pub(super) fn finish(self) -> Result<(), InvalidRequestError> {
+        if self.read == self.given.len() {
+            Ok(())
+        } else {
+            Err(InvalidRequestError::UnreadArguments {
+                given: self.given.len(),
+                read: self.read,
+            })
+        }
+    }
+
+    fn argument(&mut self, name: &'static str) -> Result<&'a Value, InvalidRequestError> {
+        let value = self
+            .given
+            .get(name)
+            .ok_or(InvalidRequestError::MissingArgument(name))?;
+        self.read += 1;
+        Ok(value)
+    }
+}
+
+/// A request the probe does not take.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum InvalidRequestError {
+    /// The line is no JSON text.
+    #[error("the line is no JSON text")]
+    NotJson(#[source] serde_json::Error),
+    /// The line is no object that holds a name, arguments and nothing else.
+    #[error("the line is no object of a `name` and its `args`")]
+    NotARequest,
+    /// The probe answers for no function of the name.
+    #[error("the probe answers for no function named {0:?}")]
+    UnknownName(String),
+    /// The request gives no argument for a parameter of the function.
+    #[error("the request gives no argument for `{0}`")]
+    MissingArgument(&'static str),
+    /// An argument is not of the type its parameter takes.
+    #[error("the argument for `{name}` is not {expected}")]
+    WrongType {
+        /// The parameter.
+        name: &'static str,
+        /// What the parameter takes.
+        expected: &'static str,
+    },
+    /// The request gives arguments for parameters the function does not
+    /// have.
+    #[error("the request gives {given} arguments, and the function takes {read}")]
+    UnreadArguments {
+        /// How many arguments the request gives.
+        given: usize,
+        /// How many parameters the function has.
+        read: usize,
+    },
+}

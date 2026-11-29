@@ -1,0 +1,112 @@
+//! The `_probe` command, which answers for one function at a time.
+
+use std::error::Error;
+use std::io;
+use std::io::BufRead as _;
+
+use clap::Args;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::command::CommandError;
+use crate::command::CommandOutcome;
+use crate::command::probe::request::Arguments;
+use crate::command::probe::request::InvalidRequestError;
+use crate::command::probe::request::Request;
+use crate::output::Output;
+
+mod format;
+mod pytext;
+mod request;
+
+/// Answer for single functions of the engine, for a differential harness
+///
+/// Reads one request from each line of stdin, a JSON object that names a
+/// function and its arguments, and writes one line of JSON for it to stdout:
+/// what the function returned, or why the request is not one the probe takes.
+/// The answer to a request is written before the next request is read.
+#[derive(Debug, Args)]
+pub(crate) struct ProbeArgs {
+    /// List the functions the probe answers for and read no request
+    #[arg(long)]
+    list: bool,
+}
+
+/// One function the probe answers for.
+struct Entry {
+    /// The name a request asks for the function under.
+    name: &'static str,
+    /// Returns the Rust path of the function, or of the static it reads.
+    home: fn() -> &'static str,
+    /// Calls the function on the arguments of one request.
+    answer: fn(&mut Arguments<'_>) -> Result<Outcome, InvalidRequestError>,
+}
+
+/// What a function did with the arguments of one request.
+enum Outcome {
+    /// The function returned the value, in the form Python's own value has
+    /// as JSON.
+    Returned(Value),
+}
+
+/// Runs the `_probe` command.
+pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcome, CommandError> {
+    if args.list {
+        for entry in entries() {
+            let line = json!({"name": entry.name, "rust": (entry.home)()});
+            output.data(&line.to_string())?;
+        }
+        return Ok(CommandOutcome::Success);
+    }
+    let mut stdin = io::stdin().lock();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if stdin.read_until(b'\n', &mut line).map_err(ReadStdinError)? == 0 {
+            return Ok(CommandOutcome::Success);
+        }
+        let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line)) {
+            Ok(Outcome::Returned(value)) => json!({"returned": value}),
+            Err(error) => json!({"invalid": chain(&error)}),
+        };
+        output.data(&answer.to_string())?;
+        // A harness lays a crash to the first request with no answer, so no
+        // answer may wait in the buffer while the next request runs.
+        output.flush()?;
+    }
+}
+
+/// Returns every function the probe answers for, in the order `--list` prints
+/// them.
+fn entries() -> impl Iterator<Item = &'static Entry> {
+    format::ENTRIES.iter().chain(pytext::ENTRIES)
+}
+
+/// Answers the request one line of stdin holds.
+fn answer(line: &[u8]) -> Result<Outcome, InvalidRequestError> {
+    let request = Request::parse(line)?;
+    let entry = entries()
+        .find(|entry| entry.name == request.name())
+        .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
+    let mut arguments = request.arguments();
+    let outcome = (entry.answer)(&mut arguments)?;
+    arguments.finish()?;
+    Ok(outcome)
+}
+
+/// Returns the message of `error` and of each of its causes, as one line.
+fn chain(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        cause = error.source();
+    }
+    text
+}
+
+/// A failed read of stdin.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot read from stdin")]
+pub(crate) struct ReadStdinError(#[source] io::Error);

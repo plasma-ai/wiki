@@ -10,6 +10,7 @@ use crate::output::WriteStdoutError;
 
 mod completion;
 mod install;
+mod probe;
 
 // A variant carries no doc comment: clap would take it over the help written
 // on the command's `Args` type.
@@ -17,6 +18,8 @@ mod install;
 pub(crate) enum Command {
     Install(install::InstallArgs),
     Completion(completion::CompletionArgs),
+    #[command(name = "_probe", hide = true)]
+    Probe(probe::ProbeArgs),
 }
 
 impl Command {
@@ -29,6 +32,7 @@ impl Command {
         match self {
             Self::Install(args) => install::run(output, args, config),
             Self::Completion(args) => completion::run(output, args),
+            Self::Probe(args) => probe::run(output, args),
         }
     }
 }
@@ -47,6 +51,9 @@ pub(crate) enum CommandError {
     /// A write to stdout failed.
     #[error(transparent)]
     Stdout(#[from] WriteStdoutError),
+    /// A read of stdin failed.
+    #[error(transparent)]
+    Stdin(#[from] probe::ReadStdinError),
     /// The bundled skills could not be installed.
     #[error(transparent)]
     InstallSkills(#[from] InstallSkillsError),
@@ -66,7 +73,7 @@ impl CommandError {
             Self::LinkSkills(LinkSkillsError::ReadSource(_)) => &[
                 "`--link` works only for a binary built in a development clone; run `install` without it to copy the skill",
             ],
-            Self::Stdout(_) | Self::InstallSkills(_) | Self::LinkSkills(_) => &[],
+            Self::Stdout(_) | Self::Stdin(_) | Self::InstallSkills(_) | Self::LinkSkills(_) => &[],
         }
     }
 }

@@ -18,6 +18,7 @@ clap_complete = "4.6.12"
 include_dir = "0.7.4"
 insta = "1.49.0"
 rusqlite = { version = "0.43.0", default-features = false }
+serde_json = "1.0.154"
 tempfile = "3.27.0"
 test-case = "3.4.1"
 thiserror = "2.0.21"
@@ -26,6 +27,8 @@ thiserror = "2.0.21"
 unicode-normalization = "=0.1.24"
 
 wiki-core = { path = "crates/wiki-core" }
+wiki-format = { path = "crates/wiki-format" }
+wiki-pytext = { path = "crates/wiki-pytext" }
 
 # The sdist holds this manifest and only the crates the binary links, so a
 # dependency that another crate alone declares is unused there, and the build
