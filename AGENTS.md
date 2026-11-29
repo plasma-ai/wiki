@@ -716,7 +716,10 @@ full-text table, so a binary whose C code does not work leaves none.
   `reader`, reads a text of at most 16 KiB with `Reader::new` and nothing more.
   Its seeds in `seeds/reader/` are drawn from the `YAML` kind of
   `parity/inputs.py` and never hold text of a wiki; libFuzzer writes what it
-  finds into `corpus/`, which git ignores.
+  finds into `corpus/`, which git ignores. The jobs name the target,
+  `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs in CI is a
+  musl build, whose own target links libc statically, which AddressSanitizer
+  refuses.
 - **The differential is the proof of a ported crate, and its tests pin the
   rest.** `python -m parity probe` holds a function of `wiki-yaml`,
   `wiki-pytext` or `wiki-format` to v1 on every case it draws, so the crate's

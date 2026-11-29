@@ -185,7 +185,7 @@ jobs:
       - name: Build the fuzz target
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
-        run: cargo fuzz build --fuzz-dir crates/wiki-yaml/fuzz
+        run: cargo fuzz build --fuzz-dir crates/wiki-yaml/fuzz --target x86_64-unknown-linux-gnu
   nightly:
     name: nightly
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -276,7 +276,8 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
         run: |
           mkdir -p crates/wiki-yaml/fuzz/corpus/reader
-          cargo fuzz run --fuzz-dir crates/wiki-yaml/fuzz --sanitizer address reader \
+          cargo fuzz run --fuzz-dir crates/wiki-yaml/fuzz --sanitizer address \
+            --target x86_64-unknown-linux-gnu reader \
             crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader \
             -- -max_total_time=3600 -max_len=16384
       - name: Keep the input of a crash
