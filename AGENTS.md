@@ -428,13 +428,9 @@ See `pyproject.toml` for formatter/linter config.
 
 Event hooks follow a uniform shape: the per-kind `on_<kind>` hooks on `Wiki`
 (`core/wiki.py`) each carry a `logging_level: int = logging.<LEVEL>` signature
-default and delegate to the `on_notice` funnel. Two sanctioned exceptions skew
-the audit (the `logging_level: int = logging\.` grep count vs the `def on_`
-count): `on_notice` itself takes `logging_level: Optional[int] = None` (severity
-falls back to the event's own `logging_level`), and the `Event` base in
-`core/event.py` declares a `logging_level` class default that the grep counts
-without being a hook. The two offset, so the raw totals happen to match — audit
-per-kind hooks against per-kind signature defaults, not the raw grep totals.
+default and delegate to the `on_notice` funnel. `on_notice` itself is the one
+exception: it takes `logging_level: Optional[int] = None`, and severity falls
+back to the event's own `logging_level`.
 
 ### Clock
 
