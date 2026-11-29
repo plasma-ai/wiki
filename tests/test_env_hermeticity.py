@@ -19,7 +19,7 @@ import pathlib
 
 import pytest
 
-from .conftest import _AMBIENT_ENV_VARS
+from .conftest import _AMBIENT_ENV_VARS, _GIT_HOME_ENV_VARS
 
 __all__ = ['test_ambient_env_neutralized', 'test_git_home_isolated']
 
@@ -34,4 +34,5 @@ def test_git_home_isolated(tmp_path_factory: pytest.TempPathFactory) -> None:
     """The developer's home and config dir must not reach any git lookup."""
     home = pathlib.Path(os.environ['HOME'])
     assert home.is_relative_to(tmp_path_factory.getbasetemp()), home
-    assert 'XDG_CONFIG_HOME' not in os.environ, os.environ['XDG_CONFIG_HOME']
+    leaked = {var: os.environ[var] for var in _GIT_HOME_ENV_VARS if var in os.environ}
+    assert not leaked, f'git config dir leaked into the suite: {leaked}'
