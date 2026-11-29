@@ -44,10 +44,6 @@ _BUNDLED_PLUGIN_DIR = importlib.resources.files('wiki').joinpath('_assets', 'plu
 _APP_DEFAULTS = {'newLinkFormat': 'absolute'}
 
 
-class PluginChecksumError(Exception):
-    """A downloaded plugin asset failed its pinned-digest check."""
-
-
 def seed_template(root: pathlib.Path) -> None:
     """Seed a missing ``.wiki/obsidian/`` from the stock template.
 
