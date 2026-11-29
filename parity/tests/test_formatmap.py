@@ -7,6 +7,7 @@ map to v1 at the oracle commit, through the command a sync runs.
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 
 import pytest
@@ -19,15 +20,17 @@ from .conftest import _needs_git
 __all__ = [
     'test_walk_traces_each_pattern_text_to_where_the_source_spells_it',
     'test_walk_reads_a_pattern_from_the_module_named_re_alone',
+    'test_walk_shows_a_name_it_cannot_read_as_a_template',
+    'test_walk_follows_a_wrapper_to_the_calls_that_name_it',
     'test_map_that_breaks_a_rule_is_refused',
     'test_check_names_what_the_map_and_v1_do_not_share',
     'test_formatmap_command_holds_the_committed_map_to_v1',
 ]
 
-# a module whose functions the map lists, with a pattern text for each way
-# the walk traces one: a compiled name and a text name of the module, a text
-# spelled at the call, one arm of a conditional, an f-string, and the value a
-# function of the module returns
+# a module whose functions the map lists, one of them defined under a
+# condition, with a pattern text for each way the walk traces one: a compiled
+# name and a text name of the module, a text spelled at the call, one arm of a
+# conditional, an f-string, and the value a function of the module returns
 _FORMAT = r"""
 import re
 
@@ -55,6 +58,90 @@ def read(text, key, wide):
 def _key_line(key):
     spelled = re.escape(key)
     return rf'^{spelled}:{{2}}'
+
+
+if hasattr(re, 'NOFLAG'):
+
+    def _plain():
+        return re.NOFLAG
+"""
+# a module that binds the name of a pattern in forms the walk does not read:
+# an assignment that adds to it, and a loop
+_BOUND = r"""
+import re
+
+
+def grow(text):
+    pattern = r'^\d+'
+    pattern += r'\s*$'
+    return re.search(pattern, text)
+
+
+def each(text):
+    for pattern in (r'a+', r'b+'):
+        if re.search(pattern, text):
+            return True
+    return False
+"""
+# a module with a wrapper that compiles what it is handed, a second one that
+# hands its own parameters on to the first, and a call of the first
+_WRAPPERS = """
+import re
+
+
+def quiet(pattern, /, *, flags=0):
+    return re.compile(pattern, flags)
+
+
+def strict(pattern, extra=re.A):
+    return quiet(pattern, flags=extra)
+
+
+_OWN = quiet('^own$', flags=re.M)
+"""
+# a module that names the wrappers by a dotted path: a method hands one a
+# value no source states and binds the result to the name again, a second
+# hands it its own parameter, a third states the flags by position, and a
+# fourth names a parameter as the path opens
+_DOTTED = """
+import re
+
+import wiki.util
+
+
+class Wiki:
+    def policy(self, policy):
+        pattern = policy['pattern']
+        pattern = wiki.util.re.quiet(pattern)
+        return pattern
+
+    def match(self, pattern, ignore):
+        flags = re.I if ignore else 0
+        return wiki.util.re.quiet(pattern, flags=flags)
+
+    def both(self):
+        return wiki.util.re.strict('^both$', re.S)
+
+    def other(self, wiki):
+        return wiki.util.re.quiet('the method of a value')
+"""
+# a module that does not import ``re`` and names the wrappers as it imports
+# them: under another name, under their own and through their module
+_IMPORTED = """
+from wiki.util.re import quiet as hush, strict
+
+from ..util import re as patterns
+
+HEAD = hush('^head')
+
+
+def find(args):
+    found = strict('^strict$'), hush(*args)
+    return found, patterns.quiet('^relative$', flags=0)
+
+
+def use():
+    return HEAD
 """
 # a module whose functions the map does not list: it knows ``re`` and one of
 # its functions by other names, and holds a pattern only its caller has
@@ -115,6 +202,12 @@ literal = '"[\\ud800]"'
 json = true
 sites = ["wiki.core.wiki.Wiki.match"]
 dropped = "No string holds half a pair."
+
+[[pattern]]
+literal = '(?: .*\\n)*'
+sites = ["wiki.core.format.EXTENT", "wiki.core.format.read"]
+rust = "wiki_format::patterns::EXTENT"
+piece = true
 """
 
 
@@ -127,15 +220,20 @@ def test_walk_traces_each_pattern_text_to_where_the_source_spells_it() -> None:
     functions that name it, any other the function that spells it. What
     the source does not trace stays in braces, and a brace of the pattern
     is doubled there. A text the module holds and hands to no pattern is
-    none, and neither is an empty one.
+    none, and neither is an empty one. A text that reaches ``re`` only
+    inside an f-string is a piece. A function is listed wherever the
+    module defines it outside the others, under a condition too.
     """
     listing = formatmap.walk({'wiki.core.format': _FORMAT})
     assert listing.functions == (
         'wiki.core.format._Memo',
         'wiki.core.format._key_line',
+        'wiki.core.format._plain',
         'wiki.core.format.match_row',
         'wiki.core.format.read',
     )
+    pieces = {pattern.text for pattern in listing.patterns if pattern.piece}
+    assert pieces == {r'(?: .*\n)*', r'\s+$', '^{spelled}:{{2}}'}
     patterns = {
         (pattern.form, pattern.text, pattern.flags): list(pattern.sites)
         for pattern in listing.patterns
@@ -176,6 +274,70 @@ def test_walk_reads_a_pattern_from_the_module_named_re_alone() -> None:
         Pattern('literal', '^<{7}', '', ('wiki.core.wiki.Wiki',)),
         Pattern('template', '{pattern}', '{flags}', ('wiki.core.wiki.Wiki.match',)),
     )
+
+
+def test_walk_shows_a_name_it_cannot_read_as_a_template() -> None:
+    """A name bound in a form the walk does not read is a template of the name.
+
+    The walk reads an assignment to the name alone, so the first part of
+    a pattern that grows is a text. What the name holds after ``+=``, or
+    as the target of a loop, is not the source's to state: the name
+    stays in braces at each function, which is a finding until the map
+    or the walk answers it.
+    """
+    listing = formatmap.walk({'wiki.core.wiki': _BOUND})
+    assert listing.patterns == (
+        Pattern('literal', r'^\d+', '', ('wiki.core.wiki.grow',)),
+        Pattern(
+            'template', '{pattern}', '', ('wiki.core.wiki.each', 'wiki.core.wiki.grow')
+        ),
+    )
+
+
+def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
+    """A text handed to a wrapper is listed at the call, under the flags it states.
+
+    A top-level function that hands a parameter to ``re`` is a wrapper,
+    and so is one that hands a parameter on to a wrapper. The parameter
+    stays a template at the wrapper. Each call that names the wrapper
+    adds what it states for the parameter: in the wrapper's own module,
+    by a dotted path, by an imported name and through an imported
+    module, whether or not the caller imports ``re``. The flags are the
+    ones the call states, or the wrapper's default. What a wrapper
+    returns is a compiled pattern, so a name bound to it again gives no
+    text. A method that takes a pattern stays a template at the method,
+    a call that spreads its arguments is a template of the call, and a
+    path that opens with a parameter names no wrapper.
+    """
+    listing = formatmap.walk(
+        {
+            'wiki.util.re': _WRAPPERS,
+            'wiki.core.wiki': _DOTTED,
+            'wiki.cli.utils': _IMPORTED,
+        }
+    )
+    patterns = {
+        (pattern.form, pattern.text, pattern.flags): list(pattern.sites)
+        for pattern in listing.patterns
+    }
+    assert patterns == {
+        # the wrappers, and the method that hands its parameter to one
+        ('template', '{pattern}', '{flags}'): [
+            'wiki.core.wiki.Wiki.match',
+            'wiki.util.re.quiet',
+        ],
+        ('template', '{pattern}', '{extra}'): ['wiki.util.re.strict'],
+        # the calls in the wrapper's module and by a dotted path
+        ('literal', '^own$', 'MULTILINE'): ['wiki.util.re._OWN'],
+        ('template', "{policy['pattern']}", ''): ['wiki.core.wiki.Wiki.policy'],
+        ('literal', '^both$', 'DOTALL'): ['wiki.core.wiki.Wiki.both'],
+        # the calls by an imported name and through an imported module
+        ('literal', '^head', ''): ['wiki.cli.utils.HEAD', 'wiki.cli.utils.use'],
+        ('literal', '^strict$', 'ASCII'): ['wiki.cli.utils.find'],
+        ('literal', '^relative$', ''): ['wiki.cli.utils.find'],
+        ('template', '{hush(*args)}', ''): ['wiki.cli.utils.find'],
+    }
+    assert not any(pattern.piece for pattern in listing.patterns)
 
 
 @pytest.mark.parametrize(
@@ -234,6 +396,8 @@ def test_walk_reads_a_pattern_from_the_module_named_re_alone() -> None:
             'a list of names',
         ),
         ('probe = "LEADING_X"\n', '', 'a pattern with a home'),
+        ('piece = true', 'piece = true\nprobe = "EXTENT"', 'a piece names no probe'),
+        ('piece = true', 'piece = "yes"', 'piece must be a boolean'),
         (
             "template = '^{spelled}:{{2}}'",
             'literal = \'^x\'\nflags = "DOTALL|MULTILINE"',
@@ -267,6 +431,8 @@ def test_walk_reads_a_pattern_from_the_module_named_re_alone() -> None:
         'no site',
         'one site',
         'unprobed',
+        'probed piece',
+        'no piece',
         'twice',
         'shared probe',
     ],
@@ -283,8 +449,9 @@ def test_map_that_breaks_a_rule_is_refused(
     one with no home at all. A home under another name than v1's, in two
     places, or shared with another function is a decision, so its row
     says why. A public function and a pattern are what the differential
-    runs, so each names its probe. A pattern row states one text, where
-    v1 names it, and no text twice. A map that keeps the rules comes back
+    runs, so each names its probe; a piece is run inside other patterns
+    alone, so it names none. A pattern row states one text, where v1
+    names it, and no text twice. A map that keeps the rules comes back
     row by row, with a text marked as JSON decoded.
     """
     path = tmp_path / 'format_map.toml'
@@ -321,6 +488,13 @@ def test_map_that_breaks_a_rule_is_refused(
         ('literal', '^x', 'DOTALL|MULTILINE'),
         ('template', '^{spelled}:{{2}}', ''),
         ('literal', '[\ud800]', ''),
+        ('literal', r'(?: .*\n)*', ''),
+    ]
+    assert [pattern.piece for pattern, _ in held.patterns] == [
+        False,
+        False,
+        False,
+        True,
     ]
 
 
@@ -328,10 +502,11 @@ def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) ->
     """A difference between the map and v1 is reported from the side that holds it.
 
     The map of this module covers a listing with its three functions and
-    its three texts. A function and a text that v1 gains have no row, a
-    function and a text that v1 loses leave a row behind, and a text that
-    a second function comes to name has a row with the wrong sites. Each
-    line spells what the map must state, a text as a row would.
+    its four texts. A function and a text that v1 gains have no row, a
+    function and a text that v1 loses leave a row behind, a text that a
+    second function comes to name has a row with the wrong sites, and a
+    piece that v1 comes to run by itself has a row that still marks it.
+    Each line spells what the map must state, a text as a row would.
     """
     path = tmp_path / 'format_map.toml'
     path.write_text(_MAP, encoding='utf-8')
@@ -340,12 +515,18 @@ def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) ->
     patterns = tuple(pattern for pattern, _ in held.patterns)
     assert formatmap.check(Listing(functions, patterns), held) == []
     # v1 as it stands after a change: one function and one text more, one
-    # function and one text fewer, and a second site of the text that stays
+    # function and one text fewer, a second site of a text that stays, and
+    # a piece handed to ``re`` whole
     gained = Pattern('literal', "it's\n", 'MULTILINE', ('wiki.core.format.new',))
     moved = Pattern('literal', '^x', 'DOTALL|MULTILINE', ('wiki.a', 'wiki.b'))
     listing = Listing(
         functions=('wiki.core.format.new', *functions[1:]),
-        patterns=(gained, moved, patterns[2]),
+        patterns=(
+            gained,
+            moved,
+            patterns[2],
+            dataclasses.replace(patterns[3], piece=False),
+        ),
     )
     assert formatmap.check(listing, held) == [
         'function wiki.core.format.new: v1 has it, and the map has no row',
@@ -354,6 +535,8 @@ def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) ->
         " v1 has it at ['wiki.core.format.new'], and the map has no row",
         'pattern literal = \'^x\', flags = "DOTALL|MULTILINE":'
         " its sites in v1 are ['wiki.a', 'wiki.b']",
+        "pattern literal = '(?: .*\\n)*':"
+        ' v1 hands it to re whole, and the row marks a piece',
         "pattern template = '^{spelled}:{{2}}':"
         ' the map has a row, and v1 has no such text',
     ]

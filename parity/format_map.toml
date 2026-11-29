@@ -38,17 +38,17 @@ probe = "strip_blank_lines"
 [function."wiki.core.format.repair_frontmatter"]
 rust = "wiki_format::frontmatter::Frontmatter::repair"
 probe = "repair_frontmatter"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.order_frontmatter"]
 rust = "wiki_format::frontmatter::Frontmatter::order"
 probe = "order_frontmatter"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.seed_frontmatter_title"]
 rust = "wiki_format::frontmatter::Frontmatter::seed_title"
 probe = "seed_frontmatter_title"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.replace_heading"]
 rust = "wiki_format::page::replace_heading"
@@ -57,21 +57,22 @@ probe = "replace_heading"
 [function."wiki.core.format.is_nonmapping_frontmatter"]
 rust = "wiki_format::frontmatter::Frontmatter::is_nonmapping"
 probe = "is_nonmapping_frontmatter"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.is_unaddressable_frontmatter"]
 rust = "wiki_format::frontmatter::Frontmatter::is_unaddressable"
 probe = "is_unaddressable_frontmatter"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.repair_breaks_frontmatter"]
 rust = "wiki_format::frontmatter::write::repair_breaks_frontmatter"
 probe = "repair_breaks_frontmatter"
+note = "It reads two blocks, the one a repair read and the one it wrote, so it is a method of neither."
 
 [function."wiki.core.format.frontmatter_issues"]
 rust = "wiki_format::frontmatter::Frontmatter::issues"
 probe = "frontmatter_issues"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.field_text"]
 rust = "wiki_format::frontmatter::Frontmatter::field_text"
@@ -104,27 +105,27 @@ probe = "restamp"
 [function."wiki.core.format.read_frontmatter_field"]
 rust = "wiki_format::frontmatter::Frontmatter::read_field"
 probe = "read_frontmatter_field"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.read_frontmatter_name"]
 rust = "wiki_format::frontmatter::Frontmatter::name"
 probe = "read_frontmatter_name"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.read_frontmatter_title"]
 rust = "wiki_format::frontmatter::Frontmatter::title"
 probe = "read_frontmatter_title"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.read_frontmatter_desc"]
 rust = "wiki_format::frontmatter::Frontmatter::desc"
 probe = "read_frontmatter_desc"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.read_frontmatter_category"]
 rust = "wiki_format::frontmatter::Frontmatter::category"
 probe = "read_frontmatter_category"
-note = "A function whose first argument is the block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.field_value"]
 rust = "wiki_format::frontmatter::read::field_value"
@@ -149,6 +150,7 @@ probe = "render_index"
 [function."wiki.core.format.render_page"]
 rust = "wiki_format::page::render_page"
 probe = "render_page"
+note = "It builds a file from a block and a body, so it is a function of the page and no method of the block."
 
 [function."wiki.core.format.format_link"]
 rust = "wiki_format::index::format_link"
@@ -489,8 +491,8 @@ sites = [
     "wiki.core.format._field_span",
 ]
 rust = "wiki_format::patterns::FIELD_EXTENT"
-probe = "FIELD_EXTENT"
-note = "A piece of the patterns built for a key, and a pattern by itself."
+piece = true
+note = "The lines a field runs on below its key line: a piece of `field_extent`."
 
 [[pattern]]
 literal = '(?:[ \t]+.*\n|[ \t]*\n|#.*\n)*'
@@ -499,8 +501,8 @@ sites = [
     "wiki.core.format._field_span",
 ]
 rust = "wiki_format::patterns::VALUED_EXTENT"
-probe = "VALUED_EXTENT"
-note = "A piece of the patterns built for a key, and a pattern by itself."
+piece = true
+note = "The lines a field with a value on its key line runs on: a piece of `valued_extent`."
 
 [[pattern]]
 literal = '\\([\[\]_])'
@@ -596,15 +598,15 @@ probe = "COMMENT_AFTER_TEXT"
 literal = '''(?:"[^"]*"|\'[^\']*\'|[\w.-]+)'''
 sites = ["wiki.core.format.field_value"]
 rust = "wiki_format::patterns::KEY_OPENER"
-probe = "KEY_OPENER"
-note = "A piece of the patterns built for a key, and a pattern by itself."
+piece = true
+note = "How any key is spelled: a piece of `keyed_value`."
 
 [[pattern]]
 template = '''(?:"{spelled}"|\'{spelled}\'|{spelled}|"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')'''
 sites = ["wiki.core.format.field_value"]
 rust = "wiki_format::patterns::key_opener"
-probe = "key_opener"
-note = "A function builds the pattern for a key and keeps it."
+piece = true
+note = "How one key is spelled, as a function builds it: a piece of `keyed_value`."
 
 [[pattern]]
 template = '^(?:[&!]\S*[ \t]+)*{opener}[ \t]*:(?:[^\S\n]+|$)'
@@ -699,8 +701,8 @@ note = "A function builds the pattern for a key and keeps it."
 template = '''^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'''
 sites = ["wiki.core.format._key_pattern"]
 rust = "wiki_format::patterns::key_pattern"
-probe = "key_pattern"
-note = "A function builds the pattern for a key and keeps it."
+piece = true
+note = "The key line of one key, as a function builds it: a piece of every pattern built for a key."
 
 [[pattern]]
 literal = '"\n"'
@@ -726,8 +728,8 @@ probe = "PROPERTIES_THEN_BLANK_OR_END"
 literal = '|-(?:[ \t].*)?\n'
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::ITEM_ARM"
-probe = "ITEM_ARM"
-note = "A piece of the patterns built for a key, and a pattern by itself."
+piece = true
+note = "The arm that takes a sequence item at column 0: a piece of `plain_body`."
 
 [[pattern]]
 template = '{key_line}[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n|#.*\n{items})*)'
@@ -834,6 +836,13 @@ rust = "wiki_core"
 probe = "CONFLICT_MARKER"
 
 [[pattern]]
+template = '''{policy['pattern']}'''
+sites = ["wiki.core.wiki.Wiki._naming_policy"]
+rust = "wiki_pytext"
+probe = "regex_verdict"
+note = "The pattern a wiki's settings give for page names, compiled by the regex gateway."
+
+[[pattern]]
 literal = '%.?'
 flags = "DOTALL"
 sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
@@ -932,7 +941,10 @@ dropped = "A Rust string holds no lone surrogate: the JSON reader meets one as t
 [[pattern]]
 template = '{pattern}'
 flags = "{flags}"
-sites = ["wiki.util.re.quiet_compile"]
+sites = [
+    "wiki.core.wiki.Wiki.match",
+    "wiki.util.re.quiet_compile",
+]
 rust = "wiki_pytext"
 probe = "regex_verdict"
 note = "A pattern a user wrote, compiled by the regex gateway."
@@ -949,7 +961,10 @@ probe = "INTEGER"
 
 [[pattern]]
 template = '{pattern}'
-sites = ["wiki.cli.utils.pattern_hints"]
+sites = [
+    "wiki.cli.cmd.wiki.match._match",
+    "wiki.cli.utils.pattern_hints",
+]
 rust = "wiki_pytext"
 probe = "regex_verdict"
 note = "A pattern a user wrote, parsed by the regex gateway for the constructs its hint lines name."

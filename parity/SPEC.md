@@ -2165,14 +2165,21 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::key_value"
 probe = "key_value"
+
+[[pattern]]
+literal = '|-(?:[ \t].*)?\n'
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::ITEM_ARM"
+piece = true
 ```
 
 - **Sources.** The walk reads every Python module of v1's package from git's
   objects at the oracle commit, so no file of a checkout answers for v1.
 - **Functions.** The map lists the functions and classes that `wiki.core.format`
-  and `wiki.util.markdown` define at their top level, the two modules the format
-  crate ports, each by its qualified name. A function inside another and a
-  method belong to what holds them.
+  and `wiki.util.markdown` define outside every function and class, the two
+  modules the format crate ports, each by its qualified name. One that a module
+  defines under a condition is listed like any other. A function inside another
+  and a method belong to what holds them.
 - **Pattern texts.** A pattern text is a string that reaches the pattern
   argument of a function of the standard `re` module: `compile`, `search`,
   `match`, `fullmatch`, `findall`, `finditer`, `split`, `sub` or `subn`. The map
@@ -2180,7 +2187,27 @@ probe = "key_value"
   back through what the source states: a name to every value the enclosing
   function, or else the module, binds it to; a call of a function of the same
   module to every value it returns; a conditional to both arms. Each string on
-  the way is one text, and an empty one is none.
+  the way is one text, and an empty one is none. Neither is `None`, nor a
+  compiled pattern: the call that compiled it has its own text.
+- **Names.** The walk reads the value of a name from an assignment to the name
+  alone and from the default of a parameter. A name bound in any other form is a
+  template of that name beside the values the walk does read, so the form shows
+  as a finding: an assignment that adds to the name or unpacks into it, a loop,
+  a `with`, an `except`, a `match`, an import, a definition, and a name a
+  function declares `global` or `nonlocal`.
+- **Wrappers.** A parameter of a top-level function that reaches a pattern
+  argument makes the function a wrapper, as `quiet_compile` of `wiki.util.re`
+  is. The parameter stays a template at the wrapper, and the walk follows it on
+  to what each call of the wrapper states for it, by position or by name, with
+  the caller as the site and under the flags the call states. A top-level
+  function that passes a parameter on to a wrapper is one too. A call is
+  followed where the caller's module resolves it by name: a function of the
+  module, a name it imports, with a relative import read against the module's
+  package, or a dotted path that opens with a name it imports. A name that a
+  scope between binds to anything else is no such call. A call that spreads its
+  arguments is a template of the call. A method that takes a pattern is not
+  followed to its callers, since a call on an instance is not resolved by name:
+  its parameter stays a template at the method.
 - **Literal and template.** A text the source spells whole is a `literal`, read
   as the interpreter reads it: a row states the pattern, not its Python
   spelling. An f-string is a `template`: a value v1 has only at run time stands
@@ -2189,36 +2216,40 @@ probe = "key_value"
   pieces a pattern is built from are texts too. An argument the source does not
   trace, such as a pattern the function is handed, is a template of that one
   expression.
+- **Piece.** A text that reaches `re` only as a value an f-string holds is a
+  piece, and its row states `piece = true`. v1 never runs a piece by itself, so
+  a piece has a home and no probe.
 - **JSON.** A text that TOML cannot hold, half a surrogate pair among them, is
   stated as a JSON string in a row marked `json = true`.
 - **Flags.** `flags` names the flags the text is compiled under: their long
   names in sorted order, joined by `|`, or the expression in braces where v1 has
   them only at run time. One text under two sets of flags is two rows.
 - **Sites.** `sites` lists where v1 names the text: the module-level name it is
-  bound to, and every function that spells it or names that name, each by its
-  qualified name. A pattern that a module spells outside every function and
-  binds to no name has the module for its site. One text is one row, whichever
-  modules spell it.
+  bound to, and every function that spells it, names that name or hands it to a
+  wrapper, each by its qualified name. A pattern that a module spells outside
+  every function and binds to no name has the module for its site. One text is
+  one row, whichever modules spell it.
 - **Home.** `rust` is the Rust path of the home, by the module that defines it,
   or a list of paths for a function the second engine splits. A path opens with
   a crate of the workspace, and one that names a crate alone waits for the
   layout of that crate. `dropped` takes the place of `rust` where the second
   engine has no counterpart, and gives the reason. `probe` is the name the
-  engine's probe answers under: every pattern with a home has one, and so has
-  every function with a home whose name opens with no underscore. Two pattern
-  rows share a probe name only where they share a home.
+  engine's probe answers under: every pattern with a home has one unless it is a
+  piece, and so has every function with a home whose name opens with no
+  underscore. Two pattern rows share a probe name only where they share a home.
 - **Note.** By default a function's home is one function of v1's name, less the
   underscores it opens with. A home of another name, a home in more than one
   place and a home that two functions share each state why in `note`.
 - **Refusals.** A map is refused when it holds a key other than `function` and
   `pattern`, a row with an unknown field or a field of the wrong shape, a row
   with both `rust` and `dropped` or with neither, a Rust path that opens with no
-  crate, a dropped row with a probe, a row that lacks the probe or the note the
-  rules above ask for, a pattern row with no text, with both forms or with no
-  site, two rows that state one text under the same flags, or a probe name that
-  stands for two homes.
+  crate, a dropped row or a piece with a probe, a row that lacks the probe or
+  the note the rules above ask for, a pattern row with no text, with both forms
+  or with no site, two rows that state one text under the same flags, or a probe
+  name that stands for two homes.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
-  row for a function or a text v1 does not have, and a row whose sites are not
-  the text's. Each finding is one line that says what the map must state, with a
-  text spelled as a row spells it. The command exits 0 when there is none, 1
-  when there is one, and 2 on a map it refuses.
+  row for a function or a text v1 does not have, a row whose sites are not the
+  text's, and a row that marks a piece where v1 has none or none where v1 has
+  one. Each finding is one line that says what the map must state, with a text
+  spelled as a row spells it. The command exits 0 when there is none, 1 when
+  there is one, and 2 on a map it refuses.

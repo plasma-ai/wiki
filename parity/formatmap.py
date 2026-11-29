@@ -40,11 +40,13 @@ _PACKAGE = 'wiki'
 _FUNCTION = 'function'
 _PATTERN = 'pattern'
 _HOME = ('rust', 'probe', 'dropped', 'note')
-_TEXT = ('json', 'flags', 'sites')
+_TEXT = ('json', 'flags', 'sites', 'piece')
 # the functions of ``re`` that take a pattern, each with the position of its
-# flags among the positional arguments
+# flags among the positional arguments, and the one that returns the pattern
+# compiled
+_COMPILE = 'compile'
 _SINKS = {
-    'compile': 1,
+    _COMPILE: 1,
     'search': 2,
     'match': 2,
     'fullmatch': 2,
@@ -70,6 +72,11 @@ _CONVERSIONS = {ord('s'): '!s', ord('r'): '!r', ord('a'): '!a'}
 # a scope of names
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+# the nodes that bind the names of a target without stating their values,
+# and the ones that capture a name: an ``except`` and the patterns of a
+# ``match``
+_TARGETED = (ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)
+_CAPTURES = (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -86,8 +93,10 @@ class Pattern:
             joined by ``|`` in sorted order; empty for none, and the
             expression in braces where v1 has them only at run time.
         sites: Where v1 names the text, sorted: the module-level name it
-            is bound to, and every function that spells it or names that
-            name.
+            is bound to, and every function that spells it, names that
+            name or hands it to a wrapper.
+        piece: Whether v1 hands the text to ``re`` only inside other
+            texts, as a value an f-string holds.
 
     """
 
@@ -95,6 +104,7 @@ class Pattern:
     text: str
     flags: str
     sites: tuple[str, ...]
+    piece: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,7 +113,8 @@ class Listing:
 
     Attributes:
         functions: The functions and classes the modules of
-            :data:`MODULES` define at their top level, by qualified name.
+            :data:`MODULES` define outside every function and class, by
+            qualified name.
         patterns: The pattern texts of every module, each form of a text
             under each set of flags once.
 
@@ -188,25 +199,55 @@ def walk(sources: Mapping[str, str]) -> Listing:
     an f-string holds to the same. Each string it meets on the way is one
     text, and an empty one is none. An argument, or a held value, that
     the source does not trace further stays in braces: such a text is a
-    template.
+    template. So does a name the source binds in a form the walk does not
+    read, beside the values it does read.
+
+    A parameter of a top-level function that reaches a pattern argument
+    makes the function a wrapper, and the walk follows the parameter on
+    to what each call of the function states for it, in any module. A
+    call is one the caller's module resolves by name: a function of the
+    module, a name it imports, or a dotted path that opens with one.
 
     Args:
         sources: The source of each module, by module name, from
             :func:`sources`.
 
     """
-    functions: list[str] = []
-    found: dict[tuple[str, str, str], set[str]] = {}
+    functions: set[str] = set()
+    found = _Found(sites={}, whole=set(), wrappers={})
+    walks = []
     for module in sorted(sources):
         tree = ast.parse(sources[module])
         if module in MODULES:
-            functions.extend(
-                f'{module}.{node.name}' for node in tree.body if isinstance(node, _DEFS)
+            functions.update(
+                f'{module}.{node.name}'
+                for node in _own(tree)
+                if isinstance(node, _DEFS)
             )
-        _Walk(module, tree, found).run()
+        # a module that holds others is the package its relative imports start from
+        package = module.rpartition('.')[0]
+        if any(other.startswith(f'{module}.') for other in sources):
+            package = module
+        walks.append(_Walk(module, tree, found, package=package))
+    # a wrapper changes what its calls give, in modules walked before it was
+    # found too, so the modules are walked again until a round finds no other
+    while True:
+        known = sum(len(wrappers) for wrappers in found.wrappers.values())
+        found.sites.clear()
+        found.whole.clear()
+        for item in walks:
+            item.run()
+        if sum(len(wrappers) for wrappers in found.wrappers.values()) == known:
+            break
     patterns = tuple(
-        Pattern(form=form, text=text, flags=flags, sites=tuple(sorted(sites)))
-        for (form, text, flags), sites in sorted(found.items())
+        Pattern(
+            form=key[0],
+            text=key[1],
+            flags=key[2],
+            sites=tuple(sorted(sites)),
+            piece=key not in found.whole,
+        )
+        for key, sites in sorted(found.sites.items())
     )
     return Listing(functions=tuple(sorted(functions)), patterns=patterns)
 
@@ -219,8 +260,9 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             a row is no table or holds an unknown field or one of the
             wrong shape, if a row names both a home and a reason to drop
             it or neither, if a Rust path does not open with a crate, if
-            a dropped row names a probe, if a public function or a
-            pattern with a home names none, if a function whose home has
+            a dropped row or a piece names a probe, if a public function
+            or a pattern that has a home and is no piece names none, if a
+            function whose home has
             another name, more than one path or a path another function
             shares gives no note, if a pattern row states no text or two
             or names no site, if two rows state one text under the same
@@ -266,7 +308,9 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
         where = f'{path.name}, {_PATTERN} {number}'
         home = _home(row, where, fields=(*_HOME, *FORMS, *_TEXT))
         pattern = _pattern(row, where)
-        if (not home.dropped) and not home.probe:
+        if pattern.piece and home.probe:
+            raise ValueError(f'{where}: a piece names no probe.')
+        if (not home.dropped) and (not pattern.piece) and not home.probe:
             raise ValueError(f'{where}: a pattern with a home names a probe.')
         key = (pattern.form, pattern.text, pattern.flags)
         if key in stated:
@@ -286,7 +330,7 @@ def check(listing: Listing, named: Map) -> list[str]:
     Every function of the listing has a row and every row a function.
     Every pattern text has a row that states its form, its text and its
     flags, and every such row a text; the sites of the row are the sites
-    of the text.
+    of the text, and the row marks a piece when the text is one.
 
     Args:
         listing: What v1's sources hold, from :func:`walk`.
@@ -311,8 +355,14 @@ def check(listing: Listing, named: Map) -> list[str]:
         if row is None:
             detail = f'v1 has it at {list(item.sites)}, and the map has no row'
             findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
-        elif row.sites != item.sites:
+            continue
+        if row.sites != item.sites:
             detail = f'its sites in v1 are {list(item.sites)}'
+            findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
+        if row.piece != item.piece:
+            detail = 'v1 hands it to re whole, and the row marks a piece'
+            if item.piece:
+                detail = 'v1 hands it to re only inside other texts, and the row marks no piece'
             findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
     for key, row in rows.items():
         if key not in listed:
@@ -324,6 +374,62 @@ def check(listing: Listing, named: Map) -> list[str]:
 # ------ helper classes
 
 
+@dataclasses.dataclass(frozen=True)
+class _Parameter:
+    """One parameter of a function, as a call of the function states it.
+
+    Attributes:
+        name: The name of the parameter.
+        position: Its place among the positional arguments; ``None`` for a
+            parameter a call states by name alone.
+
+    """
+
+    name: str
+    position: Optional[int]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Wrapper:
+    """One way a top-level function hands a parameter on as a pattern.
+
+    Attributes:
+        pattern: The parameter that reaches a sink, or another wrapper.
+        flags: The flags it is compiled under, as a row spells them, or
+            the parameter that gives them.
+        unstated: The flags of a call that states none for that
+            parameter.
+        compiles: Whether the function returns the compiled pattern.
+        held: Whether an f-string holds the parameter where it reaches
+            the sink.
+
+    """
+
+    pattern: _Parameter
+    flags: Union[str, _Parameter]
+    unstated: str
+    compiles: bool
+    held: bool
+
+
+@dataclasses.dataclass
+class _Found:
+    """What the walks of the modules of one package find between them.
+
+    Attributes:
+        sites: The sites of each text, by its form, its text and its
+            flags.
+        whole: The texts that reach a sink by themselves.
+        wrappers: The wrappers of each top-level function that has one,
+            by its module and its name.
+
+    """
+
+    sites: dict[tuple[str, str, str], set[str]]
+    whole: set[tuple[str, str, str]]
+    wrappers: dict[tuple[str, str], list[_Wrapper]]
+
+
 @dataclasses.dataclass
 class _Scope:
     """One scope of names in a module: the module itself, a class or a function.
@@ -332,16 +438,64 @@ class _Scope:
         name: The qualified name below the module; empty for the module.
         node: The module, the class or the function.
         outer: The scope around it, if any.
-        bound: Every value the scope binds each of its names to.
+        bound: Every value the scope binds each of its names to, by an
+            assignment to the name alone or as the default of a
+            parameter.
         taken: The names the scope takes as parameters.
+        opaque: The names the scope binds in a form whose value the walk
+            does not read: an assignment that adds to the name or
+            unpacks into it, a loop, a ``with``, an ``except``, a
+            ``match``, a definition, or a ``global`` or ``nonlocal``
+            statement.
+        imported: The dotted path of each name the scope imports.
 
     """
 
     name: str
     node: ast.AST
     outer: Optional[_Scope]
-    bound: dict[str, list[ast.expr]]
-    taken: set[str]
+    bound: dict[str, list[ast.expr]] = dataclasses.field(default_factory=dict)
+    taken: set[str] = dataclasses.field(default_factory=set)
+    opaque: set[str] = dataclasses.field(default_factory=set)
+    imported: dict[str, str] = dataclasses.field(default_factory=dict)
+
+    def knows(self: _Scope, name: str) -> bool:
+        """Return whether the scope binds ``name`` in any form."""
+        return (
+            (name in self.bound)
+            or (name in self.taken)
+            or (name in self.opaque)
+            or (name in self.imported)
+        )
+
+    def states(self: _Scope, name: str) -> bool:
+        """Return whether ``bound`` holds every value the scope gives ``name``."""
+        return not (
+            (name in self.taken) or (name in self.opaque) or (name in self.imported)
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Use:
+    """How a call uses the pattern it is handed.
+
+    Attributes:
+        flags: The flags the pattern is compiled under, as a row spells
+            them.
+        given: The top-level function whose parameter gives the flags,
+            and that parameter, if one does.
+        returned: The scope that returns the compiled pattern, if the
+            call compiles the pattern and its scope returns the result.
+        held: Whether an f-string holds the expression. A held
+            expression the source does not trace is already in the
+            template that holds it, and is no text by itself.
+
+    """
+
+    flags: str
+    given: Optional[tuple[_Scope, _Parameter]] = None
+    returned: Optional[_Scope] = None
+    held: bool = False
 
 
 class _Walk:
@@ -351,24 +505,28 @@ class _Walk:
         self: _Walk,
         module: str,
         tree: ast.Module,
-        found: dict[tuple[str, str, str], set[str]],
+        found: _Found,
+        *,
+        package: str,
     ) -> None:
-        """Initialize the walk of ``module``, which adds its texts to ``found``."""
+        """Initialize the walk of ``module``, which adds its texts to ``found``.
+
+        Args:
+            module: The name of the module.
+            tree: Its source, parsed.
+            found: What the walks of the package find between them.
+            package: The package a relative import of the module starts
+                from.
+
+        """
         self.module = module
         self.tree = tree
         self.found = found
+        self.package = package
         # the names the module knows ``re`` by, and its sinks imported by name
         self.modules: set[str] = set()
         self.sinks: dict[str, str] = {}
-        # the scopes of the module, the functions it defines at its top
-        # level, and the texts each module-level name is bound to
-        self.scopes: list[_Scope] = []
-        self.functions: dict[str, _Scope] = {}
-        self.named: dict[str, set[tuple[str, str, str]]] = {}
-
-    def run(self: _Walk) -> None:
-        """Walk the module."""
-        for node in ast.walk(self.tree):
+        for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == 're':
@@ -378,14 +536,21 @@ class _Walk:
                     for alias in node.names:
                         if alias.name in _SINKS:
                             self.sinks[alias.asname or alias.name] = alias.name
-        if not (self.modules or self.sinks):
-            return
-        self._open(self.tree, name='', outer=None)
-        # record the texts each sink is handed
+        # the scopes of the module, the functions it defines outside every
+        # other definition, and the texts each module-level name is bound to
+        self.scopes: list[_Scope] = []
+        self.functions: dict[str, list[_Scope]] = {}
+        self.named: dict[str, set[tuple[str, str, str]]] = {}
+        self._open(tree, name='', outer=None)
+
+    def run(self: _Walk) -> None:
+        """Walk the module once, with the wrappers found so far."""
+        self.named = {}
+        # record the texts each sink and each wrapper is handed
         for scope in self.scopes:
             for node in _own(scope.node):
                 if isinstance(node, ast.Call):
-                    self._sink(node, scope)
+                    self._call(node, scope)
         # add the functions that name a module-level name a text is bound to
         for scope in self.scopes:
             if not scope.name:
@@ -393,57 +558,190 @@ class _Walk:
             for node in _own(scope.node):
                 if not isinstance(node, ast.Name):
                     continue
-                if self._binder(node.id, scope) is self.scopes[0]:
+                if self._knower(node.id, scope) is self.scopes[0]:
                     for key in self.named.get(node.id, ()):
-                        self.found[key].add(f'{self.module}.{scope.name}')
+                        self.found.sites[key].add(f'{self.module}.{scope.name}')
 
     def _open(
         self: _Walk, node: ast.AST, *, name: str, outer: Optional[_Scope]
     ) -> None:
         """Open the scope of ``node`` and of every definition inside it."""
-        scope = _Scope(name=name, node=node, outer=outer, bound={}, taken=set())
+        scope = _Scope(name=name, node=node, outer=outer)
         self.scopes.append(scope)
         if isinstance(node, _FUNCTIONS):
             arguments = node.args
             every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
             every += [item for item in (arguments.vararg, arguments.kwarg) if item]
             scope.taken = {item.arg for item in every}
+            for taken, default in _defaults(node):
+                scope.bound.setdefault(taken, []).append(default)
             if outer is self.scopes[0]:
-                self.functions[node.name] = scope
+                self.functions.setdefault(node.name, []).append(scope)
         for inner in _own(node):
             # collect what the scope binds its names to
             if isinstance(inner, ast.Assign):
                 for target in inner.targets:
                     if isinstance(target, ast.Name):
                         scope.bound.setdefault(target.id, []).append(inner.value)
+                    else:
+                        scope.opaque.update(_names(target))
             elif isinstance(inner, (ast.AnnAssign, ast.NamedExpr)):
                 if isinstance(inner.target, ast.Name) and (inner.value is not None):
                     scope.bound.setdefault(inner.target.id, []).append(inner.value)
+            # mark the names it binds in a form whose value the walk does not read
+            elif isinstance(inner, _TARGETED):
+                scope.opaque.update(_names(inner.target))
+            elif isinstance(inner, ast.withitem):
+                if inner.optional_vars is not None:
+                    scope.opaque.update(_names(inner.optional_vars))
+            elif isinstance(inner, _CAPTURES):
+                captured = (
+                    inner.rest if isinstance(inner, ast.MatchMapping) else inner.name
+                )
+                if captured:
+                    scope.opaque.add(captured)
+            elif isinstance(inner, ast.Global):
+                scope.opaque.update(inner.names)
+                self.scopes[0].opaque.update(inner.names)
+            elif isinstance(inner, ast.Nonlocal):
+                around: Optional[_Scope] = scope
+                while (around is not None) and (around is not self.scopes[0]):
+                    around.opaque.update(inner.names)
+                    around = around.outer
+            # collect the dotted path of each name it imports
+            elif isinstance(inner, ast.Import):
+                for alias in inner.names:
+                    root = alias.name.partition('.')[0]
+                    scope.imported[alias.asname or root] = (
+                        alias.name if alias.asname else root
+                    )
+            elif isinstance(inner, ast.ImportFrom):
+                base = self._base(inner)
+                for alias in inner.names:
+                    scope.imported[alias.asname or alias.name] = f'{base}.{alias.name}'
             elif isinstance(inner, _DEFS):
+                scope.opaque.add(inner.name)
                 below = f'{name}.{inner.name}' if name else inner.name
                 self._open(inner, name=below, outer=scope)
 
-    def _sink(self: _Walk, call: ast.Call, scope: _Scope) -> None:
-        """Record the texts of ``call`` if it hands a pattern to ``re``."""
+    def _base(self: _Walk, node: ast.ImportFrom) -> str:
+        """Return the dotted path of the module ``node`` imports from."""
+        if not node.level:
+            return node.module or ''
+        parts = self.package.split('.')
+        parts = parts[: len(parts) - (node.level - 1)]
+        if node.module:
+            parts.append(node.module)
+        return '.'.join(parts)
+
+    def _call(self: _Walk, call: ast.Call, scope: _Scope) -> None:
+        """Record the texts of ``call`` if it hands a pattern to ``re``.
+
+        The call hands one over when it is a call of a sink, or of a
+        wrapper found so far.
+        """
+        site = self._site(call, scope)
+        sink = self._sink(call)
+        if sink is not None:
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+            pattern = call.args[0] if call.args else keywords.get('pattern')
+            if pattern is None:
+                return
+            position = _SINKS[sink]
+            if len(call.args) > position:
+                flags, given = self._stated(call.args[position], scope)
+            else:
+                flags, given = self._stated(keywords.get('flags'), scope)
+            compiled = (sink == _COMPILE) and _returns(call, scope)
+            use = _Use(flags=flags, given=given, returned=scope if compiled else None)
+            self._expand(pattern, scope, use=use, site=site, seen=set())
+            return
+        callee = self._callee(call, scope)
+        if callee is None:
+            return
+        for wrapper in tuple(self.found.wrappers.get(callee, ())):
+            # read the flags the call states for the wrapper
+            flags, given = wrapper.unstated, None
+            if isinstance(wrapper.flags, str):
+                flags = wrapper.flags
+            else:
+                stated = _argument(call, wrapper.flags)
+                if stated is not None:
+                    flags, given = self._stated(stated, scope)
+            compiled = wrapper.compiles and _returns(call, scope)
+            use = _Use(
+                flags=flags,
+                given=given,
+                returned=scope if compiled else None,
+                held=wrapper.held,
+            )
+            # follow the pattern the call states for it
+            pattern = _argument(call, wrapper.pattern)
+            if pattern is not None:
+                self._expand(pattern, scope, use=use, site=site, seen=set())
+            elif _spreads(call) and not wrapper.held:
+                self._record('template', f'{{{ast.unparse(call)}}}', use, site)
+
+    def _sink(self: _Walk, call: ast.Call) -> Optional[str]:
+        """Return the sink ``call`` calls, if it calls one."""
         if isinstance(call.func, ast.Name):
             sink = self.sinks.get(call.func.id)
         else:
             sink = _member(call.func, self.modules)
-        if sink not in _SINKS:
-            return
-        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
-        pattern = call.args[0] if call.args else keywords.get('pattern')
-        if pattern is None:
-            return
-        position = _SINKS[sink]
-        if len(call.args) > position:
-            flags = _flags(call.args[position], self.modules)
-        elif 'flags' in keywords:
-            flags = _flags(keywords['flags'], self.modules)
-        else:
-            flags = ''
-        site = self._site(call, scope)
-        self._expand(pattern, scope, flags=flags, site=site, seen=set())
+        return sink if sink in _SINKS else None
+
+    def _callee(
+        self: _Walk, call: ast.Call, scope: _Scope
+    ) -> Optional[tuple[str, str]]:
+        """Return the module and the name of the function ``call`` names, if it names one.
+
+        A bare name is a function the module defines outside every other
+        definition, or one it imports by name. A dotted path opens with a
+        name the module imports. A name that a scope between binds to
+        anything else names no function, and neither does a call on a
+        value, such as a method of an instance.
+        """
+        parts: list[str] = []
+        func = call.func
+        while isinstance(func, ast.Attribute):
+            parts.append(func.attr)
+            func = func.value
+        if not isinstance(func, ast.Name):
+            return None
+        knower = self._knower(func.id, scope)
+        if knower is None:
+            return None
+        if (not parts) and (knower is self.scopes[0]) and (func.id in self.functions):
+            return (self.module, func.id) if func.id not in knower.bound else None
+        if (func.id in knower.bound) or (func.id in knower.taken):
+            return None
+        if (func.id in knower.opaque) or (func.id not in knower.imported):
+            return None
+        path = '.'.join([knower.imported[func.id], *reversed(parts)])
+        module, _, name = path.rpartition('.')
+        return module, name
+
+    def _compiles(self: _Walk, call: ast.Call, scope: _Scope) -> bool:
+        """Return whether ``call`` gives a compiled pattern and no text."""
+        if self._sink(call) == _COMPILE:
+            return True
+        callee = self._callee(call, scope)
+        if callee is None:
+            return False
+        return any(wrapper.compiles for wrapper in self.found.wrappers.get(callee, ()))
+
+    def _stated(
+        self: _Walk,
+        node: Optional[ast.expr],
+        scope: _Scope,
+    ) -> tuple[str, Optional[tuple[_Scope, _Parameter]]]:
+        """Return the flags ``node`` states, and the parameter that gives them, if one does."""
+        if node is None:
+            return '', None
+        flags = _flags(node, self.modules)
+        if isinstance(node, ast.Name):
+            return flags, self._taker(node.id, scope)
+        return flags, None
 
     def _site(self: _Walk, call: ast.Call, scope: _Scope) -> tuple[str, str]:
         """Return where ``call`` stands, and the module-level name bound to it, if any."""
@@ -459,111 +757,161 @@ class _Walk:
         node: ast.expr,
         scope: _Scope,
         *,
-        flags: str,
+        use: _Use,
         site: tuple[str, str],
-        seen: set[int],
-        held: bool = False,
+        seen: set[tuple[int, bool]],
     ) -> None:
         """Record the texts ``node`` gives a pattern.
 
         Args:
             node: The expression.
             scope: The scope it stands in.
-            flags: The flags it is compiled under.
+            use: How the call that is handed the pattern uses it.
             site: Where it stands, and the module-level name bound to it.
             seen: The expressions traced so far for this pattern, which a
                 name bound to itself would trace forever.
-            held: Whether an f-string holds it. A held expression the
-                source does not trace is already in the template that
-                holds it, and is no text by itself.
 
         """
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            self._record('literal', node.value, flags, site)
+            self._record('literal', node.value, use, site)
+        elif isinstance(node, ast.Constant) and (node.value is None):
+            return
         elif isinstance(node, ast.JoinedStr):
-            self._record('template', _template(node), flags, site)
+            self._record('template', _template(node), use, site)
+            held = _Use(flags='', held=True)
             for value in node.values:
                 if isinstance(value, ast.FormattedValue):
-                    self._expand(
-                        value.value, scope, flags='', site=site, seen=seen, held=True
-                    )
+                    self._expand(value.value, scope, use=held, site=site, seen=seen)
         elif isinstance(node, ast.IfExp):
             for arm in (node.body, node.orelse):
-                self._expand(arm, scope, flags=flags, site=site, seen=seen, held=held)
-        elif id(node) not in seen:
-            seen.add(id(node))
-            traced = self._trace(node, scope)
-            if traced is None:
-                if not held:
-                    self._record('template', f'{{{ast.unparse(node)}}}', flags, site)
+                self._expand(arm, scope, use=use, site=site, seen=seen)
+        elif (id(node), use.held) not in seen:
+            seen.add((id(node), use.held))
+            # a compiled pattern is no text: the call that compiled it has its own
+            if isinstance(node, ast.Call) and self._compiles(node, scope):
                 return
-            for value, origin, where in traced:
-                self._expand(
-                    value, origin, flags=flags, site=where, seen=seen, held=held
-                )
+            values, whole = self._trace(node, scope)
+            if not whole:
+                if isinstance(node, ast.Name):
+                    self._wrap(node.id, scope, use)
+                if not use.held:
+                    self._record('template', f'{{{ast.unparse(node)}}}', use, site)
+            for value, origin, where in values:
+                self._expand(value, origin, use=use, site=where, seen=seen)
 
     def _trace(
         self: _Walk,
         node: ast.expr,
         scope: _Scope,
-    ) -> Optional[list[tuple[ast.expr, _Scope, tuple[str, str]]]]:
-        """Return the values the source gives ``node``, each with its scope and site.
+    ) -> tuple[list[tuple[ast.expr, _Scope, tuple[str, str]]], bool]:
+        """Return the values the source gives ``node``, and whether it gives them all.
 
-        ``None`` for an expression that is neither a name some scope binds
-        to a value nor a call of a function of the module.
+        Each value comes with its scope and its site. The source gives
+        every value of a name that the nearest scope to know it binds by
+        assignments to the name alone, and of a call of a function the
+        module defines outside every other definition. It gives none of
+        any other expression.
         """
+        top = self.scopes[0]
         if isinstance(node, ast.Name):
-            binder = self._binder(node.id, scope)
-            if binder is None:
-                return None
-            if binder.name:
-                where = (f'{self.module}.{binder.name}', '')
+            knower = self._knower(node.id, scope)
+            if knower is None:
+                return [], False
+            if knower.name:
+                where = (f'{self.module}.{knower.name}', '')
             else:
                 where = (f'{self.module}.{node.id}', node.id)
-            return [(value, binder, where) for value in binder.bound[node.id]]
+            values = [(value, knower, where) for value in knower.bound.get(node.id, ())]
+            return values, knower.states(node.id)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            called = self.functions.get(node.func.id)
-            if (called is None) or (self._binder(node.func.id, scope) is not None):
-                return None
-            where = (f'{self.module}.{called.name}', '')
-            return [
-                (inner.value, called, where)
-                for inner in _own(called.node)
-                if isinstance(inner, ast.Return) and (inner.value is not None)
-            ]
-        return None
+            name = node.func.id
+            defined = (self._knower(name, scope) is top) and (name not in top.bound)
+            if defined and (name in self.functions):
+                return [
+                    (inner.value, called, (f'{self.module}.{called.name}', ''))
+                    for called in self.functions[name]
+                    for inner in _own(called.node)
+                    if isinstance(inner, ast.Return) and (inner.value is not None)
+                ], True
+        return [], False
 
-    def _binder(self: _Walk, name: str, scope: Optional[_Scope]) -> Optional[_Scope]:
-        """Return the nearest scope that binds ``name`` to a value, if one does.
+    def _knower(self: _Walk, name: str, scope: Optional[_Scope]) -> Optional[_Scope]:
+        """Return the nearest scope that binds ``name`` in any form, if one does.
 
-        A parameter of that name ends the search: its value is the
-        caller's. A class is no scope for the functions inside it.
+        A class is no scope for the functions inside it.
         """
         inside = False
         while scope is not None:
             hidden = inside and isinstance(scope.node, ast.ClassDef)
-            if not hidden:
-                if name in scope.taken:
-                    return None
-                if name in scope.bound:
-                    return scope
+            if (not hidden) and scope.knows(name):
+                return scope
             inside = True
             scope = scope.outer
         return None
+
+    def _taker(
+        self: _Walk, name: str, scope: _Scope
+    ) -> Optional[tuple[_Scope, _Parameter]]:
+        """Return the top-level function that takes ``name``, and the parameter.
+
+        ``None`` unless the nearest scope to know the name takes it as a
+        parameter a call states by position or by name, and is a function
+        the module defines outside every other definition: a call names
+        such a function, and no other.
+        """
+        knower = self._knower(name, scope)
+        if (knower is None) or (name not in knower.taken):
+            return None
+        if (knower.outer is not self.scopes[0]) or not isinstance(
+            knower.node, _FUNCTIONS
+        ):
+            return None
+        arguments = knower.node.args
+        ordered = [item.arg for item in (*arguments.posonlyargs, *arguments.args)]
+        if name in ordered:
+            return knower, _Parameter(name=name, position=ordered.index(name))
+        if name in [item.arg for item in arguments.kwonlyargs]:
+            return knower, _Parameter(name=name, position=None)
+        return None
+
+    def _wrap(self: _Walk, name: str, scope: _Scope, use: _Use) -> None:
+        """Note the function that takes ``name`` as a wrapper, if a call names it."""
+        taker = self._taker(name, scope)
+        if taker is None:
+            return
+        function, parameter = taker
+        flags: Union[str, _Parameter] = use.flags
+        unstated = ''
+        if (use.given is not None) and (use.given[0] is function):
+            flags = use.given[1]
+            default = dict(_defaults(function.node)).get(flags.name)
+            unstated = _flags(default, self.modules) if default is not None else ''
+        wrapper = _Wrapper(
+            pattern=parameter,
+            flags=flags,
+            unstated=unstated,
+            compiles=use.returned is function,
+            held=use.held,
+        )
+        known = self.found.wrappers.setdefault((self.module, function.name), [])
+        if wrapper not in known:
+            known.append(wrapper)
 
     def _record(
         self: _Walk,
         form: str,
         text: str,
-        flags: str,
+        use: _Use,
         site: tuple[str, str],
     ) -> None:
         """Record one text at ``site``."""
         if not text:
             return
         where, name = site
-        key = (form, text, flags)
-        self.found.setdefault(key, set()).add(where)
+        key = (form, text, use.flags)
+        self.found.sites.setdefault(key, set()).add(where)
+        if not use.held:
+            self.found.whole.add(key)
         if name:
             self.named.setdefault(name, set()).add(key)
 
@@ -582,6 +930,60 @@ def _own(node: ast.AST) -> Iterator[ast.AST]:
         yield inner
         if not isinstance(inner, _DEFS):
             pending.extend(ast.iter_child_nodes(inner))
+
+
+def _names(target: ast.expr) -> Iterator[str]:
+    """Yield the names the assignment target ``target`` binds."""
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            yield from _names(item)
+    elif isinstance(target, ast.Starred):
+        yield from _names(target.value)
+
+
+def _defaults(node: ast.AST) -> Iterator[tuple[str, ast.expr]]:
+    """Yield each parameter of the function ``node`` that has a default, with it.
+
+    A node that is no function has none.
+    """
+    if not isinstance(node, _FUNCTIONS):
+        return
+    arguments = node.args
+    ordered = [*arguments.posonlyargs, *arguments.args]
+    last = ordered[len(ordered) - len(arguments.defaults) :]
+    yield from zip((item.arg for item in last), arguments.defaults)
+    for item, default in zip(arguments.kwonlyargs, arguments.kw_defaults):
+        if default is not None:
+            yield item.arg, default
+
+
+def _argument(call: ast.Call, parameter: _Parameter) -> Optional[ast.expr]:
+    """Return what ``call`` states for ``parameter``, by position or by name."""
+    position = parameter.position
+    if (position is not None) and (len(call.args) > position):
+        ahead = call.args[: position + 1]
+        if not any(isinstance(item, ast.Starred) for item in ahead):
+            return call.args[position]
+    for keyword in call.keywords:
+        if keyword.arg == parameter.name:
+            return keyword.value
+    return None
+
+
+def _spreads(call: ast.Call) -> bool:
+    """Return whether ``call`` states arguments the source does not list one by one."""
+    starred = any(isinstance(item, ast.Starred) for item in call.args)
+    return starred or any(keyword.arg is None for keyword in call.keywords)
+
+
+def _returns(call: ast.Call, scope: _Scope) -> bool:
+    """Return whether ``scope`` returns what ``call`` gives."""
+    return any(
+        isinstance(inner, ast.Return) and (inner.value is call)
+        for inner in _own(scope.node)
+    )
 
 
 def _flags(node: ast.expr, modules: set[str]) -> str:
@@ -699,19 +1101,25 @@ def _pattern(row: dict[str, Any], where: str) -> Pattern:
         raise ValueError(f'{where}: {form} states no text.')
     flags = row.get('flags', '')
     sites = row.get('sites')
+    piece = row.get('piece', False)
     if not isinstance(flags, str):
         raise ValueError(f'{where}: flags must be a text, got {flags!r}.')
+    if not isinstance(piece, bool):
+        raise ValueError(f'{where}: piece must be a boolean, got {piece!r}.')
     if (
         (not isinstance(sites, list))
         or (not sites)
         or not all(isinstance(site, str) and site for site in sites)
     ):
         raise ValueError(f'{where}: sites must be a list of names, got {sites!r}.')
-    return Pattern(form=form, text=text, flags=flags, sites=tuple(sorted(sites)))
+    sites = tuple(sorted(sites))
+    return Pattern(form=form, text=text, flags=flags, sites=sites, piece=piece)
 
 
 def _spell(pattern: Pattern) -> str:
-    """Return the form, the text and the flags of ``pattern`` as a row states them.
+    """Return the text of ``pattern`` as a row states it, with what tells it apart.
+
+    That is its form, its flags and whether it is a piece.
 
     A text that TOML holds between single quotes is spelled so, since no
     character of it is escaped there. Any other is spelled as JSON, which
@@ -725,6 +1133,8 @@ def _spell(pattern: Pattern) -> str:
     stated = f'{pattern.form} = {_quoted(text) or json.dumps(text)}{marked}'
     if pattern.flags:
         stated += f', flags = "{pattern.flags}"'
+    if pattern.piece:
+        stated += ', piece = true'
     return stated
 
 
