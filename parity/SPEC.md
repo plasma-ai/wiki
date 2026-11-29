@@ -2419,6 +2419,14 @@ turns on something its arguments do not hold shows as a difference.
   (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
   takes no block and no index: a row that states a block as plain text fails the
   run and does not pass with no corpus case.
+- **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
+  an object of a `name` and its `args`, and puts each request to both sides as a
+  case of its own source, `given`, besides the cases of the other sources. A
+  line that is no such object, and a request for a function the run does not
+  compare case by case (one `--name` leaves out, one the second side does not
+  answer for, or a character table), exit 2 before anything is asked. The file
+  carries cases no generator draws, such as the inputs of an earlier study, and
+  never enters the repository when its text is private.
 - **Tables.** A character table (Character Tables) is one case over every code
   point: the engine answers the ranges a set holds, or each code point a mapping
   holds with what it maps to, from a lookup of every code point, and the answer
