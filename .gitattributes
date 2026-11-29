@@ -28,3 +28,7 @@
 
 # Wiki index merge driver
 **/_index.md merge=wiki
+
+# Files a command writes: the character tables of the oracle's interpreter
+crates/wiki-pytext/src/unicode/tables.rs linguist-generated
+crates/wiki-pytext/tests/fixtures/unicode.txt linguist-generated

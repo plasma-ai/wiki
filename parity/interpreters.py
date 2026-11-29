@@ -252,7 +252,7 @@ def changed(first: Side, second: Side) -> dict[int, tuple[str, ...]]:
             every code point.
 
     """
-    ours, theirs = _table(first), _table(second)
+    ours, theirs = answers(first), answers(second)
     result = {}
     for point, (held, other) in enumerate(zip(ours, theirs)):
         if held == other:
@@ -347,10 +347,7 @@ def spell(point: int) -> str:
     return f'U+{point:04X}'
 
 
-# ------ helper functions
-
-
-def _table(item: Side) -> list[list[Any]]:
+def answers(item: Side) -> list[list[Any]]:
     """Return what the interpreter of ``item`` makes of every code point.
 
     Returns:
@@ -388,6 +385,9 @@ def _table(item: Side) -> list[list[Any]]:
             f' points in order, not for {points.LAST + 1}.'
         )
     return table
+
+
+# ------ helper functions
 
 
 def _between(item: Union[Difference, Excused]) -> bool:

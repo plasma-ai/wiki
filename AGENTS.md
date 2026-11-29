@@ -108,6 +108,9 @@ uv run --no-sync python -m parity oracle check
 # hold the format map (parity/format_map.toml) to v1 at the oracle commit
 uv run --no-sync python -m parity formatmap
 
+# hold the character tables of wiki-pytext to the oracle's interpreter
+uv run --no-sync python -m parity tables
+
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
 
@@ -514,6 +517,14 @@ line, an `#[expect]` or a field of the configuration. `cruft update` and
 `cruft diff` render the template, whose hooks call `cargo fmt`, so they need
 `cargo` on `PATH`; `cruft check` does not.
 
+The root manifest allows one warning the template denies with the rest,
+`cargo::unused_workspace_dependencies`, in a `[workspace.lints.cargo]` table of
+its own. The sdist holds the root manifest and only the crates the binary links,
+so a dependency that another crate alone declares is unused there, and the
+`build` job installs the sdist with warnings denied. `cargo shear --locked` in
+the `lint` job holds every entry of `[workspace.dependencies]` to a user in the
+whole workspace. The table goes when the binary links every crate.
+
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
 It reads git's files and never runs git, which refuses a checkout that another
 user owns; a build outside a checkout, such as one from the sdist, has no id.
@@ -538,6 +549,18 @@ full-text table, so a binary whose C code does not work leaves none.
   covers. No entry catches a regex built through a trait (`str::parse`,
   `FromStr::from_str`, `TryFrom::try_from`): build every pattern through the
   regex gateway of `wiki-pytext`.
+- **The character tables are written from the oracle's interpreter.**
+  `crates/wiki-pytext/src/unicode/tables.rs` holds what Python's `str` and `re`
+  make of every character. `python -m parity tables --write` writes it from the
+  answers of the oracle side's interpreter, with the file the crate's tests read
+  (`tests/fixtures/unicode.txt`), and neither file is edited by hand.
+  `python -m parity tables` holds both to the interpreter at every code point,
+  on every pull request, and the crate's tests hold every lookup to the tests'
+  file, so a sync that moves the oracle to other Unicode tables writes them
+  again. A new table is a row of `TABLES` in `parity/tables.py`, a static of
+  `wiki_pytext::unicode` and a case of the crate's tests, in one commit. Code
+  reads what Python makes of a character through those statics, and holds no
+  table and no list of characters of its own.
 - **Ported code takes Rust's shapes.** No integer sentinel, no kind carried as a
   string, no unnamed tuple of three or more fields and no collected `Vec<char>`.
   A function ported from v1 keeps the order of v1's steps, so the two read side
@@ -690,6 +713,17 @@ expression that hands it over, and so does a pattern that a method takes: no
 call on an instance is resolved by name, so the walk does not follow a method to
 its callers. Where a template hides a pattern the engine ports, extend the walk
 to follow it instead of giving the template a row.
+
+`python -m parity tables` holds the character tables of the Rust engine to the
+oracle's interpreter (`parity/tables.py`, and Character Tables in the spec). It
+builds each table from what the oracle side's `points` command answers for every
+code point, so a property a table needs is first a property of
+`parity/points.py`, which the interpreters run then also compares between the
+two interpreters. Where the engine reads two properties as one, the command
+refuses answers that hold them apart, and it refuses a surrogate in a table.
+`--write` writes the engine's source file and the file its tests read; without
+it the command fails until both are the files the answers render. A change to a
+table changes `TABLES`, the spec's table and both files in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

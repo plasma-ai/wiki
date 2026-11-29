@@ -15,6 +15,7 @@ usage: python -m parity matrix --a NAME --b NAME [--registered] [--sides FILE] -
        python -m parity oracle ensure [--side NAME]
        python -m parity oracle check [--skip NAME]
        python -m parity formatmap
+       python -m parity tables [--write]
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
@@ -143,6 +144,15 @@ of the modules the format crate ports has a row, and so has every pattern
 text any module of v1 hands to ``re``. It exits 0 when the map covers v1, 1
 when it does not, and 2 on a map that breaks its rules.
 
+``tables`` holds the character tables of the Rust engine to the interpreter
+of the oracle side: the source file the engine compiles, and the file its
+tests hold its lookups to. It asks the interpreter what it makes of every
+code point, expands the tests' file to the code points it states, and
+compares the two at each one; both files must then be the ones the answers
+render, byte for byte. It exits 0 when they are and 1 when they are not.
+``tables --write`` writes both files from the answers instead. Either exits
+2 on a side the oracle rules refuse, and on answers no table can hold.
+
 ``container`` runs a command in the Linux container: a clone of the
 repository at ``HEAD``, or at the commit ``--commit`` names, on a file system
 that keeps case and bytes. It exits with the exit code of the command, and
@@ -193,6 +203,7 @@ from . import (
     merges,
     oracle,
     perturb,
+    points,
     ported,
     record,
     registry,
@@ -203,6 +214,7 @@ from . import (
     side,
     snapshot,
     suite,
+    tables,
     terminal,
 )
 from .classify import Excused
@@ -233,8 +245,9 @@ matrix, selfcheck, registry, suite, replay, fixtures, perturb, interpreters, mer
 contracts exit 0 when every result is the expected one, and 1 otherwise. A run that would compare nothing exits 2 with a message,
 before it snapshots anything or runs a test. oracle ensure exits 2 when it
 refuses a checkout or a venv, and oracle check exits 1 when a check fails.
-formatmap exits 1 when the format map does not cover v1. An error of the
-harness itself prints its traceback and exits 2.
+formatmap exits 1 when the format map does not cover v1, and tables exits 1
+when a character table is not what the oracle's interpreter answers. An error
+of the harness itself prints its traceback and exits 2.
 """
 # the folder of the CLI suite below the work folder, and its result file
 _SUITE = 'suite'
@@ -262,6 +275,8 @@ _AT = 'at'
 _GATE = 'gate'
 # the command that holds the format map to v1
 _FORMATMAP = 'formatmap'
+# the command that holds the character tables to the oracle's interpreter
+_TABLES = 'tables'
 # the command that runs another in the Linux container
 _CONTAINER = 'container'
 # the command that checks the contracts of the built files, and its folder
@@ -626,6 +641,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     summary = 'Hold the format map to v1 at the oracle commit.'
     commands.add_parser(_FORMATMAP, help=summary, description=summary)
+    summary = "Hold the character tables to the oracle's interpreter."
+    command = commands.add_parser(_TABLES, help=summary, description=summary)
+    # write flag
+    write_help = 'Write the tables from the interpreter instead of checking them.'
+    command.add_argument('--write', action='store_true', help=write_help)
     summary = 'Run a command in the Linux container, in a clone of the repository.'
     command = commands.add_parser(_CONTAINER, help=summary, description=summary)
     # commit option
@@ -742,6 +762,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _gate(parser, options)
     if options.command == _FORMATMAP:
         return _formatmap(parser)
+    if options.command == _TABLES:
+        return _tables(parser, options)
     if options.command == _CONTAINER:
         return _container(parser, options)
     if options.command == _CONTRACTS:
@@ -1904,6 +1926,34 @@ def _formatmap(parser: argparse.ArgumentParser) -> int:
         print(f'{formatmap.PATH.name}: {len(findings)} findings on {account}')
         return 1
     print(f'{formatmap.PATH.name}: covers the {account} at {named.commit[:7]}')
+    return 0
+
+
+def _tables(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Hold the character tables to the oracle's interpreter, or write them."""
+    named = oracle.load()
+    build = named.builds[interpreters.REFERENCE]
+    try:
+        held = tables.read(oracle.side(named, build.name))
+    except ValueError as e:
+        parser.error(f'{e}')
+    files = f'{tables.RUST.name} and {tables.EXPECTED.name}'
+    account = (
+        f'{len(tables.TABLES)} tables over {points.LAST + 1:,} code points'
+        f' (Unicode {build.unicode})'
+    )
+    paths = {'rust_path': tables.RUST, 'expected_path': tables.EXPECTED}
+    if options.write:
+        tables.write(held, unicode=build.unicode, **paths)
+        print(f'{files}: wrote {account}')
+        return 0
+    findings = tables.check(held, unicode=build.unicode, **paths)
+    for finding in findings:
+        print(finding)
+    if findings:
+        print(f'{files}: {len(findings)} findings on {account}')
+        return 1
+    print(f"{files}: hold the oracle's {account}")
     return 0
 
 

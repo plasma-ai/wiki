@@ -35,6 +35,7 @@ from . import (
     snapshot,
     standin,
     suite,
+    tables,
     tap,
     terminal,
 )
