@@ -797,10 +797,7 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     assert not (outer / 'newsub').exists()
 
 
-def test_home_directory_is_never_a_wiki(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_home_directory_is_never_a_wiki(tmp_path: pathlib.Path) -> None:
     """A trust store at ``~/.wiki`` never makes ``$HOME`` a wiki root.
 
     The store shares its path with a declared root's marker, so a home
@@ -822,8 +819,8 @@ def test_home_directory_is_never_a_wiki(
     # a wiki below HOME resolves whether the config home is the default
     # (where the exemption already held) or redirected away from it
     for config_dir in (home / '.wiki', tmp_path / 'elsewhere'):
-        monkeypatch.setenv('WIKI_CONFIG_DIR', str(config_dir))
-        result = _wiki(root, 'map', home=home)
+        env = {'WIKI_CONFIG_DIR': str(config_dir)}
+        result = _wiki(root, 'map', home=home, env=env)
         assert result.returncode == 0, result.stdout + result.stderr
 
     # HOME itself is refused, leaving the store and the tree untouched
@@ -1302,7 +1299,6 @@ def test_settings_are_validated_before_the_scope(tmp_path: pathlib.Path) -> None
 )
 def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     env: dict[str, str],
 ) -> None:
     """A timestamp format gets one verdict, whenever and wherever a command runs.
@@ -1312,16 +1308,14 @@ def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
     here names the hour twice, and the error shows the same stamp under
     each: the first fixed instant, at the wiki zone's date and hour.
     """
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
     notice = _PINNED_CLOCK_NOTICE if WIKI_FREEZE_TIME in env else ''
     root = tmp_path / 'wiki'
-    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    assert _wiki(tmp_path, 'init', '--path', str(root), env=env).returncode == 0
     settings = root / '.wiki' / 'settings.json'
 
     timestamp = {'format': '%Y-%m-%d %H %H', 'timezone': 'Europe/Moscow'}
     _write(settings, json.dumps({'timestamp': timestamp}))
-    refused = _wiki(tmp_path, 'map', '--path', str(root))
+    refused = _wiki(tmp_path, 'map', '--path', str(root), env=env)
     assert refused.returncode == 2, refused.stdout + refused.stderr
     assert refused.stderr == (
         f'{notice}Error: timestamp.format must read back the stamp it writes'
@@ -1331,7 +1325,7 @@ def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
 
     timestamp = {'format': '%d.%m.%Y %H:%M', 'timezone': 'Europe/Moscow'}
     _write(settings, json.dumps({'timestamp': timestamp}))
-    accepted = _wiki(tmp_path, 'map', '--path', str(root))
+    accepted = _wiki(tmp_path, 'map', '--path', str(root), env=env)
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
     assert accepted.stderr == notice
 
@@ -6523,10 +6517,7 @@ def test_trust_refuses_a_store_that_is_not_utf8_naming_the_byte(
     assert store.read_bytes() == corrupt
 
 
-def test_trust_store_does_not_mark_home_as_wiki_root(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_trust_store_does_not_mark_home_as_wiki_root(tmp_path: pathlib.Path) -> None:
     """The default ``~/.wiki`` trust store never turns ``$HOME`` into a wiki root.
 
     With ``WIKI_CONFIG_DIR`` unset the store lives at
@@ -6535,20 +6526,17 @@ def test_trust_store_does_not_mark_home_as_wiki_root(
     run would make every wiki under the home directory resolve as nested
     inside a wiki at ``$HOME``.
     """
-    monkeypatch.delenv('WIKI_CONFIG_DIR')
+    env = {'WIKI_CONFIG_DIR': None}
     root = tmp_path / 'projects' / 'wiki'
-    assert _wiki(tmp_path, 'init', 'Home', '--path', str(root)).returncode == 0
+    assert _wiki(tmp_path, 'init', 'Home', '--path', str(root), env=env).returncode == 0
     # trust writes the default store under $HOME (the runner pins it to cwd)
-    assert _wiki(tmp_path, 'trust', '--path', str(root)).returncode == 0
+    assert _wiki(tmp_path, 'trust', '--path', str(root), env=env).returncode == 0
     # the wiki nested under $HOME still resolves (same home as the trust run)
-    result = _wiki(root, 'update', '--path', str(root), home=tmp_path)
+    result = _wiki(root, 'update', '--path', str(root), home=tmp_path, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_trust_store_exemption_survives_symlinked_home(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_trust_store_exemption_survives_symlinked_home(tmp_path: pathlib.Path) -> None:
     """The config-home exemption holds when ``$HOME`` is a symlink.
 
     Root detection resolves candidate paths, while the trust store's
@@ -6558,19 +6546,20 @@ def test_trust_store_exemption_survives_symlinked_home(
     the physical home directory itself a wiki root and commands
     resolving from inside it sweep the entire home tree.
     """
-    monkeypatch.delenv('WIKI_CONFIG_DIR')
+    env = {'WIKI_CONFIG_DIR': None}
     physical = tmp_path / 'physical_home'
     physical.mkdir()
     home = tmp_path / 'home'
     home.symlink_to(physical)
     root = physical / 'projects' / 'wiki'
-    init = _wiki(tmp_path, 'init', 'Home', '--path', str(root), home=home)
+    init = _wiki(tmp_path, 'init', 'Home', '--path', str(root), home=home, env=env)
     assert init.returncode == 0, init.stdout + init.stderr
     # trust writes the default store under the symlinked $HOME
-    assert _wiki(tmp_path, 'trust', '--path', str(root), home=home).returncode == 0
+    trust = _wiki(tmp_path, 'trust', '--path', str(root), home=home, env=env)
+    assert trust.returncode == 0, trust.stdout + trust.stderr
     # resolving from cwd walks the resolved (physical) ancestor chain;
     # the store must stay exempt rather than shadow the project root
-    result = _wiki(root, 'update', home=home)
+    result = _wiki(root, 'update', home=home, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (physical / '_index.md').exists()
 
@@ -6633,7 +6622,6 @@ def test_root_resolution_survives_a_symlink_loop_home(tmp_path: pathlib.Path) ->
 )
 def test_wiki_freeze_time_fixes_every_stamp(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: str,
     timestamp: dict,
     stamp: str,
@@ -6648,17 +6636,17 @@ def test_wiki_freeze_time_fixes_every_stamp(
     as Python strips it, the ASCII separators included, and the first
     and last years the seam takes render in the zones farthest from UTC.
     """
-    monkeypatch.setenv(WIKI_FREEZE_TIME, now)
+    env = {WIKI_FREEZE_TIME: now}
     root = tmp_path / 'wiki'
     settings = json.dumps({'timestamp': timestamp})
-    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings, env=env)
     assert init.returncode == 0, init.stdout + init.stderr
     _write(root / 'core' / 'design.md', 'Body.\n')
     # lint previews the stamps an update would write
-    lint = _wiki(root, 'lint', '--full', '--path', str(root))
+    lint = _wiki(root, 'lint', '--full', '--path', str(root), env=env)
     assert f'+created: {stamp}\n' in lint.stdout
     assert f'+updated: {stamp}\n' in lint.stdout
-    update = _wiki(root, 'update', '--path', str(root))
+    update = _wiki(root, 'update', '--path', str(root), env=env)
     assert update.returncode == 0, update.stdout + update.stderr
     (root / 'guides').mkdir()
     new = _wiki(
@@ -6671,6 +6659,7 @@ def test_wiki_freeze_time_fixes_every_stamp(
         'Text.',
         '--path',
         str(root),
+        env=env,
     )
     assert new.returncode == 0, new.stdout + new.stderr
     for result in (init, lint, update, new):
@@ -6683,10 +6672,7 @@ def test_wiki_freeze_time_fixes_every_stamp(
     assert stamps == [stamp] * 8
 
 
-def test_wiki_freeze_time_stamps_the_trust_record(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_wiki_freeze_time_stamps_the_trust_record(tmp_path: pathlib.Path) -> None:
     """``wiki trust`` records the instant ``WIKI_FREEZE_TIME`` names, in UTC.
 
     The trust store is the one clock read outside a wiki's stamps, and it
@@ -6696,8 +6682,8 @@ def test_wiki_freeze_time_stamps_the_trust_record(
     settings = json.dumps({'timestamp': {'timezone': 'America/New_York'}})
     init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
     assert init.returncode == 0, init.stdout + init.stderr
-    monkeypatch.setenv(WIKI_FREEZE_TIME, '2026-01-02T03:04:05+02:00')
-    result = _wiki(root, 'trust', '--path', str(root))
+    env = {WIKI_FREEZE_TIME: '2026-01-02T03:04:05+02:00'}
+    result = _wiki(root, 'trust', '--path', str(root), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stderr == _PINNED_CLOCK_NOTICE
     store = pathlib.Path(os.environ[WIKI_CONFIG_DIR]) / 'settings.json'
@@ -6712,14 +6698,12 @@ def test_wiki_freeze_time_stamps_the_trust_record(
 )
 def test_blank_wiki_freeze_time_leaves_the_clock_running(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: str,
 ) -> None:
     """A blank ``WIKI_FREEZE_TIME`` is unset: the real clock, and no notice."""
-    monkeypatch.setenv(WIKI_FREEZE_TIME, now)
     root = tmp_path / 'wiki'
     before = dt.datetime.now(dt.UTC).replace(microsecond=0)
-    result = _wiki(tmp_path, 'init', '--path', str(root))
+    result = _wiki(tmp_path, 'init', '--path', str(root), env={WIKI_FREEZE_TIME: now})
     after = dt.datetime.now(dt.UTC)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _PINNED_CLOCK_NOTICE not in result.stderr
@@ -6770,7 +6754,6 @@ def test_blank_wiki_freeze_time_leaves_the_clock_running(
 )
 def test_invalid_wiki_freeze_time_fails_a_command_before_it_acts(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: str,
 ) -> None:
     """An invalid ``WIKI_FREEZE_TIME`` is exit 2 before a command does a thing.
@@ -6787,20 +6770,17 @@ def test_invalid_wiki_freeze_time_fails_a_command_before_it_acts(
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
     page = root / 'core' / 'design.md'
     _write(page, 'Body.\n')
-    monkeypatch.setenv(WIKI_FREEZE_TIME, now)
+    env = {WIKI_FREEZE_TIME: now}
     error = _PINNED_CLOCK_ERROR.format(now=repr(now))
     for args in (('update',), ('map',)):
-        result = _wiki(root, *args, '--path', str(root))
+        result = _wiki(root, *args, '--path', str(root), env=env)
         assert result.returncode == 2, (args, result.stdout + result.stderr)
         assert result.stderr == error
     assert page.read_text(encoding='utf-8') == 'Body.\n'
     assert not (root / 'core' / '_index.md').exists()
 
 
-def test_wiki_freeze_time_is_read_when_a_command_runs(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_wiki_freeze_time_is_read_when_a_command_runs(tmp_path: pathlib.Path) -> None:
     """``WIKI_FREEZE_TIME`` is read once a command line parses, as it starts.
 
     What typer answers while it parses -- help, the version, an unknown
@@ -6809,24 +6789,24 @@ def test_wiki_freeze_time_is_read_when_a_command_runs(
     read: an invalid value is the error reported in its place, and a
     valid value's notice precedes it.
     """
-    monkeypatch.setenv(WIKI_FREEZE_TIME, 'now')
+    env = {WIKI_FREEZE_TIME: 'now'}
     # typer answers these while it parses, with no notice
     for args in (('--version',), ('--help',), ('lint', '--help')):
-        result = _wiki(tmp_path, *args)
+        result = _wiki(tmp_path, *args, env=env)
         assert result.returncode == 0, (args, result.stdout + result.stderr)
         assert result.stderr == ''
     # typer's own usage errors come before the read
     for args in (('lint', '--no-such-option'), ('read',)):
-        usage = _wiki(tmp_path, *args)
+        usage = _wiki(tmp_path, *args, env=env)
         assert usage.returncode == 2, (args, usage.stdout + usage.stderr)
         assert 'WIKI_FREEZE_TIME' not in usage.stderr
     # lint itself refuses the pair of options, after the wrapper's read
     args = ('lint', '--full', '--count')
-    refused = _wiki(tmp_path, *args)
+    refused = _wiki(tmp_path, *args, env=env)
     assert refused.returncode == 2, refused.stdout + refused.stderr
     assert refused.stderr == _PINNED_CLOCK_ERROR.format(now=repr('now'))
-    monkeypatch.setenv(WIKI_FREEZE_TIME, '2026-01-02T03:04:05Z')
-    usage = _wiki(tmp_path, *args)
+    env = {WIKI_FREEZE_TIME: '2026-01-02T03:04:05Z'}
+    usage = _wiki(tmp_path, *args, env=env)
     assert usage.returncode == 2, usage.stdout + usage.stderr
     assert usage.stderr.startswith(f'{_PINNED_CLOCK_NOTICE}Usage: wiki lint')
     assert '--full and --count are mutually exclusive.' in usage.stderr
@@ -6840,7 +6820,6 @@ def test_wiki_freeze_time_is_read_when_a_command_runs(
 )
 def test_merge_driver_never_reads_wiki_freeze_time(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: Optional[str],
 ) -> None:
     """A merge comes out the same whatever ``WIKI_FREEZE_TIME`` holds.
@@ -6873,9 +6852,7 @@ def test_merge_driver_never_reads_wiki_freeze_time(
     _write(page, ours.replace('First line.', 'Our first line.'))
     _git(tmp_path, 'commit', '-q', '-am', 'ours')
 
-    if now is not None:
-        monkeypatch.setenv(WIKI_FREEZE_TIME, now)
-    merge = _git(tmp_path, 'merge', 'theirs')
+    merge = _git(tmp_path, 'merge', 'theirs', env={WIKI_FREEZE_TIME: now})
     assert merge.returncode == 0, merge.stdout + merge.stderr
     assert 'WIKI_FREEZE_TIME' not in merge.stdout + merge.stderr
     assert _git(tmp_path, 'status', '--porcelain').stdout == ''
