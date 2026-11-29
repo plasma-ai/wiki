@@ -144,6 +144,12 @@ may include breaking changes, each listed under a Breaking heading.
   `naming.reserved entry must be a string, got ["x"] in .wiki/settings.json.`,
   in place of a raw Python error or, for a number in `naming.reserved`, no error
   at all.
+- A `naming.pattern` with a repeat count past the regex parser's limit, such as
+  `a{4294967296}`, or nested deeper than the interpreter's recursion limit, is a
+  settings error like any other invalid regex:
+  `naming.pattern in .wiki/settings.json is not a valid regex: <reason>`.
+  Before, a command printed Python's error alone, naming neither the file nor
+  the key.
 - A `.wiki/settings.json` that cannot be read (no permission, a folder or a
   symlink loop at its path, a file where the `.wiki` folder belongs) stops each
   command that reads it with an error that names the file and the cause, such as
