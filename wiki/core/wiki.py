@@ -1532,9 +1532,6 @@ class Wiki:
         # resolve the settings seed and prime the _settings cache with it, so
         # the accesses below (_name_violation, _utc_now) read this wiki's real
         # policy rather than caching {} from the not-yet-written file
-        # NOTE: the priming assignment shadows the _settings cached_property --
-        #   the instance attribute takes precedence over the descriptor, so
-        #   the seed becomes the cached value
         settings_path = self._root / WIKI_SETTINGS
         seed = None
         # NOTE: only a path that holds nothing is an absent file -- one the
@@ -1543,6 +1540,9 @@ class Wiki:
             os.stat(settings_path)
         except FileNotFoundError:
             seed = settings if settings is not None else {'naming': _NAMING_DEFAULTS}
+            # NOTE: the priming assignment shadows the _settings
+            #   cached_property -- the instance attribute takes precedence
+            #   over the descriptor, so the seed becomes the cached value
             self._settings = seed
         except OSError as e:
             raise _unreadable_settings_error(e.strerror) from e
