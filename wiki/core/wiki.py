@@ -6536,9 +6536,14 @@ class Wiki:
             relpath = path.relative_to(self._root)
             # name each character by its code point, with the escape that
             # spells it where one letter does
-            named = ', '.join(
-                f'{code} ({escape})' if escape else code for code, escape in controls
-            )
+            names = []
+            for code, escape in controls:
+                if escape:
+                    names.append(f'{code} ({escape})')
+                else:
+                    names.append(code)
+            named = ', '.join(names)
+            characters = [code for code, _ in controls]
             result.append(
                 Issue(
                     f'{relpath}: Control character in {field} (line {line}):'
@@ -6547,7 +6552,7 @@ class Wiki:
                     path=str(relpath),
                     field=field,
                     line=line,
-                    characters=[code for code, _ in controls],
+                    characters=characters,
                 )
             )
         return result
@@ -6615,14 +6620,13 @@ class Wiki:
         start = len(frontmatter.split('\n')) if frontmatter else 0
         generated = None
         if path.name == WIKI_INDEX:
-            start = next(
-                (
-                    index + 1
-                    for index in range(start, len(lines))
-                    if lines[index].rstrip() == self.index_delimiter
-                ),
-                len(lines),
-            )
+            # find the first delimiter; the authored text starts below it
+            end = len(lines)
+            for index in range(start, len(lines)):
+                if lines[index].rstrip() == self.index_delimiter:
+                    end = index + 1
+                    break
+            start = end
         else:
             heading = wiki.util.markdown.find_heading('\n'.join(lines[start:]))
             if heading is not None:
