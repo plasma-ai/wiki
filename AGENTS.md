@@ -505,21 +505,21 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `perturbation`,
-`suite`, `miri`, `nightly` and `issue` in `tests.yaml`; `contracts` and the
-build-id step of the `wheels` job in `build.yaml`; one block of entries after
-the template's in `clippy.toml`; its hooks in `.pre-commit-config.yaml`; and its
-entries in `pyproject.toml` and `.gitattributes`. These changes replace a
-rendered line and do not sit beside one: the `needs` line of the `publish` job
-in `build.yaml`, which names `contracts`; the `mdformat-wiki` swap in
-`.pre-commit-config.yaml`; and the stylesheet and icon-link settings of
-`docs/conf.py`. In `tests.yaml` each of the added jobs that runs on a pull
-request carries a guard that keeps it off the schedule and a dispatch, and the
-`nightly` job carries the opposite guard; no added job carries a YAML comment.
-The three other crates are the repository's own files. A seed file takes a
-change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. `cruft update` and
-`cruft diff` render the template, whose hooks call `cargo fmt`, so they need
-`cargo` on `PATH`; `cruft check` does not.
+`suite`, `miri`, `nightly`, `differential` and `issue` in `tests.yaml`;
+`contracts` and the build-id step of the `wheels` job in `build.yaml`; one block
+of entries after the template's in `clippy.toml`; its hooks in
+`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`.gitattributes`. These changes replace a rendered line and do not sit beside
+one: the `needs` line of the `publish` job in `build.yaml`, which names
+`contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; and the
+stylesheet and icon-link settings of `docs/conf.py`. In `tests.yaml` each of the
+added jobs that runs on a pull request carries a guard that keeps it off the
+schedule and a dispatch, and the `nightly` and `differential` jobs carry the
+opposite guard; no added job carries a YAML comment. The three other crates are
+the repository's own files. A seed file takes a change only where no file of the
+repository's own can hold it, such as a `mod` line, an `#[expect]` or a field of
+the configuration. `cruft update` and `cruft diff` render the template, whose
+hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
 
 The root manifest allows one warning the template denies with the rest,
 `cargo::unused_workspace_dependencies`, in a `[workspace.lints.cargo]` table of
@@ -779,8 +779,11 @@ fails the run, as does a row that does not name v1's parameters, so a sync that
 changes a signature changes the row. A name of the format map the engine does
 not answer for waits, and `--every` fails while one does, which is what a
 release asks. The `suite` job draws the default count of cases from seed zero on
-every pull request, and each shard of the `nightly` job draws 250,000 for each
-function from a fresh seed. A draw turns on the seed, on the calls the run
+every pull request, and each of the four shards of the `differential` job, which
+runs on the schedule, draws 250,000 for each function from a fresh seed. The job
+is its own, so its hours are not the perturbation loop's; when the functions
+outgrow them, the job gets more shards, each with some of the functions
+(`--name`), and no longer limit. A draw turns on the seed, on the calls the run
 records and, with `--corpora`, on the pools: the run records the format tests
 under one fixed clock, so a seed gives the same cases again wherever the
 recorded calls and the corpora are the same, which is how the seed a failed run
