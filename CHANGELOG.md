@@ -143,15 +143,17 @@ may include breaking changes, each listed under a Breaking heading.
   in place of a raw Python error or, for a number in `naming.reserved`, no error
   at all.
 - A `.wiki/settings.json` that cannot be read (no permission, a folder or a
-  symlink loop at its path, a file where the `.wiki` folder belongs, a
-  byte-order mark) gets an error that names the file and the cause, such as
+  symlink loop at its path, a file where the `.wiki` folder belongs) gets an
+  error that names the file and the cause, such as
   `Cannot read .wiki/settings.json (Permission denied).`, in place of a raw
   Python error. A folder or a symlink loop at the path is no longer first
   reported as a missing settings file that `wiki update` will restore, and
   neither a symlink loop nor a file in place of `.wiki` leaves `map` and `lint`
-  running on default settings. A byte-order mark gets a message that says to
-  remove it. A `links.external` wiki's settings file gets the same sentence
-  after its `links.external wiki '<path>': ` prefix.
+  running on default settings. A byte-order mark, which drew Python's
+  `Unexpected UTF-8 BOM` sentence after
+  `Malformed JSON in .wiki/settings.json: `, gets a message that says to remove
+  it. A `links.external` wiki's settings file gets the same sentence after its
+  `links.external wiki '<path>': ` prefix.
 - A page that is not valid UTF-8 stops `wiki read`, `wiki update` and
   `wiki lint` with a message that leads with the page's path and gives the
   offset of the first invalid byte, such as
