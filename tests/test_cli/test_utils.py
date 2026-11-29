@@ -1042,9 +1042,9 @@ def test_merge_driver_wiring_sets_the_driver_and_glob_without_committing(
 ) -> None:
     """Wiring sets the git driver and writes the glob without ever committing.
 
-    A no-op outside a git repo; idempotent; and -- per the org's
-    never-auto-commit rule -- it writes ``.gitattributes`` to the working tree
-    only, never staging or committing it. The driver is registered as the
+    A no-op outside a git repo; idempotent; and, since wiki never commits on
+    the user's behalf, it writes ``.gitattributes`` to the working tree only,
+    never staging or committing it. The driver is registered as the
     stable ``wiki _merge`` command -- an absolute path into the installing
     venv silently breaks on a rebuild/move.
     """

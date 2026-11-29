@@ -4205,8 +4205,8 @@ def test_merge_driver_no_op_without_git(
 def test_init_writes_gitattributes_without_committing(tmp_path: pathlib.Path) -> None:
     """``wiki init`` wires the merge driver but never commits ``.gitattributes``.
 
-    Per the org's never-auto-commit rule, init writes the attribute map
-    to the working tree only; it leaves HEAD and the index untouched.
+    Init writes the attribute map to the working tree only, since wiki never
+    commits on the user's behalf; it leaves HEAD and the index untouched.
     """
 
     # a real repo with one commit so .gitattributes would be brand-new
