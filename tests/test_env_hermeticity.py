@@ -21,7 +21,10 @@ import pytest
 
 from tests.conftest import _AMBIENT_ENV_VARS, _GIT_HOME_ENV_VARS
 
-__all__ = ['test_ambient_env_neutralized', 'test_git_home_isolated']
+__all__ = [
+    'test_ambient_env_neutralized',
+    'test_git_home_isolated',
+]
 
 
 def test_ambient_env_neutralized() -> None:

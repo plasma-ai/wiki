@@ -7,7 +7,10 @@ import shutil
 
 import pytest
 
-__all__ = ['_needs_unprivileged', '_needs_git']
+__all__ = [
+    '_needs_unprivileged',
+    '_needs_git',
+]
 
 # gates the tests that rely on a permission denial
 _needs_unprivileged = pytest.mark.skipif(
