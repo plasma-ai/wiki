@@ -132,18 +132,15 @@ def library_text(command: Command, judge: Optional[Judge]) -> bool:
     pattern = _pattern(command.args, judge)
     settings = _settings(command.first.settings, judge)
     naming = settings['pattern']
-    # excuse the text of an invalid pattern, where v1's is what its own `re`
-    # raises with
+    # excuse the text of an invalid pattern or of malformed settings, where
+    # v1's is what its own `re` or `json` raises with: v1 refuses some JSON
+    # text in words of its own before `json` raises on it
     invalid = [(opened[0], pattern) for opened in _INVALID.finditer(first)]
-    for prefix, verdict in (*invalid, (_NAMING, naming)):
+    for prefix, verdict in (*invalid, (_NAMING, naming), (_MALFORMED, settings)):
         if (verdict is None) or (verdict['error'] is None):
             continue
         tails = _tails(first, second, prefix)
         if (tails is not None) and (tails[0] == verdict['error'].encode('utf-8')):
-            return True
-    # excuse the text of malformed settings, where v1's own `json` raises
-    if settings['error'] is not None:
-        if _tails(first, second, _MALFORMED) is not None:
             return True
     # excuse the text of SQLite behind an invalid query
     for opened in _QUERY.finditer(first):

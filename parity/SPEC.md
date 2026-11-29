@@ -1235,7 +1235,7 @@ harness did not choose: D1, D2 and D3.
   with. `Error: naming.pattern in .wiki/settings.json is not a valid regex: `,
   held the same way for the pattern of the settings file.
   `Error: Malformed JSON in .wiki/settings.json: `, where the judge's
-  `json.loads` raises on the file's text.
+  `json.loads` raises on the file's text and v1's text is what it raises with.
   `Error: Invalid FTS5 query <the query's repr>: `, which needs no judge: the
   text behind it is SQLite's.
 - **D1, one line.** A text runs from the prefix to the end of its line, and that

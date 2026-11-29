@@ -21,7 +21,7 @@ a `_merge` error line, `error:` where v1 prints the Python exception class \
 name. The stream and the exit code still match, \
 and so does the wiki-written prefix where there is one. The `re` and JSON \
 clauses apply only when the oracle's own `re.compile` or `json.loads` raises \
-on the input.\
+on the input and v1's text is what it raises with.\
 """
 reason = """
 The SQLite text belongs to the library version. The `re` and JSON texts are \

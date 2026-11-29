@@ -39,6 +39,9 @@ _INSIDE = (
 _MALFORMED = b'Error: Malformed JSON in .wiki/settings.json: '
 _QUERY = b"Error: Invalid FTS5 query '\"': "
 _INVALID = b"Error: Invalid regex '(': "
+# the text `json` raises on a settings file cut short, `{"parity": `, which v1
+# prints behind its prefix
+_RAISED = b'Expecting value: line 1 column 12 (char 11)\n'
 # a usage error as v1 prints one that wiki's own code raised, the same in
 # another layout, and one the parser detected
 _USAGE = (
@@ -258,11 +261,11 @@ def _record(
             (),
             None,
         ),
-        # D1: a text after the prefix, where v1's own reader raises
+        # D1: a text after the prefix, where v1's is what its own reader raises
         (
             ('lint',),
             b'{"parity": ',
-            (b'', _MALFORMED + b'one\n', 2),
+            (b'', _MALFORMED + _RAISED, 2),
             (b'', _MALFORMED + b'two\n', 2),
             (),
             'D1',
@@ -270,7 +273,7 @@ def _record(
         (
             ('lint',),
             b'{"parity": ',
-            (b'', _MALFORMED + b'one\n', 2),
+            (b'', _MALFORMED + _RAISED, 2),
             (b'', _MALFORMED + b'\n', 2),
             (),
             None,
@@ -278,7 +281,7 @@ def _record(
         (
             ('lint',),
             b'{"parity": ',
-            (b'', _MALFORMED + b'one\n', 2),
+            (b'', _MALFORMED + _RAISED, 2),
             (b'', _MALFORMED + b'two\nmore\n', 2),
             (),
             None,
@@ -286,7 +289,7 @@ def _record(
         (
             ('lint',),
             b'{"parity": ',
-            (b'', _MALFORMED + b'one\nmore\n', 2),
+            (b'', _MALFORMED + _RAISED + b'more\n', 2),
             (b'', _MALFORMED + b'two\n', 2),
             (),
             None,
@@ -294,7 +297,7 @@ def _record(
         (
             ('lint',),
             b'{"parity": ',
-            (b'', _MALFORMED + b'one\n', 2),
+            (b'', _MALFORMED + _RAISED, 2),
             (b'', _MALFORMED + b'two\n', 1),
             (),
             None,
@@ -302,18 +305,44 @@ def _record(
         (
             ('lint',),
             b'{"parity": 1}',
-            (b'', _MALFORMED + b'one\n', 2),
+            (b'', _MALFORMED + _RAISED, 2),
+            (b'', _MALFORMED + b'two\n', 2),
+            (),
+            None,
+        ),
+        # D1: no library's text, where v1 refuses the JSON text in words of its
+        # own before `json` raises on it
+        (
+            ('lint',),
+            b'{"parity": ' + b'9' * 4301 + b'}',
+            (b'', _MALFORMED + b'number too large to represent\n', 2),
             (b'', _MALFORMED + b'two\n', 2),
             (),
             None,
         ),
         (
             ('lint',),
-            b'{"parity": ' + b'9' * 4301 + b'}',
-            (b'', _MALFORMED + b'one\n', 2),
+            b'{"parity": NaN,}',
+            (b'', _MALFORMED + b'NaN is not a JSON number\n', 2),
             (b'', _MALFORMED + b'two\n', 2),
             (),
-            'D1',
+            None,
+        ),
+        (
+            ('lint',),
+            b'{"a": 1, "a": 2} x',
+            (b'', _MALFORMED + b"duplicate key 'a'\n", 2),
+            (b'', _MALFORMED + b'two\n', 2),
+            (),
+            None,
+        ),
+        (
+            ('lint',),
+            b'[' * 130 + b'x',
+            (b'', _MALFORMED + b'nested more than 127 levels deep\n', 2),
+            (b'', _MALFORMED + b'two\n', 2),
+            (),
+            None,
         ),
         # D1: a text after the query, behind v1's own prefix
         (
@@ -429,7 +458,10 @@ def _record(
         "malformed with a line behind v1's text",
         'malformed with another exit code',
         'malformed where v1 reads',
-        'malformed by the digit limit',
+        'malformed past the digit limit',
+        'malformed by NaN',
+        'malformed by a key named twice',
+        'malformed past the depth limit',
         'query text',
         'query text behind another prefix',
         'pattern text',
@@ -465,13 +497,13 @@ def test_classifier_excuses_only_its_own_frame(
     one part of the frame: a refusal that printed, wrote, ran long, met a
     v1 that refused too or named another settings field; a library's text
     with no text, with a line behind it, with another exit code, behind
-    another prefix or none, or where v1's own reader does not raise; a
+    another prefix or none, where v1's own reader does not raise, or where
+    v1 words its own refusal of the JSON text before its reader raises (an
+    integer past the digit limit, NaN, a key named twice, deep nesting); a
     usage error that wrote, printed, said nothing or holds a line beside
     the kept message; a page where no help was asked for or none was
-    shown. Every neighbor stays a difference. The
-    pattern of a ``match`` command is found as the command line finds it,
-    and v1's reader raises on an integer past its digit limit as it does
-    on a syntax error.
+    shown. Every neighbor stays a difference. The pattern of a ``match``
+    command is found as the command line finds it.
     """
     one = _record(tmp_path, *first, settings=settings)
     two = _record(tmp_path, *second, touched=touched, settings=settings)
@@ -500,7 +532,7 @@ def test_classifier_excuses_only_its_own_frame(
         ),
         (
             b'{"parity": ',
-            (b'', _MALFORMED + b'one\n', 2),
+            (b'', _MALFORMED + _RAISED, 2),
             (b'', _MALFORMED + b'two\n', 2),
             'D1',
             ['one', 'two'],
