@@ -76,12 +76,14 @@ def _wiki(
     -- so commands that write under the home directory (install
     targets) never touch or depend on the developer's real one. ``env``
     sets or removes variables for this run alone (see ``_env``), so a
-    test never changes ``os.environ`` to reach the subprocess.
+    test never changes ``os.environ`` to reach the subprocess. ``env``
+    cannot set ``HOME`` or ``OFFLINE_MODE``: ``home`` and
+    ``allow_download`` control those.
     """
     overlay = {
+        **(env or {}),
         OFFLINE_MODE: 'false' if allow_download else 'true',
         'HOME': str(home if home is not None else cwd),
-        **(env or {}),
     }
     return subprocess.run(
         [WIKI, *args],
