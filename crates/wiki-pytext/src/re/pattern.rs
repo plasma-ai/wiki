@@ -197,6 +197,15 @@ impl Pattern {
             .find_map(|(known, index)| (known == name).then_some(*index))
     }
 
+    /// Returns each group name with the number of its group, in the order
+    /// of the pattern.
+    pub fn group_names(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.tree
+            .names
+            .iter()
+            .map(|(name, index)| (name.as_str(), *index))
+    }
+
     /// Returns whether [`Self::search`] finds a match in `text`.
     pub fn is_match(&self, text: &str) -> bool {
         self.engine(Anchor::Search, text).is_match(text)
