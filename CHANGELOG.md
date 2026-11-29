@@ -36,10 +36,11 @@ may include breaking changes, each listed under a Breaking heading.
   one stderr line per run, before the command's other notes, in the order the
   keys stand in the file. The key is still ignored and exit codes do not change.
   `wiki lint --json` lists each warning in its document instead, as a note of
-  kind `settings_warning` with `path`, `key` and `reason` fields, and
-  `wiki lint --count` only counts it. `wiki read`, `search`, `match`, `map`,
-  `config` and the merge driver print none. A `.wiki/wiki.py` hook that reads a
-  key of its own lists it in its class's `settings_keys` table.
+  kind `settings_warning` (`SettingsWarningEvent`, hook `on_settings_warning`)
+  with `path`, `key` and `reason` fields, and `wiki lint --count` only counts
+  it. `wiki read`, `search`, `match`, `map`, `config` and the merge driver print
+  none. A `.wiki/wiki.py` hook that reads a key of its own lists it in its
+  class's `settings_keys` table.
 - The same warning names an `exclude.patterns` entry that starts or ends with a
   space, such as `"drafts "`. The pattern is not trimmed: the space is part of
   it, so it leaves `drafts/` indexed.
@@ -70,14 +71,16 @@ may include breaking changes, each listed under a Breaking heading.
   the form feed a tool leaves where `\frac` stood. There is one note for each
   file, with the first line and the count, and a `no-lint` region is skipped. It
   is a note under `lint.strict` too. In `--json` its kind is
-  `content_control_character`.
+  `content_control_character` (`ContentControlCharacterEvent`, hook
+  `on_content_control_character`).
 - `wiki lint` notes a wiki whose index files are mapped to the merge driver but
   whose pages are not: git maps the root `_index.md` to `merge=wiki` and not a
   page in the wiki root. Such pages merge as plain text and conflict on their
   `updated:` lines. `wiki config` adds the mapping, in a `.gitattributes` in the
   wiki root that you commit. A wiki with no mapping at all, a wiki the
   repository ignores and a wiki outside a repository draw no note. In `--json`
-  its kind is `page_merge_unmapped`.
+  its kind is `page_merge_unmapped` (`PageMergeUnmappedEvent`, hook
+  `on_page_merge_unmapped`).
 
 ### Changed
 
