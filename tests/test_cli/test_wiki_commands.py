@@ -2085,6 +2085,7 @@ def test_update_names_a_lone_skip_and_counts_a_repeated_kind(
     runs = [[]] if racing else [[], ['--check']]
     for args in runs:
         three = _wiki(root, 'update', *args, '--path', str(root))
+        assert three.returncode == 0, (args, three.stdout + three.stderr)
         lines = three.stderr.splitlines()
         assert many in lines
         assert lone not in lines
@@ -2982,14 +2983,14 @@ def test_lint_fails_on_latex_in_a_double_quoted_desc(tmp_path: pathlib.Path) -> 
     assert _wiki(root, 'update', '--path', str(root)).returncode == 0
 
     prose = _wiki(root, 'lint', '--path', str(root))
-    assert prose.returncode == 1
+    assert prose.returncode == 1, prose.stdout + prose.stderr
     assert prose.stdout.splitlines()[0] == (
         'bound.md: Control character in desc (line 3): U+000A (\\n), U+0009 (\\t),'
         ' U+000C (\\f); a backslash starts an escape inside double quotes, so write'
         ' LaTeX in single quotes or a block scalar, or double each backslash'
     )
     as_json = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert as_json.returncode == 1
+    assert as_json.returncode == 1, as_json.stdout + as_json.stderr
     assert json.loads(as_json.stdout)['issues'] == [
         {
             'severity': 'issue',
@@ -3020,7 +3021,7 @@ def test_lint_notes_a_form_feed_in_a_page_body(tmp_path: pathlib.Path) -> None:
     line = 'half.md: Control character in content (line 10): U+000C'
     assert line in prose.stderr.splitlines()
     as_json = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert as_json.returncode == 0
+    assert as_json.returncode == 0, as_json.stdout + as_json.stderr
     notes = json.loads(as_json.stdout)['notes']
     assert [note for note in notes if note['kind'] == 'content_control_character'] == [
         {
@@ -3038,7 +3039,7 @@ def test_lint_notes_a_form_feed_in_a_page_body(tmp_path: pathlib.Path) -> None:
     _write(root / 'third.md', _page('third', 'A third.', 'The value $\x0crac13$.'))
     assert _wiki(root, 'update', '--path', str(root)).returncode == 0
     condensed = _wiki(root, 'lint', '--path', str(root))
-    assert condensed.returncode == 0
+    assert condensed.returncode == 0, condensed.stdout + condensed.stderr
     assert '2 files have control characters in content' in condensed.stderr.splitlines()
 
 
@@ -4318,7 +4319,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
         unmapped
     ]
     as_json = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert as_json.returncode == 0
+    assert as_json.returncode == 0, as_json.stdout + as_json.stderr
     notes = json.loads(as_json.stdout)['notes']
     assert [note for note in notes if 'merge' in note['kind']] == [
         {'severity': 'note', 'kind': 'page_merge_unmapped', 'text': unmapped}
@@ -4327,7 +4328,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
     # a clone with no driver registered either draws that note first
     _git(tmp_path, 'config', '--unset', 'merge.wiki.driver')
     both = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert both.returncode == 0
+    assert both.returncode == 0, both.stdout + both.stderr
     notes = json.loads(both.stdout)['notes']
     assert [note['kind'] for note in notes if 'merge' in note['kind']] == [
         'merge_driver_unconfigured',
@@ -4337,7 +4338,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
     # config wires both halves, and neither note is left
     assert _wiki(root, 'config', '--path', str(root)).returncode == 0
     wired = _wiki(root, 'lint', '--path', str(root))
-    assert wired.returncode == 0
+    assert wired.returncode == 0, wired.stdout + wired.stderr
     assert 'merge=wiki' not in wired.stderr
 
 
