@@ -8,7 +8,7 @@ import warnings
 __all__ = []
 
 
-def quiet_compile(pattern: str, flags: int = 0, /) -> re.Pattern[str]:
+def quiet_compile(pattern: str, /, *, flags: int = 0) -> re.Pattern[str]:
     """Compile ``pattern``, silencing the set syntax warnings ``re.compile`` gives.
 
     ``re.compile`` warns that ``[[`` and a doubled ``--``, ``&&``, ``~~``

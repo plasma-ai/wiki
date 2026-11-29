@@ -2890,7 +2890,7 @@ class Wiki:
         # NOTE: the parser refuses a repeat count past its limit and a nesting
         #   past the interpreter's stack with errors of their own
         try:
-            regex = wiki.util.re.quiet_compile(pattern, flags)
+            regex = wiki.util.re.quiet_compile(pattern, flags=flags)
         except (re.error, OverflowError, RecursionError) as e:
             raise ValueError(f'Invalid regex {pattern!r}: {e}') from e
         # resolve folder scope
