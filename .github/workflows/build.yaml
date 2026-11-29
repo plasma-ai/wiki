@@ -96,6 +96,8 @@ jobs:
             exit 1
           fi
       - name: Smoke-test installed sdist
+        env:
+          CARGO_BUILD_WARNINGS: warn
         run: |
           uv venv smoke
           uv pip install --python smoke/bin/python dist/*.tar.gz

@@ -521,14 +521,6 @@ repository's own can hold it, such as a `mod` line, an `#[expect]` or a field of
 the configuration. `cruft update` and `cruft diff` render the template, whose
 hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
 
-The root manifest allows one warning the template denies with the rest,
-`cargo::unused_workspace_dependencies`, in a `[workspace.lints.cargo]` table of
-its own. The sdist holds the root manifest and only the crates the binary links,
-so a dependency that another crate alone declares is unused there, and the
-`build` job installs the sdist with warnings denied. `cargo shear --locked` in
-the `lint` job holds every entry of `[workspace.dependencies]` to a user in the
-whole workspace. The table goes when the binary links every crate.
-
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
 It reads git's files and never runs git, which refuses a checkout that another
 user owns; a build outside a checkout, such as one from the sdist, has no id.
