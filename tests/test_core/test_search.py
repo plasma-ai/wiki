@@ -267,7 +267,7 @@ def test_search_propagates_non_query_operational_errors(
         encoding='utf-8',
     )
 
-    class LockedConnection(sqlite3.Connection):
+    class MockLockedConnection(sqlite3.Connection):
         """Fail the ranked MATCH query with a lock, not a query error."""
 
         def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
@@ -280,7 +280,7 @@ def test_search_propagates_non_query_operational_errors(
     original_connect = sqlite3.connect
 
     def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
-        return original_connect(*args, factory=LockedConnection, **kwargs)
+        return original_connect(*args, factory=MockLockedConnection, **kwargs)
 
     monkeypatch.setattr(sqlite3, 'connect', connect)
     with pytest.raises(sqlite3.OperationalError, match='database is locked'):
@@ -546,7 +546,7 @@ def test_search_heals_a_readonly_index_family(
         shm = cache.with_name(cache.name + '-shm')
         assert shm.stat().st_mode & 0o200 == 0
 
-        class LockedConnection(sqlite3.Connection):
+        class MockLockedConnection(sqlite3.Connection):
             """Fail the write lock with a lock while the stale -shm stands."""
 
             def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
@@ -560,7 +560,7 @@ def test_search_heals_a_readonly_index_family(
         original_connect = sqlite3.connect
 
         def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
-            return original_connect(*args, factory=LockedConnection, **kwargs)
+            return original_connect(*args, factory=MockLockedConnection, **kwargs)
 
         monkeypatch.setattr(sqlite3, 'connect', connect)
 

@@ -19,7 +19,7 @@ __all__ = [
     '_git',
     '_git_repo',
     '_capture_notices',
-    'CategorizedWiki',
+    'SampleCategorizedWiki',
     '_make_wiki',
     '_make_category_folder',
     '_set_exclude_patterns',
@@ -87,7 +87,7 @@ def _capture_notices(wiki: Wiki) -> list[Event]:
     return notices
 
 
-class CategorizedWiki(Wiki):
+class SampleCategorizedWiki(Wiki):
     """Wiki subclass with category ordering for tests."""
 
     category_order = ['node', 'store']
