@@ -32,7 +32,7 @@ from .conftest import GIT, WIKI, _env, _git, _git_repo, _wiki
 __all__ = [
     'test_command_errors_exit_two',
     'test_empty_path_is_a_usage_error',
-    'test_empty_path_error_order',
+    'test_empty_path_is_the_first_error_a_command_reports',
     'test_untrusted_hook_refusal_exits_two',
     'test_update_check_separates_pending_from_error',
     'test_page_that_is_not_utf8_stops_a_command_naming_the_byte',
@@ -510,7 +510,7 @@ def test_empty_path_is_a_usage_error(
     ],
     ids=['bad-slice', 'exclusive-pair', 'bad-number'],
 )
-def test_empty_path_error_order(
+def test_empty_path_is_the_first_error_a_command_reports(
     tmp_path: pathlib.Path,
     args: tuple[str, ...],
     error: str,
@@ -2046,7 +2046,7 @@ def test_update_counts_files_with_malformed_frontmatter(tmp_path: pathlib.Path) 
             '3 empty or truncated indexes (restore from git or delete to rebuild)',
         ),
     ],
-    ids=['invalid_name', 'concurrent_edit', 'malformed_frontmatter', 'empty_index'],
+    ids=['invalid-name', 'concurrent-edit', 'malformed-frontmatter', 'empty-index'],
 )
 def test_update_names_a_lone_skip_and_counts_a_repeated_kind(
     tmp_path: pathlib.Path,
@@ -6361,7 +6361,20 @@ def test_version_flag_reports_a_version(tmp_path: pathlib.Path) -> None:
         ('lint',),
         ('map',),
     ],
-    ids=lambda command: command[0] if command else 'wiki',
+    ids=[
+        'wiki',
+        'install',
+        'init',
+        'config',
+        'trust',
+        'read',
+        'search',
+        'match',
+        'update',
+        'new',
+        'lint',
+        'map',
+    ],
 )
 def test_short_help_flag_prints_the_help_page(
     tmp_path: pathlib.Path,
