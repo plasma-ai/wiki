@@ -54,8 +54,6 @@ may include breaking changes, each listed under a Breaking heading.
 - `-h` works as `--help`, on `wiki` and on every command but the merge driver's
   `wiki _merge`, which takes no help option, so a pathname such as `-h.md` is
   always merged.
-- `wiki` with no command prints the help page, on stderr, and exits 2. Before,
-  it printed a usage line and `Error: Missing command.`
 - `wiki lint` reports a `name`, `title`, `desc` or `category` in double quotes
   that holds a control character. YAML reads a backslash there as an escape, so
   `"$\frac{1}{2}$"` holds a form feed, and `wiki update` copies it into the
@@ -133,6 +131,8 @@ may include breaking changes, each listed under a Breaking heading.
   read a page it meant to slice. `wiki read` also checks its slice before it
   looks for the wiki, so a malformed slice is reported as one whatever a
   non-empty `--path` names.
+- `wiki` with no command prints the help page, on stderr, and exits 2. Before,
+  it printed a usage line and `Error: Missing command.`
 
 ### Fixed
 
