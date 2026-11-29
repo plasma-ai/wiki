@@ -145,8 +145,8 @@ may include breaking changes, each listed under a Breaking heading.
   in place of a raw Python error or, for a number in `naming.reserved`, no error
   at all.
 - A `.wiki/settings.json` that cannot be read (no permission, a folder or a
-  symlink loop at its path, a file where the `.wiki` folder belongs) gets an
-  error that names the file and the cause, such as
+  symlink loop at its path, a file where the `.wiki` folder belongs) stops each
+  command that reads it with an error that names the file and the cause, such as
   `Cannot read .wiki/settings.json (Permission denied).`, in place of a raw
   Python error. A folder or a symlink loop at the path is no longer first
   reported as a missing settings file that `wiki update` will restore, and
