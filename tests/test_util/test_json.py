@@ -9,13 +9,24 @@ import pytest
 from wiki.util.json import strict_loads
 
 __all__ = [
+    'test_strict_loads_reads_nesting_up_to_the_limit',
     'test_strict_loads_counts_no_bracket_inside_a_string',
     'test_strict_loads_keeps_the_syntax_error_of_an_unterminated_string',
 ]
 
+# the deepest nesting a strict reader such as serde_json accepts, one level
+# short of the 128 strict_loads refuses
+_DEEPEST = 127
 # more brackets than the nesting limit allows, so a count that read the ones
 # inside a string would refuse the text
 _BRACKETS = 200
+
+
+def test_strict_loads_reads_nesting_up_to_the_limit() -> None:
+    """Arrays nested as deep as a strict reader accepts are read."""
+    text = '[' * _DEEPEST + ']' * _DEEPEST
+    read_back = json.dumps(strict_loads(text), separators=(',', ':'))
+    assert read_back == text
 
 
 @pytest.mark.parametrize(
