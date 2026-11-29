@@ -834,20 +834,22 @@ def test_timestamp_format_rejects_an_unsupported_directive(
 
     The first one at fault is named by its ``%`` and the character after
     it, a ``%`` that ends the format by itself, and the message lists the
-    set. Nothing is stamped under the format first.
+    set. Nothing is stamped under the format, and lint refuses it alike.
     """
     _make_wiki(tmp_path, folders={'core': ['design']})
     (tmp_path / 'page.md').write_text('Body.\n', encoding='utf-8')
     path = tmp_path / '.wiki' / 'settings.json'
     path.write_text(json.dumps({'timestamp': {'format': format}}), encoding='utf-8')
-
-    with pytest.raises(ValueError) as excinfo:
-        Wiki(tmp_path).update()
-    assert str(excinfo.value) == (
+    message = (
         f'Unsupported timestamp.format directive {directive!r} (must be one of'
         f' %Y, %m, %d, %H, %M, %S, %z, %%), got {json.dumps(format)} in'
         ' .wiki/settings.json.'
     )
+
+    for operation in (Wiki(tmp_path).update, Wiki(tmp_path).lint):
+        with pytest.raises(ValueError) as excinfo:
+            operation()
+        assert str(excinfo.value) == message
     assert (tmp_path / 'page.md').read_text(encoding='utf-8') == 'Body.\n'
 
 
