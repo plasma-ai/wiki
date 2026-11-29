@@ -5,19 +5,16 @@ from __future__ import annotations
 import pathlib
 import subprocess
 
-import pytest
+from tests._helpers import WIKI, _env
 
-from .conftest import WIKI, _env, _wiki
+from .conftest import _needs_wiki, _wiki
 
 __all__ = [
     'test_not_found_message_is_clean',
     'test_broken_pipe_is_quiet',
 ]
 
-pytestmark = pytest.mark.skipif(
-    WIKI is None,
-    reason='wiki console script not installed',
-)
+pytestmark = _needs_wiki
 
 
 # ------ output behaviors

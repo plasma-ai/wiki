@@ -108,6 +108,7 @@ html_static_path = ['_static']
 html_theme = 'pydata_sphinx_theme'
 
 html_favicon = '_static/favicon.png'
+# NOTE: the Typekit kit serves the neue-haas-grotesk faces custom.css names
 html_css_files = ['https://use.typekit.net/zfv6aax.css', 'custom.css']
 html_title = 'Wiki Documentation'
 html_file_suffix = '.html'
@@ -138,6 +139,8 @@ html_theme_options = {
     # Enable 'Edit this Page' button (see configuration below)
     'use_edit_page_button': False,
     # Icons with links to show at top of page
+    # NOTE: icon_links in place of github_url, which renders the square
+    #   GitHub icon rather than the plain mark
     'icon_links': [
         {
             'name': 'GitHub',

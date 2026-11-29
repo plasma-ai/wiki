@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import os
 import pathlib
+import pickle
 import re
 import shutil
 import unicodedata
@@ -21,18 +22,19 @@ from typing import Optional
 import pytest
 import yaml
 
+from tests._helpers import _needs_git
 from wiki.core import format
 from wiki.core.wiki import Wiki
+from wiki.exceptions import PageDecodeError
 from wiki.util import filesystem
 
 from ._helpers import (
-    CategorizedWiki,
+    SampleCategorizedWiki,
     _capture_notices,
     _git,
     _git_repo,
     _make_category_folder,
     _make_wiki,
-    _needs_git,
     _set_exclude_patterns,
     page_index,
 )
@@ -83,6 +85,7 @@ __all__ = [
     'test_update_announces_created_index',
     'test_update_announces_adoption',
     'test_update_announces_desc_overwrite',
+    'test_desc_overwrite_names_the_file_of_a_page_beside_its_namesake',
     'test_placeholder_child_desc_never_propagates',
     'test_update_trailing_whitespace_desc_converges_quietly',
     'test_update_rewrapped_desc_converges_quietly',
@@ -105,7 +108,7 @@ __all__ = [
     'test_update_inserts_timestamps_in_canonical_order',
     'test_update_inserts_desc_in_schema_order',
     'test_update_enforces_canonical_field_order',
-    'test_read_frontmatter_category',
+    'test_read_frontmatter_category_returns_one_line_or_an_empty_string',
     'test_quoted_desc_propagates_and_lints_clean',
     'test_update_reads_category_and_title_per_yaml',
     'test_update_category_labels',
@@ -1568,6 +1571,42 @@ def test_update_announces_desc_overwrite(tmp_path: pathlib.Path) -> None:
     assert 'Overwrote desc:' not in '\n'.join(event.description for event in notices)
 
 
+def test_desc_overwrite_names_the_file_of_a_page_beside_its_namesake(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The overwrite notice names the real file of a page that links by full name.
+
+    ``Makefile.md`` beside ``Makefile`` links as ``Makefile.md``, suffix
+    included, so the place to edit is the target as written: the target
+    plus ``.md`` names no file.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': []})
+    (tmp_path / 'tools' / 'Makefile').write_text('all:\n', encoding='utf-8')
+    (tmp_path / 'tools' / 'Makefile.md').write_text(
+        '---\nname: tools/Makefile.md\ndesc: Documentation for the build.\n---\n\n'
+        '# tools/Makefile.md\n\nBuild docs.\n',
+        encoding='utf-8',
+    )
+    wiki.update()
+
+    # hand-edit the page's row away from its frontmatter desc
+    index_path = tmp_path / 'tools' / '_index.md'
+    content = index_path.read_text(encoding='utf-8')
+    index_path.write_text(
+        content.replace('Documentation for the build.', 'Hand-edited description.'),
+        encoding='utf-8',
+    )
+
+    # the revert names the file that exists
+    notices = _capture_notices(wiki)
+    wiki.update()
+    err = '\n'.join(event.description for event in notices)
+    assert (
+        'Overwrote desc: [[tools/Makefile.md|Makefile.md]] in tools/_index.md'
+        ' (the page frontmatter desc wins; edit it in tools/Makefile.md)'
+    ) in err
+
+
 def test_placeholder_child_desc_never_propagates(tmp_path: pathlib.Path) -> None:
     """A child carrying the ``...`` placeholder propagates nothing.
 
@@ -2427,7 +2466,7 @@ def test_update_enforces_canonical_field_order(tmp_path: pathlib.Path) -> None:
         'absent',
     ],
 )
-def test_read_frontmatter_category(
+def test_read_frontmatter_category_returns_one_line_or_an_empty_string(
     frontmatter: str,
     expected: str,
 ) -> None:
@@ -2513,7 +2552,7 @@ def test_update_reads_category_and_title_per_yaml(
 def test_update_category_labels(tmp_path: pathlib.Path) -> None:
     """Update generates bracketed categorized labels from child category fields."""
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # create child folders, some carrying a category field
     for name, category in [('cache', 'node'), ('db', 'store'), ('util', '')]:
@@ -2535,7 +2574,7 @@ def test_category_propagates_and_clears(tmp_path: pathlib.Path) -> None:
     removes the line itself -- absence is the canonical unset form.
     """
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # create a folder with no category; first update -> plain parent label
     (tmp_path / 'cache').mkdir()
@@ -2566,7 +2605,7 @@ def test_category_propagates_and_clears(tmp_path: pathlib.Path) -> None:
 def test_sort_unlisted_category(tmp_path: pathlib.Path) -> None:
     """Categories not in category_order sort after listed ones, before uncategorized."""
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # listed category, unlisted category, and uncategorized
     _make_category_folder(tmp_path, 'a_listed', 'node')
@@ -2583,7 +2622,7 @@ def test_sort_unlisted_category(tmp_path: pathlib.Path) -> None:
 def test_page_category(tmp_path: pathlib.Path) -> None:
     """A categorized .md page gets a bracketed prefix; a non-md file never does."""
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # a markdown page with a category field
     (tmp_path / 'design.md').write_text(
@@ -2782,13 +2821,20 @@ def test_undecodable_page_error_names_the_file(
     """A non-UTF-8 ``.md`` page aborts update/lint naming the culprit.
 
     The decode error alone carries only a byte offset -- unactionable on
-    a tree of thousands of files -- so the re-raise appends the offending
-    file's relative path.
+    a tree of thousands of files -- so the error leads with the offending
+    file's relative path and carries it as ``path``. It stays a
+    ``UnicodeDecodeError``, so a caller's handler for one still catches
+    it, and it pickles, so a caller that runs the wiki in a worker process
+    receives it with its message and path.
     """
     wiki = _make_wiki(tmp_path, folders={'core': ['design']})
     (tmp_path / 'core' / 'badpage.md').write_bytes(b'# bad\n\nbody \xff\xfe\n')
-    with pytest.raises(UnicodeDecodeError, match=r'badpage\.md'):
+    with pytest.raises(UnicodeDecodeError, match=r'^core/badpage\.md: ') as excinfo:
         getattr(wiki, command)()
+    assert isinstance(excinfo.value, PageDecodeError)
+    received = pickle.loads(pickle.dumps(excinfo.value))  # noqa: S301
+    assert str(received) == str(excinfo.value)
+    assert (excinfo.value.path, received.path) == ('core/badpage.md', 'core/badpage.md')
 
 
 @pytest.mark.parametrize(

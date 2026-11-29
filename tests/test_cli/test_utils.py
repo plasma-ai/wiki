@@ -7,38 +7,42 @@ import fcntl
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
 import time
+import warnings
 from typing import Optional
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from tests._helpers import _env, _git, _needs_git
 from wiki.cli import cmd, utils
 from wiki.cli.utils import (
     configure_git_merge_driver,
     enclosing_wiki_root,
     is_trusted,
     load_wiki_class,
+    pattern_hints,
     resolve_wiki,
     resolve_wiki_root,
     trust_root,
 )
 from wiki.core.wiki import Wiki
 
-from .conftest import GIT, _env, _git, _git_repo
+from .conftest import _git_repo
 
 __all__ = [
-    'test_resolve_wiki_root',
+    'test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir',
     'test_resolve_wiki_root_prefers_declared_marker',
     'test_resolve_wiki_root_falls_back_to_declared_subdir',
     'test_resolve_wiki_root_fallback_nominations',
     'test_resolver_refuses_ambiguous_root',
     'test_resolve_wiki_corroboration_notices',
-    'test_load_wiki_class',
+    'test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass',
     'test_load_wiki_class_refuses_untrusted_hook',
     'test_trust_root_records_resolved_root',
     'test_trust_root_skips_rewrite_when_already_trusted',
@@ -59,10 +63,12 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
+    'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
-    'test_configure_git_merge_driver',
+    'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
+    'test_merge_driver_names_each_gitattributes_it_skips',
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
     'test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki',
@@ -72,7 +78,7 @@ __all__ = [
 # ------ resolve_wiki_root
 
 
-def test_resolve_wiki_root(
+def test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -261,7 +267,9 @@ def test_resolve_wiki_corroboration_notices(
 # ------ load_wiki_class
 
 
-def test_load_wiki_class(tmp_path: pathlib.Path) -> None:
+def test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass(
+    tmp_path: pathlib.Path,
+) -> None:
     """Loads the default ``Wiki`` or the subclass named by the sole ``__all__`` entry."""
     # no config file -- returns default Wiki (a hookless wiki needs no trust)
     cls = load_wiki_class(tmp_path)
@@ -902,15 +910,15 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
     present.
     """
 
-    class WrapperWiki(Wiki):
+    class SampleWrapperWiki(Wiki):
         """Wiki subclass standing in for a wrapping CLI's default."""
 
     root = tmp_path / 'docs'
     root.mkdir()
     _declare_root(root)
     # the passed default is instantiated for a hookless wiki
-    wiki = resolve_wiki(str(root), default=WrapperWiki)
-    assert type(wiki) is WrapperWiki
+    wiki = resolve_wiki(str(root), default=SampleWrapperWiki)
+    assert type(wiki) is SampleWrapperWiki
     # the bare default remains the base class
     assert type(resolve_wiki(str(root))) is Wiki
     # a hook still overrides any default (once the root is trusted to run it)
@@ -922,7 +930,8 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
         "__all__ = ['HookWiki']\n",
         encoding='utf-8',
     )
-    assert type(resolve_wiki(str(root), default=WrapperWiki)).__name__ == 'HookWiki'
+    hooked = resolve_wiki(str(root), default=SampleWrapperWiki)
+    assert type(hooked).__name__ == 'HookWiki'
 
 
 # ------ command error wrapper
@@ -967,10 +976,29 @@ def test_interrupt_reports_and_exits_130() -> None:
     assert result.stderr == 'Interrupted.\n'
 
 
+# ------ pattern_hints
+
+
+def test_pattern_hints_depend_on_the_pattern_alone() -> None:
+    """A pattern draws the same lines whatever compiled before it.
+
+    Python answers a pattern it has compiled from a cache, without the
+    parse that warns, so lines read off that warning could vanish for a
+    pattern another caller compiled first, or on a second ask.
+    """
+    pattern = '[[foo|bar]]'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        re.compile(pattern)
+    hints = pattern_hints(pattern)
+    assert len(hints) == 1
+    assert pattern_hints(pattern) == hints
+
+
 # ------ configure_git_merge_driver
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_wiring_ignores_ambient_git_dir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1008,13 +1036,15 @@ def test_merge_driver_wiring_ignores_ambient_git_dir(
     assert own.splitlines() == ['# Wiki page merge driver', '*.md merge=wiki']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
-def test_configure_git_merge_driver(tmp_path: pathlib.Path) -> None:
+@_needs_git
+def test_merge_driver_wiring_sets_the_driver_and_glob_without_committing(
+    tmp_path: pathlib.Path,
+) -> None:
     """Wiring sets the git driver and writes the glob without ever committing.
 
-    A no-op outside a git repo; idempotent; and -- per the org's
-    never-auto-commit rule -- it writes ``.gitattributes`` to the working tree
-    only, never staging or committing it. The driver is registered as the
+    A no-op outside a git repo; idempotent; and, since wiki never commits on
+    the user's behalf, it writes ``.gitattributes`` to the working tree only,
+    never staging or committing it. The driver is registered as the
     stable ``wiki _merge`` command -- an absolute path into the installing
     venv silently breaks on a rebuild/move.
     """
@@ -1059,7 +1089,7 @@ _INDEX_BLOCK = '# Wiki index merge driver\n**/_index.md merge=wiki\n'
 _PAGE_BLOCK = '# Wiki page merge driver\n*.md merge=wiki\n'
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('folder', 'current', 'expected'),
     argvalues=[
@@ -1148,7 +1178,7 @@ def test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki(
         assert written == expected
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_skips_dirty_gitattributes(tmp_path: pathlib.Path) -> None:
     """The wiring leaves ``.gitattributes`` untouched while it has pending edits.
 
@@ -1180,7 +1210,95 @@ def test_merge_driver_skips_dirty_gitattributes(tmp_path: pathlib.Path) -> None:
     assert '**/_index.md merge=wiki' in attributes.read_text(encoding='utf-8')
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('folder', 'committed', 'pending', 'expected'),
+    argvalues=[
+        (
+            'wiki',
+            {'.gitattributes': '*.png binary\n'},
+            {'.gitattributes': '*.png binary\n*.jpg binary\n'},
+            [('.gitattributes', "'**/_index.md merge=wiki'")],
+        ),
+        (
+            'wiki',
+            {'.gitattributes': _INDEX_BLOCK},
+            {'wiki/.gitattributes': '*.svg binary\n'},
+            [('wiki/.gitattributes', "'*.md merge=wiki'")],
+        ),
+        (
+            'wiki',
+            {},
+            {'.gitattributes': '*.png binary\n', 'wiki/.gitattributes': '\n'},
+            [
+                ('.gitattributes', "'**/_index.md merge=wiki'"),
+                ('wiki/.gitattributes', "'*.md merge=wiki'"),
+            ],
+        ),
+        (
+            '',
+            {},
+            {'.gitattributes': '*.png binary\n'},
+            [('.gitattributes', "'**/_index.md merge=wiki' and '*.md merge=wiki'")],
+        ),
+        (
+            '',
+            {},
+            {'.gitattributes': _INDEX_BLOCK},
+            [('.gitattributes', "'*.md merge=wiki'")],
+        ),
+        (
+            'wiki',
+            {},
+            {'.gitattributes': _INDEX_BLOCK, 'wiki/.gitattributes': _PAGE_BLOCK},
+            [],
+        ),
+    ],
+    ids=[
+        'root-modified',
+        'wiki-untracked',
+        'both-untracked',
+        'repo-root-wiki',
+        'repo-root-wiki-indexes-mapped',
+        'both-mapped-uncommitted',
+    ],
+)
+def test_merge_driver_names_each_gitattributes_it_skips(
+    tmp_path: pathlib.Path,
+    folder: str,
+    committed: dict[str, str],
+    pending: dict[str, str],
+    expected: list[tuple[str, str]],
+) -> None:
+    """The wiring returns one line for each ``.gitattributes`` it leaves alone.
+
+    A file with uncommitted changes, modified or new, keeps its bytes, and
+    its line names the file and every mapping line it lacks, the
+    repository root's file first. A file that already holds its mapping
+    draws no line, committed or not.
+    """
+    _git_repo(tmp_path)
+    wiki_dir = tmp_path / folder
+    wiki_dir.mkdir(exist_ok=True)
+    (tmp_path / 'README').write_bytes(b'project\n')
+    for name, text in committed.items():
+        (tmp_path / name).write_bytes(text.encode('utf-8'))
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-m', 'project')
+    for name, text in pending.items():
+        (tmp_path / name).write_bytes(text.encode('utf-8'))
+
+    skipped = configure_git_merge_driver(wiki_dir)
+    assert skipped == [
+        f'Skipping {tmp_path / name}: it has uncommitted changes, so wiki did not'
+        f' add {mappings}; commit the file, then run `wiki config`'
+        for name, mappings in expected
+    ]
+    written = {name: (tmp_path / name).read_bytes().decode('utf-8') for name in pending}
+    assert written == pending
+
+
+@_needs_git
 def test_merge_driver_reads_gitattributes_without_the_index_lock(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
