@@ -13,6 +13,7 @@ covered beside their precedent tests in their own modules.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import random
 import re
@@ -867,12 +868,20 @@ def test_scope_led_by_the_root_name_many_times_is_a_plain_miss(
     root = tmp_path / 'w'
     root.mkdir()
     _make_wiki(root, folders={'core': ['mod']})
-    # a leading root name per frame the interpreter allows, so a hint lookup
-    # that recursed per name would pass the limit whatever each level costs
-    depth = sys.getrecursionlimit()
+    # as many leading root names as the platform's path limit leaves room
+    # for beside the page probe's .md, and no more frames than names: a
+    # hint lookup that recursed per name would pass the limit whatever each
+    # level costs
+    room = (os.pathconf(root, 'PC_PATH_MAX') - len(f'{root}/core.md') - 1) // 2
+    limit = sys.getrecursionlimit()
+    depth = min(room, limit)
     name = '/'.join(['w'] * depth + ['core'])
-    with pytest.raises(FileNotFoundError) as excinfo:
-        Wiki(root).lint(name)
+    sys.setrecursionlimit(depth)
+    try:
+        with pytest.raises(FileNotFoundError) as excinfo:
+            Wiki(root).lint(name)
+    finally:
+        sys.setrecursionlimit(limit)
     assert str(excinfo.value) == f'Wiki folder not found: {name!r}'
 
 

@@ -712,11 +712,10 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     if prefix is None:
         return []
     if prefix:
+        page_attributes = pathlib.Path(path) / '.gitattributes'
         skipped = [
             _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES]),
-            _append_attributes(
-                pathlib.Path(path) / '.gitattributes', [_PAGE_ATTRIBUTES]
-            ),
+            _append_attributes(page_attributes, [_PAGE_ATTRIBUTES]),
         ]
     else:
         blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
