@@ -105,6 +105,9 @@ git fetch origin
 uv run --no-sync python -m parity oracle ensure
 uv run --no-sync python -m parity oracle check
 
+# hold the format map (parity/format_map.toml) to v1 at the oracle commit
+uv run --no-sync python -m parity formatmap
+
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
 
@@ -540,6 +543,16 @@ full-text table, so a binary whose C code does not work leaves none.
   A function ported from v1 keeps the order of v1's steps, so the two read side
   by side; where it is long and does not split well, a short sentence labels
   each logical block, the one case in which a Rust comment labels a block.
+- **The format map names every home.** `parity/format_map.toml` gives each
+  function of v1's `wiki.core.format` and `wiki.util.markdown`, and each pattern
+  text v1 hands to `re`, its Rust path and the name the probe answers under, or
+  the reason the engine has no counterpart. A ported function and a pattern are
+  written where their rows say. A function keeps v1's name, less the underscores
+  it opens with, and one whose first argument is a frontmatter block is a method
+  of `Frontmatter`, named as a method is. A change that gives a home another
+  name, splits it or merges two changes the row and states why in its note. A
+  row for a crate whose modules are not laid out names the crate alone, and the
+  change that lays them out completes the path.
 - **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
   the value of a block, and below it `block` (what a strict reader composes,
   with its findings), `grammar` (how a line reads by its shape alone), `read`
@@ -565,6 +578,12 @@ full-text table, so a binary whose C code does not work leaves none.
   that is compared or added, such as an indentation, a column or the length of a
   description, is a count of code points, as Python counts it. A line number
   that leaves `wiki-format` counts from 1, as the lines of a file do.
+- **A pattern of the page format is a static under v1's text.** Every pattern of
+  `wiki-format` is a static of its `patterns` module, compiled through the regex
+  gateway from the text its row of the format map states, byte for byte. A
+  pattern built for a key is a function of that module, which keeps what it
+  builds. A hand scanner that stands for a pattern carries the pattern's name,
+  and its doc comment states the text.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -645,11 +664,23 @@ every comparison runs, and not from another branch or an installed package.
 `git fetch origin` when a work session starts. When its `level` check fails, v1
 has gained a commit, and a sync brings this branch level: it merges `dev`, keeps
 the listed paths removed and this branch's version, moves `commit` and `version`
-of the file to the new merge base, and carries the port of each change to a
-command the binary has. The five scripts the harness runs inside a side's
-interpreter, `launcher.py`, `facts.py`, `judge.py`, `tap.py` and `points.py`,
-import nothing from `parity`, and neither do the modules in `parity/plugins/`,
-which are loaded there by names of their own.
+of the file to the new merge base, brings the format map level with it
+(`python -m parity formatmap`), and carries the port of each change to a command
+the binary has. The five scripts the harness runs inside a side's interpreter,
+`launcher.py`, `facts.py`, `judge.py`, `tap.py` and `points.py`, import nothing
+from `parity`, and neither do the modules in `parity/plugins/`, which are loaded
+there by names of their own.
+
+`python -m parity formatmap` holds `parity/format_map.toml` to v1
+(`parity/formatmap.py`). It walks v1's sources as git holds them at the oracle
+commit and lists the functions of the modules the format crate ports and every
+pattern text a module hands to `re`; each needs a row. A sync that brings a new
+function, a new pattern or a pattern in a new place therefore changes the map in
+the same pull request. The walk follows a pattern argument through names, the
+module's own functions and f-strings, as the spec states. A text that reaches
+`re` another way shows as a template of the expression that hands it over: where
+that hides a pattern the engine ports, extend the walk to follow it instead of
+giving the template a row.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

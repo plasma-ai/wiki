@@ -14,6 +14,7 @@ usage: python -m parity matrix --a NAME --b NAME [--registered] [--sides FILE] -
        python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
        python -m parity oracle ensure [--side NAME]
        python -m parity oracle check [--skip NAME]
+       python -m parity formatmap
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
@@ -137,6 +138,11 @@ one, unless ``--registered`` says side ``b`` is a second engine.
 exits 2 when it refuses a checkout or a venv. ``oracle check`` holds
 ``oracle.toml`` level with v1 and exits 1 when a check fails.
 
+``formatmap`` holds the format map to v1 at the oracle commit: every function
+of the modules the format crate ports has a row, and so has every pattern
+text any module of v1 hands to ``re``. It exits 0 when the map covers v1, 1
+when it does not, and 2 on a map that breaks its rules.
+
 ``container`` runs a command in the Linux container: a clone of the
 repository at ``HEAD``, or at the commit ``--commit`` names, on a file system
 that keeps case and bytes. It exits with the exit code of the command, and
@@ -179,6 +185,7 @@ from . import (
     contracts,
     dispatch,
     fixtures,
+    formatmap,
     gate,
     homes,
     interpreters,
@@ -225,8 +232,9 @@ Run two wiki engines on the same trees and report what they do differently.
 matrix, selfcheck, registry, suite, replay, fixtures, perturb, interpreters, merges, gate and
 contracts exit 0 when every result is the expected one, and 1 otherwise. A run that would compare nothing exits 2 with a message,
 before it snapshots anything or runs a test. oracle ensure exits 2 when it
-refuses a checkout or a venv, and oracle check exits 1 when a check fails. An
-error of the harness itself prints its traceback and exits 2.
+refuses a checkout or a venv, and oracle check exits 1 when a check fails.
+formatmap exits 1 when the format map does not cover v1. An error of the
+harness itself prints its traceback and exits 2.
 """
 # the folder of the CLI suite below the work folder, and its result file
 _SUITE = 'suite'
@@ -252,6 +260,8 @@ _REPOSITORIES = 'repositories'
 _AT = 'at'
 # the command that runs a gate, and its result file
 _GATE = 'gate'
+# the command that holds the format map to v1
+_FORMATMAP = 'formatmap'
 # the command that runs another in the Linux container
 _CONTAINER = 'container'
 # the command that checks the contracts of the built files, and its folder
@@ -614,6 +624,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=[],
         help=skip_help,
     )
+    summary = 'Hold the format map to v1 at the oracle commit.'
+    commands.add_parser(_FORMATMAP, help=summary, description=summary)
     summary = 'Run a command in the Linux container, in a clone of the repository.'
     command = commands.add_parser(_CONTAINER, help=summary, description=summary)
     # commit option
@@ -728,6 +740,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _merges(parser, options)
     if options.command == _GATE:
         return _gate(parser, options)
+    if options.command == _FORMATMAP:
+        return _formatmap(parser)
     if options.command == _CONTAINER:
         return _container(parser, options)
     if options.command == _CONTRACTS:
@@ -1870,6 +1884,27 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     if code == 0:
         shutil.rmtree(work, ignore_errors=True)
     return code
+
+
+def _formatmap(parser: argparse.ArgumentParser) -> int:
+    """Hold the format map to v1 and return the exit code."""
+    named = oracle.load()
+    try:
+        held = formatmap.load()
+    except ValueError as e:
+        parser.error(f'{e}')
+    listing = formatmap.walk(formatmap.sources(named))
+    findings = formatmap.check(listing, held)
+    for finding in findings:
+        print(finding)
+    functions = len(listing.functions)
+    patterns = len(listing.patterns)
+    account = f'{functions} functions and {patterns} pattern texts of v1'
+    if findings:
+        print(f'{formatmap.PATH.name}: {len(findings)} findings on {account}')
+        return 1
+    print(f'{formatmap.PATH.name}: covers the {account} at {named.commit[:7]}')
+    return 0
 
 
 def _container(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:

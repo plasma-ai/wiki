@@ -15,6 +15,7 @@ from . import (
     doctor,
     facts,
     fixtures,
+    formatmap,
     homes,
     judge,
     kinds,
