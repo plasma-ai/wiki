@@ -14,5 +14,6 @@ wiki/__init__.py
 wiki/cli
 wiki/constants.py
 wiki/core
+wiki/exceptions.py
 wiki/typing.py
 wiki/util
