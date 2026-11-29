@@ -10,7 +10,9 @@ from typing import Any
 
 __all__ = []
 
-# the nesting strict_loads refuses, counted in arrays and objects open at once
+# the nesting strict_loads refuses, counted in arrays and objects open at once:
+# the default bound of a strict reader such as serde_json, which refuses a
+# 128th open level, so a text accepted here is one such a reader accepts too
 _DEPTH_LIMIT = 128
 # what the nesting count steps over: a string, closed or running to the end
 # of the text, whose brackets open nothing, or one bracket
@@ -20,7 +22,7 @@ _SURROGATE = re.compile('[\ud800-\udfff]')
 
 
 def strict_loads(text: str, /) -> Any:
-    r"""Extends ``json.loads`` to refuse a text that is not strict JSON.
+    r"""Parse ``text`` as JSON, refusing what the JSON grammar does not hold.
 
     ``json.loads`` reads more than the JSON grammar holds: the constants
     ``NaN``, ``Infinity`` and ``-Infinity``, a number past the range of a
@@ -35,23 +37,23 @@ def strict_loads(text: str, /) -> Any:
 
     >>> strict_loads('{"a": [1, 2.5, "x"]}')
     {'a': [1, 2.5, 'x']}
-    >>> strict_loads('{"a": NaN}')
+    >>> strict_loads('{"a": NaN}')  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
     ValueError: NaN is not a JSON number
-    >>> strict_loads('{"a": 1e400}')
+    >>> strict_loads('{"a": 1e400}')  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
     ValueError: number too large to represent
-    >>> strict_loads('{"a": "\\ud800"}')
+    >>> strict_loads('{"a": "\\ud800"}')  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
     ValueError: lone surrogate '\ud800' in a string
-    >>> strict_loads('{"a": {"b": 1, "b": 2}}')
+    >>> strict_loads('{"a": {"b": 1, "b": 2}}')  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
     ValueError: duplicate key 'b'
-    >>> strict_loads('[' * 128 + ']' * 128)
+    >>> strict_loads('[' * 128 + ']' * 128)  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
     ValueError: nested more than 127 levels deep
@@ -79,6 +81,9 @@ def strict_loads(text: str, /) -> Any:
         if surrogate := _SURROGATE.search(string):
             raise ValueError(f'lone surrogate {surrogate.group()!r} in a string')
     return result
+
+
+# ------ helper functions
 
 
 def _refuse_constant(name: str, /) -> float:

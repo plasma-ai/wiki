@@ -72,6 +72,25 @@ def _isolate_ambient_env() -> Iterator[None]:
 
 
 @pytest.fixture(scope='session', autouse=True)
+def _isolate_git_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Point ``HOME`` at an empty dir and drop ``XDG_CONFIG_HOME`` for the session.
+
+    The engine's git calls drop ``GIT_CONFIG_GLOBAL`` with the rest of the
+    ``GIT_*`` variables, so the helpers' null-device pin never reaches them:
+    the developer's ``~/.gitconfig``, ``~/.config/git/attributes`` and
+    ``~/.config/git/ignore`` (or the same files under ``$XDG_CONFIG_HOME``)
+    would answer the merge-mapping and ignore lookups. In-process engine
+    calls, the CLI subprocesses and the nested ``wiki _merge`` that ``git
+    merge`` starts all copy this environment, so one guard covers them.
+    """
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv('HOME', str(tmp_path_factory.mktemp('home')))
+    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    yield
+    monkeypatch.undo()
+
+
+@pytest.fixture(scope='session', autouse=True)
 def _package_seeds_stay_pristine() -> Iterator[None]:
     """Fail the session when a test mutates the package's seed trees.
 

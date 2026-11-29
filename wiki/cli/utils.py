@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import errno
 import fcntl
@@ -254,8 +253,10 @@ def pattern_hints(pattern: str) -> list[str]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always', FutureWarning)
         # refusing a pattern that does not compile is the engine's job
-        with contextlib.suppress(re.error, OverflowError, RecursionError):
+        try:
             re.compile(pattern)
+        except (re.error, OverflowError, RecursionError):
+            pass
     messages = [
         str(warning.message)
         for warning in caught

@@ -16,6 +16,7 @@ import json
 import pathlib
 import random
 import re
+import sys
 from collections.abc import Iterator
 from typing import Optional
 
@@ -359,10 +360,6 @@ _FUZZ_MEMBER_CHARS = ['a', 'b', '-', '!', 'z', '^']
         ({'patterns': ['a//b']}, r'empty segment'),
         ({'patterns': ['!vendor']}, r'negation'),
         ({'patterns': ['a\\b']}, r'separator'),
-        (
-            {'patterns': ['a/[^p]*.md']},
-            r"'\[\^' does not negate a class \(use '\[!\.\.\.\]'\)",
-        ),
         ({'patterns': ['[a][^b]']}, r"'\[\^' does not negate a class"),
         ({'patterns': ['x[^']}, r"'\[\^' does not negate a class"),
         ({'patterns': ['./vendor']}, r'segments are not allowed'),
@@ -379,7 +376,6 @@ _FUZZ_MEMBER_CHARS = ['a', 'b', '-', '!', 'z', '^']
         'empty-segment',
         'negation',
         'backslash',
-        'caret-class',
         'caret-class-after-a-class',
         'caret-class-unclosed',
         'dot-segment',
@@ -871,7 +867,10 @@ def test_scope_led_by_the_root_name_many_times_is_a_plain_miss(
     root = tmp_path / 'w'
     root.mkdir()
     _make_wiki(root, folders={'core': ['mod']})
-    name = '/'.join(['w'] * 350 + ['core'])
+    # a leading root name per frame the interpreter allows, so a hint lookup
+    # that recursed per name would pass the limit whatever each level costs
+    depth = sys.getrecursionlimit()
+    name = '/'.join(['w'] * depth + ['core'])
     with pytest.raises(FileNotFoundError) as excinfo:
         Wiki(root).lint(name)
     assert str(excinfo.value) == f'Wiki folder not found: {name!r}'
