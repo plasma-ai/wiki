@@ -56,9 +56,6 @@ TREES: Mapping[str, Mapping[str, Any]] = {
     'snapshot': {},
     'malformed': {},
     'pattern': {'naming': {'pattern': '('}},
-    'warned': {'naming': {'pattern': '[[a]|.*'}},
-    'value': {'parity': float('nan')},
-    'directive': {'timestamp': {'format': '%Y-%j'}},
     'zone': {'timestamp': {'timezone': 'Parity/Zone'}},
 }
 
@@ -75,22 +72,19 @@ _STANDIN = 'stand-in'
 _STAGE = 'registry {tree}'
 # the tree whose settings file ends one character early
 _CUT = 'malformed'
-# the wiki-written prefix of malformed settings, as v1 prints it, as an
-# expression, and as a stand-in changes it
-_MALFORMED = 'Error: Malformed JSON in .wiki/settings.json: '
+# the wiki-written prefix of malformed settings, as an expression, and as a
+# stand-in changes it
 _PREFIX = r'Error: Malformed JSON in \.wiki/settings\.json: '
 _RENAMED = 'Error: Malformed JSON in settings.json: '
 # what a stand-in changes: a whole stream, the text behind each wiki-written
-# prefix, the warning of `re` with its source line, and the frame of a usage
-# error
+# prefix, and the frame of a usage error
 _WHOLE = r'(?s)\A.*\Z'
-_PATTERN_TEXT = r'(?m)^(Error: ).*$'
+_PATTERN_TEXT = r"(?m)^(Error: Invalid regex '\(': ).*$"
 _SETTINGS_TEXT = rf'(?m)^({_PREFIX}).*$'
 _NAMING_TEXT = (
     r'(?m)^(Error: naming\.pattern in \.wiki/settings\.json is not a valid regex: ).*$'
 )
 _QUERY_TEXT = r"""(?m)^(Error: Invalid FTS5 query '"': ).*$"""
-_WARNING = r'(?m)^.*: FutureWarning: .*\n  .*\n'
 _FRAME = r"Usage: .*\nTry '.*' for help\.\n\n(Error: .*\n)"
 _REFRAMED = "\n\nUsage: wiki [OPTIONS]\n\nFor more information, try '--help'.\n"
 # a refusal: nothing on stdout, one error line behind the notice, exit code 2
@@ -101,18 +95,7 @@ _REFUSED = {
     'stderr': [_KEPT, r'\1Error: Refused by the stand-in.\n'],
     'exit': 2,
 }
-# a refusal of a settings value, under the prefix of malformed settings
-_REFUSED_VALUE = {
-    'stdout': [_WHOLE, ''],
-    'stderr': [_KEPT, rf'\1{_MALFORMED}NaN at column 12\n'],
-    'exit': 2,
-}
 # a refusal of a settings field, in a line that names the field
-_REFUSED_FORMAT = {
-    'stdout': [_WHOLE, ''],
-    'stderr': [_KEPT, r'\1Error: timestamp.format refused by the stand-in.\n'],
-    'exit': 2,
-}
 _REFUSED_ZONE = {
     'stdout': [_WHOLE, ''],
     'stderr': [_KEPT, r'\1Error: timestamp.timezone refused by the stand-in.\n'],
@@ -205,14 +188,6 @@ FIXTURES = (
         codes=frozenset({2}),
     ),
     Fixture(
-        name='pattern warning',
-        entry='D1',
-        tree='snapshot',
-        args=('match', f'[[a]{_ABSENT}'),
-        edit={'stderr': [_WARNING, '']},
-        codes=frozenset({1}),
-    ),
-    Fixture(
         name='query text',
         entry='D1',
         tree='snapshot',
@@ -244,14 +219,6 @@ FIXTURES = (
         args=('lint',),
         edit={'stderr': [_NAMING_TEXT, r'\1unclosed group']},
         codes=frozenset({2}),
-    ),
-    Fixture(
-        name='naming warning',
-        entry='D1',
-        tree='warned',
-        args=('lint',),
-        edit={'stderr': [_WARNING, '']},
-        codes=frozenset({0, 1}),
     ),
     # D2: the same usage error or help page in another layout
     Fixture(
@@ -308,37 +275,21 @@ FIXTURES = (
         shows=(('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
     ),
     Fixture(
-        name='settings value',
-        entry='D3',
-        tree='value',
-        args=('lint',),
-        edit=_REFUSED_VALUE,
-        codes=frozenset({0, 1}),
-    ),
-    Fixture(
-        name='timestamp directive',
-        entry='D3',
-        tree='directive',
-        args=('lint',),
-        edit=_REFUSED_FORMAT,
-        codes=frozenset({0, 1}),
-    ),
-    Fixture(
-        name='unnamed field',
-        entry='D3',
-        tree='directive',
-        args=('map',),
-        edit=_REFUSED,
-        codes=frozenset({0}),
-        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
-    ),
-    Fixture(
         name='named zone',
         entry='D3',
         tree='zone',
         args=('lint',),
         edit=_REFUSED_ZONE,
         codes=frozenset({0, 1}),
+    ),
+    Fixture(
+        name='unnamed field',
+        entry='D3',
+        tree='zone',
+        args=('map',),
+        edit=_REFUSED,
+        codes=frozenset({0}),
+        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
     ),
 )
 

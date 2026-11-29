@@ -326,7 +326,7 @@ def test_v1_skips_a_file_that_is_no_page_under_a_name_that_is_not_utf8(
     assert f'{corpus.root}/refused/data\udce9.bin' in before
     done = wiki('update')
     assert done.code == 0, done.stderr
-    assert b'Skipped 1 invalid name' in done.stdout + done.stderr
+    assert b'Skipping refused/data\\udce9.bin: invalid name' in done.stderr
     assert held() == before
     again = wiki('update', '--check')
     assert again.code == 0, again.stderr

@@ -15,10 +15,10 @@ call meets, and the kinds the engine has.
 copies, ``wiki`` the engine class as ``module:Class``, ``issue`` the class of
 a ``lint`` issue in the same form, ``format`` the module of the format
 functions, ``formats`` the ids of the tests whose format calls are recorded
-(each a prefix), and ``helper`` the module the CLI tests take the console
-script from. The plugin runs inside a v1 side's interpreter, so
-it imports nothing from ``parity``; its folder holds the harness's other
-plugins and nothing else.
+(each a prefix), and ``helper`` the module of the helper that runs the
+console script for the CLI tests. The plugin runs inside a v1 side's
+interpreter, so it imports nothing from ``parity``; its folder holds the
+harness's other plugins and nothing else.
 """
 
 from __future__ import annotations

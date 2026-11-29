@@ -189,6 +189,9 @@ def _wiki(cwd, *args):
 """,
     'tests/test_cli/test_commands.py': '',
 }
+# the module of that checkout's helper, which both names the console script
+# and runs it
+_MODULE = 'tests.test_cli.conftest'
 # a describe command: what it prints comes from the side's own environment
 _DESCRIBE = "import os; print(os.environ['EXAMPLE'], os.environ['WIKI_FREEZE_TIME'])"
 
@@ -1068,7 +1071,9 @@ def test_whole_replay_accounts_for_v1s_tests_and_kinds(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding='utf-8')
     python = suite.source(oracle.load()).python
-    small = suite.Source(python=python, checkout=checkout)
+    small = suite.Source(
+        python=python, checkout=checkout, helper=_MODULE, runner=_MODULE
+    )
     monkeypatch.setattr(suite, 'source', lambda named: small)
     table = tmp_path / 'routing.toml'
     table.write_text('', encoding='utf-8')

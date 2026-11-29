@@ -34,10 +34,11 @@ _INSIDE = (
     r'^\A\b\B\d\D\w\W\s\S.[a-z\d^]|(?:x)(?P<n>y)(?P=n)(z)\2'
     r'(?=a)(?!b)(?<=c)(?<!d)a*?b+?c??d{1,2}\Z$'
 )
-# the prefixes a library's text follows: in a malformed settings file, and
-# behind an invalid query
+# the prefixes a library's text follows: in a malformed settings file, behind
+# an invalid query, and behind an invalid pattern
 _MALFORMED = b'Error: Malformed JSON in .wiki/settings.json: '
 _QUERY = b"Error: Invalid FTS5 query '\"': "
+_INVALID = b"Error: Invalid regex '(': "
 # a usage error as v1 prints one that wiki's own code raised, the same in
 # another layout, and one the parser detected
 _USAGE = (
@@ -49,8 +50,8 @@ _PARSER = (
     b"Usage: wiki lint [OPTIONS]\nTry 'wiki lint --help' for help.\n\n"
     b'Error: No such option: --parity\n'
 )
-# a settings file whose `timestamp.format` is outside the supported set
-_FORMAT = b'{"timestamp": {"format": "%j"}}'
+# a settings file whose `timestamp.timezone` is outside the supported set
+_ZONE = b'{"timestamp": {"timezone": "Parity/Other"}}'
 
 
 @pytest.fixture(scope='module')
@@ -73,11 +74,6 @@ def _settings(text: str) -> dict[str, Any]:
     return {'kind': 'settings', 'data': data}
 
 
-def _nested(depth: int) -> str:
-    """Return settings text whose arrays and objects nest ``depth`` deep."""
-    return '{"parity": ' + '[' * (depth - 1) + ']' * (depth - 1) + '}'
-
-
 @pytest.mark.parametrize(
     argnames=('asked', 'outside'),
     argvalues=[
@@ -97,34 +93,17 @@ def _nested(depth: int) -> str:
         ),
         ({'kind': 'regex', 'pattern': r'(?i:(a)\1)'}, ['backreference under flag i']),
         ({'kind': 'regex', 'pattern': r'(?-i:(a)\1)', 'flags': 'i'}, []),
-        # timestamp directives
-        ({'kind': 'format', 'format': '%Y-%m-%dT%H:%M:%S%z 100%%'}, []),
-        ({'kind': 'format', 'format': '%Y-%j %U'}, ['%j', '%U']),
-        ({'kind': 'format', 'format': '100%'}, ['%']),
         # zones, by the files on the search path
         ({'kind': 'zone', 'key': 'Parity/Zone'}, []),
         ({'kind': 'zone', 'key': 'Parity/Other'}, ['no zone file on the search path']),
-        # values of the settings text
-        (_settings('{"parity": [1e999, "NaN Infinity", "\\ud83d\\ude00"]}'), []),
-        (_settings('{"parity": [NaN, -Infinity]}'), ['-Infinity', 'NaN']),
-        (_settings('{"parity": "\\ud83d"}'), ['a lone surrogate escape']),
-        (_settings('{"parity": "\\\\ud83d"}'), []),
-        (_settings(_nested(127)), []),
-        (_settings(_nested(128)), ['nesting of 128 levels or more']),
-        # a later duplicate of a key hides the value, not the text
-        (
-            _settings('{"parity": ' + _nested(127) + ', "parity": 1}'),
-            ['nesting of 128 levels or more'],
-        ),
         # the fields of a settings file
         (
             _settings(
                 '{"naming": {"pattern": "a*+"},'
-                ' "timestamp": {"format": "%j", "timezone": "Parity/Other"}}'
+                ' "timestamp": {"timezone": "Parity/Other"}}'
             ),
             [
                 'naming.pattern: possessive quantifier',
-                'timestamp.format: %j',
                 'timestamp.timezone: no zone file on the search path',
             ],
         ),
@@ -148,18 +127,8 @@ def _nested(depth: int) -> str:
         'backreference under i',
         'backreference in an i group',
         'backreference in a group without i',
-        'supported directives',
-        'other directives',
-        'percent at the end',
         'zone with a file',
         'zone without a file',
-        'strict values',
-        'constants',
-        'lone surrogate',
-        'escaped backslash',
-        'nesting of 127',
-        'nesting of 128',
-        'nesting under a repeated key',
         'fields outside the set',
         'fields inside the set',
     ],
@@ -275,34 +244,17 @@ def _record(
         # D3: a settings field is refused in a line that names it
         (
             ('read', 'page'),
-            _FORMAT,
+            _ZONE,
             (b'x\n', b'', 0),
-            (b'', b'Error: timestamp.format: No.\n', 2),
+            (b'', b'Error: timestamp.timezone: No.\n', 2),
             (),
             'D3',
         ),
         (
             ('read', 'page'),
-            _FORMAT,
+            _ZONE,
             (b'x\n', b'', 0),
             (b'', b'Error: naming.pattern: No.\n', 2),
-            (),
-            None,
-        ),
-        # D3: a settings value is refused as malformed JSON, and no other way
-        (
-            ('lint',),
-            b'{"parity": NaN}',
-            (b'x\n', b'', 0),
-            (b'', _MALFORMED + b'NaN\n', 2),
-            (),
-            'D3',
-        ),
-        (
-            ('lint',),
-            b'{"parity": NaN}',
-            (b'x\n', b'', 0),
-            (b'', b'Error: No.\n', 2),
             (),
             None,
         ),
@@ -380,29 +332,29 @@ def _record(
             (),
             None,
         ),
-        # D1: v1's text is another error than its `re` raises on the pattern
+        # D1: the text `re` raises on the pattern, behind v1's own prefix
         (
             ('match', '('),
             None,
-            (b'', b'Error: No wiki found.\n', 2),
-            (b'', b'Error: Nothing here.\n', 2),
-            (),
-            None,
-        ),
-        # D1: a warning the pattern gives, and one it does not
-        (
-            ('match', '[[a]'),
-            None,
-            (b'', b'w.py:1: FutureWarning: Possible nested set at position 1\n', 1),
-            (b'', b'', 1),
+            (b'', _INVALID + b'missing ), unterminated subpattern at position 0\n', 2),
+            (b'', _INVALID + b'unclosed group\n', 2),
             (),
             'D1',
         ),
         (
-            ('match', '[[a]'),
+            ('match', '('),
             None,
-            (b'', b'w.py:1: FutureWarning: Possible set union at position 1\n', 1),
-            (b'', b'', 1),
+            (b'', b'Error: missing ), unterminated subpattern at position 0\n', 2),
+            (b'', b'Error: unclosed group\n', 2),
+            (),
+            None,
+        ),
+        # D1: v1's text is another error than its `re` raises on the pattern
+        (
+            ('match', '('),
+            None,
+            (b'', _INVALID + b'No wiki found.\n', 2),
+            (b'', _INVALID + b'Nothing here.\n', 2),
             (),
             None,
         ),
@@ -471,8 +423,6 @@ def _record(
         'pattern under a long flag',
         'field refused by name',
         'field refused under another name',
-        'value refused as malformed',
-        'value refused another way',
         'malformed text',
         'malformed with no text',
         'malformed with a line behind the text',
@@ -482,9 +432,9 @@ def _record(
         'malformed by the digit limit',
         'query text',
         'query text behind another prefix',
+        'pattern text',
+        'pattern text behind no prefix',
         'another error',
-        'warning',
-        'another warning',
         'kept message',
         'kept message with more',
         'usage error that exits 1',
@@ -515,10 +465,10 @@ def test_classifier_excuses_only_its_own_frame(
     one part of the frame: a refusal that printed, wrote, ran long, met a
     v1 that refused too or named another settings field; a library's text
     with no text, with a line behind it, with another exit code, behind
-    another prefix, or where v1's own reader does not raise; a warning the
-    pattern does not give; a usage error that wrote, printed, said nothing
-    or holds a line beside the kept message; a page where no help was
-    asked for or none was shown. Every neighbor stays a difference. The
+    another prefix or none, or where v1's own reader does not raise; a
+    usage error that wrote, printed, said nothing or holds a line beside
+    the kept message; a page where no help was asked for or none was
+    shown. Every neighbor stays a difference. The
     pattern of a ``match`` command is found as the command line finds it,
     and v1's reader raises on an integer past its digit limit as it does
     on a syntax error.
@@ -542,9 +492,9 @@ def test_classifier_excuses_only_its_own_frame(
     argnames=('settings', 'first', 'second', 'entry', 'kept'),
     argvalues=[
         (
-            b'{"parity": NaN}',
+            _ZONE,
             (b'x\n', b'', 0),
-            (b'', _MALFORMED + b'NaN\n', 2),
+            (b'', b'Error: timestamp.timezone: No.\n', 2),
             'D3',
             [],
         ),

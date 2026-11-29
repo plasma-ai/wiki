@@ -57,6 +57,24 @@ to = "dropped"
 cite = "tests/test_cli/test_wiki_commands.py::test_blank_wiki_freeze_time_leaves_the_clock_running"
 reason = "The test sets WIKI_FREEZE_TIME to a blank value, which leaves the clock running, and reads the stamp its command writes. A replayed command would write the stamp of its own moment. The CLI suite runs the test on each engine with the test's own assertions."
 
+# a test reads Python's warnings about a pattern, which a second engine does not give
+[[route]]
+tests = [
+    "tests/test_util/test_re.py::test_quiet_compile_silences_set_syntax_warnings",
+    "wiki/util/re.py::wiki.util.re.quiet_compile",
+]
+to = "dropped"
+cite = "tests/test_cli/test_wiki_commands.py::test_naming_pattern_prints_no_line_for_a_risky_regex"
+reason = "The test compiles patterns that Python warns about through the helper that keeps each warning off stderr, even where warnings are errors. A second engine's regex library gives no such warning. The CLI suite holds that a command under such a naming pattern prints no line of it."
+
+[[route]]
+tests = [
+    "tests/test_cli/test_utils.py::test_pattern_hints_depend_on_the_pattern_alone",
+]
+to = "dropped"
+cite = "tests/test_cli/test_wiki_commands.py::test_match_hints_follow_the_pattern"
+reason = "The test asks for the hint lines of a pattern that Python has compiled and cached already, which compiles again without the warning v1 reads the lines from. A second engine reads the lines off the pattern itself. The CLI suite holds the lines `match` prints for each pattern."
+
 # a test drives the engine class in a way the command line has no form for
 [[route]]
 tests = [
@@ -92,7 +110,9 @@ tests = [
     "tests/test_core/test_lint.py::test_lint_flags_frontmatter_a_strict_yaml_reader_rejects[pure-control-char-after-non-ascii]",
     "tests/test_core/test_lint.py::test_lint_flags_frontmatter_a_strict_yaml_reader_rejects[pure-control-char]",
     "tests/test_core/test_lint.py::test_lint_flags_frontmatter_a_strict_yaml_reader_rejects[pure-trailing-colon]",
-    "tests/test_core/test_lint.py::test_lint_reports_an_escape_naming_no_character[pure-past-unicode]",
+    "tests/test_core/test_lint.py::test_lint_gives_the_quoting_remedy_for_a_bad_escape[pure-bad-u-number]",
+    "tests/test_core/test_lint.py::test_lint_gives_the_quoting_remedy_for_a_bad_escape[pure-bad-x-number]",
+    "tests/test_core/test_lint.py::test_lint_gives_the_quoting_remedy_for_a_bad_escape[pure-unknown-escape]",
 ]
 to = "dropped"
 cite = "loader choice"
@@ -115,6 +135,7 @@ tests = [
     "tests/test_cli/test_wiki_commands.py::test_trust_store_does_not_mark_home_as_wiki_root",
     "tests/test_cli/test_wiki_commands.py::test_trust_store_exemption_survives_symlinked_home",
     "tests/test_cli/test_wiki_commands.py::test_untrusted_hook_refusal_exits_two",
+    "tests/test_cli/test_wiki_commands.py::test_update_names_the_page_of_an_overwrite_a_hook_announces",
     "tests/test_cli/test_wiki_commands.py::test_wiki_freeze_time_stamps_the_trust_record",
 ]
 to = "dropped"
@@ -139,23 +160,14 @@ to = "dropped"
 cite = "D10"
 reason = "The test runs `install` over the copy an earlier `install` left. v1 removes the folder and copies it again with the source's modification times. Where the file system hands a freed inode number out again, a copied file may get its old number back and read as untouched, so the touched sets of two runs of v1 differ. D10 gives `install` a comparison of its own, by the list of paths written."
 
-# a test's command runs on a timestamp format outside the supported set
-[[route]]
-tests = [
-    "tests/test_cli/test_wiki_commands.py::test_wiki_freeze_time_fixes_every_stamp[fraction]",
-]
-to = "dropped"
-cite = "D3"
-reason = "The wiki's timestamp.format holds %f, which is outside the supported set. v1 renders it, and a second engine refuses the settings file."
-
 # a test calls a function of the CLI in process, and the engine's own tests take its place
 [[route]]
 tests = [
     "tests/test_cli/test_utils.py::test_resolve_wiki_corroboration_notices",
-    "tests/test_cli/test_utils.py::test_resolve_wiki_root",
     "tests/test_cli/test_utils.py::test_resolve_wiki_root_fallback_nominations",
     "tests/test_cli/test_utils.py::test_resolve_wiki_root_falls_back_to_declared_subdir",
     "tests/test_cli/test_utils.py::test_resolve_wiki_root_prefers_declared_marker",
+    "tests/test_cli/test_utils.py::test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir",
     "tests/test_cli/test_utils.py::test_resolver_refuses_ambiguous_root",
 ]
 to = "rust"
@@ -170,13 +182,14 @@ reason = "The test runs the command wrapper in a script of its own and interrupt
 
 [[route]]
 tests = [
-    "tests/test_cli/test_utils.py::test_configure_git_merge_driver",
     "tests/test_cli/test_utils.py::test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki",
     "tests/test_cli/test_utils.py::test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki",
+    "tests/test_cli/test_utils.py::test_merge_driver_names_each_gitattributes_it_skips",
     "tests/test_cli/test_utils.py::test_merge_driver_reads_gitattributes_without_the_index_lock",
     "tests/test_cli/test_utils.py::test_merge_driver_skips_dirty_gitattributes",
     "tests/test_cli/test_utils.py::test_merge_driver_tolerates_undecodable_git_output",
     "tests/test_cli/test_utils.py::test_merge_driver_wiring_ignores_ambient_git_dir",
+    "tests/test_cli/test_utils.py::test_merge_driver_wiring_sets_the_driver_and_glob_without_committing",
     "tests/test_cli/test_wiki_commands.py::test_merge_driver_no_op_without_git",
 ]
 to = "rust"
@@ -205,23 +218,29 @@ reason = "The test calls the private function that turns a query into an express
 # a test calls a helper function of v1 that a second engine has a counterpart of
 [[route]]
 tests = [
-    "tests/test_util/test_dict.py::test_merge",
     "tests/test_util/test_dict.py::test_merge_copies_by_default",
-    "tests/test_util/test_dict.py::test_merge_inplace",
+    "tests/test_util/test_dict.py::test_merge_inplace_mutates_and_returns_data",
+    "tests/test_util/test_dict.py::test_merge_recurses_into_dicts_and_replaces_other_values",
     "tests/test_util/test_filesystem.py::test_write_atomic_failure_discards_temp",
     "tests/test_util/test_filesystem.py::test_write_atomic_preserves_mode",
     "tests/test_util/test_filesystem.py::test_write_atomic_unencodable_discards_temp",
+    "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
     "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
     "tests/test_util/test_git.py::test_optional_lock_setting_reaches_git",
+    "tests/test_util/test_json.py::test_strict_loads_counts_no_bracket_inside_a_string",
+    "tests/test_util/test_json.py::test_strict_loads_keeps_the_syntax_error_of_an_unterminated_string",
+    "tests/test_util/test_json.py::test_strict_loads_reads_nesting_up_to_the_limit",
     "wiki/util/dict.py::wiki.util.dict.merge",
+    "wiki/util/json.py::wiki.util.json.strict_loads",
 ]
 to = "rust"
-reason = "The test calls a helper of v1 in process: the merge of two JSON objects, the atomic write of a file, or the environment a git child runs under. A second engine has its own helper for each, with its own tests."
+reason = "The test calls a helper of v1 in process: the merge of two JSON objects, the strict read of a JSON text, the atomic write of a file, or the environment a git child runs under. A second engine has its own helper for each, with its own tests."
 
 # a test holds the repository or v1's own test suite, not the engine
 [[route]]
 tests = [
     "tests/test_env_hermeticity.py::test_ambient_env_neutralized",
+    "tests/test_env_hermeticity.py::test_git_home_isolated",
     "tests/test_repo_hygiene.py::test_bundled_plugin_manifest_agrees_with_its_install",
     "tests/test_repo_hygiene.py::test_gitignore_spares_tracked_lookalike_paths",
     "tests/test_repo_hygiene.py::test_package_data_ships_in_build",
@@ -234,7 +253,7 @@ reason = "The test reads the repository's own files (the version in each place t
 [[route]]
 tests = [
     "tests/test_core/test_wiki.py::test_naming_policy_knobs",
-    "tests/test_core/test_wiki.py::test_validate_name",
+    "tests/test_core/test_wiki.py::test_validate_name_default_policy_refuses_only_structural_characters",
     "tests/test_core/test_wiki.py::test_validate_name_strict_via_settings",
 ]
 to = "probe"
@@ -259,10 +278,10 @@ reason = "The test calls the function that turns an exclude pattern into a regex
 
 [[route]]
 tests = [
-    "tests/test_util/test_markdown.py::test_find_heading",
-    "tests/test_util/test_markdown.py::test_mask_code",
-    "tests/test_util/test_markdown.py::test_mask_comments",
-    "tests/test_util/test_markdown.py::test_mask_indented_code",
+    "tests/test_util/test_markdown.py::test_find_heading_returns_the_first_h1_outside_fences",
+    "tests/test_util/test_markdown.py::test_mask_code_blanks_fences_and_spans_keeping_line_structure",
+    "tests/test_util/test_markdown.py::test_mask_comments_blanks_comment_bodies_keeping_line_structure",
+    "tests/test_util/test_markdown.py::test_mask_indented_code_blanks_indented_blocks_but_spares_list_bodies",
     "wiki/util/markdown.py::wiki.util.markdown.find_heading",
     "wiki/util/markdown.py::wiki.util.markdown.mask_code",
     "wiki/util/markdown.py::wiki.util.markdown.mask_comments",
@@ -273,11 +292,13 @@ reason = "The test calls a function that masks a part of a Markdown text, or tha
 
 [[route]]
 tests = [
-    "tests/test_util/test_str.py::test_format_words",
+    "tests/test_util/test_str.py::test_format_words_abbreviates_by_tier_and_promotes_on_round_up",
+    "tests/test_util/test_str.py::test_split_lines_breaks_on_newline_alone",
     "wiki/util/str.py::wiki.util.str.format_words",
+    "wiki/util/str.py::wiki.util.str.split_lines",
 ]
 to = "probe"
-reason = "The test calls the function that abbreviates a word count."
+reason = "The test calls the function that abbreviates a word count, or the one that splits a text into lines at a newline alone."
 
 # a test calls a setup method, which the recorder has no command line for yet
 [[route]]
@@ -333,13 +354,14 @@ reason = "The test imports v1's Python package, hands the CLI's resolver an engi
 # a test loads the engine class of a wiki's hook file, or a subclass of its own
 [[route]]
 tests = [
-    "tests/test_cli/test_utils.py::test_load_wiki_class",
     "tests/test_cli/test_utils.py::test_load_wiki_class_refuses_untrusted_hook",
+    "tests/test_cli/test_utils.py::test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass",
     "tests/test_core/test_wiki.py::test_canonicalize_index_puts_the_h1_and_rows_in_form[category-order]",
+    "tests/test_core/test_wiki.py::test_settings_warnings_name_only_keys_nothing_reads",
 ]
 to = "dropped"
 cite = "hooks"
-reason = "The test loads the engine class that a hook file names, or orders index rows with a subclass that sets a category order. A second engine loads no class."
+reason = "The test loads the engine class that a hook file names, orders index rows with a subclass that sets a category order, or reads settings with a subclass that adds a key of its own. A second engine loads no class."
 
 # a test calls the functions of the trust store
 [[route]]
