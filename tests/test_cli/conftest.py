@@ -28,9 +28,9 @@ _needs_wiki = pytest.mark.skipif(
 def _wiki(
     cwd: pathlib.Path,
     *args: str,
-    allow_download: bool = False,
     home: Optional[pathlib.Path] = None,
     env: Optional[Mapping[str, Optional[str]]] = None,
+    allow_download: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run the ``wiki`` CLI in ``cwd`` and capture text output.
 
@@ -54,7 +54,7 @@ def _wiki(
         cwd=cwd,
         capture_output=True,
         text=True,
-        env=_env(overlay),
+        env=_env(overlay=overlay),
     )
 
 

@@ -38,7 +38,7 @@ GIT = shutil.which('git')
 _needs_git = pytest.mark.skipif(GIT is None, reason='requires git')
 
 
-def _env(overlay: Optional[Mapping[str, Optional[str]]] = None) -> dict[str, str]:
+def _env(*, overlay: Optional[Mapping[str, Optional[str]]] = None) -> dict[str, str]:
     """Build the hermetic base environment for suite subprocesses.
 
     ``overlay`` holds one call's own variables, set last so each wins
@@ -92,5 +92,5 @@ def _git(
         [GIT, '-C', f'{cwd}', *args],
         capture_output=True,
         text=True,
-        env=_env(env),
+        env=_env(overlay=env),
     )
