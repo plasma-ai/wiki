@@ -251,6 +251,25 @@ fn error_ends_the_stream(text: &str, items: usize, error: ReadError) {
     assert!(reader.next().is_none());
 }
 
+/// Checks that an error is written with the line and the column of its mark
+/// counted from 1, as a person reads them, and a reader error with the byte
+/// of the character.
+#[test]
+fn error_message_counts_lines_and_columns_from_1() {
+    let messages: Vec<String> = ["\"\\x", "a: \u{1}"]
+        .into_iter()
+        .filter_map(|text| read(text).pop()?.err())
+        .map(|error| error.to_string())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "did not find expected hexdecimal number at line 1, column 4",
+            "control characters are not allowed at byte 3",
+        ]
+    );
+}
+
 /// Checks that a simple key may hold 1,024 code points and no more, however
 /// many bytes each takes, as in libyaml 0.2.5.
 #[test_case('a' ; "of one byte")]
