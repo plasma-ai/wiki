@@ -637,13 +637,6 @@ full-text table, so a binary whose C code does not work leaves none.
   answers the functions so far give: the first function that raises in v1, and
   the first whose input the engine refuses, adds its variant with the answer the
   spec states. No code outside the probe keeps a Python shape for it.
-- **A completion script names no hidden command.** `clap_complete` writes every
-  subcommand it is handed, hidden or not, and clap has no call that takes one
-  out of a tree. The `completion` command therefore builds the tree again from
-  the root's name, version, about line and arguments and from the subcommands
-  that show, which needs clap's `string` feature; a setting of the root that a
-  script reads joins that function. This departs from the template's
-  `completion.rs`, which hands clap the whole tree.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
