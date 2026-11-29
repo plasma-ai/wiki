@@ -20,6 +20,7 @@ from .conftest import NOW, _declare, _needs_git
 __all__ = [
     'test_daily_gate_with_no_engine_fills_the_cache_and_times_its_layers',
     'test_layers_of_the_merge_history_share_the_cache',
+    'test_full_gate_holds_the_functions_on_the_corpora',
     'test_layer_runs_every_step_and_times_each',
     'test_layer_ends_as_the_worst_of_its_steps',
     'test_gate_that_would_run_nothing_is_refused',
@@ -127,6 +128,47 @@ def test_layers_of_the_merge_history_share_the_cache(
     full = replayed(gate.FULL, 'full')
     assert list(full) == ['merges', 'merges-engine']
     assert full == {'merges': (3, 3), 'merges-engine': (3, 3)}
+
+
+def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) -> None:
+    """A full gate runs the function differential on the blocks of its corpora.
+
+    v1 is held to itself with the rest of the harness's own check, and an
+    engine is held to v1 function by function in one step that reads every
+    corpus of the gate. A daily gate compares commands alone.
+    """
+
+    def planned(kind: str) -> dict[str, tuple[str, ...]]:
+        """Return the command of each layer of a gate that holds the differential."""
+        layers = gate.layers(
+            kind,
+            corpora=tmp_path / 'corpora.toml',
+            labels=['one', 'two'],
+            loop=[],
+            work=tmp_path / 'work',
+            out=tmp_path / 'out',
+            cache=tmp_path / 'cache',
+            engine='rust',
+        )
+        return {
+            layer.name: (layer.part, *layer.steps[0].argv[:-4])
+            for layer in layers
+            if layer.name.startswith('probe')
+        }
+
+    read = (
+        '--corpora',
+        f'{tmp_path / "corpora.toml"}',
+        '--corpus',
+        'one',
+        '--corpus',
+        'two',
+    )
+    assert planned(gate.FULL) == {
+        'probe': ('self-check', 'probe', *read),
+        'probe-engine': ('corpora', 'probe', '--engine', 'rust', *read),
+    }
+    assert planned(gate.DAILY) == {}
 
 
 def test_layer_runs_every_step_and_times_each(tmp_path: pathlib.Path) -> None:

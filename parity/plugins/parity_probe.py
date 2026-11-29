@@ -1,0 +1,173 @@
+"""The probe of a v1 side: v1's functions, and Python's own, one call at a time.
+
+usage: <a v1 venv's python> parity_probe.py NAMES [--list | --bind | --blocks]
+
+``NAMES`` is a JSON file that maps each name a second engine's probe may
+answer under to the function of v1 that stands behind it, as its module and
+its name with a colon between them. The functions of :data:`OWN` stand
+behind their names without it.
+
+With no option the script answers requests as a second engine's probe
+does. Each line of stdin is one request: an object of ``name`` and ``args``,
+which gives every parameter of the function its argument by name. Each line
+of stdout is the answer to the request of the same line: ``returned`` with
+the value, ``raised`` with the exception's type and text, ``unformed`` with
+the reason a returned value has no JSON form, or ``invalid`` with the reason
+the request is not one the function takes.
+
+``--list`` prints one line for each name: the ``name``, the function behind
+it as ``python``, and its ``parameters`` in order. ``--bind`` reads calls as
+the recorder leaves them, an object of ``name``, ``args`` and ``kwargs``,
+and prints for each the request that makes it: ``args`` with every
+parameter by name, the defaults among them, or ``invalid`` for a call the
+function's signature does not take. ``--blocks`` reads one path per line,
+as a JSON string, and prints the frontmatter block v1 cuts from the file
+there: ``block`` with the text, or ``unread`` for a file that is no UTF-8
+text.
+
+An argument and a value have the JSON form of ``parity_values``, which the
+recorder shares. The script runs inside a v1 side's interpreter, so it
+imports nothing from ``parity``; it is run without ``-P``, so that its own
+folder, which holds only the modules that interpreter loads, gives it that
+form.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+import inspect
+import json
+import pathlib
+import sys
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+import parity_values
+
+__all__ = []
+
+# the function that cuts the frontmatter block from the lines of a file
+_EXTRACT = 'extract_frontmatter'
+
+
+def nfc(text: str) -> str:
+    """Return ``text`` in Normalization Form C."""
+    return unicodedata.normalize('NFC', text)
+
+
+#: Python's own behavior, under the names a second engine's probe answers
+OWN: Mapping[str, Callable[..., Any]] = {
+    'nfc': nfc,
+}
+
+
+def main(argv: Sequence[str]) -> int:
+    """Answer one line of stdout for each line of stdin, or list the names."""
+    functions = _functions(pathlib.Path(argv[0]))
+    mode = argv[1] if len(argv) > 1 else ''
+    if mode == '--list':
+        for name, function in functions.items():
+            listed = {
+                'name': name,
+                'python': f'{function.__module__}.{function.__qualname__}',
+                'parameters': list(_signature(function).parameters),
+            }
+            print(_text(listed))
+        return 0
+    answer = {'': _answer, '--bind': _bind, '--blocks': _block}[mode]
+    for line in sys.stdin.buffer:
+        print(_text(answer(functions, json.loads(line))))
+    return 0
+
+
+# ------ helper functions
+
+
+def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
+    """Return the function behind each name: Python's own, then v1's.
+
+    Raises:
+        ValueError: If the file at ``path`` gives a name of :data:`OWN`.
+
+    """
+    functions = dict(OWN)
+    for name, target in json.loads(path.read_text(encoding='utf-8')).items():
+        if name in OWN:
+            raise ValueError(f"{name!r} is a name of Python's own behavior.")
+        module, _, attribute = target.partition(':')
+        functions[name] = getattr(importlib.import_module(module), attribute)
+    return functions
+
+
+def _answer(
+    functions: Mapping[str, Callable[..., Any]], request: Any
+) -> dict[str, Any]:
+    """Return what the function a request names does with its arguments."""
+    try:
+        function, given = functions[request['name']], request['args']
+        signature = _signature(function)
+        if set(given) != set(signature.parameters):
+            raise TypeError(
+                f'the arguments are {sorted(given)}, and the parameters'
+                f' {sorted(signature.parameters)}'
+            )
+        # NOTE: in the order of the parameters, which is how the arguments
+        #   fall into the positional and the named ones
+        rebuilt = {
+            name: parity_values.rebuild(given[name]) for name in signature.parameters
+        }
+        bound = inspect.BoundArguments(signature, rebuilt)  # type: ignore[arg-type]
+    except (KeyError, TypeError) as e:
+        return {'invalid': f'{type(e).__name__}: {e}'}
+    try:
+        return parity_values.returned(function(*bound.args, **bound.kwargs))
+    except Exception as e:
+        return parity_values.raised(e)
+
+
+def _bind(functions: Mapping[str, Callable[..., Any]], call: Any) -> dict[str, Any]:
+    """Return the request that makes a recorded call, every parameter by name."""
+    try:
+        signature = _signature(functions[call['name']])
+        args = parity_values.rebuild(call['args'])
+        kwargs = parity_values.rebuild(call['kwargs'])
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return {
+            'args': {
+                name: parity_values.plain(value)
+                for name, value in bound.arguments.items()
+            }
+        }
+    except (KeyError, TypeError) as e:
+        return {'invalid': f'{type(e).__name__}: {e}'}
+
+
+def _block(functions: Mapping[str, Callable[..., Any]], path: Any) -> dict[str, Any]:
+    """Return the frontmatter block v1 cuts from the file at ``path``.
+
+    The file is read and split as the engine reads and splits a page.
+    """
+    try:
+        text = pathlib.Path(path).read_text(encoding='utf-8')
+    except UnicodeDecodeError as e:
+        return {'unread': f'{e}'}
+    block, _ = functions[_EXTRACT](text.split('\n'))
+    return {'block': block}
+
+
+@functools.cache
+def _signature(function: Callable[..., Any]) -> inspect.Signature:
+    """Return the signature of ``function``, read once."""
+    return inspect.signature(function)
+
+
+def _text(data: Any) -> str:
+    """Return JSON data as the one text two equal values share."""
+    return json.dumps(data, sort_keys=True)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

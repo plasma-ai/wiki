@@ -159,12 +159,14 @@ def layers(
     """Return the layers of a gate, in the order they run.
 
     A full gate checks the harness with v1 alone first: the self-check and
-    the registry check, the replay of v1's tests, the fixture families, the
-    perturbation in both modes and a sample of the merges. With an engine
-    it then compares v1 with the engine over the corpora, the families and
-    the perturbation, and it ends with the merge history. A daily gate
-    holds the comparison with the engine, without the loop of fresh seeds,
-    and the merges the cache does not hold yet.
+    the registry check, the replay of v1's tests, the function differential,
+    the fixture families, the perturbation in both modes and a sample of the
+    merges. With an engine it then compares v1 with the engine over the
+    corpora, the families and the perturbation, and function by function on
+    the blocks and the indexes of the corpora, and it ends with the merge
+    history. A daily gate holds the comparison of the commands with the
+    engine, without the loop of fresh seeds, and the merges the cache does
+    not hold yet.
 
     Args:
         kind: :data:`FULL` or :data:`DAILY`.
@@ -240,6 +242,7 @@ def layers(
             layer('registry', _SELF, ['registry', *reference, *shared, *proven, *clock])
         )
         result.append(layer('replay', _SELF, ['replay']))
+        result.append(layer('probe', _SELF, ['probe', *shared, *chosen]))
         result.append(layer('fixtures', _SELF, ['fixtures', *clock]))
         perturbed = ['perturb', 'corpus', *shared, *clock]
         result.append(layer('perturb-corpus', _SELF, perturbed, each=True))
@@ -272,6 +275,9 @@ def layers(
                 *clock,
             ]
             result.append(layer('perturb-loop-engine', _CORPUS, loops))
+        if kind == FULL:
+            functions = ['probe', *second, *shared, *chosen]
+            result.append(layer('probe-engine', _CORPUS, functions))
         # the engine on the merges of the day, each against v1 as it runs
         # there; the layer below then keeps what v1 did
         if kind == DAILY:

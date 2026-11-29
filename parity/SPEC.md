@@ -71,6 +71,10 @@ python -m parity formatmap
 
 # hold the character tables of the Rust engine to the oracle's interpreter
 python -m parity tables [--write]
+
+# put the functions a probe answers for to the same cases on two sides
+python -m parity probe [--engine NAME] [--sides SIDES] [--corpora CORPORA] \
+    [--name NAME] [--cases N] [--seed N | --fresh] [--every] --work DIR --out DIR
 ```
 
 A side name is `oracle`, `alt` or `crossed`, the three v1 sides that
@@ -1964,12 +1968,14 @@ and every command of a gate is a step: a process of its own, with a work folder,
 an output folder and a log below the gate's.
 
 - **Full gate.** It first checks the harness with v1 alone: the self-check and
-  the registry check, the replay of v1's tests with its controls, the fixture
-  families, the perturbation in both modes, and the fixed sample of the merge
-  history with no cache. With an engine it then compares v1 with the engine on
-  the corpora, on the fixture families and on the perturbation in both modes. It
-  ends with the whole merge history: v1 alone on every merge the cache does not
-  hold, which stores them, then the engine on every merge.
+  the registry check, the replay of v1's tests with its controls, the function
+  differential, the fixture families, the perturbation in both modes, and the
+  fixed sample of the merge history with no cache. With an engine it then
+  compares v1 with the engine on the corpora, on the fixture families and on the
+  perturbation in both modes, and function by function on the blocks and the
+  indexes of the corpora. It ends with the whole merge history: v1 alone on
+  every merge the cache does not hold, which stores them, then the engine on
+  every merge.
 - **Daily gate.** The comparison with the engine on fresh snapshots, without the
   loop of fresh seeds, and the merges made since the last gate: the engine on
   every merge the cache does not hold, against v1 as it runs there, and then v1
@@ -2019,6 +2025,7 @@ an output folder and a log below the gate's.
 | `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus                   |
 | `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                              |
 | `replay`                | `self-check` | full                  | `replay`                                                            |
+| `probe`                 | `self-check` | full                  | `probe --corpora`                                                   |
 | `fixtures`              | `self-check` | full                  | `fixtures`                                                          |
 | `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                            |
 | `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh`      |
@@ -2027,6 +2034,7 @@ an output folder and a log below the gate's.
 | `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                                 |
 | `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus                   |
 | `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora             |
+| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                          |
 | `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`                    |
 | `merges`                | `history`    | both                  | `merges --cache`                                                    |
 | `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                           |
@@ -2324,3 +2332,92 @@ engines.
 | `RE_UPPER`            | the upper case `re` compares by                  | a code point for each code point                  |
 | `RE_CASES`            | the other code points `re` matches               | code points for each code point                   |
 | `NFC`                 | the normal form NFC                              | a text for each code point; the tests' file alone |
+
+## Function Differential
+
+A second engine ports v1's functions one for one, and answers for one function
+at a time through its probe. `python -m parity probe` puts each function the
+probe answers for to the same arguments on both engines and reports every case
+they answer differently. With `--engine` the reference side answers what is
+expected and the engine's probe is held to it. With none, the reference side
+under a second hash seed takes the engine's place, so a function whose answer
+turns on something its arguments do not hold shows as a difference.
+
+- **Probe.** The probe of a second engine is the command `_probe` of its own
+  command line. It reads one request from each line of stdin and writes the
+  answer to the same line of stdout, before it reads the next request. A request
+  is a JSON object of `name`, the name of a function, and `args`, an object that
+  gives every parameter of the function its argument by the parameter's name.
+  `_probe --list` prints one object for each function instead, with its `name`
+  and, as `rust`, the path of the function or of the static it reads.
+- **Answers.** `returned` with the value; `raised` with the type of the
+  exception v1 raises and its `text`; `refused` with the engine's own message
+  for input it does not run; or `invalid` with the reason the request is not one
+  the function takes. A probe that ends before it has answered a request died on
+  that request, which is a difference, and the requests after it are asked
+  again.
+- **Values.** An argument and a returned value have the JSON form of a recorded
+  format call (Replay, Format Calls), so a value is spelled as Python holds it:
+  a tuple, a set and a mapping as their marked objects, a position as a count of
+  code points, and what v1 states as a sentinel as that sentinel.
+- **Reference.** The reference side answers through
+  `parity/plugins/parity_probe.py`, in its own interpreter and under a fixed
+  hash seed. Behind a name stands the function of v1 that the format map gives
+  the name to as `probe`, or one of the script's own functions, which state what
+  Python itself does (`nfc`). The script lists each name with its function and
+  that function's parameters, binds a recorded call to the request that makes
+  it, and cuts the frontmatter block from a file as v1 reads and splits it.
+- **Listing.** What an engine lists is held to what v1 has. A function of the
+  format map must be at a path its row states (`home`). Something of v1 must
+  stand behind every name: a function of the reference side or a character table
+  (`counterpart`). A name of the format map the engine does not answer for
+  waits, and so does a test that the routing table sends to the probe with no
+  `target`; a `target` the engine does not answer for is a finding (`routed`).
+  The run prints how many wait, and under `--every` each is an `unported`
+  finding.
+- **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
+  binds every call of a function the second side answers for by v1's own
+  signature, so the case names each parameter, the defaults among them. A call
+  the signature does not take is `unbound`, and one with no JSON form
+  `unformed`.
+- **Drawn cases.** `parity/inputs.py` states what each parameter of a function
+  takes, as a kind, and a kind draws a value from the run's seed: it writes one
+  from its own grammar, or changes one the parameter is known to take, from the
+  recorded calls and a sample of its pool. `--cases N` draws that many cases for
+  each function. A row must name the parameters of v1's function, in order
+  (`parameters`), and a function an engine answers for with no row is
+  `ungenerated`: no ported function goes without drawn cases. `--seed` names the
+  seed, zero by default, and `--fresh` draws one.
+- **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
+  is then removed: every Markdown file below the wiki root, outside the folders
+  whose names open with a dot, that is no link. A parameter whose kind names a
+  pool is given every value of the pool once, with the other parameters drawn:
+  `blocks` holds the block the reference side cuts from each file, and `indexes`
+  the text of each `_index.md`. A file that is no UTF-8 text is counted and
+  gives nothing. The pools are read only when a function of the run has such a
+  parameter.
+- **Tables.** A character table (Character Tables) is one case over every code
+  point: the engine answers the ranges a set holds, or each code point a mapping
+  holds with what it maps to, from a lookup of every code point, and the answer
+  is held to what the reference side's interpreter answers. A difference names
+  the first code point.
+- **Held text.** An engine's text holds no half of a surrogate pair. A case with
+  such a text in an argument is not put to an engine and is counted as `unheld`;
+  where a recorded call is one, that is a finding unless the routing table names
+  every test that made the call. A kind writes no such text of its own.
+- **Refusal.** `refused` is a difference, unless a parameter of the case is an
+  input of registry entry D3 (its kind says which: a pattern or a zone) and the
+  judge of the reference side calls the argument outside the supported set
+  (Registry, Classifiers). Such a case is counted as `excused`.
+- **Findings.** Besides those above: a name listed twice (`listing`), a request
+  a probe does not take (`invalid`), a run of the engine's probe that leaves no
+  identity record (`identity`), a probe that fails after its last answer
+  (`exit`), and a format test of v1 that does not pass.
+- **Result.** `<out>/probe.json` holds the sides, the seed, and for each
+  function its two paths, its cases by source, and how many were unheld, excused
+  and different; what waits; the corpora read; the findings; and up to twenty
+  differences of each function, each with its case and both answers.
+  `--name NAME` (repeatable) compares those functions alone. The command exits 0
+  when there is no difference and no finding and then removes its work folder, 1
+  when there is one, and 2 on a function `--name` gives that the second side
+  does not answer for, on `--every` with no engine, and where `replay` does.

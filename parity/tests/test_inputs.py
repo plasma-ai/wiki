@@ -1,0 +1,127 @@
+"""Test the ``parity.inputs`` module."""
+
+from __future__ import annotations
+
+import random
+import unicodedata
+
+import pytest
+
+from parity import inputs
+
+__all__ = [
+    'test_one_seed_draws_one_sequence',
+    'test_line_holds_no_newline',
+    'test_text_meets_what_the_page_format_compares_with',
+    'test_known_values_are_drawn_changed',
+    'test_marks_are_text_a_normal_form_changes',
+    'test_held_names_the_text_an_engine_cannot_hold',
+]
+
+# how many values a test draws
+_DRAWS = 2_000
+
+
+@pytest.mark.parametrize(
+    'kind',
+    [inputs.LINE, inputs.TEXT, inputs.MARKS, inputs.BLOCK, inputs.INDEX],
+    ids=lambda kind: kind.name,
+)
+def test_one_seed_draws_one_sequence(kind: inputs.Kind) -> None:
+    """A kind draws the same values from the same seed, and others from another.
+
+    Every value is a text an engine can hold, so a drawn case is never one
+    the differential leaves out.
+    """
+    known = ['---\nname: a\n---', 'b']
+    drawn = [
+        [kind.draw(generator, known) for _ in range(_DRAWS)]
+        for generator in (
+            random.Random('1/f'),
+            random.Random('1/f'),
+            random.Random('2/f'),
+        )
+    ]
+    assert drawn[0] == drawn[1]
+    assert drawn[0] != drawn[2]
+    assert all(inputs.held(value) for value in drawn[0])
+
+
+def test_line_holds_no_newline() -> None:
+    """A line holds no newline, whatever it is drawn from, and a text may.
+
+    The other ends of a line that Python knows stay in both: the engine
+    splits a page at the newline alone.
+    """
+    generator = random.Random('0/f')
+    known = ['first\nsecond', '\n']
+    lines = [inputs.line(generator, known) for _ in range(_DRAWS)]
+    texts = [inputs.text(generator, known) for _ in range(_DRAWS)]
+    assert not any('\n' in value for value in lines)
+    assert any('\n' in value for value in texts)
+    assert any('\r' in value for value in lines)
+    assert any(chr(0x2028) in value for value in lines)
+
+
+def test_text_meets_what_the_page_format_compares_with() -> None:
+    """Drawn texts hold the values a format function tests for by themselves.
+
+    The empty text, the label of a parent link and the placeholder of a
+    description are each drawn whole, and a text of several lines may open
+    with its line break.
+    """
+    generator = random.Random('0/f')
+    lines = {inputs.line(generator, ()) for _ in range(_DRAWS * 5)}
+    assert {'', '..', '...', '---', '***'} <= lines
+    texts = [inputs.text(generator, ()) for _ in range(_DRAWS)]
+    assert any(value.startswith('\n') for value in texts)
+
+
+def test_known_values_are_drawn_changed() -> None:
+    """About half the draws change a value the parameter is known to take.
+
+    A changed value keeps a part of the known one, so the cases stay near
+    the texts real calls hold, and it is not the known value itself, which
+    the recorded call already is.
+    """
+    generator = random.Random('0/f')
+    known = ['---\nname: zebra crossing\n---']
+    drawn = [inputs.text(generator, known) for _ in range(_DRAWS)]
+    near = [value for value in drawn if ('zebra' in value) or ('crossing' in value)]
+    assert _DRAWS * 0.3 < len(near) < _DRAWS * 0.6
+    assert sum(value == known[0] for value in near) < len(near) * 0.2
+
+
+def test_marks_are_text_a_normal_form_changes() -> None:
+    """Most drawn mark sequences are not in the normal form already.
+
+    A sequence a normal form leaves alone tests nothing of the form, and a
+    sequence that only composes does not test the order of its marks: the
+    draws hold both kinds of work.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.marks(generator, ()) for _ in range(_DRAWS)]
+    changed = [value for value in drawn if unicodedata.normalize('NFC', value) != value]
+    assert len(changed) > _DRAWS * 0.5
+    reordered = [
+        value
+        for value in changed
+        if len(unicodedata.normalize('NFC', value)) == len(value)
+    ]
+    assert reordered
+
+
+def test_held_names_the_text_an_engine_cannot_hold() -> None:
+    """A text with half a surrogate pair is not held, wherever a value has it.
+
+    A whole pair is one character, which Python holds as one code point,
+    and every other code point is held.
+    """
+    lone = chr(0xDC00)
+    assert inputs.held(
+        {'text': ['a', chr(0x1F600), chr(0xD7FF), chr(0xE000)], 'count': 1}
+    )
+    assert not inputs.held(lone)
+    assert not inputs.held({'lines': ['a', f'b{lone}']})
+    assert not inputs.held({'~': 'map', 'items': [[lone, 1]]})
+    assert not inputs.held({lone: 1})

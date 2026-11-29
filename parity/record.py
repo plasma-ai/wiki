@@ -37,6 +37,9 @@ _FORMATS = (
     'tests/test_core/test_update.py::test_read_frontmatter_category',
     'tests/test_core/test_update.py::test_repair_frontmatter_survives_backslash_timestamp',
 )
+#: the files of the tests whose format calls count, relative to v1's checkout
+FORMAT_TESTS = tuple(sorted({test.partition('::')[0] for test in _FORMATS}))
+
 # the files one process of the run leaves in its folder of the store
 _CALLS = 'calls.jsonl'
 _FORMAT_CALLS = 'formats.jsonl'
