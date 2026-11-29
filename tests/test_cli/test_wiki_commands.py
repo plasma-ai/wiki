@@ -1520,7 +1520,8 @@ def test_settings_warnings_stay_out_of_readers_and_merges(
     merge = _git(tmp_path, 'merge', 'theirs')
     assert merge.returncode == 0, merge.stdout + merge.stderr
     assert 'unknown key' not in merge.stdout + merge.stderr
-    assert {'ours', 'theirs'} <= set(_row_labels((root / '_index.md').read_text()))
+    text = (root / '_index.md').read_text(encoding='utf-8')
+    assert {'ours', 'theirs'} <= set(_row_labels(text))
 
 
 # ------ install
@@ -1687,38 +1688,36 @@ def test_update_check_full_words_each_change_as_pending(tmp_path: pathlib.Path) 
     # the dry run words every change as pending and writes nothing
     check = _wiki(root, 'update', '--check', '--full', '--path', str(root))
     assert check.returncode == 1, check.stdout + check.stderr
-    assert sorted(check.stderr.splitlines()) == sorted(
-        [
-            'Would adopt bare page: core/bare.md (would seed title: from its H1)',
-            'Would create index: guides/_index.md',
-            'Would add link: [[core/bare|bare]] in core/_index.md',
-            'Would add link: [[guides/setup|setup]] in guides/_index.md',
-            'Would add link: [[guides/_index|guides/]] in _index.md',
-            'Would prune link: [[core/gone|gone]] from core/_index.md',
-            'Would overwrite desc: [[core/keep|keep]] in core/_index.md (the page'
-            ' frontmatter desc wins; edit it in core/keep.md)',
-            'Would restamp core/edited.md: edited since its updated: stamp',
-        ]
-    )
+    pending = [
+        'Would adopt bare page: core/bare.md (would seed title: from its H1)',
+        'Would create index: guides/_index.md',
+        'Would add link: [[core/bare|bare]] in core/_index.md',
+        'Would add link: [[guides/setup|setup]] in guides/_index.md',
+        'Would add link: [[guides/_index|guides/]] in _index.md',
+        'Would prune link: [[core/gone|gone]] from core/_index.md',
+        'Would overwrite desc: [[core/keep|keep]] in core/_index.md (the page'
+        ' frontmatter desc wins; edit it in core/keep.md)',
+        'Would restamp core/edited.md: edited since its updated: stamp',
+    ]
+    assert sorted(check.stderr.splitlines()) == sorted(pending)
     assert _tree(root) == before
 
     # the applied run narrates the same changes as done
     applied = _wiki(root, 'update', '--full', '--path', str(root))
     assert applied.returncode == 0, applied.stdout + applied.stderr
-    assert sorted(applied.stderr.splitlines()) == sorted(
-        [
-            'Adopted bare page: core/bare.md (frontmatter added; title: seeded'
-            ' from its H1)',
-            'New index: guides/_index.md (fill in its desc)',
-            'New link: [[core/bare|bare]] in core/_index.md',
-            'New link: [[guides/setup|setup]] in guides/_index.md',
-            'New link: [[guides/_index|guides/]] in _index.md',
-            'Pruned link: [[core/gone|gone]] from core/_index.md',
-            'Overwrote desc: [[core/keep|keep]] in core/_index.md (the page'
-            ' frontmatter desc wins; edit it in core/keep.md)',
-            'Restamped core/edited.md: edited since its updated: stamp',
-        ]
-    )
+    done = [
+        'Adopted bare page: core/bare.md (frontmatter added; title: seeded'
+        ' from its H1)',
+        'New index: guides/_index.md (fill in its desc)',
+        'New link: [[core/bare|bare]] in core/_index.md',
+        'New link: [[guides/setup|setup]] in guides/_index.md',
+        'New link: [[guides/_index|guides/]] in _index.md',
+        'Pruned link: [[core/gone|gone]] from core/_index.md',
+        'Overwrote desc: [[core/keep|keep]] in core/_index.md (the page'
+        ' frontmatter desc wins; edit it in core/keep.md)',
+        'Restamped core/edited.md: edited since its updated: stamp',
+    ]
+    assert sorted(applied.stderr.splitlines()) == sorted(done)
 
 
 def test_update_names_the_page_of_an_overwrite_a_hook_announces(
