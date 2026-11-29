@@ -143,10 +143,10 @@ A file that cannot be read fails the same commands with
 (``Permission denied``, ``Too many levels of symbolic links``), ``not a regular
 file`` for a folder or anything else at the path that is not a file, or ``it
 starts with a byte-order mark; remove the mark``. Only a path that holds
-nothing is a missing settings file, which ``wiki update`` restores unless git
-still holds it (below). The one message that names a path holding something as
-missing is ``No wiki at: ...``, for a folder with neither a settings file nor a
-root ``_index.md``.
+nothing is a missing settings file, which ``wiki init`` seeds and
+``wiki update`` restores unless git still holds it (below). The one message
+that names a path holding something as missing is ``No wiki at: ...``, for a
+folder with neither a settings file nor a root ``_index.md``.
 
 Seeding and restoration are asymmetric:
 

@@ -22,11 +22,11 @@ from typing import Optional
 
 import pytest
 
+from tests._helpers import _needs_git, _needs_unprivileged
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
 
-from .._helpers import _needs_unprivileged
 from .conftest import GIT, WIKI, _env, _git, _git_repo, _wiki
 
 __all__ = [
@@ -48,6 +48,7 @@ __all__ = [
     'test_init_refuses_settings_that_are_not_strict_json',
     'test_settings_nested_127_levels_deep_are_read',
     'test_settings_file_that_cannot_be_read_is_named_with_its_cause',
+    'test_init_names_a_settings_path_it_cannot_reach',
     'test_lost_settings_file_that_git_holds_stops_every_sweep',
     'test_missing_settings_file_that_git_does_not_hold_is_recreated',
     'test_malformed_settings_block_stops_every_policy_command',
@@ -796,10 +797,7 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     assert not (outer / 'newsub').exists()
 
 
-def test_home_directory_is_never_a_wiki(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_home_directory_is_never_a_wiki(tmp_path: pathlib.Path) -> None:
     """A trust store at ``~/.wiki`` never makes ``$HOME`` a wiki root.
 
     The store shares its path with a declared root's marker, so a home
@@ -821,8 +819,8 @@ def test_home_directory_is_never_a_wiki(
     # a wiki below HOME resolves whether the config home is the default
     # (where the exemption already held) or redirected away from it
     for config_dir in (home / '.wiki', tmp_path / 'elsewhere'):
-        monkeypatch.setenv('WIKI_CONFIG_DIR', str(config_dir))
-        result = _wiki(root, 'map', home=home)
+        env = {'WIKI_CONFIG_DIR': str(config_dir)}
+        result = _wiki(root, 'map', home=home, env=env)
         assert result.returncode == 0, result.stdout + result.stderr
 
     # HOME itself is refused, leaving the store and the tree untouched
@@ -968,7 +966,42 @@ def test_settings_file_that_cannot_be_read_is_named_with_its_cause(
             os.chmod(settings, 0o600)
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@pytest.mark.parametrize(
+    argnames=('fault', 'reason'),
+    argvalues=[
+        ('looped-symlink', os.strerror(errno.ELOOP)),
+        ('file-for-folder', os.strerror(errno.ENOTDIR)),
+    ],
+    ids=['looped-symlink', 'file-for-folder'],
+)
+def test_init_names_a_settings_path_it_cannot_reach(
+    tmp_path: pathlib.Path,
+    fault: str,
+    reason: str,
+) -> None:
+    """``init`` stops at a settings path it cannot reach, scaffolding nothing.
+
+    A symlink loop at the path, or a file where the ``.wiki`` folder
+    belongs, is not a missing settings file, so ``init`` seeds none over
+    it and says the line each command that reads policy says.
+    """
+    root = tmp_path / 'wiki'
+    if fault == 'looped-symlink':
+        settings = root / '.wiki' / 'settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.symlink_to(settings.name)
+    else:
+        _write(root / '.wiki', 'A file.\n')
+    before = _tree(root)
+
+    # init says the one line and writes nothing
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr == f'Error: Cannot read .wiki/settings.json ({reason}).\n'
+    assert _tree(root) == before
+
+
+@_needs_git
 @pytest.mark.parametrize(
     argnames='state',
     argvalues=[
@@ -1090,7 +1123,7 @@ def test_lost_settings_file_that_git_holds_stops_every_sweep(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='state',
     argvalues=[
@@ -1266,7 +1299,6 @@ def test_settings_are_validated_before_the_scope(tmp_path: pathlib.Path) -> None
 )
 def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     env: dict[str, str],
 ) -> None:
     """A timestamp format gets one verdict, whenever and wherever a command runs.
@@ -1276,16 +1308,14 @@ def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
     here names the hour twice, and the error shows the same stamp under
     each: the first fixed instant, at the wiki zone's date and hour.
     """
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
     notice = _PINNED_CLOCK_NOTICE if WIKI_FREEZE_TIME in env else ''
     root = tmp_path / 'wiki'
-    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    assert _wiki(tmp_path, 'init', '--path', str(root), env=env).returncode == 0
     settings = root / '.wiki' / 'settings.json'
 
     timestamp = {'format': '%Y-%m-%d %H %H', 'timezone': 'Europe/Moscow'}
     _write(settings, json.dumps({'timestamp': timestamp}))
-    refused = _wiki(tmp_path, 'map', '--path', str(root))
+    refused = _wiki(tmp_path, 'map', '--path', str(root), env=env)
     assert refused.returncode == 2, refused.stdout + refused.stderr
     assert refused.stderr == (
         f'{notice}Error: timestamp.format must read back the stamp it writes'
@@ -1295,12 +1325,12 @@ def test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone(
 
     timestamp = {'format': '%d.%m.%Y %H:%M', 'timezone': 'Europe/Moscow'}
     _write(settings, json.dumps({'timestamp': timestamp}))
-    accepted = _wiki(tmp_path, 'map', '--path', str(root))
+    accepted = _wiki(tmp_path, 'map', '--path', str(root), env=env)
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
     assert accepted.stderr == notice
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_malformed_block_spares_read_config_and_the_merge_driver(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1464,7 +1494,7 @@ def test_settings_warnings_are_lint_notes(tmp_path: pathlib.Path) -> None:
     assert count.stderr == ''
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_settings_warnings_stay_out_of_readers_and_merges(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1652,7 +1682,7 @@ def test_update_check_reports_changes_without_writing(tmp_path: pathlib.Path) ->
     assert 'Nothing to update.' in clean.stdout
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_update_check_full_words_each_change_as_pending(tmp_path: pathlib.Path) -> None:
     """``update --check --full`` says what would change, never that it did.
 
@@ -2100,7 +2130,7 @@ def test_update_names_a_lone_skip_and_counts_a_repeated_kind(
         assert lines[-1] == pointer
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_update_counts_paths_git_ignores_as_lint_does(tmp_path: pathlib.Path) -> None:
     """Indexed paths this machine's git ignores condense in update as in lint.
 
@@ -4109,7 +4139,7 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
     assert (plugin / 'manifest.json').is_file()
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_config_adopts_undeclared_tree(tmp_path: pathlib.Path) -> None:
     """``config`` gives an adopted index tree the full setup in one run.
 
@@ -4171,12 +4201,12 @@ def test_merge_driver_no_op_without_git(
     configure_git_merge_driver(tmp_path)
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_init_writes_gitattributes_without_committing(tmp_path: pathlib.Path) -> None:
     """``wiki init`` wires the merge driver but never commits ``.gitattributes``.
 
-    Per the org's never-auto-commit rule, init writes the attribute map
-    to the working tree only; it leaves HEAD and the index untouched.
+    Init writes the attribute map to the working tree only, since wiki never
+    commits on the user's behalf; it leaves HEAD and the index untouched.
     """
 
     # a real repo with one commit so .gitattributes would be brand-new
@@ -4197,7 +4227,7 @@ def test_init_writes_gitattributes_without_committing(tmp_path: pathlib.Path) ->
     assert '.gitattributes' not in staged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_init_and_config_append_to_gitattributes_that_is_not_utf8(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -4235,7 +4265,7 @@ def test_init_and_config_append_to_gitattributes_that_is_not_utf8(
     assert attributes.read_bytes() == latin1 + index_block
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_init_and_config_name_a_gitattributes_they_skip(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -4279,7 +4309,7 @@ def test_init_and_config_name_a_gitattributes_they_skip(
     assert attributes.read_bytes() == b'*.png binary\n' + index_block
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -> None:
     """``lint`` notes a wiki whose indexes reach the merge driver and pages do not.
 
@@ -4330,7 +4360,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
     assert 'merge=wiki' not in wired.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_merges_authored_frontmatter(tmp_path: pathlib.Path) -> None:
     """Concurrent ``_index.md`` merges keep authored frontmatter from both sides.
 
@@ -4428,7 +4458,7 @@ def test_merge_driver_merges_authored_frontmatter(tmp_path: pathlib.Path) -> Non
     assert 'title: Theirs retitled' in text
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('side', 'block'),
     argvalues=[
@@ -4528,7 +4558,7 @@ def test_merge_driver_moves_regenerated_keys_with_their_bodies(
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_takes_the_other_sides_row_edit(tmp_path: pathlib.Path) -> None:
     """A row both sides carry takes theirs' text when only theirs changed it against the base.
 
@@ -4583,7 +4613,7 @@ def test_merge_driver_takes_the_other_sides_row_edit(tmp_path: pathlib.Path) -> 
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('base_block', 'crlf'),
     argvalues=[
@@ -4658,7 +4688,7 @@ def test_merge_driver_normalizes_created_over_a_stampless_base(
         assert prose in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('timestamp', 'stamps', 'kept', 'conflict'),
     argvalues=[
@@ -4785,7 +4815,7 @@ def test_merge_driver_keeps_the_later_updated_stamp(
     assert ('<<<<<<< ours' in merged) == conflict
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('ours_stamp', 'theirs_stamp'),
     argvalues=[
@@ -4843,7 +4873,7 @@ def test_merge_driver_keeps_the_earlier_created_over_a_stampless_base(
     assert 'Our prose.' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('endings', 'blank'),
     argvalues=[('\r\n', '\r\n'), ('\n', ' \n')],
@@ -4897,7 +4927,7 @@ def test_merge_driver_keeps_a_row_edit_on_a_crlf_index(
     assert 'Base diagram.' not in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_unions_rows_of_an_add_add_merge(tmp_path: pathlib.Path) -> None:
     """Two indexes created independently merge to both sides' rows, the H1, and the ``***`` line kept.
 
@@ -4938,7 +4968,7 @@ def test_merge_driver_unions_rows_of_an_add_add_merge(tmp_path: pathlib.Path) ->
     assert merged.rstrip().endswith('***')
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_leaves_a_shared_blank_line_alone(tmp_path: pathlib.Path) -> None:
     """A blank line every side shares under ``name:`` never becomes a conflict.
 
@@ -4992,7 +5022,7 @@ def test_merge_driver_leaves_a_shared_blank_line_alone(tmp_path: pathlib.Path) -
     assert 'updated: 2026-01-03T12:00:00Z' in frontmatter
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('separator', 'theirs_extra', 'ours_name', 'survives'),
     argvalues=[
@@ -5082,7 +5112,7 @@ def test_merge_driver_carries_separators_and_comments_verbatim(
     assert 'updated: 2026-01-03T12:00:00Z' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('theirs_comment', 'present', 'absent'),
     argvalues=[
@@ -5151,7 +5181,7 @@ def test_merge_driver_merges_comments_as_authored_lines(
     assert 'updated: 2026-01-03T12:00:00Z' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_replaces_a_block_body_whole(tmp_path: pathlib.Path) -> None:
     """An indented comment inside a block-scalar name is value, replaced with the rest of the body."""
     root = tmp_path / 'wiki'
@@ -5191,7 +5221,7 @@ def test_merge_driver_replaces_a_block_body_whole(tmp_path: pathlib.Path) -> Non
     assert '# note' not in frontmatter
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('theirs', 'ours', 'labels'),
     argvalues=[
@@ -5251,7 +5281,7 @@ def test_merge_orders_rows_as_update_writes_them(
     assert lint.returncode == 0, lint.stdout + lint.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_keeps_each_sides_deletions(tmp_path: pathlib.Path) -> None:
     r"""A row one side deleted and the other left alone stays deleted.
 
@@ -5309,7 +5339,7 @@ def test_merge_keeps_each_sides_deletions(tmp_path: pathlib.Path) -> None:
     assert lint.returncode == 0, lint.stdout + lint.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('title', 'heading'),
     argvalues=[('Core Concepts', 'Core Concepts'), ('null', 'core')],
@@ -5361,7 +5391,7 @@ def test_merge_carries_a_merged_title_into_the_h1(
     assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('hook', 'trusted', 'labels'),
     argvalues=[
@@ -5436,7 +5466,7 @@ def test_merge_orders_rows_by_the_wikis_hook(
         assert check.returncode == 0, check.stdout + check.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_leaves_an_index_another_class_wrote(tmp_path: pathlib.Path) -> None:
     """Rows the current branch's index holds in another class's order stay as merged.
 
@@ -5478,7 +5508,7 @@ def test_merge_leaves_an_index_another_class_wrote(tmp_path: pathlib.Path) -> No
     assert labels == ['..', '[ref] api', '[guide] extra', 'design', 'zeta', 'beta']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='deleting',
     argvalues=['theirs', 'main'],
@@ -5541,7 +5571,7 @@ def test_merge_keeps_a_row_one_side_changed_and_the_other_deleted(
     assert f'{design}{edited}\n' in merged, merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize('carrier', ['base', 'theirs'])
 def test_merge_leaves_a_non_utf8_index_as_merged(
     tmp_path: pathlib.Path,
@@ -5595,7 +5625,7 @@ def test_merge_leaves_a_non_utf8_index_as_merged(
     assert _row_labels(merged.decode('latin-1')) == ['..', 'design', 'zeta', 'alpha']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_leaves_a_conflicted_index_as_merged(tmp_path: pathlib.Path) -> None:
     """A merge that conflicts keeps its rows where the driver's script put them.
 
@@ -5635,7 +5665,7 @@ def test_merge_leaves_a_conflicted_index_as_merged(tmp_path: pathlib.Path) -> No
     assert _row_labels(merged) == ['..', 'design', 'alpha']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('damaged', 'unread', 'added'),
     argvalues=[
@@ -5752,7 +5782,7 @@ def test_merge_reads_an_escaped_sides_rows(
     assert lint.returncode == 0, lint.stdout + lint.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_keeps_frontmatter_when_side_is_mangled(tmp_path: pathlib.Path) -> None:
     """A mangled or BOM'd opener never corrupts the block.
 
@@ -5832,7 +5862,7 @@ def test_merge_keeps_frontmatter_when_side_is_mangled(tmp_path: pathlib.Path) ->
     assert '\ufeff' not in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_dispatches_on_pathname(tmp_path: pathlib.Path) -> None:
     """The kindless ``_merge`` driver routes by the real pathname (%P).
 
@@ -5897,7 +5927,7 @@ def test_merge_dispatches_on_pathname(tmp_path: pathlib.Path) -> None:
         assert f'{marker} ours\n' in ours.read_text(encoding='utf-8')
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='pathname',
     argvalues=['-h.md', '-h', '--help.md', '--help'],
@@ -5926,7 +5956,7 @@ def test_merge_driver_takes_no_help_option(
     assert ours.read_text(encoding='utf-8') == 'ONE\ntwo\nTHREE\n'
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('pathname', 'later', 'hook', 'eol', 'settled'),
     argvalues=[
@@ -6015,7 +6045,7 @@ def test_merge_settles_the_stamps_of_a_managed_page(
         assert '<<<<<<<' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_of_a_restamped_page_is_clean(tmp_path: pathlib.Path) -> None:
     """Two branches that each edit and restamp a page merge without a conflict.
 
@@ -6056,7 +6086,7 @@ def test_merge_of_a_restamped_page_is_clean(tmp_path: pathlib.Path) -> None:
     assert 'Their last line.' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_markdown_outside_the_wiki_keeps_its_own_merge(tmp_path: pathlib.Path) -> None:
     """Markdown outside the wiki merges by git's rules and its own, untouched.
 
@@ -6098,7 +6128,7 @@ def test_markdown_outside_the_wiki_keeps_its_own_merge(tmp_path: pathlib.Path) -
     assert '>>>>>>> theirs' in readme
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_without_the_wiki_cli_falls_back_to_a_text_merge(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -6142,7 +6172,7 @@ def test_merge_without_the_wiki_cli_falls_back_to_a_text_merge(
     assert 'Their line.' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_skips_non_wiki_index_files(tmp_path: pathlib.Path) -> None:
     """A non-wiki ``_index.md`` merges with git's default, never the driver.
 
@@ -6186,7 +6216,7 @@ def test_merge_driver_skips_non_wiki_index_files(tmp_path: pathlib.Path) -> None
     assert '<<<<<<<' not in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_conflicts_when_side_loses_separator(tmp_path: pathlib.Path) -> None:
     """A side that lost its ``***`` separator conflicts loudly, never cleanly.
 
@@ -6246,7 +6276,7 @@ def test_merge_conflicts_when_side_loses_separator(tmp_path: pathlib.Path) -> No
     assert 'separator missing' in merged
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_hints_add_add_body_conflicts(tmp_path: pathlib.Path) -> None:
     """An add/add body conflict gains a one-line hint above the markers.
 
@@ -6487,10 +6517,7 @@ def test_trust_refuses_a_store_that_is_not_utf8_naming_the_byte(
     assert store.read_bytes() == corrupt
 
 
-def test_trust_store_does_not_mark_home_as_wiki_root(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_trust_store_does_not_mark_home_as_wiki_root(tmp_path: pathlib.Path) -> None:
     """The default ``~/.wiki`` trust store never turns ``$HOME`` into a wiki root.
 
     With ``WIKI_CONFIG_DIR`` unset the store lives at
@@ -6499,20 +6526,17 @@ def test_trust_store_does_not_mark_home_as_wiki_root(
     run would make every wiki under the home directory resolve as nested
     inside a wiki at ``$HOME``.
     """
-    monkeypatch.delenv('WIKI_CONFIG_DIR')
+    env = {'WIKI_CONFIG_DIR': None}
     root = tmp_path / 'projects' / 'wiki'
-    assert _wiki(tmp_path, 'init', 'Home', '--path', str(root)).returncode == 0
+    assert _wiki(tmp_path, 'init', 'Home', '--path', str(root), env=env).returncode == 0
     # trust writes the default store under $HOME (the runner pins it to cwd)
-    assert _wiki(tmp_path, 'trust', '--path', str(root)).returncode == 0
+    assert _wiki(tmp_path, 'trust', '--path', str(root), env=env).returncode == 0
     # the wiki nested under $HOME still resolves (same home as the trust run)
-    result = _wiki(root, 'update', '--path', str(root), home=tmp_path)
+    result = _wiki(root, 'update', '--path', str(root), home=tmp_path, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_trust_store_exemption_survives_symlinked_home(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_trust_store_exemption_survives_symlinked_home(tmp_path: pathlib.Path) -> None:
     """The config-home exemption holds when ``$HOME`` is a symlink.
 
     Root detection resolves candidate paths, while the trust store's
@@ -6522,19 +6546,20 @@ def test_trust_store_exemption_survives_symlinked_home(
     the physical home directory itself a wiki root and commands
     resolving from inside it sweep the entire home tree.
     """
-    monkeypatch.delenv('WIKI_CONFIG_DIR')
+    env = {'WIKI_CONFIG_DIR': None}
     physical = tmp_path / 'physical_home'
     physical.mkdir()
     home = tmp_path / 'home'
     home.symlink_to(physical)
     root = physical / 'projects' / 'wiki'
-    init = _wiki(tmp_path, 'init', 'Home', '--path', str(root), home=home)
+    init = _wiki(tmp_path, 'init', 'Home', '--path', str(root), home=home, env=env)
     assert init.returncode == 0, init.stdout + init.stderr
     # trust writes the default store under the symlinked $HOME
-    assert _wiki(tmp_path, 'trust', '--path', str(root), home=home).returncode == 0
+    trust = _wiki(tmp_path, 'trust', '--path', str(root), home=home, env=env)
+    assert trust.returncode == 0, trust.stdout + trust.stderr
     # resolving from cwd walks the resolved (physical) ancestor chain;
     # the store must stay exempt rather than shadow the project root
-    result = _wiki(root, 'update', home=home)
+    result = _wiki(root, 'update', home=home, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (physical / '_index.md').exists()
 
@@ -6597,7 +6622,6 @@ def test_root_resolution_survives_a_symlink_loop_home(tmp_path: pathlib.Path) ->
 )
 def test_wiki_freeze_time_fixes_every_stamp(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: str,
     timestamp: dict,
     stamp: str,
@@ -6612,17 +6636,17 @@ def test_wiki_freeze_time_fixes_every_stamp(
     as Python strips it, the ASCII separators included, and the first
     and last years the seam takes render in the zones farthest from UTC.
     """
-    monkeypatch.setenv(WIKI_FREEZE_TIME, now)
+    env = {WIKI_FREEZE_TIME: now}
     root = tmp_path / 'wiki'
     settings = json.dumps({'timestamp': timestamp})
-    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings, env=env)
     assert init.returncode == 0, init.stdout + init.stderr
     _write(root / 'core' / 'design.md', 'Body.\n')
     # lint previews the stamps an update would write
-    lint = _wiki(root, 'lint', '--full', '--path', str(root))
+    lint = _wiki(root, 'lint', '--full', '--path', str(root), env=env)
     assert f'+created: {stamp}\n' in lint.stdout
     assert f'+updated: {stamp}\n' in lint.stdout
-    update = _wiki(root, 'update', '--path', str(root))
+    update = _wiki(root, 'update', '--path', str(root), env=env)
     assert update.returncode == 0, update.stdout + update.stderr
     (root / 'guides').mkdir()
     new = _wiki(
@@ -6635,6 +6659,7 @@ def test_wiki_freeze_time_fixes_every_stamp(
         'Text.',
         '--path',
         str(root),
+        env=env,
     )
     assert new.returncode == 0, new.stdout + new.stderr
     for result in (init, lint, update, new):
@@ -6647,10 +6672,7 @@ def test_wiki_freeze_time_fixes_every_stamp(
     assert stamps == [stamp] * 8
 
 
-def test_wiki_freeze_time_stamps_the_trust_record(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_wiki_freeze_time_stamps_the_trust_record(tmp_path: pathlib.Path) -> None:
     """``wiki trust`` records the instant ``WIKI_FREEZE_TIME`` names, in UTC.
 
     The trust store is the one clock read outside a wiki's stamps, and it
@@ -6660,8 +6682,8 @@ def test_wiki_freeze_time_stamps_the_trust_record(
     settings = json.dumps({'timestamp': {'timezone': 'America/New_York'}})
     init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
     assert init.returncode == 0, init.stdout + init.stderr
-    monkeypatch.setenv(WIKI_FREEZE_TIME, '2026-01-02T03:04:05+02:00')
-    result = _wiki(root, 'trust', '--path', str(root))
+    env = {WIKI_FREEZE_TIME: '2026-01-02T03:04:05+02:00'}
+    result = _wiki(root, 'trust', '--path', str(root), env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stderr == _PINNED_CLOCK_NOTICE
     store = pathlib.Path(os.environ[WIKI_CONFIG_DIR]) / 'settings.json'
@@ -6676,14 +6698,12 @@ def test_wiki_freeze_time_stamps_the_trust_record(
 )
 def test_blank_wiki_freeze_time_leaves_the_clock_running(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: str,
 ) -> None:
     """A blank ``WIKI_FREEZE_TIME`` is unset: the real clock, and no notice."""
-    monkeypatch.setenv(WIKI_FREEZE_TIME, now)
     root = tmp_path / 'wiki'
     before = dt.datetime.now(dt.UTC).replace(microsecond=0)
-    result = _wiki(tmp_path, 'init', '--path', str(root))
+    result = _wiki(tmp_path, 'init', '--path', str(root), env={WIKI_FREEZE_TIME: now})
     after = dt.datetime.now(dt.UTC)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _PINNED_CLOCK_NOTICE not in result.stderr
@@ -6734,7 +6754,6 @@ def test_blank_wiki_freeze_time_leaves_the_clock_running(
 )
 def test_invalid_wiki_freeze_time_fails_a_command_before_it_acts(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: str,
 ) -> None:
     """An invalid ``WIKI_FREEZE_TIME`` is exit 2 before a command does a thing.
@@ -6751,20 +6770,17 @@ def test_invalid_wiki_freeze_time_fails_a_command_before_it_acts(
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
     page = root / 'core' / 'design.md'
     _write(page, 'Body.\n')
-    monkeypatch.setenv(WIKI_FREEZE_TIME, now)
+    env = {WIKI_FREEZE_TIME: now}
     error = _PINNED_CLOCK_ERROR.format(now=repr(now))
     for args in (('update',), ('map',)):
-        result = _wiki(root, *args, '--path', str(root))
+        result = _wiki(root, *args, '--path', str(root), env=env)
         assert result.returncode == 2, (args, result.stdout + result.stderr)
         assert result.stderr == error
     assert page.read_text(encoding='utf-8') == 'Body.\n'
     assert not (root / 'core' / '_index.md').exists()
 
 
-def test_wiki_freeze_time_is_read_when_a_command_runs(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_wiki_freeze_time_is_read_when_a_command_runs(tmp_path: pathlib.Path) -> None:
     """``WIKI_FREEZE_TIME`` is read once a command line parses, as it starts.
 
     What typer answers while it parses -- help, the version, an unknown
@@ -6773,30 +6789,30 @@ def test_wiki_freeze_time_is_read_when_a_command_runs(
     read: an invalid value is the error reported in its place, and a
     valid value's notice precedes it.
     """
-    monkeypatch.setenv(WIKI_FREEZE_TIME, 'now')
+    env = {WIKI_FREEZE_TIME: 'now'}
     # typer answers these while it parses, with no notice
     for args in (('--version',), ('--help',), ('lint', '--help')):
-        result = _wiki(tmp_path, *args)
+        result = _wiki(tmp_path, *args, env=env)
         assert result.returncode == 0, (args, result.stdout + result.stderr)
         assert result.stderr == ''
     # typer's own usage errors come before the read
     for args in (('lint', '--no-such-option'), ('read',)):
-        usage = _wiki(tmp_path, *args)
+        usage = _wiki(tmp_path, *args, env=env)
         assert usage.returncode == 2, (args, usage.stdout + usage.stderr)
         assert 'WIKI_FREEZE_TIME' not in usage.stderr
     # lint itself refuses the pair of options, after the wrapper's read
     args = ('lint', '--full', '--count')
-    refused = _wiki(tmp_path, *args)
+    refused = _wiki(tmp_path, *args, env=env)
     assert refused.returncode == 2, refused.stdout + refused.stderr
     assert refused.stderr == _PINNED_CLOCK_ERROR.format(now=repr('now'))
-    monkeypatch.setenv(WIKI_FREEZE_TIME, '2026-01-02T03:04:05Z')
-    usage = _wiki(tmp_path, *args)
+    env = {WIKI_FREEZE_TIME: '2026-01-02T03:04:05Z'}
+    usage = _wiki(tmp_path, *args, env=env)
     assert usage.returncode == 2, usage.stdout + usage.stderr
     assert usage.stderr.startswith(f'{_PINNED_CLOCK_NOTICE}Usage: wiki lint')
     assert '--full and --count are mutually exclusive.' in usage.stderr
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames='now',
     argvalues=[None, '2026-01-02T03:04:05Z', 'now'],
@@ -6804,7 +6820,6 @@ def test_wiki_freeze_time_is_read_when_a_command_runs(
 )
 def test_merge_driver_never_reads_wiki_freeze_time(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
     now: Optional[str],
 ) -> None:
     """A merge comes out the same whatever ``WIKI_FREEZE_TIME`` holds.
@@ -6837,9 +6852,7 @@ def test_merge_driver_never_reads_wiki_freeze_time(
     _write(page, ours.replace('First line.', 'Our first line.'))
     _git(tmp_path, 'commit', '-q', '-am', 'ours')
 
-    if now is not None:
-        monkeypatch.setenv(WIKI_FREEZE_TIME, now)
-    merge = _git(tmp_path, 'merge', 'theirs')
+    merge = _git(tmp_path, 'merge', 'theirs', env={WIKI_FREEZE_TIME: now})
     assert merge.returncode == 0, merge.stdout + merge.stderr
     assert 'WIKI_FREEZE_TIME' not in merge.stdout + merge.stderr
     assert _git(tmp_path, 'status', '--porcelain').stdout == ''

@@ -9,8 +9,8 @@ import pytest
 from wiki.util.str import format_words, split_lines
 
 __all__ = [
-    'test_format_words',
-    'test_split_lines',
+    'test_format_words_abbreviates_by_tier_and_promotes_on_round_up',
+    'test_split_lines_breaks_on_newline_alone',
 ]
 
 
@@ -51,7 +51,10 @@ __all__ = [
         'top-tier-clamps-below-rollover',
     ],
 )
-def test_format_words(count: int, expected: str) -> None:
+def test_format_words_abbreviates_by_tier_and_promotes_on_round_up(
+    count: int,
+    expected: str,
+) -> None:
     """``format_words`` abbreviates with k/m/b/t, promoting on round-up.
 
     Exact tier thresholds take the suffix (``1000`` -> ``1.0k``) and the
@@ -84,7 +87,10 @@ def test_format_words(count: int, expected: str) -> None:
         'other-splitlines-breaks',
     ],
 )
-def test_split_lines(text: str, expected: Optional[list[str]]) -> None:
+def test_split_lines_breaks_on_newline_alone(
+    text: str,
+    expected: Optional[list[str]],
+) -> None:
     r"""``split_lines`` breaks on ``\n`` alone, and a final one adds no line.
 
     A text with no ``\n`` is one line whatever else it holds (``None``
