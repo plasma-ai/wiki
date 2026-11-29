@@ -1147,17 +1147,20 @@ names against the tables themselves.
   lists its path with each such code point and the properties that differ for
   it; the path of the root is `.`.
 
-| Read through  | Properties                                                                                                                                                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `unicodedata` | `category`, `bidirectional`, `combining`, `east_asian_width`, `mirrored`, `decimal`, `digit`, `numeric`, and the normal forms NFC, NFD, NFKC and NFKD                                                                          |
-| `str`         | `lower`, `upper`, `title`, `casefold`; `isalpha`, `isalnum`, `isdecimal`, `isdigit`, `isnumeric`, `isspace`, `islower`, `isupper`, `istitle`, `isprintable`; `isidentifier`, as the start and as a later part of an identifier |
-| `re`          | the classes `\w`, `\s` and `\d` of a `str` pattern                                                                                                                                                                             |
+| Read through  | Properties                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unicodedata` | `category`, `bidirectional`, `combining`, `east_asian_width`, `mirrored`, `decimal`, `digit`, `numeric`, and the normal forms NFC, NFD, NFKC and NFKD                                                                                                                                                                                                                                                                |
+| `str`         | `lower`, `upper`, `title`, `casefold`; `isalpha`, `isalnum`, `isdecimal`, `isdigit`, `isnumeric`, `isspace`, `islower`, `isupper`, `istitle`, `isprintable`; `isidentifier`, as the start and as a later part of an identifier; `splitlines`, as the end of a line; `title`, as a cased letter before another letter; `lower`, as a code point it reads past when it looks for a cased letter before a capital sigma |
+| `re`          | the classes `\w`, `\s` and `\d` of a `str` pattern; the lower and the upper case a `str` pattern compares a code point by under `IGNORECASE`, and the other code points it then matches for one in lower case                                                                                                                                                                                                        |
 
 `unicodedata.decomposition` is left out: the normal forms hold the mapping it
 prints, and what it answers for a Hangul syllable turns on the interpreter's
-version, not on its tables. The scan reads names, not text: the matrix runs
-`lint`, `update` and the cache builds over every page of the wiki, and a
-property of a code point in a page's text reaches a file only through those.
+version, not on its tables. The two cases of `re` are read through the functions
+of the interpreter that `re` calls, since no method of `str` returns what they
+answer and no pattern shows it for every code point. The scan reads names, not
+text: the matrix runs `lint`, `update` and the cache builds over every page of
+the wiki, and a property of a code point in a page's text reaches a file only
+through those.
 
 ## Registry
 
