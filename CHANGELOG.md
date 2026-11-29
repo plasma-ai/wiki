@@ -96,8 +96,9 @@ may include breaking changes, each listed under a Breaking heading.
   `PageDecodeError` is the `UnicodeDecodeError` that `Wiki` raises for a file of
   the wiki that is not valid UTF-8. Its `path` attribute is the file's path from
   the wiki root, and a handler for `UnicodeDecodeError` still catches it.
-  `PluginChecksumError`, a `ValueError`, is raised when a downloaded Obsidian
-  plugin file does not match its pinned digest.
+  `PluginChecksumError` is a `ValueError` for a downloaded Obsidian plugin file
+  that does not match its pinned digest. `Wiki.update_config` catches it and
+  returns the refusal among its warnings.
 
 ### Changed
 
