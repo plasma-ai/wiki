@@ -111,6 +111,10 @@ uv run --no-sync python -m parity formatmap
 # hold the character tables of wiki-pytext to the oracle's interpreter
 uv run --no-sync python -m parity tables
 
+# put each function the binary's probe answers for to the same cases as v1's
+cargo build --release --locked
+uv run --no-sync python -m parity probe --engine rust --work <dir> --out <dir>
+
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
 
@@ -613,6 +617,29 @@ full-text table, so a binary whose C code does not work leaves none.
   text of the module, or a function that builds one for a key, and it has no
   compiled static and no probe. A hand scanner that stands for a pattern carries
   the pattern's name, and its doc comment states the text.
+- **A ported function lands with its probe entry and its cases.** `wiki _probe`
+  is a hidden command that answers for one function of the engine at a time
+  (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
+  spec): a line of stdin names a function and gives each parameter its argument,
+  and a line of stdout holds what the function returned.
+  `python -m parity probe --engine rust` puts every function the probe lists to
+  the same cases as v1's and fails on a difference, in the `suite` job of every
+  pull request. So the change that writes a function also writes, in order: its
+  entry in `probe/format.rs` or `probe/pytext.rs`, under the name its row of the
+  format map states as `probe`, with `home` as `any::type_name_of_val` of the
+  function, which is the path the harness holds to the row; an adapter that
+  reads each parameter of v1's function under v1's name and returns the value as
+  Python holds it, so a tuple, a set and a mapping take the marked forms of the
+  spec, a position is a count of code points, and a sentinel of v1's is that
+  sentinel; the function's line in the listing the CLI tests pin
+  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
+  which names a kind for each parameter, with a new kind where none draws what a
+  parameter takes. A function that ports Python's own behavior, with no function
+  of v1 behind it, also gets its function in `OWN` of
+  `parity/plugins/parity_probe.py`. `Outcome` holds the answers the functions so
+  far give: the first function that raises in v1, and the first whose input the
+  engine refuses, adds its variant with the answer the spec states. No code
+  outside the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -724,6 +751,29 @@ refuses answers that hold them apart, and it refuses a surrogate in a table.
 `--write` writes the engine's source file and the file its tests read; without
 it the command fails until both are the files the answers render. A change to a
 table changes `TABLES`, the spec's table and both files in the same commit.
+
+`python -m parity probe` is the function differential (`parity/probe.py`, and
+Function Differential in the spec). It asks two probes for the same cases and
+compares the answers: the reference side's (`parity/plugins/parity_probe.py`,
+which calls v1's functions, and Python's own under the names of `OWN`, in the
+oracle's interpreter) and the engine's (`wiki _probe`); with no `--engine`, v1
+under a second hash seed is the second side. The cases are the calls v1's format
+tests make, which the run records itself; cases drawn from a seed; with
+`--corpora`, every frontmatter block and every index of the corpora; and each
+character table at every code point. `parity/inputs.py` states what each
+parameter of a function takes, as a kind that draws it and may name the pool of
+a corpus the parameter is given whole; an engine's function with no row there
+fails the run, as does a row that does not name v1's parameters, so a sync that
+changes a signature changes the row. A name of the format map the engine does
+not answer for waits, and `--every` fails while one does, which is what a
+release asks. The `suite` job draws the default count of cases from seed zero on
+every pull request, and each shard of the `nightly` job draws 250,000 for each
+function from a fresh seed. A kind draws from its generator alone, so one seed
+gives the same cases on every host. Give a kind whose values an engine may
+refuse under registry entry D3 its `judged` input, and the judge then decides
+each refusal; any other refusal is a difference. A change to a rule of the
+differential changes the spec and its test in `parity/tests/test_probe.py` in
+the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal
