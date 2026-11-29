@@ -41,8 +41,10 @@ __all__ = [
 
 pytestmark = _needs_git
 
-# the folder of the tests, relative to their checkout, as in v1
+# the folder of the tests, relative to their checkout, as in v1, and the module
+# of it that holds the helper
 _FOLDER = 'tests/test_cli'
+_MODULE = 'tests.test_cli.conftest'
 
 # a helper module shaped like the one v1's CLI tests take the console script
 # from: the script beside the interpreter, and its folder at the head of PATH
@@ -656,7 +658,7 @@ def _run(
     if other:
         (folder / 'test_other.py').write_text(other, encoding='utf-8')
     python = suite.source(oracle.load()).python
-    source = suite.Source(python=python, checkout=checkout)
+    source = suite.Source(python=python, checkout=checkout, helper=_MODULE)
     work = tmp_path / 'work'
     dispatcher = dispatch.build(
         work / 'bin',

@@ -12,17 +12,16 @@ answer comes from the interpreter the side runs, so it holds for that side's
 ``re``, ``json`` and ``zoneinfo`` and for the environment the side runs under.
 
 - ``kind: regex`` with ``pattern`` and ``flags`` (letters of ``imsx``):
-  ``error``, ``warnings`` and ``outside``.
-- ``kind: format`` with ``format``, a ``strftime`` string: ``outside``.
+  ``error`` and ``outside``.
 - ``kind: zone`` with ``key``, an IANA name: ``outside``.
 - ``kind: settings`` with ``data``, the base64 of a settings file's bytes:
-  ``error``, ``values``, ``fields``, ``outside``, and ``pattern``, the
-  ``regex`` answer for its ``naming.pattern``.
+  ``error``, ``fields``, ``outside``, and ``pattern``, the ``regex`` answer
+  for its ``naming.pattern``.
 
-``error`` is the text of what the library raised, or null. ``warnings``
-holds the text of each ``FutureWarning`` of ``re``. ``outside`` names each
-reason the input is outside the supported set, and is empty for an input
-inside it. ``fields`` names the fields of a settings file that are outside it.
+``error`` is the text of what the library raised, or null. ``outside``
+names each reason the input is outside the supported set, and is empty for
+an input inside it. ``fields`` names the fields of a settings file that are
+outside it.
 
 Run with ``-P`` so the script's folder stays off ``sys.path``.
 """
@@ -35,16 +34,10 @@ import json
 import os
 import re
 import sys
-import warnings
 import zoneinfo
 from typing import Any
 
 __all__ = []
-
-#: the ``strftime`` directives every engine supports
-DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
-#: the nesting of a settings file at which it is outside the supported set
-DEPTH = 128
 
 # the parser of `re` and the node names of its parse tree
 _constants: Any = importlib.import_module('re._constants')
@@ -82,61 +75,34 @@ _CATEGORIES = (
     _constants.CATEGORY_WORD,
     _constants.CATEGORY_NOT_WORD,
 )
-# one JSON string, and one escape inside it
-_STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
-_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|.)', re.DOTALL)
-# a constant only Python's reader takes for a number
-_CONSTANT = re.compile(r'-?Infinity|NaN')
 
 
 def regex(pattern: str, flags: str = '') -> dict[str, Any]:
     """Return what ``re`` makes of ``pattern`` under the flag letters ``flags``.
 
-    ``error`` is the text ``re.compile`` raises with, ``warnings`` the text
-    of each ``FutureWarning`` it gives, and ``outside`` the constructs of a
-    pattern that compiles which lie outside the supported set.
+    ``error`` is the text ``re.compile`` raises with, and ``outside`` the
+    constructs of a pattern that compiles which lie outside the supported
+    set.
     """
     bits = 0
     for letter in flags:
         bits |= _FLAGS[letter]
     error = None
     outside: list[str] = []
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        # purge the cache: a cached pattern compiles without its warnings
-        re.purge()
-        try:
-            re.compile(pattern, bits)
-        except (re.error, ValueError, RecursionError, OverflowError) as e:
-            error = f'{e}'
-        future = [
-            f'{item.message}'
-            for item in caught
-            if issubclass(item.category, FutureWarning)
-        ]
-        if error is None:
-            parsed = _parser.parse(pattern, bits)
-            if parsed.state.flags & re.ASCII:
-                outside.append('flag a')
-            ignorecase = bool(parsed.state.flags & re.IGNORECASE)
-            outside.extend(_constructs(parsed, ignorecase=ignorecase))
+    try:
+        re.compile(pattern, bits)
+    except (re.error, ValueError, RecursionError, OverflowError) as e:
+        error = f'{e}'
+    if error is None:
+        parsed = _parser.parse(pattern, bits)
+        if parsed.state.flags & re.ASCII:
+            outside.append('flag a')
+        ignorecase = bool(parsed.state.flags & re.IGNORECASE)
+        outside.extend(_constructs(parsed, ignorecase=ignorecase))
     return {
         'error': error,
-        'warnings': future,
         'outside': sorted(set(outside)),
     }
-
-
-def timestamp(format: str) -> dict[str, Any]:
-    """Return the directives of a ``strftime`` format outside :data:`DIRECTIVES`."""
-    outside = []
-    index = format.find('%')
-    while index != -1:
-        directive = format[index : index + 2]
-        if (directive not in DIRECTIVES) and (directive not in outside):
-            outside.append(directive)
-        index = format.find('%', index + 2)
-    return {'outside': outside}
 
 
 def zone(key: str) -> dict[str, Any]:
@@ -155,16 +121,14 @@ def settings(data: bytes) -> dict[str, Any]:
     """Return what the interpreter makes of the bytes of a settings file.
 
     ``error`` is the text ``json.loads`` raises with; bytes that are not
-    UTF-8 never reach it. ``values`` names what the JSON text holds that
-    only Python's reader takes. ``fields`` names those of the three fields
-    an engine supports a fixed set of that lie outside it:
-    ``naming.pattern``, ``timestamp.format`` and ``timestamp.timezone``.
-    ``outside`` holds the values and each field's reasons. ``pattern`` is
-    the :func:`regex` answer for ``naming.pattern``, or null without one.
+    UTF-8 never reach it. ``fields`` names those of the two fields an
+    engine supports a fixed set of that lie outside it: ``naming.pattern``
+    and ``timestamp.timezone``. ``outside`` holds each field's reasons.
+    ``pattern`` is the :func:`regex` answer for ``naming.pattern``, or null
+    without one.
     """
     result: dict[str, Any] = {
         'error': None,
-        'values': [],
         'fields': [],
         'outside': [],
         'pattern': None,
@@ -180,7 +144,6 @@ def settings(data: bytes) -> dict[str, Any]:
     except (ValueError, RecursionError) as e:
         result['error'] = f'{e}'
         return result
-    result['values'] = _values(text)
     naming = value.get('naming') if isinstance(value, dict) else None
     stamps = value.get('timestamp') if isinstance(value, dict) else None
     # gather each field's reasons
@@ -189,14 +152,11 @@ def settings(data: bytes) -> dict[str, Any]:
         result['pattern'] = regex(naming['pattern'])
         reasons['naming.pattern'] = result['pattern']['outside']
     if isinstance(stamps, dict):
-        if isinstance(stamps.get('format'), str):
-            reasons['timestamp.format'] = timestamp(stamps['format'])['outside']
         if isinstance(stamps.get('timezone'), str) and stamps['timezone']:
             reasons['timestamp.timezone'] = zone(stamps['timezone'])['outside']
     result['fields'] = [field for field, found in reasons.items() if found]
     result['outside'] = [
-        *result['values'],
-        *(f'{field}: {reason}' for field, found in reasons.items() for reason in found),
+        f'{field}: {reason}' for field, found in reasons.items() for reason in found
     ]
     return result
 
@@ -206,8 +166,6 @@ def answer(request: dict[str, Any]) -> dict[str, Any]:
     kind = request['kind']
     if kind == 'regex':
         return regex(request['pattern'], request.get('flags', ''))
-    if kind == 'format':
-        return timestamp(request['format'])
     if kind == 'zone':
         return zone(request['key'])
     if kind == 'settings':
@@ -290,59 +248,6 @@ def _members(items: Any) -> list[str]:
         ):
             result.append(f'{op}')
     return result
-
-
-def _values(text: str) -> list[str]:
-    """Return the values of well-formed JSON text outside the supported set.
-
-    The scan reads the text, not the loaded value: a later duplicate of a
-    key hides the earlier value from the one, and an engine that refuses
-    while it reads does not get that far.
-    """
-    result: list[str] = []
-    # find a surrogate escape that is not one half of a pair
-    for string in _STRING.findall(text):
-        if _lone_surrogate(string):
-            result.append('a lone surrogate escape')
-            break
-    bare = _STRING.sub('""', text)
-    # list the constants a strict reader refuses
-    for constant in sorted(set(_CONSTANT.findall(bare))):
-        result.append(constant)
-    # measure the deepest nesting of arrays and objects
-    depth = 0
-    deepest = 0
-    for char in bare:
-        if char in '[{':
-            depth += 1
-            deepest = max(deepest, depth)
-        elif char in ']}':
-            depth -= 1
-    if deepest >= DEPTH:
-        result.append(f'nesting of {DEPTH} levels or more')
-    return result
-
-
-def _lone_surrogate(string: str) -> bool:
-    """Return whether a JSON string holds a surrogate escape outside a pair."""
-    escapes = list(_ESCAPE.finditer(string))
-    index = 0
-    while index < len(escapes):
-        escape = escapes[index]
-        code = int(escape[1], 16) if escape[1] else -1
-        index += 1
-        if 0xDC00 <= code <= 0xDFFF:
-            return True
-        if not (0xD800 <= code <= 0xDBFF):
-            continue
-        # pair a high half with a low half directly behind it
-        if (index == len(escapes)) or (escapes[index].start() != escape.end()):
-            return True
-        follower = escapes[index][1]
-        if (not follower) or not (0xDC00 <= int(follower, 16) <= 0xDFFF):
-            return True
-        index += 1
-    return False
 
 
 if __name__ == '__main__':

@@ -187,7 +187,7 @@ def run(
         'issue': _ISSUE,
         'format': _FORMAT,
         'formats': list(_FORMATS),
-        'helper': source.helper,
+        'helper': source.runner,
     }
     plan.write_text(json.dumps(document), encoding='utf-8')
     tests = suite.run(

@@ -92,6 +92,9 @@ def _wiki(cwd, *args):
     )
 """
 
+# the module of the helper, which both names the console script and runs it
+_MODULE = 'tests.test_cli.conftest'
+
 # the same helper with the function that starts a command bound by name, so
 # the module holds nothing the recorder can stand in for
 _UNWATCHED = _HELPER.replace('shutil, subprocess, sys', 'shutil, sys').replace(
@@ -467,7 +470,9 @@ _HOOKED = _UNDECLARED.replace(
 )
 
 # commands a registry entry is about, on wikis with no hook file: a pattern
-# that the library refuses, the skill install, and the command that trusts
+# that the library refuses, a settings file that `json` refuses, the skill
+# install, and the command that trusts; and a settings file v1 refuses in its
+# own words, which no entry is about
 _CLI_ABOUT = """
 from .conftest import _wiki
 
@@ -476,6 +481,20 @@ def test_library(tmp_path):
     root = str(tmp_path / 'w')
     assert _wiki(tmp_path, 'init', 'root', '--path', root).returncode == 0
     assert _wiki(tmp_path, 'match', '(', '--path', root).returncode == 2
+
+
+def test_malformed(tmp_path):
+    root = tmp_path / 'w'
+    assert _wiki(tmp_path, 'init', 'root', '--path', str(root)).returncode == 0
+    (root / '.wiki' / 'settings.json').write_text('{"parity": ', encoding='utf-8')
+    assert _wiki(tmp_path, 'lint', '--path', str(root)).returncode == 2
+
+
+def test_refused(tmp_path):
+    root = tmp_path / 'w'
+    assert _wiki(tmp_path, 'init', 'root', '--path', str(root)).returncode == 0
+    (root / '.wiki' / 'settings.json').write_text('{"parity": NaN}', encoding='utf-8')
+    assert _wiki(tmp_path, 'lint', '--path', str(root)).returncode == 2
 
 
 def test_install(tmp_path):
@@ -512,37 +531,37 @@ def test_second(shared):
 """
 )
 
-# calls on input outside the supported set: a timestamp format with a
-# fraction of a second, in a test's own wiki and in a shared fixture's, and
-# a pattern with an atomic group
-_FRACTION = (
+# calls on input outside the supported set: a naming pattern with an atomic
+# group, in a test's own wiki and in a shared fixture's, and a pattern of
+# `match` with one
+_ATOMIC = (
     _HEAD
     + """
 import json
 
 
-def _fraction(path):
+def _named(path):
     _wiki(path)
     path = path / '.wiki' / 'settings.json'
     settings = json.loads(path.read_text(encoding='utf-8'))
-    settings['timestamp'] = {'format': '%Y-%m-%dT%H:%M:%S.%fZ'}
+    settings['naming'] = {'pattern': '(?>[a-z]+)'}
     path.write_text(json.dumps(settings), encoding='utf-8')
     return Wiki(path.parent.parent)
 
 
 @pytest.fixture(scope='module')
-def stamped(tmp_path_factory):
-    wiki = _fraction(tmp_path_factory.mktemp('stamped'))
+def named(tmp_path_factory):
+    wiki = _named(tmp_path_factory.mktemp('named'))
     assert wiki.update()
     return wiki
 
 
-def test_fraction(tmp_path):
-    assert _fraction(tmp_path).update()
+def test_own_wiki(tmp_path):
+    assert _named(tmp_path).update()
 
 
-def test_stamped(stamped):
-    assert 'alpha page' in stamped.read('notes/alpha')
+def test_shared_wiki(named):
+    assert 'alpha page' in named.read('notes/alpha')
 
 
 def test_atomic(tmp_path):
@@ -553,13 +572,13 @@ def test_atomic(tmp_path):
 )
 
 # commands on such input that no cache folder marks: an update of a wiki
-# written by hand, and an init that is given the format
-_CLI_FRACTION = """
+# written by hand, and an init that is given the pattern
+_CLI_ATOMIC = """
 import json
 
 from .conftest import _wiki
 
-SETTINGS = json.dumps({'timestamp': {'format': '%Y-%m-%dT%H:%M:%S.%fZ'}})
+SETTINGS = json.dumps({'naming': {'pattern': '(?>[a-z]+)'}})
 
 
 def test_bare(tmp_path):
@@ -1032,28 +1051,44 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     """A row that cites a registry entry covers the calls that can show its difference.
 
     The entry of library text is about a command that ends in a library's
-    text, here a pattern ``re`` refuses, and not about the ``init``
-    before it. The entry of the skill install is about ``install``, and
-    the entry of hooked wikis about ``trust`` on a wiki with no hook
-    file. Under any other entry the same calls are about nothing, and
-    each row is not needed.
+    text, here a pattern ``re`` refuses and a settings file ``json``
+    refuses, and not about the ``init`` before it. It is not about a
+    settings file that ``json`` reads and v1 refuses in its own words,
+    so that row is not needed. The entry of the skill install is about
+    ``install``, and the entry of hooked wikis about ``trust`` on a wiki
+    with no hook file. Under any other entry the same calls are about
+    nothing, and each row is not needed.
     """
     recording = _record(tmp_path, engine, cli=_CLI_ABOUT, jobs=0)
     cli = 'tests/test_cli/test_commands.py'
-    library, install, trust = (
+    library, malformed, refused, install, trust = (
         f'{cli}::test_library',
+        f'{cli}::test_malformed',
+        f'{cli}::test_refused',
         f'{cli}::test_install',
         f'{cli}::test_trust',
     )
     seeded = selfcheck._seeded(engine)
-    explained = {library: 'D1', install: 'D10', trust: 'D6'}
+    explained = {
+        library: 'D1',
+        malformed: 'D1',
+        refused: 'D1',
+        install: 'D10',
+        trust: 'D6',
+    }
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert result.findings == ()
     about = [
         (row['test'], row['command']) for row in result.report['calls'] if row['about']
     ]
-    assert about == [(library, 'match'), (install, 'install'), (trust, 'trust')]
-    assert replay.unneeded(explained, result.report) == []
+    assert about == [
+        (library, 'match'),
+        (malformed, 'lint'),
+        (install, 'install'),
+        (trust, 'trust'),
+    ]
+    unneeded = replay.unneeded(explained, result.report)
+    assert [finding.subject for finding in unneeded] == [refused]
     explained = {library: 'D10', install: 'D6', trust: 'D1'}
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert not any(row['about'] for row in result.report['calls'])
@@ -1115,55 +1150,55 @@ def test_call_on_input_outside_the_supported_set_is_a_finding(
 ) -> None:
     """A call that v1 runs on input a second engine refuses is reported.
 
-    Some wikis stamp with a fraction of a second, and one test matches a
-    pattern with an atomic group: both are outside the supported set,
-    and v1 runs the calls. The format counts wherever the command finds
-    it: in the settings file of a wiki with caches, in that of a wiki
-    written by hand that has none yet, and in the settings an ``init``
-    is given. Each such call is a finding, unless the test's row rests
-    on the registry entry for refused input. A shared fixture's call has
-    no row, so it stays one. A call on input inside the set is none.
+    Some wikis name their pages by a pattern with an atomic group, and one
+    test matches such a pattern: both are outside the supported set, and
+    v1 runs the calls. The naming pattern counts wherever the command
+    finds it: in the settings file of a wiki with caches, in that of a
+    wiki written by hand that has none yet, and in the settings an
+    ``init`` is given. Each such call is a finding, unless the test's row
+    rests on the registry entry for refused input. A shared fixture's call
+    has no row, so it stays one. A call on input inside the set is none.
 
     The row hides nothing else: the entry's classifier says call by call
     what it explains, so a side that runs such a call and prints another
     byte still differs.
     """
-    recording = _record(tmp_path, engine, core=_FRACTION, cli=_CLI_FRACTION, jobs=0)
+    recording = _record(tmp_path, engine, core=_ATOMIC, cli=_CLI_ATOMIC, jobs=0)
     seeded = selfcheck._seeded(engine)
     result = replay.run(recording, seeded)
     core, cli = 'tests/test_core/test_calls.py', 'tests/test_cli/test_commands.py'
-    fraction, stamped, atomic = (
-        f'{core}::test_fraction',
-        f'{core}::test_stamped',
+    own, shared, atomic = (
+        f'{core}::test_own_wiki',
+        f'{core}::test_shared_wiki',
         f'{core}::test_atomic',
     )
     bare, given = f'{cli}::test_bare', f'{cli}::test_given'
-    stamp = 'timestamp.format: %f'
+    naming = 'naming.pattern: atomic group'
     assert [
         (finding.kind, finding.subject, finding.detail) for finding in result.findings
     ] == [
-        ('unsupported', bare, stamp),
-        ('unsupported', given, stamp),
+        ('unsupported', bare, naming),
+        ('unsupported', given, naming),
         ('unsupported', atomic, 'pattern: atomic group'),
-        ('unsupported', fraction, stamp),
-        ('unsupported', stamped, stamp),
-        ('unsupported', stamped, stamp),
+        ('unsupported', own, naming),
+        ('unsupported', shared, naming),
+        ('unsupported', shared, naming),
     ]
     listed = [(row['test'], row['command']) for row in result.report['outside']]
     assert sorted(listed) == [
         (bare, 'update'),
         (given, 'init'),
         (atomic, 'match'),
-        (fraction, 'update'),
-        (stamped, 'read'),
-        (stamped, 'update'),
+        (own, 'update'),
+        (shared, 'read'),
+        (shared, 'update'),
     ]
-    tests: list[str] = [fraction, stamped, atomic, bare, given]
+    tests: list[str] = [own, shared, atomic, bare, given]
     explained = dict.fromkeys(tests, 'D3')
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert [
         (finding.kind, finding.subject, finding.detail) for finding in result.findings
-    ] == [('unsupported', stamped, stamp)]
+    ] == [('unsupported', shared, naming)]
     assert replay.unneeded(explained, result.report) == []
     # a side that prints one more byte differs on a call the row is about
     loud = tmp_path / 'loud.py'
@@ -1850,7 +1885,9 @@ def _record(
         (checkout / relpath / '__init__.py').write_text(text, encoding='utf-8')
     (checkout / 'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
     python = suite.source(oracle.load()).python
-    source = suite.Source(python=python, checkout=checkout)
+    source = suite.Source(
+        python=python, checkout=checkout, helper=_MODULE, runner=_MODULE
+    )
     work = tmp_path / 'work'
     dispatcher = dispatch.build(work / 'bin', reference=reference)
     return record.run(source, dispatcher, work=work / 'record', jobs=jobs, only=only)

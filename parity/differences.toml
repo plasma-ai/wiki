@@ -18,11 +18,10 @@ The tail of an error message that a library wrote: `re` text for an invalid \
 user regex, SQLite text, the JSON text after `Malformed JSON in <name>: `, and \
 the text of a failed plugin download in `init` and `config`. Also the label of \
 a `_merge` error line, `error:` where v1 prints the Python exception class \
-name, and `re`'s `FutureWarning` lines, which v1 prints with its install path \
-and the Rust engine does not print. The stream and the exit code still match, \
+name. The stream and the exit code still match, \
 and so does the wiki-written prefix where there is one. The `re` and JSON \
 clauses apply only when the oracle's own `re.compile` or `json.loads` raises \
-on the input.\
+on the input and v1's text is what it raises with.\
 """
 reason = """
 The SQLite text belongs to the library version. The `re` and JSON texts are \
@@ -55,19 +54,13 @@ tests = []
 [D3]
 scope = """
 Input the Rust engine refuses with a clear error where v1 would run it: a \
-user regex outside the supported set or past the size limits; a \
-`timestamp.format` directive outside the supported set; a named time zone on \
-a host with no system zone files, which v1 can load from the `tzdata` \
-package; and a settings file that holds `NaN`, `Infinity`, a lone surrogate \
-escape, or nesting of 128 levels or more, refused under the \
-`Malformed JSON in <name>: ` prefix. "Outside" is decided from the oracle \
-side only.\
+user regex outside the supported set or past the size limits, and a named \
+time zone on a host with no system zone files, which v1 can load from the \
+`tzdata` package. "Outside" is decided from the oracle side only.\
 """
 reason = """
-Running the input on a different regex or time library would give silently \
-different verdicts. The engine cannot see the interpreter's packages. A Rust \
-string cannot hold a lone surrogate, and v1's own depth limit depends on the \
-C stack.\
+Running the input on a different regex library would give silently different \
+verdicts. The engine cannot see the interpreter's packages.\
 """
 status = "approved"
 question = [7, 10]

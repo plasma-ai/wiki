@@ -28,10 +28,11 @@ __all__ = []
 #: the v1 side the suite runs in: the one whose venv holds pytest
 REFERENCE = 'oracle'
 
-# v1's CLI tests, relative to its checkout, and the module they take the
-# console script from
+# v1's CLI tests, relative to its checkout; the module they take the console
+# script from; and the module of the helper that runs it for them
 _TESTS = 'tests/test_cli'
-_HELPER = 'tests.test_cli.conftest'
+_HELPER = 'tests._helpers'
+_RUNNER = 'tests.test_cli.conftest'
 # the call whose output v1's tests hold to a version
 _VERSION = '--version'
 # the plugin that points the tests at the dispatcher, and the folder that
@@ -70,6 +71,8 @@ class Source:
         checkout: The checkout the tests run from.
         folder: The folder of the tests, relative to the checkout.
         helper: Name of the module the tests take the console script from.
+        runner: Name of the module of the helper that runs the console
+            script for the tests, which the recorder watches.
 
     """
 
@@ -77,6 +80,7 @@ class Source:
     checkout: pathlib.Path
     folder: str = _TESTS
     helper: str = _HELPER
+    runner: str = _RUNNER
 
 
 @dataclasses.dataclass(frozen=True)

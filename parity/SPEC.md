@@ -1223,19 +1223,19 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                                                                                                                       |
-| ----- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1    | `stderr` alone                                                      | After v1's `FutureWarning` lines are dropped, the two streams are equal, or they are equal up to the end of one wiki-written prefix and each then ends with one line of text. The lines dropped are those whose message the judge's `re` gives for a pattern of the command, each with the source line below it. |
-| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.                                                                                                |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected` | v1 exits 0 or 1. The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. The judge calls an input of the command unsupported. A refusal of a settings field names the field.                                                                                         |
+| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                               |
+| ----- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1    | `stderr` alone                                                      | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                            |
+| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.        |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected` | v1 exits 0 or 1. The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. The judge calls an input of the command unsupported. A refusal of a settings field names the field. |
 
-- **D1, prefixes.** A text may follow four prefixes. `Error: ` on a `match`
-  command, where the judge's `re.compile` raises on the pattern and v1's text is
-  what it raises with.
-  `Error: naming.pattern in .wiki/settings.json is not a valid regex: `, held
-  the same way for the pattern of the settings file.
+- **D1, prefixes.** A text may follow four prefixes.
+  `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
+  judge's `re.compile` raises on the pattern and v1's text is what it raises
+  with. `Error: naming.pattern in .wiki/settings.json is not a valid regex: `,
+  held the same way for the pattern of the settings file.
   `Error: Malformed JSON in .wiki/settings.json: `, where the judge's
-  `json.loads` raises on the file's text.
+  `json.loads` raises on the file's text and v1's text is what it raises with.
   `Error: Invalid FTS5 query <the query's repr>: `, which needs no judge: the
   text behind it is SQLite's.
 - **D1, one line.** A text runs from the prefix to the end of its line, and that
@@ -1256,26 +1256,23 @@ harness did not choose: D1, D2 and D3.
   something.
 - **D2, help.** The classifier excuses the layout of a help page. That its
   commands, options, defaults and sentences are v1's is a test's to check.
-- **D3, inputs.** The settings file's text, its `naming.pattern`,
-  `timestamp.format` and `timestamp.timezone`, and the pattern of a `match`
-  command. A value of the JSON text that only Python's reader takes must be
-  refused under the `Error: Malformed JSON in .wiki/settings.json: ` prefix.
-- **D3, the refusal's line.** v1 reads the three settings fields only in the
-  commands that use them, so a tree whose field is outside the set would
-  otherwise excuse any one-line error of any command. A refusal of a field must
-  hold the field's name as v1's own settings errors spell it (`naming.pattern`,
-  `timestamp.format`, `timestamp.timezone`), and the field must be one the judge
+- **D3, inputs.** The settings file's `naming.pattern` and `timestamp.timezone`,
+  and the pattern of a `match` command.
+- **D3, the refusal's line.** v1 checks both settings fields as each command
+  that reads policy starts (`init`, `update`, `new`, `lint`, `map`, `search` and
+  `match`), and in no other command, so a tree whose field is outside the set
+  would otherwise excuse any one-line error of those commands. A refusal of a
+  field must hold the field's name as v1's own settings errors spell it
+  (`naming.pattern`, `timestamp.timezone`), and the field must be one the judge
   calls unsupported. The line that refuses the pattern of a `match` command is
   not held to any words: the input is that command's own argument.
 
 The supported set, as the judge decides it:
 
-| Input              | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| A regex            | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, and any other parse node. |
-| `timestamp.format` | `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%z`, `%%` and literal text.                                                                                                                                                                                                                                      | Any other `%` directive, and a `%` at the end.                                                                                            |
-| A named zone       | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                            |
-| The settings text  | Every value a strict JSON reader takes.                                                                                                                                                                                                                                                               | `NaN`, `Infinity`, `-Infinity`, a surrogate escape outside a pair, and arrays and objects nested 128 deep or more, counted from the text. |
+| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, and any other parse node. |
+| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                            |
 
 - **Regex walk.** The judge walks the tree `re._parser.parse` returns. A flag
   counts where it is in force: an inline group that sets `i` puts the
@@ -1374,32 +1371,25 @@ arguments, so one corpus proves them.
 
 | Fixture                     | Entry | Tree        | Command                        | The stand-in                             | Must show as                             |
 | --------------------------- | ----- | ----------- | ------------------------------ | ---------------------------------------- | ---------------------------------------- |
-| `pattern text`              | D1    | `snapshot`  | `match (`                      | prints another text after `Error: `      | registered                               |
-| `pattern warning`           | D1    | `snapshot`  | `match` with a nested set      | drops the `FutureWarning` lines          | registered                               |
+| `pattern text`              | D1    | `snapshot`  | `match (`                      | prints another text after the pattern    | registered                               |
 | `query text`                | D1    | `snapshot`  | `search '"' --raw`             | prints another text after the query      | registered                               |
 | `settings text`             | D1    | `malformed` | `lint`                         | prints another text after the prefix     | registered                               |
 | `changed prefix`            | D1    | `malformed` | `update --check`               | changes the wiki-written prefix          | `stderr`                                 |
 | `naming text`               | D1    | `pattern`   | `lint`                         | prints another text after the prefix     | registered                               |
-| `naming warning`            | D1    | `warned`    | `lint`                         | drops the `FutureWarning` lines          | registered                               |
 | `parser message`            | D2    | `snapshot`  | `lint` with an unknown option  | prints the usage error in another layout | registered                               |
 | `parameter message`         | D2    | `snapshot`  | `search --limit 0`             | keeps the message line in another layout | registered                               |
 | `changed parameter message` | D2    | `snapshot`  | `map --depth -1`               | changes the message line                 | `stderr`                                 |
 | `help page`                 | D2    | `snapshot`  | `lint --help`                  | prints another page                      | registered                               |
 | `regex construct`           | D3    | `snapshot`  | `match` with a possessive `*+` | refuses                                  | registered                               |
 | `supported construct`       | D3    | `snapshot`  | `match` with a greedy `+`      | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `settings value`            | D3    | `value`     | `lint`                         | refuses under the malformed-JSON prefix  | registered                               |
-| `timestamp directive`       | D3    | `directive` | `lint`                         | refuses in a line that names the field   | registered                               |
-| `unnamed field`             | D3    | `directive` | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 | `named zone`                | D3    | `zone`      | `lint`                         | refuses in a line that names the field   | registered                               |
+| `unnamed field`             | D3    | `zone`      | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 
 | Tree        | Sets in the settings file                  |
 | ----------- | ------------------------------------------ |
 | `snapshot`  | nothing                                    |
 | `malformed` | nothing: the text ends one character early |
 | `pattern`   | a `naming.pattern` that does not compile   |
-| `warned`    | a `naming.pattern` with a nested set       |
-| `value`     | a member with the value `NaN`              |
-| `directive` | a `timestamp.format` with `%j`             |
 | `zone`      | the `timestamp.timezone` `Parity/Zone`     |
 
 A refusal of the stand-in is an empty stdout, one `Error: ` line behind the
@@ -1462,18 +1452,19 @@ commands = ["read", "--version"]
   lists those tests.
 - **Plugin.** v1's tests take the console script from one helper module, which
   names its path and its folder. A pytest plugin (`parity/plugins`) sets both to
-  the dispatcher. A test then reaches the dispatcher by the helper's runner, by
-  the path, and by the bare name `wiki` on the `PATH` the helper builds, as git
-  does for the merge driver. A helper that is not imported, or does not hold
-  both names, ends the run with an error.
+  the dispatcher. A test then reaches the dispatcher three ways: by the helper
+  the CLI tests run the script through, which takes the path from the helper
+  module; by the path; and by the bare name `wiki` on the `PATH` the helper
+  module builds, as git does for the merge driver. A helper module that is not
+  imported, or does not hold both names, ends the run with an error.
 - **When.** The plugin sets the names as the helper is imported, between the
   helper's own code and the first module that takes a name from it. v1's test
   packages import their test modules, so the first import of any of them imports
-  them all, before pytest loads the helper as a `conftest`; an import finder is
-  the one place early enough. Whatever a test module takes from the helper is
-  then the dispatcher: a name it binds, a command it builds while it is
-  imported, a parameter of a test. A call a module makes while it is imported
-  belongs to no test, so it is an `untraced` finding.
+  them all, the helper among them, before pytest has loaded any `conftest`; an
+  import finder is the one place early enough. Whatever a test module takes from
+  the helper is then the dispatcher: a name it binds, a command it builds while
+  it is imported, a parameter of a test. A call a module makes while it is
+  imported belongs to no test, so it is an `untraced` finding.
 - **Version.** One test holds what `--version` prints to the version of the
   package it imports, which its module names `WIKI_VERSION`. A second engine has
   a version of its own. The plugin sets that name, in every test module that
@@ -1709,18 +1700,18 @@ A replay that runs another scenario than the test's call can still compare equal
 on both sides, and it then says nothing about the test. So v1's command line
 must do what the call did:
 
-| The call                 | v1's command line                                                                                                              |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| raised an error          | exits 2, and its stderr ends with `Error: ` and the error's text                                                               |
-| `update` returned a list | exits 0 and prints the count of the list; under `--check` it exits 1 for a list that is not empty, and names the list in order |
-| `lint` returned issues   | exits 1 for a list that is not empty, and the issues of its JSON document have the texts of the list, in order                 |
-| `read` returned text     | exits 0 and prints the text                                                                                                    |
-| `map` returned text      | exits 0 and prints the text; for an empty text it prints nothing, or that the wiki is empty                                    |
-| `new` returned a path    | exits 0 and names the path                                                                                                     |
-| `search` returned hits   | exits 0 and prints as many, or exits 1 for none                                                                                |
-| `match` returned hits    | exits 0 and prints as many lines, or exits 1 for none                                                                          |
-| emitted notices          | prints each notice, in the call's order: on stderr for `update` and `map`, among the notes of the document for `lint`          |
-| was a helper command     | has the same exit code and the same two streams, read as text the way the helper read them                                     |
+| The call                 | v1's command line                                                                                                                                                                                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| raised an error          | exits 2, and its stderr ends with `Error: ` and the error's text                                                                                                                                                                                                                  |
+| `update` returned a list | exits 0 and prints the count of the list; under `--check` it exits 1 for a list that is not empty, and names the list in order                                                                                                                                                    |
+| `lint` returned issues   | exits 1 for a list that is not empty, and the issues of its JSON document have the texts of the list, in order                                                                                                                                                                    |
+| `read` returned text     | exits 0 and prints the text                                                                                                                                                                                                                                                       |
+| `map` returned text      | exits 0 and prints the text; for an empty text it prints nothing, that the wiki is empty, or that no entries match                                                                                                                                                                |
+| `new` returned a path    | exits 0 and names the path                                                                                                                                                                                                                                                        |
+| `search` returned hits   | exits 0 and prints as many, or exits 1 for none                                                                                                                                                                                                                                   |
+| `match` returned hits    | exits 0 and prints as many lines, or exits 1 for none                                                                                                                                                                                                                             |
+| emitted notices          | prints each notice, in the call's order: on stderr for `update` and `map`, among the notes of the document for `lint`; under `--check`, `update` words the notice of each change it would make as pending (`Would add link: <link> in <index>` for `New link: <link> in <index>`) |
+| was a helper command     | has the same exit code and the same two streams, read as text the way the helper read them                                                                                                                                                                                        |
 
 Every call is also held to its trees. The manifest the command leaves must be
 the one the copy made after the call holds, and the command must write the paths
@@ -1792,7 +1783,9 @@ reason = "<why the replay cannot hold the tests>"
 | D6    | the call's trees hold a hook file, or the command is `trust`                  |
 | D10   | the command is `install`                                                      |
 
-No call is about another entry, so a row that cites one covers nothing.
+Behind the malformed-settings prefix, a library's text is the text the judge's
+`json.loads` raises with, as D1's classifier holds it (Classifiers, above). No
+call is about another entry, so a row that cites one covers nothing.
 
 ### Format Calls
 
@@ -1840,10 +1833,10 @@ A control that doctors no call, or that the replay does not report in full, is a
 
 ### Supported Sets
 
-A second engine supports a fixed set of regex constructs, of timestamp
-directives and of settings values, and refuses input outside it (Registry,
-Classifiers). The replay confirms the set against the calls v1's tests record:
-for each call it replays, it asks the judge of v1's side about the inputs of D3.
+A second engine supports a fixed set of regex constructs and of named zones, and
+refuses input outside it (Registry, Classifiers). The replay confirms the set
+against the calls v1's tests record: for each call it replays, it asks the judge
+of v1's side about the inputs of D3.
 
 - **Inputs.** Every `.wiki/settings.json` the call's trees hold before the
   command, the value of `--settings` of an `init` command, and the pattern of a

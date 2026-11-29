@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -53,9 +54,34 @@ _UPDATED = 'Updated {count} file{s}.\n'
 _NOTHING = 'Nothing to update.\n'
 _CREATED = 'Created {name}.\n'
 _EMPTY = 'Wiki is empty.\n'
+_UNMATCHED = 'No entries match.\n'
 _ERROR = 'Error: {text}\n'
 # the commands whose command line prints every notice of the call on stderr
 _NARRATED = ('update', 'map')
+# the line `update --check` prints for the notice of a change it would make,
+# by the notice's kind: the notice's text, which words the change as made, and
+# the line that words it as pending
+_PENDING = (
+    (
+        'index_create',
+        r'New index: (.*) \(fill in its desc\)',
+        r'Would create index: \1',
+    ),
+    (
+        'page_adopt',
+        r'Adopted bare page: (.*) \(frontmatter added\)',
+        r'Would adopt bare page: \1',
+    ),
+    (
+        'page_adopt',
+        r'Adopted bare page: (.*) \(frontmatter added; title: seeded from its H1\)',
+        r'Would adopt bare page: \1 (would seed title: from its H1)',
+    ),
+    ('restamp', r'Restamped (.*)', r'Would restamp \1'),
+    ('link_add', r'New link: (.*)', r'Would add link: \1'),
+    ('link_prune', r'Pruned link: (.*)', r'Would prune link: \1'),
+    ('desc_overwrite', r'Overwrote desc: (.*)', r'Would overwrite desc: \1'),
+)
 # the folder of a repository's own state, which no side is compared on
 _GIT = '.git'
 # the script that makes the recorded format calls again, and the module of
@@ -190,6 +216,10 @@ class _Played:
         outside: Why an input of the call lies outside the supported
             set, as the judge of v1's side says; empty for a call whose
             inputs are inside it, and where no judge was asked.
+        raised: The text ``json`` raises with on the settings file of
+            each wiki the command may read, as the judge of v1's side
+            says; empty where it raises on none, and where no judge was
+            asked.
         passes: What each side did.
 
     """
@@ -200,6 +230,7 @@ class _Played:
     differences: tuple[Difference, ...] = ()
     excused: tuple[Excused, ...] = ()
     outside: tuple[str, ...] = ()
+    raised: tuple[str, ...] = ()
     passes: tuple[_Pass, ...] = ()
 
 
@@ -662,12 +693,16 @@ def _play_one(
     # a wiki need not have a cache folder yet
     with lock:
         outside = classify.outside(case.args, passes[0].files, judge)
+        answers = [
+            classify._settings(data, judge) for data in passes[0].settings.values()
+        ]
     return _Played(
         call=call,
         problems=tuple(problems),
         differences=tuple(differences),
         excused=tuple(excused),
         outside=tuple(outside),
+        raised=tuple(answer['error'] for answer in answers if answer['error']),
         passes=tuple(passes),
     )
 
@@ -900,7 +935,9 @@ def _same_result(call: Call, outcome: Outcome) -> list[str]:
     elif call.command == 'read':
         shown = stdout == result
     elif call.command == 'map':
-        shown = stdout == f'{result}\n' if result else stdout in ('', _EMPTY)
+        shown = (
+            stdout == f'{result}\n' if result else stdout in ('', _EMPTY, _UNMATCHED)
+        )
     elif call.command == 'new':
         shown = stdout == _CREATED.format(name=result)
     elif call.command == 'search':
@@ -917,20 +954,36 @@ def _same_result(call: Call, outcome: Outcome) -> list[str]:
     # every notice of the call is in the command's report, in the call's order
     if call.command in _NARRATED:
         report = _text(outcome.stderr)
+        checked = _CHECK in _options(call.argv)
         place = 0
-        for notice in call.notices:
-            place = report.find(f'{notice}\n', place)
+        for kind, notice in zip(call.kinds['notices'], call.notices):
+            line = _pending(kind, notice) if checked else notice
+            place = report.find(f'{line}\n', place)
             if place < 0:
                 problems.append(
                     'the command prints other notices than the call emitted'
                 )
                 break
-            place += len(notice) + 1
+            place += len(line) + 1
     elif call.command == 'lint':
         notes = iter(_json(stdout, 'notes') or [])
         if not all(notice in notes for notice in call.notices):
             problems.append('the command prints other notices than the call emitted')
     return problems
+
+
+def _pending(kind: str, notice: str) -> str:
+    """Return the line ``update --check`` prints for a notice of ``kind``.
+
+    A change the check would make reads as pending where its notice reads
+    as made. Every other notice keeps its text.
+    """
+    for named, made, pending in _PENDING:
+        if named == kind:
+            line, count = re.subn(rf'\A{made}\Z', pending, notice)
+            if count:
+                return line
+    return notice
 
 
 def _json(text: str, member: Optional[str]) -> Optional[list[Any]]:
@@ -1115,7 +1168,13 @@ def _is_about(entry: str, item: _Played) -> bool:
     first = item.passes[0]
     if entry == 'D1':
         stderr = first.outcome.stderr
-        named = (classify._NAMING in stderr) or (classify._MALFORMED in stderr)
+        # v1 refuses some settings text in words of its own behind the
+        # malformed prefix, so only the text `json` raises with is a library's
+        tails = classify._tails(stderr, stderr, classify._MALFORMED)
+        malformed = (tails is not None) and any(
+            tails[0] == text.encode('utf-8') for text in item.raised
+        )
+        named = (classify._NAMING in stderr) or malformed
         failed = (item.call.command == 'match') and (first.outcome.code == 2)
         return named or failed or (classify._QUERY.search(stderr) is not None)
     if entry == _REFUSAL:

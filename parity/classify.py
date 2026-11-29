@@ -24,16 +24,18 @@ __all__ = []
 # the aspects that compare a later run with the first
 _PAIRED = ('stdout', 'stderr', 'exit', 'tree', 'touched', 'cache')
 # the label of an error line, and the wiki-written prefixes a library's text
-# follows
+# follows; the last two name the pattern or the query in its repr
 _ERROR = b'Error: '
 _NAMING = b'Error: naming.pattern in .wiki/settings.json is not a valid regex: '
 _MALFORMED = b'Error: Malformed JSON in .wiki/settings.json: '
+_INVALID = re.compile(
+    rb'^Error: Invalid regex (?:\'(?:[^\'\\\n]|\\.)*\'|"(?:[^"\\\n]|\\.)*"): ',
+    re.MULTILINE,
+)
 _QUERY = re.compile(
     rb'^Error: Invalid FTS5 query (?:\'(?:[^\'\\\n]|\\.)*\'|"(?:[^"\\\n]|\\.)*"): ',
     re.MULTILINE,
 )
-# a warning of `re` as Python prints it, with the source line below it
-_WARNING = rb'^[^\n]*:\d+: FutureWarning: (?:%s)\n(?:  [^\n]*\n)?'
 # a usage error as v1 prints it, and the message of one wiki's own code raises
 _USAGE = re.compile(
     rb"\AUsage: [^\n]*\nTry '[^\n]*' for help\.\n\nError: (?P<message>.*)\n\Z",
@@ -120,9 +122,8 @@ class Excused:
 def library_text(command: Command, judge: Optional[Judge]) -> bool:
     """Return whether the sides differ only in text a library wrote (D1).
 
-    The warnings of ``re`` are v1's alone. Behind them, the two stderr
-    streams may part once: at the end of a wiki-written prefix, with a
-    library's text after it on both sides.
+    The two stderr streams may part once: at the end of a wiki-written
+    prefix, with a library's text after it on both sides.
     """
     if command.aspects != {'stderr'}:
         return False
@@ -131,29 +132,15 @@ def library_text(command: Command, judge: Optional[Judge]) -> bool:
     pattern = _pattern(command.args, judge)
     settings = _settings(command.first.settings, judge)
     naming = settings['pattern']
-    # drop the warnings v1's own patterns give
-    texts = [
-        text
-        for verdict in (pattern, naming)
-        if verdict is not None
-        for text in verdict['warnings']
-    ]
-    if texts:
-        named = b'|'.join(re.escape(text.encode('utf-8')) for text in texts)
-        first = re.sub(_WARNING % named, b'', first, flags=re.MULTILINE)
-        if first == second:
-            return True
-    # excuse the text of an invalid pattern, where v1's is what its own `re`
-    # raises with
-    for prefix, verdict in ((_ERROR, pattern), (_NAMING, naming)):
+    # excuse the text of an invalid pattern or of malformed settings, where
+    # v1's is what its own `re` or `json` raises with: v1 refuses some JSON
+    # text in words of its own before `json` raises on it
+    invalid = [(opened[0], pattern) for opened in _INVALID.finditer(first)]
+    for prefix, verdict in (*invalid, (_NAMING, naming), (_MALFORMED, settings)):
         if (verdict is None) or (verdict['error'] is None):
             continue
         tails = _tails(first, second, prefix)
         if (tails is not None) and (tails[0] == verdict['error'].encode('utf-8')):
-            return True
-    # excuse the text of malformed settings, where v1's own `json` raises
-    if settings['error'] is not None:
-        if _tails(first, second, _MALFORMED) is not None:
             return True
     # excuse the text of SQLite behind an invalid query
     for opened in _QUERY.finditer(first):
@@ -196,8 +183,8 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
 
     v1 ran the command. The second side wrote nothing, printed one error
     line and exited 2, and v1's own interpreter calls an input of the
-    command unsupported. A settings value is refused as malformed JSON, and
-    a settings field in a line that names the field.
+    command unsupported. A settings field is refused in a line that names
+    the field.
     """
     first, second = command.first.outcome, command.second.outcome
     if (first.code not in (0, 1)) or (second.code != 2):
@@ -207,10 +194,9 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
     if _REFUSAL.match(second.stderr) is None:
         return False
     settings = _settings(command.first.settings, judge)
-    if settings['values']:
-        return second.stderr.startswith(_MALFORMED)
-    # hold the refusal of a settings field to the field's name: v1 reads the
-    # field in some commands only, so any other error would pass for one
+    # hold the refusal of a settings field to the field's name: v1 checks the
+    # fields in every command that reads policy, so any other error of those
+    # commands would pass for one
     if any(field.encode('utf-8') in second.stderr for field in settings['fields']):
         return True
     pattern = _pattern(command.args, judge)
@@ -382,7 +368,6 @@ def _settings(data: Optional[bytes], judge: Optional[Judge]) -> dict[str, Any]:
     if (judge is None) or (data is None):
         return {
             'error': None,
-            'values': [],
             'fields': [],
             'outside': [],
             'pattern': None,
