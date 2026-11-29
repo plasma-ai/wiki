@@ -267,7 +267,7 @@ def test_match_names_a_page_it_cannot_decode(
     argnames='pattern',
     argvalues=[
         '[[a/p',
-        # one past the parser's repeat cap of 2**32 - 1
+        # a repeat count past the parser's limit: 2**32 - 1 and above overflow
         'a{4294967296}',
         # nesting deeper than the interpreter's recursion limit
         '(' * 3000 + 'a' + ')' * 3000,

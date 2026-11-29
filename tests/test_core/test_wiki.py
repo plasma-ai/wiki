@@ -331,7 +331,7 @@ def test_init_refuses_conflict_markers(tmp_path: pathlib.Path) -> None:
         ('{"naming": {"leading_digits": "yes"}}', r'leading_digits must be a boolean'),
         ('{"naming": {"pattern": 5}}', r'pattern must be a string'),
         ('{"naming": {"pattern": "["}}', r'not a valid regex'),
-        # one past the parser's repeat cap of 2**32 - 1
+        # a repeat count past the parser's limit: 2**32 - 1 and above overflow
         ('{"naming": {"pattern": "a{4294967296}"}}', r'not a valid regex'),
         # nesting deeper than the interpreter's recursion limit
         (
