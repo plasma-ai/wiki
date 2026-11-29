@@ -27,9 +27,9 @@ import pathlib
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki.core.wiki import Wiki
 
-from .._helpers import _needs_unprivileged
 from ._helpers import (
     _capture_notices,
     _git_repo,

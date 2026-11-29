@@ -12,8 +12,7 @@ import os
 import pathlib
 
 from parity import manifest
-
-from .._helpers import _needs_unprivileged
+from tests._helpers import _needs_unprivileged
 
 __all__ = [
     'test_path_is_touched_by_a_new_time_a_new_inode_or_a_deletion',

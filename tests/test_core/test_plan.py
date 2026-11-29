@@ -19,9 +19,9 @@ from typing import Any, Optional
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki.core.wiki import Wiki
 
-from .._helpers import _needs_unprivileged
 from ._helpers import _capture_notices, _make_wiki, page_index
 
 __all__ = [
