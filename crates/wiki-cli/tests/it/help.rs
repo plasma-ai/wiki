@@ -74,6 +74,19 @@ fn help_describes_every_command_and_option() -> TestResult {
     Ok(())
 }
 
+/// Checks that a run with no command prints the help page as a usage error,
+/// so a bare call never looks like a run that did something.
+#[test]
+fn no_command_prints_the_help_page_as_a_usage_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let help = sandbox.run(&["-h"])?;
+    let bare = sandbox.run(&[])?;
+    assert_eq!(bare.status.code(), Some(2), "{bare}");
+    assert!(bare.stdout.is_empty(), "{bare}");
+    assert_eq!(bare.stderr, help.stdout, "{bare}");
+    Ok(())
+}
+
 /// Checks that `--version` prints the bare workspace version, with no name
 /// before it, so a script can parse the output as a version.
 #[test]

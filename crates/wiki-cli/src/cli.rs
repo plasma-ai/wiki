@@ -9,7 +9,7 @@ use crate::command::Command;
 
 /// Wiki command-line interface
 #[derive(Debug, Parser)]
-#[command(name = "wiki", version)]
+#[command(name = "wiki", version, arg_required_else_help = true)]
 pub(crate) struct Cli {
     #[command(flatten)]
     pub(crate) global: GlobalArgs,
