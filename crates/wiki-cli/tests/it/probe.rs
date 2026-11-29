@@ -65,14 +65,15 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"RE_UPPER","rust":"wiki_pytext::unicode::RE_UPPER"}
     {"name":"RE_CASES","rust":"wiki_pytext::unicode::RE_CASES"}
     {"name":"nfc","rust":"wiki_pytext::unicode::nfc"}
+    {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     "#);
     Ok(())
 }
 
 /// Checks that each request gets the value its function returns, on a line
 /// of its own and in the order of the requests: a text for a text, the code
-/// points a set holds as ranges, and those a mapping holds with what each
-/// maps to.
+/// points a set holds as ranges, those a mapping holds with what each maps
+/// to, and the events of a YAML text up to the tag that is no UTF-8.
 #[test]
 fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -83,6 +84,7 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
         r#"{"name": "RE_CASES", "args": {"first": 0, "last": 200}}"#,
         r#"{"name": "LOWER", "args": {"first": 304, "last": 304}}"#,
         r#"{"name": "nfc", "args": {"text": "e\u0301"}}"#,
+        r#"{"name": "yaml_events", "args": {"text": "a: !<%C0%80> [b]"}}"#,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":"[[a/b|b]]: ..."}
@@ -91,6 +93,7 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     {"returned":[[105,[305]],[115,[383]],[181,[956]]]}
     {"returned":[[304,[105,775]]]}
     {"returned":"é"}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["MappingStartEvent",[0,0,0],[0,0,0],null,null,true,false],["ScalarEvent",[0,0,0],[1,0,1],null,null,[true,false],"","a"],["UnicodeDecodeError",[192,128],0,1]]}
     "#);
     Ok(())
 }

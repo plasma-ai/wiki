@@ -634,6 +634,7 @@ dependencies = [
  "wiki-core",
  "wiki-format",
  "wiki-pytext",
+ "wiki-yaml",
 ]
 
 [[package]]

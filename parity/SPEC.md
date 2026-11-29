@@ -2378,9 +2378,11 @@ turns on something its arguments do not hold shows as a difference.
   `parity/plugins/parity_probe.py`, in its own interpreter and under a fixed
   hash seed. Behind a name stands the function of v1 that the format map gives
   the name to as `probe`, or one of the script's own functions, which state what
-  Python itself does (`nfc`). The script lists each name with its function and
-  that function's parameters, binds a recorded call to the request that makes
-  it, and cuts the frontmatter block from a file as v1 reads and splits it.
+  Python itself does (`nfc`) or what a library v1 loads with does
+  (`yaml_events`, the events and the error of PyYAML's C parser, as v1 loads
+  it). The script lists each name with its function and that function's
+  parameters, binds a recorded call to the request that makes it, and cuts the
+  frontmatter block from a file as v1 reads and splits it.
 - **Listing.** What an engine lists is held to what v1 has. A function of the
   format map must be at a path its row states (`home`). Something of v1 must
   stand behind every name: a function of the reference side or a character table

@@ -85,9 +85,61 @@ _MARKS = (
     range(0xFE20, 0xFE30),
     range(0x1D165, 0x1D16A),
 )
-# how many tokens a drawn text may hold, and how many changes a changed one
+# the pieces of a YAML text: its indicators, quoted scalars with their
+# escapes, anchors and aliases, tags, directives, block scalars, and the
+# characters its reader refuses or reads as a break
+_YAML_INDICATORS = (
+    '- ', '-', '? ', ': ', ':', ', ', ',', '[', ']', '{', '}', '#', ' #', '|',
+    '>', '|-', '>+', '|2', '>-1', "'", '"', '%', '@', '`', '---', '--- ', '...',
+    '\n', '\n  ', '\n- ', '\n  - ', '\n? ', '  ', '\t', '\r\n', '\r',
+)  # fmt: skip
+_YAML_QUOTED = (
+    '"a\\"b"', "'it''s'", '"\\x41"', '"\\u00e9"', '"\\U0001F600"', '"\\0"',
+    '"\\N"', '"\\_"', '"\\L"', '"\\P"', '"\\e\\a"', '"\\x"', '"\\x4"',
+    '"\\uD800"', '"\\U00110000"', '"\\q"', '"a\n  b"', "'a\n\n  b'", '"\\\n b"',
+    '"', "'",
+)  # fmt: skip
+_YAML_NODES = (
+    '&a ', '*a', '&a1 ', '*b', '&\xe9 ', '*', '& ', '!!str ', '!!int ', '!!map ',
+    '!e!x ', '!e! ', '!<tag:a,2000:b> ', '! ', '!local ', '!e!%C3%A9 ',
+    '!<a%00b> ', '!<%E4%B8%AD> ', '!<%41> ', '!<%4> ', '!<%C3> ', '!<> ',
+)  # fmt: skip
+# tags and %TAG prefixes whose escapes have the form of UTF-8 and spell
+# bytes that are none: an overlong form, a surrogate, a code point past the
+# last one, and the leads past F4. The prefixes are last.
+_YAML_UNDECODABLE = (
+    '!<%C0%80> ', '!<%C1%BF> ', '!<%E0%80%80> ', '!<%ED%A0%80> ', '!<%ED%BF%BF> ',
+    '!<%F4%90%80%80> ', '!<%F5%80%80%80> ', '!<%F7%BF%BF%BF> ', '!e!%C0%80 ',
+    '%TAG !e! tag:%C0%80\n', '%TAG !e! %ED%A0%80\n', '%TAG !f! a%F4%90%80%80\n',
+)  # fmt: skip
+_YAML_DIRECTIVES = (
+    '%YAML 1.1\n', '%YAML 1.2\n', '%YAML 1.3\n', '%YAML 2.0\n', '%YAML 1.1\n%YAML 1.1\n',
+    '%TAG !e! tag:e,2000:\n', '%TAG ! !\n', '%TAG !! tag:x:\n', '%FOO bar\n',
+    '%TAG !e! a\n%TAG !e! b\n', '%YAML\n', '%TAG !e!\n',
+)  # fmt: skip
+_YAML_BLOCKS = (
+    '|\n  lit\n', '>\n  fold\n  ed\n', '|-\n x', '>2\n   a', '|\n\n  a\n',
+    '>+\n a\n\n', '|\n a\n  b\n c', '>\n\ta',
+)  # fmt: skip
+_YAML_CHARACTERS = (
+    '\x00', '\x01', '\x07', '\x1f', '\x7f', '\x85', '\x9f', '\xa0', '\u2028',
+    '\u2029', '\ufeff', '\ufffe', '\uffff', '\ud7ff', '\ue000', '\U0001f600',
+)  # fmt: skip
+# the characters of a long key, one of each width in UTF-8, and the forms a
+# key is written in, with KEY where the key goes
+_KEY_CHARACTERS = ('a', '\xe9', '\u4e2d', '\U0001f600')
+_KEY_FORMS = (
+    'KEY: v\n', '- KEY: v\n', '"KEY": v\n', "'KEY': v\n", '{KEY: v}\n',
+    '[KEY: v]\n', 'KEY   : v\n', 'name: a\nKEY: x\n', 'k:\n  KEY: v\n',
+    '? KEY\n: v\n', 'KEY',
+)  # fmt: skip
+# libyaml's limit of a simple key, in code points
+_KEY_LIMIT = 1024
+# how many tokens a drawn text may hold, how many changes a changed one, and
+# how many pieces a YAML text
 _TOKENS = 12
 _CHANGES = 3
+_PIECES = 16
 
 
 @dataclasses.dataclass(frozen=True)
@@ -144,20 +196,45 @@ def marks(generator: random.Random, known: Sequence[Any]) -> str:
     return ''.join(parts)
 
 
+def yaml(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a YAML text: a changed one, a long key, or a run of YAML's pieces.
+
+    A changed text also takes one piece. A long key is near the limit of a
+    simple key, which libyaml counts in code points, of characters of every
+    width in UTF-8, in each form a key is written in.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.4):
+        value = _changed(generator, known, breaks=True)
+        at = generator.randint(0, len(value))
+        return value[:at] + _piece(generator) + value[at:]
+    if drawn < 0.45:
+        return _long_key(generator)
+    # a directive is read only before the start of a document
+    opening = ''
+    if generator.random() < 0.2:
+        directives = _YAML_DIRECTIVES + _YAML_UNDECODABLE[-3:]
+        opening = generator.choice(directives) + '--- '
+    count = generator.randint(1, _PIECES)
+    return opening + ''.join(_piece(generator) for _ in range(count))
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
 MARKS = Kind(name='marks', draw=marks)
-#: a frontmatter block, and the text of an index: each also takes every one
-#: a corpus holds
+#: a frontmatter block, the text of an index, and a YAML text: each also
+#: takes every one a corpus holds
 BLOCK = Kind(name='block', draw=text, pool=BLOCKS)
 INDEX = Kind(name='index', draw=text, pool=INDEXES)
+YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'format_link': {'target': LINE, 'label': LINE, 'description': TEXT},
     'nfc': {'text': MARKS},
+    'yaml_events': {'text': YAML},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -211,6 +288,37 @@ def _token(generator: random.Random, *, breaks: bool) -> str:
     if drawn < 0.91:
         return generator.choice(_BREAKS)
     return _NEWLINE if breaks else ' '
+
+
+def _piece(generator: random.Random) -> str:
+    """Draw one piece of a YAML text, or a token of any text."""
+    drawn = generator.random()
+    if drawn < 0.30:
+        return generator.choice(_YAML_INDICATORS)
+    if drawn < 0.42:
+        return generator.choice(_YAML_QUOTED)
+    if drawn < 0.54:
+        return generator.choice(_YAML_NODES)
+    if drawn < 0.58:
+        return generator.choice(_YAML_UNDECODABLE)
+    if drawn < 0.64:
+        return generator.choice(_YAML_DIRECTIVES)
+    if drawn < 0.70:
+        return generator.choice(_YAML_BLOCKS)
+    if drawn < 0.76:
+        return generator.choice(_YAML_CHARACTERS)
+    return _token(generator, breaks=True)
+
+
+def _long_key(generator: random.Random) -> str:
+    """Draw a key of hundreds of code points, most near the limit of a simple key."""
+    if generator.random() < 0.5:
+        length = generator.randint(_KEY_LIMIT - 8, _KEY_LIMIT + 8)
+    else:
+        length = generator.randint(250, 1_100)
+    widths = generator.sample(_KEY_CHARACTERS, generator.randint(1, 4))
+    key = ''.join(generator.choice(widths) for _ in range(length))
+    return generator.choice(_KEY_FORMS).replace('KEY', key)
 
 
 def _char(generator: random.Random) -> str:

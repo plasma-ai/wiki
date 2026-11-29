@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 import unicodedata
 
 import pytest
@@ -15,6 +16,7 @@ __all__ = [
     'test_text_meets_what_the_page_format_compares_with',
     'test_known_values_are_drawn_changed',
     'test_marks_are_text_a_normal_form_changes',
+    'test_yaml_meets_the_limits_of_libyaml',
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
 
@@ -24,7 +26,7 @@ _DRAWS = 2_000
 
 @pytest.mark.parametrize(
     'kind',
-    [inputs.LINE, inputs.TEXT, inputs.MARKS, inputs.BLOCK, inputs.INDEX],
+    [inputs.LINE, inputs.TEXT, inputs.MARKS, inputs.BLOCK, inputs.INDEX, inputs.YAML],
     ids=lambda kind: kind.name,
 )
 def test_one_seed_draws_one_sequence(kind: inputs.Kind) -> None:
@@ -109,6 +111,28 @@ def test_marks_are_text_a_normal_form_changes() -> None:
         if len(unicodedata.normalize('NFC', value)) == len(value)
     ]
     assert reordered
+
+
+def test_yaml_meets_the_limits_of_libyaml() -> None:
+    """Drawn YAML texts hold keys on both sides of the limit of a simple key.
+
+    The limit is 1,024 code points of any width in UTF-8, so the long keys
+    are drawn with characters past ASCII, both just within the limit and
+    just past it. Tags and directive prefixes are drawn with escapes that
+    spell no UTF-8, and a directive opens some texts, where it is read.
+    """
+    generator = random.Random('0/yaml_events')
+    drawn = [inputs.yaml(generator, ()) for _ in range(_DRAWS)]
+    keys = [
+        len(key)
+        for value in drawn
+        for key in re.findall('[a\xe9\u4e2d\U0001f600]{250,}', value)
+        if not key.isascii()
+    ]
+    assert any(1_016 <= length <= 1_024 for length in keys)
+    assert any(1_024 < length <= 1_032 for length in keys)
+    assert any('%C0%80' in value for value in drawn)
+    assert any(value.startswith('%TAG') for value in drawn)
 
 
 def test_held_names_the_text_an_engine_cannot_hold() -> None:

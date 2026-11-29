@@ -37,14 +37,7 @@ unsafe-libyaml-norway = { path = "crates/wiki-yaml/unsafe-libyaml-norway" }
 wiki-core = { path = "crates/wiki-core" }
 wiki-format = { path = "crates/wiki-format" }
 wiki-pytext = { path = "crates/wiki-pytext" }
-
-# The sdist holds this manifest and only the crates the binary links, so a
-# dependency that another crate alone declares is unused there, and the build
-# job installs the sdist with warnings denied. `cargo shear` holds every entry
-# above to a user in the whole workspace. The table goes when the binary links
-# every crate.
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"
+wiki-yaml = { path = "crates/wiki-yaml" }
 
 [workspace.lints.rust]
 elided_lifetimes_in_paths = "warn"

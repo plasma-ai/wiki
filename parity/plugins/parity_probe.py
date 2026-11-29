@@ -45,6 +45,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import parity_values
+import yaml
 
 __all__ = []
 
@@ -57,9 +58,37 @@ def nfc(text: str) -> str:
     return unicodedata.normalize('NFC', text)
 
 
+def yaml_events(text: str) -> list[list[Any]]:
+    """Return the events the C parser v1 loads with reads from ``text``.
+
+    Each event is a list of its class's name, its start and end marks, and
+    what the class carries, in the order of its attributes: a mark is its
+    index, line and column. Where the parser fails, the last item is the
+    error instead: its class's name and its fields, a mark as an event's.
+    The parser decodes each text of an event as it makes the event, so a
+    tag whose escapes spell no UTF-8 ends the list with the
+    ``UnicodeDecodeError``, as its bytes, start and end.
+    """
+    events: list[list[Any]] = []
+    try:
+        for event in yaml.parse(text, Loader=yaml.CSafeLoader):
+            events.append(_event(event))
+    except yaml.reader.ReaderError as e:
+        events.append([type(e).__name__, e.reason, e.position, e.character])
+    except yaml.MarkedYAMLError as e:
+        marks = (_mark(e.problem_mark), _mark(e.context_mark))
+        events.append([type(e).__name__, e.problem, marks[0], e.context, marks[1]])
+    except UnicodeDecodeError as e:
+        events.append([type(e).__name__, list(e.object), e.start, e.end])
+    except MemoryError as e:
+        events.append([type(e).__name__])
+    return events
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
+    'yaml_events': yaml_events,
 }
 
 
@@ -156,6 +185,30 @@ def _block(functions: Mapping[str, Callable[..., Any]], path: Any) -> dict[str, 
         return {'unread': f'{e}'}
     block, _ = functions[_EXTRACT](text.split('\n'))
     return {'block': block}
+
+
+def _event(event: yaml.Event) -> list[Any]:
+    """Return an event of the C parser as :func:`yaml_events` lists it."""
+    listed = [type(event).__name__, _mark(event.start_mark), _mark(event.end_mark)]
+    if isinstance(event, yaml.DocumentStartEvent):
+        version = list(event.version) if event.version else None
+        tags = [list(pair) for pair in event.tags.items()] if event.tags else None
+        listed.extend([event.explicit, version, tags])
+    elif isinstance(event, yaml.DocumentEndEvent):
+        listed.append(event.explicit)
+    elif isinstance(event, yaml.AliasEvent):
+        listed.append(event.anchor)
+    elif isinstance(event, yaml.ScalarEvent):
+        implicit = list(event.implicit)
+        listed.extend([event.anchor, event.tag, implicit, event.style, event.value])
+    elif isinstance(event, yaml.CollectionStartEvent):
+        listed.extend([event.anchor, event.tag, event.implicit, event.flow_style])
+    return listed
+
+
+def _mark(mark: Any) -> Any:
+    """Return a mark of the C parser as its index, line and column."""
+    return None if mark is None else [mark.index, mark.line, mark.column]
 
 
 @functools.cache
