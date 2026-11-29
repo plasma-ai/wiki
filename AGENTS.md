@@ -480,11 +480,9 @@ the `cargo-fmt` hook in `.pre-commit-config.yaml` for the formatter config.
 
 ### Rust Workspace
 
-Rust code follows the org's Rust conventions, part of the pattern reference that
-the `AGENTS.md` of the parent directory locates: read the ones that cover a
-surface before writing code for it. This section holds only what is this
-repository's own, where it adds to a convention and where it departs from one on
-purpose.
+This section holds the rules of the Rust workspace that the sections above do
+not state. Where a rule departs on purpose from the Rust tool template or from
+the rest of the code, it says so and gives the reason.
 
 The Rust tool template owns the tool configuration, the hooks, the four
 workflows and the lint table and profiles of the root manifest. It renders
