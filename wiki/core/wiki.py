@@ -4793,11 +4793,10 @@ class Wiki:
         try:
             return path.read_text(encoding='utf-8')
         except UnicodeDecodeError as e:
-            # the base class's own arguments, with the path bound after: an
-            # error built this way pickles, so it crosses a process boundary
-            error = PageDecodeError(e.encoding, e.object, e.start, e.end, e.reason)
-            error.path = str(path.relative_to(self._root))
-            raise error from e
+            relpath = str(path.relative_to(self._root))
+            raise PageDecodeError(
+                e.encoding, e.object, e.start, e.end, e.reason, path=relpath
+            ) from e
 
     def _has_crlf(self: Wiki, path: pathlib.Path) -> bool:
         r"""Return ``True`` if ``path``'s bytes carry CR line endings.
@@ -7135,6 +7134,27 @@ class PageDecodeError(UnicodeDecodeError):
 
     #: the file's path, relative to the wiki root
     path: str
+
+    def __init__(
+        self: PageDecodeError,
+        encoding: str,
+        object: bytes,
+        start: int,
+        end: int,
+        reason: str,
+        /,
+        *,
+        path: str,
+    ) -> None:
+        """Bind the codec's arguments and the file's ``path``."""
+        super().__init__(encoding, object, start, end, reason)
+        self.path = path
+
+    def __reduce__(
+        self: PageDecodeError,
+    ) -> tuple[functools.partial[PageDecodeError], tuple[Any, ...]]:
+        """Rebuild the error with its ``path``, so it crosses a process boundary."""
+        return functools.partial(type(self), path=self.path), self.args
 
     def __str__(self: PageDecodeError) -> str:
         """Return the error line: the path, the byte and the remedy."""
