@@ -36,13 +36,13 @@ from wiki.core.wiki import Wiki
 from .conftest import _env, _git, _git_repo
 
 __all__ = [
-    'test_resolve_wiki_root',
+    'test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir',
     'test_resolve_wiki_root_prefers_declared_marker',
     'test_resolve_wiki_root_falls_back_to_declared_subdir',
     'test_resolve_wiki_root_fallback_nominations',
     'test_resolver_refuses_ambiguous_root',
     'test_resolve_wiki_corroboration_notices',
-    'test_load_wiki_class',
+    'test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass',
     'test_load_wiki_class_refuses_untrusted_hook',
     'test_trust_root_records_resolved_root',
     'test_trust_root_skips_rewrite_when_already_trusted',
@@ -65,7 +65,7 @@ __all__ = [
     'test_interrupt_reports_and_exits_130',
     'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
-    'test_configure_git_merge_driver',
+    'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
     'test_merge_driver_names_each_gitattributes_it_skips',
@@ -78,7 +78,7 @@ __all__ = [
 # ------ resolve_wiki_root
 
 
-def test_resolve_wiki_root(
+def test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -267,7 +267,9 @@ def test_resolve_wiki_corroboration_notices(
 # ------ load_wiki_class
 
 
-def test_load_wiki_class(tmp_path: pathlib.Path) -> None:
+def test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass(
+    tmp_path: pathlib.Path,
+) -> None:
     """Loads the default ``Wiki`` or the subclass named by the sole ``__all__`` entry."""
     # no config file -- returns default Wiki (a hookless wiki needs no trust)
     cls = load_wiki_class(tmp_path)
@@ -1035,7 +1037,9 @@ def test_merge_driver_wiring_ignores_ambient_git_dir(
 
 
 @_needs_git
-def test_configure_git_merge_driver(tmp_path: pathlib.Path) -> None:
+def test_merge_driver_wiring_sets_the_driver_and_glob_without_committing(
+    tmp_path: pathlib.Path,
+) -> None:
     """Wiring sets the git driver and writes the glob without ever committing.
 
     A no-op outside a git repo; idempotent; and -- per the org's

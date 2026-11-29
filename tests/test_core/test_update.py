@@ -107,7 +107,7 @@ __all__ = [
     'test_update_inserts_timestamps_in_canonical_order',
     'test_update_inserts_desc_in_schema_order',
     'test_update_enforces_canonical_field_order',
-    'test_read_frontmatter_category',
+    'test_read_frontmatter_category_returns_one_line_or_an_empty_string',
     'test_quoted_desc_propagates_and_lints_clean',
     'test_update_reads_category_and_title_per_yaml',
     'test_update_category_labels',
@@ -2465,7 +2465,7 @@ def test_update_enforces_canonical_field_order(tmp_path: pathlib.Path) -> None:
         'absent',
     ],
 )
-def test_read_frontmatter_category(
+def test_read_frontmatter_category_returns_one_line_or_an_empty_string(
     frontmatter: str,
     expected: str,
 ) -> None:
