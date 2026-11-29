@@ -210,9 +210,9 @@ def version(app: typer.Typer) -> typer.Typer:
         help=version_help,
     )
 
-    # NOTE: the group runs with no command only to refuse the run, so its
-    #   usage line names the command as required, whatever click would
-    #   derive from invoke_without_command
+    # the group runs with no command only to refuse the run, so its usage line
+    # names the command as required, whatever click would derive from
+    # invoke_without_command
     @app.callback(
         invoke_without_command=True,
         subcommand_metavar='COMMAND [ARGS]...',
@@ -1515,8 +1515,8 @@ def _echo_unapplied_settings(root: pathlib.Path, settings: Optional[dict]) -> No
     """
     if settings is None:
         return
-    # NOTE: the engine reads a missing file as all defaults, as it reads an
-    #   empty object, so only a file that stands is compared
+    # the engine reads a missing file as all defaults, as it reads an empty
+    # object, so only a file that stands is compared
     held = None
     if (root / WIKI_SETTINGS).is_file():
         try:
