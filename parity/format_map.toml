@@ -1,0 +1,970 @@
+# The format map: where every function of v1's format modules, and every pattern
+# text v1 hands to `re`, lives in the second engine. The rules are in SPEC.md,
+# under Format Map, and `python -m parity formatmap` holds the file to v1 at the
+# oracle commit.
+
+# the functions of wiki.core.format, in its order
+[function."wiki.core.format.run_scoped"]
+dropped = "It brackets the run memo, which has no counterpart: the value of a block keeps its own parse."
+
+[function."wiki.core.format.extract_frontmatter"]
+rust = "wiki_format::frontmatter::extract_frontmatter"
+probe = "extract_frontmatter"
+
+[function."wiki.core.format.match_link_row"]
+rust = "wiki_format::index::match_link_row"
+probe = "match_link_row"
+
+[function."wiki.core.format.parse_index"]
+rust = "wiki_format::index::parse_index"
+probe = "parse_index"
+
+[function."wiki.core.format.reclaim_link_run"]
+rust = "wiki_format::index::reclaim_link_run"
+probe = "reclaim_link_run"
+
+[function."wiki.core.format.parse_page"]
+rust = "wiki_format::page::parse_page"
+probe = "parse_page"
+
+[function."wiki.core.format.build_frontmatter"]
+rust = "wiki_format::frontmatter::write::build_frontmatter"
+probe = "build_frontmatter"
+
+[function."wiki.core.format.strip_blank_lines"]
+rust = "wiki_format::frontmatter::Frontmatter::strip_blank_lines"
+probe = "strip_blank_lines"
+
+[function."wiki.core.format.repair_frontmatter"]
+rust = "wiki_format::frontmatter::Frontmatter::repair"
+probe = "repair_frontmatter"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.order_frontmatter"]
+rust = "wiki_format::frontmatter::Frontmatter::order"
+probe = "order_frontmatter"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.seed_frontmatter_title"]
+rust = "wiki_format::frontmatter::Frontmatter::seed_title"
+probe = "seed_frontmatter_title"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.replace_heading"]
+rust = "wiki_format::page::replace_heading"
+probe = "replace_heading"
+
+[function."wiki.core.format.is_nonmapping_frontmatter"]
+rust = "wiki_format::frontmatter::Frontmatter::is_nonmapping"
+probe = "is_nonmapping_frontmatter"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.is_unaddressable_frontmatter"]
+rust = "wiki_format::frontmatter::Frontmatter::is_unaddressable"
+probe = "is_unaddressable_frontmatter"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.repair_breaks_frontmatter"]
+rust = "wiki_format::frontmatter::write::repair_breaks_frontmatter"
+probe = "repair_breaks_frontmatter"
+note = "It reads two blocks, the one a repair read and the one it wrote, so it is a method of neither."
+
+[function."wiki.core.format.frontmatter_issues"]
+rust = "wiki_format::frontmatter::Frontmatter::issues"
+probe = "frontmatter_issues"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.field_text"]
+rust = "wiki_format::frontmatter::Frontmatter::field_text"
+probe = "field_text"
+
+[function."wiki.core.format.field_line"]
+rust = "wiki_format::frontmatter::Frontmatter::field_line"
+probe = "field_line"
+
+[function."wiki.core.format.is_collection_field"]
+rust = "wiki_format::frontmatter::Frontmatter::is_collection_field"
+probe = "is_collection_field"
+
+[function."wiki.core.format.quoted_controls"]
+rust = "wiki_format::frontmatter::Frontmatter::quoted_controls"
+probe = "quoted_controls"
+
+[function."wiki.core.format.comment_cuts_desc"]
+rust = "wiki_format::frontmatter::Frontmatter::comment_cuts_desc"
+probe = "comment_cuts_desc"
+
+[function."wiki.core.format.restamp_updated"]
+rust = "wiki_format::frontmatter::Frontmatter::restamp_updated"
+probe = "restamp_updated"
+
+[function."wiki.core.format.restamp"]
+rust = "wiki_format::frontmatter::Frontmatter::restamp"
+probe = "restamp"
+
+[function."wiki.core.format.read_frontmatter_field"]
+rust = "wiki_format::frontmatter::Frontmatter::read_field"
+probe = "read_frontmatter_field"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.read_frontmatter_name"]
+rust = "wiki_format::frontmatter::Frontmatter::name"
+probe = "read_frontmatter_name"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.read_frontmatter_title"]
+rust = "wiki_format::frontmatter::Frontmatter::title"
+probe = "read_frontmatter_title"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.read_frontmatter_desc"]
+rust = "wiki_format::frontmatter::Frontmatter::desc"
+probe = "read_frontmatter_desc"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.read_frontmatter_category"]
+rust = "wiki_format::frontmatter::Frontmatter::category"
+probe = "read_frontmatter_category"
+note = "A function that reads or edits one block is a method of the block's value."
+
+[function."wiki.core.format.field_value"]
+rust = "wiki_format::frontmatter::read::field_value"
+probe = "field_value"
+
+[function."wiki.core.format.line_keys"]
+rust = "wiki_format::frontmatter::Frontmatter::line_keys"
+probe = "line_keys"
+
+[function."wiki.core.format.body_words"]
+rust = "wiki_format::page::body_words"
+probe = "body_words"
+
+[function."wiki.core.format.field_line_ranges"]
+rust = "wiki_format::frontmatter::Frontmatter::field_line_ranges"
+probe = "field_line_ranges"
+
+[function."wiki.core.format.render_index"]
+rust = "wiki_format::index::render_index"
+probe = "render_index"
+
+[function."wiki.core.format.render_page"]
+rust = "wiki_format::page::render_page"
+probe = "render_page"
+note = "It builds a file from a block and a body, so it is a function of the page and no method of the block."
+
+[function."wiki.core.format.format_link"]
+rust = "wiki_format::index::format_link"
+probe = "format_link"
+
+[function."wiki.core.format.escape_desc"]
+rust = "wiki_format::index::escape_desc"
+probe = "escape_desc"
+
+[function."wiki.core.format.join_lines"]
+rust = "wiki_format::frontmatter::read::join_lines"
+probe = "join_lines"
+
+[function."wiki.core.format.fold_lines"]
+rust = "wiki_format::frontmatter::grammar::fold_lines"
+probe = "fold_lines"
+
+[function."wiki.core.format.quote"]
+rust = "wiki_format::frontmatter::scalar::quote"
+probe = "quote"
+
+[function."wiki.core.format.unquote"]
+rust = "wiki_format::frontmatter::scalar::unquote"
+probe = "unquote"
+
+[function."wiki.core.format.parse_regions"]
+rust = "wiki_format::scan::parse_regions"
+probe = "parse_regions"
+
+[function."wiki.core.format.no_lint_lines"]
+rust = "wiki_format::scan::no_lint_lines"
+probe = "no_lint_lines"
+
+[function."wiki.core.format.escaped_wikilink_lines"]
+rust = "wiki_format::scan::escaped_wikilink_lines"
+probe = "escaped_wikilink_lines"
+
+[function."wiki.core.format.hyphen_dangle_lines"]
+rust = "wiki_format::scan::hyphen_dangle_lines"
+probe = "hyphen_dangle_lines"
+
+[function."wiki.core.format.wrapped_marker_lines"]
+rust = "wiki_format::scan::wrapped_marker_lines"
+probe = "wrapped_marker_lines"
+
+[function."wiki.core.format.control_characters"]
+rust = "wiki_format::scan::control_characters"
+probe = "control_characters"
+
+[function."wiki.core.format._Memo"]
+dropped = "The run memo has no counterpart: the value of a block keeps its own parse, and a value is judged safe to write plain where it is quoted."
+
+[function."wiki.core.format._live_memo"]
+dropped = "It serves the run memo, which has no counterpart: the value of a block keeps its own parse."
+
+[function."wiki.core.format._close_inherited_memo"]
+dropped = "It serves the run memo, which has no counterpart: the value of a block keeps its own parse."
+
+[function."wiki.core.format._uncommented"]
+rust = "wiki_format::frontmatter::grammar::uncommented"
+probe = "_uncommented"
+
+[function."wiki.core.format._properties"]
+rust = "wiki_format::frontmatter::grammar::properties"
+probe = "_properties"
+
+[function."wiki.core.format._flow_depth"]
+rust = "wiki_format::frontmatter::grammar::flow_depth"
+probe = "_flow_depth"
+
+[function."wiki.core.format._nested_too_deep"]
+rust = "wiki_format::frontmatter::block::nested_too_deep"
+probe = "_nested_too_deep"
+
+[function."wiki.core.format._collection_text"]
+rust = "wiki_format::frontmatter::grammar::collection_text"
+probe = "_collection_text"
+
+[function."wiki.core.format._line_value"]
+rust = "wiki_format::frontmatter::grammar::line_value"
+probe = "_line_value"
+
+[function."wiki.core.format._is_valueless"]
+rust = "wiki_format::frontmatter::grammar::is_valueless"
+probe = "_is_valueless"
+
+[function."wiki.core.format._comment_lines"]
+rust = "wiki_format::frontmatter::grammar::comment_lines"
+probe = "_comment_lines"
+
+[function."wiki.core.format._field_comments"]
+rust = "wiki_format::frontmatter::grammar::field_comments"
+probe = "_field_comments"
+
+[function."wiki.core.format._fill_stamp"]
+rust = "wiki_format::frontmatter::Frontmatter::fill_stamp"
+probe = "_fill_stamp"
+
+[function."wiki.core.format._key_at"]
+rust = "wiki_format::frontmatter::Frontmatter::key_at"
+probe = "_key_at"
+
+[function."wiki.core.format._end_line"]
+rust = "wiki_format::frontmatter::grammar::end_line"
+probe = "_end_line"
+
+[function."wiki.core.format._block_end"]
+rust = "wiki_format::frontmatter::Frontmatter::block_end"
+probe = "_block_end"
+
+[function."wiki.core.format._field_span"]
+rust = "wiki_format::frontmatter::Frontmatter::field_span"
+probe = "_field_span"
+
+[function."wiki.core.format._key_pattern"]
+rust = "wiki_format::patterns::key_pattern"
+probe = "_key_pattern"
+
+[function."wiki.core.format._key_of"]
+rust = "wiki_format::frontmatter::grammar::key_of"
+probe = "_key_of"
+
+[function."wiki.core.format._compose_fields"]
+rust = "wiki_format::frontmatter::Frontmatter::block"
+note = "The entry of the run memo is the value's own cell: a block is composed when it is first read and kept with its text, whatever its size."
+
+[function."wiki.core.format._compose_block"]
+rust = "wiki_format::frontmatter::block::Block::compose"
+probe = "_compose_block"
+note = "The constructor of the type that stands for the tuple it returns."
+
+[function."wiki.core.format._parse_issue"]
+rust = "wiki_format::frontmatter::block::parse_issue"
+
+[function."wiki.core.format._escape_past_unicode"]
+dropped = "It locates an error that only the pure Python loader raises; the engine reads as the C loader does, which marks the escape itself."
+
+[function."wiki.core.format._continues_a_scalar"]
+rust = "wiki_format::frontmatter::block::continues_a_scalar"
+probe = "_continues_a_scalar"
+
+[function."wiki.core.format._scalar_fields"]
+rust = "wiki_format::frontmatter::Frontmatter::scalar_fields"
+probe = "_scalar_fields"
+
+[function."wiki.core.format._read_field_lines"]
+rust = "wiki_format::frontmatter::Frontmatter::read_field_lines"
+probe = "_read_field_lines"
+
+[function."wiki.core.format._closing_quote"]
+rust = "wiki_format::frontmatter::grammar::closing_quote"
+probe = "_closing_quote"
+
+[function."wiki.core.format._flow_close"]
+rust = "wiki_format::frontmatter::grammar::flow_close"
+probe = "_flow_close"
+
+[function."wiki.core.format._quote_close"]
+rust = "wiki_format::frontmatter::grammar::quote_close"
+probe = "_quote_close"
+
+[function."wiki.core.format._is_unset_field"]
+rust = "wiki_format::frontmatter::Frontmatter::is_unset_field"
+probe = "_is_unset_field"
+
+[function."wiki.core.format._is_plain_safe"]
+rust = "wiki_format::frontmatter::scalar::is_plain_safe"
+probe = "_is_plain_safe"
+
+[function."wiki.core.format._escape"]
+rust = "wiki_format::frontmatter::scalar::escape"
+
+[function."wiki.core.format._unescape"]
+rust = "wiki_format::frontmatter::scalar::unescape"
+
+# the functions of wiki.util.markdown, in its order
+[function."wiki.util.markdown.mask_code"]
+rust = "wiki_format::markdown::mask_code"
+probe = "mask_code"
+
+[function."wiki.util.markdown.mask_comments"]
+rust = "wiki_format::markdown::mask_comments"
+probe = "mask_comments"
+
+[function."wiki.util.markdown.mask_indented_code"]
+rust = "wiki_format::markdown::mask_indented_code"
+probe = "mask_indented_code"
+
+[function."wiki.util.markdown.find_heading"]
+rust = "wiki_format::markdown::find_heading"
+probe = "find_heading"
+
+# the pattern texts wiki.core.format spells first, in its order
+[[pattern]]
+literal = '^\[\[(.+?)\|(.+?)\]\](?::\s*(.*))?$'
+sites = [
+    "wiki.core.format._LINK_ROW",
+    "wiki.core.format.match_link_row",
+]
+rust = "wiki_format::patterns::LINK_ROW"
+probe = "LINK_ROW"
+
+[[pattern]]
+literal = '<!--\s+(start|end):\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\s+-->'
+sites = [
+    "wiki.core.format._REGION_DIRECTIVE",
+    "wiki.core.format.parse_regions",
+]
+rust = "wiki_format::patterns::REGION_DIRECTIVE"
+probe = "REGION_DIRECTIVE"
+
+[[pattern]]
+literal = '(?<!\[)\\\[\\?\['
+sites = [
+    "wiki.core.format._ESCAPED_WIKILINK",
+    "wiki.core.format.escaped_wikilink_lines",
+]
+rust = "wiki_format::patterns::ESCAPED_WIKILINK"
+probe = "ESCAPED_WIKILINK"
+note = "A hand scanner stands for the pattern, since it looks around the text it matches."
+
+[[pattern]]
+literal = '\w-$'
+sites = [
+    "wiki.core.format._HYPHEN_DANGLE",
+    "wiki.core.format.hyphen_dangle_lines",
+]
+rust = "wiki_format::patterns::HYPHEN_DANGLE"
+probe = "HYPHEN_DANGLE"
+
+[[pattern]]
+literal = '\w'
+sites = [
+    "wiki.core.format._WORD_START",
+    "wiki.core.format.hyphen_dangle_lines",
+]
+rust = "wiki_format::patterns::WORD_START"
+probe = "WORD_START"
+
+[[pattern]]
+literal = '(?:and|n?or) '
+sites = [
+    "wiki.core.format._SUSPENDED_HYPHEN",
+    "wiki.core.format.hyphen_dangle_lines",
+]
+rust = "wiki_format::patterns::SUSPENDED_HYPHEN"
+probe = "SUSPENDED_HYPHEN"
+
+[[pattern]]
+literal = '(?:[-+*]|\d+[.)]) '
+sites = [
+    "wiki.core.format._LIST_MARKER",
+    "wiki.core.format.wrapped_marker_lines",
+]
+rust = "wiki_format::patterns::LIST_MARKER"
+probe = "LIST_MARKER"
+
+[[pattern]]
+literal = '[-+*] '
+sites = [
+    "wiki.core.format._BULLET",
+    "wiki.core.format.wrapped_marker_lines",
+]
+rust = "wiki_format::patterns::BULLET"
+probe = "BULLET"
+
+[[pattern]]
+literal = '\*{3,}|-{3,}|_{3,}'
+sites = [
+    "wiki.core.format._THEMATIC_BREAK",
+    "wiki.core.format.reclaim_link_run",
+    "wiki.core.format.wrapped_marker_lines",
+    "wiki.core.wiki.Wiki._index_mangled_marker",
+]
+rust = "wiki_format::patterns::THEMATIC_BREAK"
+probe = "THEMATIC_BREAK"
+note = "One static serves both modules of the Python tool."
+
+[[pattern]]
+literal = '\w+:\s*[|>][-+0-9]*'
+sites = [
+    "wiki.core.format._SCALAR_HEADER",
+    "wiki.core.format.wrapped_marker_lines",
+]
+rust = "wiki_format::patterns::SCALAR_HEADER"
+probe = "SCALAR_HEADER"
+
+[[pattern]]
+literal = '[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]'
+sites = [
+    "wiki.core.format._ESCAPED_CHARS",
+    "wiki.core.format._is_plain_safe",
+    "wiki.core.format.build_frontmatter",
+    "wiki.core.format.quote",
+]
+rust = "wiki_format::patterns::ESCAPED_CHARS"
+probe = "ESCAPED_CHARS"
+
+[[pattern]]
+literal = '[\x00-\x1f\x7f\x85\u2028\u2029]'
+sites = [
+    "wiki.core.format._FIELD_CONTROLS",
+    "wiki.core.format.quoted_controls",
+]
+rust = "wiki_format::patterns::FIELD_CONTROLS"
+probe = "FIELD_CONTROLS"
+
+[[pattern]]
+literal = '[\x00-\x08\x0b-\x1f\x7f]'
+sites = [
+    "wiki.core.format._CONTENT_CONTROLS",
+    "wiki.core.format.control_characters",
+]
+rust = "wiki_format::patterns::CONTENT_CONTROLS"
+probe = "CONTENT_CONTROLS"
+
+[[pattern]]
+literal = '[\ud800-\udfff]'
+sites = [
+    "wiki.core.format._SURROGATES",
+    "wiki.core.format._compose_block",
+]
+dropped = "A Rust string holds no lone surrogate, and the YAML reader refuses the escape that would decode to one, as the C loader does."
+
+[[pattern]]
+literal = '''^(?:[&!]\S*[ \t]+)*(?:"([\w.-]+)"|\'([\w.-]+)\'|([\w.-]+))[ \t]*:(?:[ \t]|$)'''
+sites = [
+    "wiki.core.format._KEY_LINE",
+    "wiki.core.format._key_of",
+]
+rust = "wiki_format::patterns::KEY_LINE"
+probe = "KEY_LINE"
+
+[[pattern]]
+literal = '(?:[ \t]+.*\n|[ \t]*\n|-(?:[ \t].*)?\n|#.*\n)*'
+sites = [
+    "wiki.core.format.FIELD_EXTENT",
+    "wiki.core.format._field_span",
+]
+rust = "wiki_format::patterns::FIELD_EXTENT"
+piece = true
+note = "The lines a field runs on below its key line: a piece of `field_extent`."
+
+[[pattern]]
+literal = '(?:[ \t]+.*\n|[ \t]*\n|#.*\n)*'
+sites = [
+    "wiki.core.format._VALUED_EXTENT",
+    "wiki.core.format._field_span",
+]
+rust = "wiki_format::patterns::VALUED_EXTENT"
+piece = true
+note = "The lines a field with a value on its key line runs on: a piece of `valued_extent`."
+
+[[pattern]]
+literal = '\\([\[\]_])'
+sites = [
+    "wiki.core.format.match_link_row",
+    "wiki.core.wiki.Wiki._index_mangled_marker",
+]
+rust = "wiki_format::patterns::FORMATTER_ESCAPE"
+probe = "FORMATTER_ESCAPE"
+note = "One static serves both modules of the Python tool."
+
+[[pattern]]
+literal = '^#\s'
+sites = [
+    "wiki.core.format.parse_index",
+    "wiki.core.wiki.Wiki._index_mangled_marker",
+    "wiki.core.wiki.Wiki.canonicalize_index",
+]
+rust = "wiki_format::patterns::H1_LINE"
+probe = "H1_LINE"
+note = "One static serves both modules of the Python tool."
+
+[[pattern]]
+literal = '^(?:[&!]\S*\s+)+'
+sites = [
+    "wiki.core.format._field_comments",
+    "wiki.core.format.repair_frontmatter",
+    "wiki.core.format.strip_blank_lines",
+]
+rust = "wiki_format::patterns::PROPERTIES_THEN_SPACE"
+probe = "PROPERTIES_THEN_SPACE"
+
+[[pattern]]
+literal = '([|>][-+]?([0-9])?[-+]?)(?:[ \t]+#.*)?'
+sites = ["wiki.core.format.strip_blank_lines"]
+rust = "wiki_format::patterns::BLOCK_HEADER"
+probe = "BLOCK_HEADER"
+
+[[pattern]]
+literal = '^\ufeff'
+flags = "MULTILINE"
+sites = [
+    "wiki.core.format._compose_block",
+    "wiki.core.format.repair_frontmatter",
+]
+rust = "wiki_format::patterns::LINE_BOM"
+probe = "LINE_BOM"
+
+[[pattern]]
+literal = '[\w.-]+'
+sites = ["wiki.core.format.order_frontmatter"]
+rust = "wiki_format::patterns::GRAMMAR_KEY"
+probe = "GRAMMAR_KEY"
+
+[[pattern]]
+literal = '^(?:[&!]\S*(?:\s+|$))+'
+sites = [
+    "wiki.core.format._collection_text",
+    "wiki.core.format._field_span",
+    "wiki.core.format._is_valueless",
+    "wiki.core.format._nested_too_deep",
+    "wiki.core.format.repair_breaks_frontmatter",
+]
+rust = "wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"
+probe = "PROPERTIES_THEN_SPACE_OR_END"
+
+[[pattern]]
+literal = '^(?:\S.*?)?:(?:[ \t]|$)'
+sites = [
+    "wiki.core.format._continues_a_scalar",
+    "wiki.core.format._parse_issue",
+    "wiki.core.format.repair_breaks_frontmatter",
+]
+rust = "wiki_format::patterns::KEYED_LINE"
+probe = "KEYED_LINE"
+
+[[pattern]]
+literal = '-(?:[ \t]|$)'
+sites = [
+    "wiki.core.format.field_line_ranges",
+    "wiki.core.format.repair_breaks_frontmatter",
+]
+rust = "wiki_format::patterns::ITEM_LINE"
+probe = "ITEM_LINE"
+
+[[pattern]]
+literal = '\S[ \t]+#'
+sites = ["wiki.core.format.comment_cuts_desc"]
+rust = "wiki_format::patterns::COMMENT_AFTER_TEXT"
+probe = "COMMENT_AFTER_TEXT"
+
+[[pattern]]
+literal = '''(?:"[^"]*"|\'[^\']*\'|[\w.-]+)'''
+sites = ["wiki.core.format.field_value"]
+rust = "wiki_format::patterns::KEY_OPENER"
+piece = true
+note = "How any key is spelled: a piece of `keyed_value`."
+
+[[pattern]]
+template = '''(?:"{spelled}"|\'{spelled}\'|{spelled}|"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')'''
+sites = ["wiki.core.format.field_value"]
+rust = "wiki_format::patterns::key_opener"
+piece = true
+note = "How one key is spelled, as a function builds it: a piece of `keyed_value`."
+
+[[pattern]]
+template = '^(?:[&!]\S*[ \t]+)*{opener}[ \t]*:(?:[^\S\n]+|$)'
+sites = ["wiki.core.format.field_value"]
+rust = "wiki_format::patterns::keyed_value"
+probe = "keyed_value"
+note = "A function builds the pattern for a key and keeps it."
+
+[[pattern]]
+literal = '^(?:[&!]\S*[ \t]+)+'
+sites = ["wiki.core.format.field_value"]
+rust = "wiki_format::patterns::PROPERTIES_THEN_BLANK"
+probe = "PROPERTIES_THEN_BLANK"
+
+[[pattern]]
+literal = '\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))'
+sites = ["wiki.core.format.unquote"]
+rust = "wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"
+probe = "DOUBLE_QUOTED_ESCAPE"
+
+[[pattern]]
+literal = '\s*((?:[&!]\S*\s*)+)'
+sites = ["wiki.core.format._properties"]
+rust = "wiki_format::patterns::PROPERTIES_RUN"
+probe = "PROPERTIES_RUN"
+
+[[pattern]]
+literal = '\s*((?:[-?]\s+)*)'
+sites = ["wiki.core.format._nested_too_deep"]
+rust = "wiki_format::patterns::INDICATOR_CHAIN"
+probe = "INDICATOR_CHAIN"
+
+[[pattern]]
+literal = '[|>][-+0-9]*(?:[ \t]+#.*)?'
+sites = ["wiki.core.format._nested_too_deep"]
+rust = "wiki_format::patterns::COMMENTED_BLOCK_HEADER"
+probe = "COMMENTED_BLOCK_HEADER"
+
+[[pattern]]
+literal = '^(?:-[ \t]+)+'
+sites = ["wiki.core.format._line_value"]
+rust = "wiki_format::patterns::ITEM_MARKERS"
+probe = "ITEM_MARKERS"
+
+[[pattern]]
+literal = '''^(?:"[^"]*"|\'[^\']*\'|[^\s#"\'][^:]*)[ \t]*:(?:[ \t]+|$)'''
+sites = ["wiki.core.format._line_value"]
+rust = "wiki_format::patterns::KEY_PREFIX"
+probe = "KEY_PREFIX"
+
+[[pattern]]
+literal = '[|>][-+0-9]*'
+sites = ["wiki.core.format._is_valueless"]
+rust = "wiki_format::patterns::BARE_BLOCK_HEADER"
+probe = "BARE_BLOCK_HEADER"
+
+[[pattern]]
+literal = '(?:^|\s)(#.*)$'
+sites = ["wiki.core.format._field_comments"]
+rust = "wiki_format::patterns::COMMENT_TAIL"
+probe = "COMMENT_TAIL"
+
+[[pattern]]
+literal = '[ \t]*#'
+sites = ["wiki.core.format._end_line"]
+rust = "wiki_format::patterns::COMMENT_LINE"
+probe = "COMMENT_LINE"
+
+[[pattern]]
+literal = '\.\.\.(?:[ \t]+#.*)?[ \t]*'
+sites = ["wiki.core.format._end_line"]
+rust = "wiki_format::patterns::DOCUMENT_END"
+probe = "DOCUMENT_END"
+
+[[pattern]]
+template = '{_key_pattern(key)}(.*)\n{FIELD_EXTENT}'
+flags = "MULTILINE"
+sites = ["wiki.core.format._field_span"]
+rust = "wiki_format::patterns::field_extent"
+probe = "field_extent"
+note = "A function builds the pattern for a key and keeps it."
+
+[[pattern]]
+template = '{_key_pattern(key)}.*\n{_VALUED_EXTENT}'
+flags = "MULTILINE"
+sites = ["wiki.core.format._field_span"]
+rust = "wiki_format::patterns::valued_extent"
+probe = "valued_extent"
+note = "A function builds the pattern for a key and keeps it."
+
+[[pattern]]
+template = '''^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'''
+sites = ["wiki.core.format._key_pattern"]
+rust = "wiki_format::patterns::key_pattern"
+piece = true
+note = "The key line of one key, as a function builds it: a piece of every pattern built for a key."
+
+[[pattern]]
+literal = '"\n"'
+json = true
+sites = ["wiki.core.format._compose_block"]
+dropped = "It finds one character: a search for the byte gives the same line starts."
+
+[[pattern]]
+template = '{key_line}[^\S\n]*(.*)$'
+flags = "MULTILINE"
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::key_value"
+probe = "key_value"
+note = "A function builds the pattern for a key and keeps it."
+
+[[pattern]]
+literal = '^(?:[&!]\S*(?:[ \t]+|$))+'
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::PROPERTIES_THEN_BLANK_OR_END"
+probe = "PROPERTIES_THEN_BLANK_OR_END"
+
+[[pattern]]
+literal = '|-(?:[ \t].*)?\n'
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::ITEM_ARM"
+piece = true
+note = "The arm that takes a sequence item at column 0: a piece of `plain_body`."
+
+[[pattern]]
+template = '{key_line}[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n|#.*\n{items})*)'
+flags = "MULTILINE"
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::plain_body"
+probe = "plain_body"
+note = "A function builds the pattern for a key and keeps it."
+
+[[pattern]]
+template = '{key_line}[^\S\n]*(?:[&!]\S*[ \t]+)*([|>])([-+0-9]*)[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n)*)'
+flags = "MULTILINE"
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::block_body"
+probe = "block_body"
+note = "A function builds the pattern for a key and keeps it."
+
+[[pattern]]
+literal = '[0-9]'
+sites = ["wiki.core.format._read_field_lines"]
+rust = "wiki_format::patterns::INDENT_DIGIT"
+probe = "INDENT_DIGIT"
+
+[[pattern]]
+literal = '[ \t]*(?:#.*)?'
+sites = ["wiki.core.format._quote_close"]
+rust = "wiki_format::patterns::QUOTE_TAIL"
+probe = "QUOTE_TAIL"
+
+# the pattern texts wiki.util.markdown spells first, in its order
+[[pattern]]
+literal = '^ {0,3}(`{3,}(?=[^`]*$)|~{3,})'
+sites = [
+    "wiki.util.markdown._FENCE_OPEN",
+    "wiki.util.markdown.find_heading",
+    "wiki.util.markdown.mask_code",
+]
+rust = "wiki_format::patterns::FENCE_OPEN"
+probe = "FENCE_OPEN"
+note = "A hand scanner stands for the pattern, since it looks around the text it matches."
+
+[[pattern]]
+literal = '^ {0,3}(`+|~+)[ \t]*$'
+sites = [
+    "wiki.util.markdown._FENCE_CLOSE",
+    "wiki.util.markdown.find_heading",
+    "wiki.util.markdown.mask_code",
+]
+rust = "wiki_format::patterns::FENCE_CLOSE"
+probe = "FENCE_CLOSE"
+
+[[pattern]]
+literal = '(?<!`)(`+)(?!`)(?:[^`\n]|\n(?![ \t]*\n)|(?!\1(?!`))`+(?!`))+?\1(?!`)'
+sites = [
+    "wiki.util.markdown._CODE_SPAN",
+    "wiki.util.markdown.mask_code",
+]
+rust = "wiki_format::patterns::CODE_SPAN"
+probe = "CODE_SPAN"
+note = "A hand scanner stands for the pattern, since it looks around the text it matches."
+
+[[pattern]]
+literal = ' {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)'
+sites = [
+    "wiki.util.markdown._LIST_MARKER_LINE",
+    "wiki.util.markdown.mask_indented_code",
+]
+rust = "wiki_format::patterns::LIST_MARKER_LINE"
+probe = "LIST_MARKER_LINE"
+
+[[pattern]]
+literal = '^ {0,3}# (.+)$'
+sites = [
+    "wiki.util.markdown._HEADING",
+    "wiki.util.markdown.find_heading",
+]
+rust = "wiki_format::patterns::HEADING"
+probe = "HEADING"
+
+[[pattern]]
+literal = '<!--.*?-->'
+flags = "DOTALL"
+sites = ["wiki.util.markdown.mask_comments"]
+rust = "wiki_format::patterns::HTML_COMMENT"
+probe = "HTML_COMMENT"
+
+# the pattern texts wiki.core.wiki spells first, in its order
+[[pattern]]
+literal = '[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])'
+sites = [
+    "wiki.core.wiki._PINNED_INSTANT",
+    "wiki.core.wiki._pinned_now",
+]
+rust = "wiki_cli"
+probe = "PINNED_INSTANT"
+
+[[pattern]]
+literal = '^(<{7,}|>{7,})( |$)'
+sites = [
+    "wiki.core.wiki._CONFLICT_MARKER",
+    "wiki.core.wiki._conflict_marker_lines",
+]
+rust = "wiki_core"
+probe = "CONFLICT_MARKER"
+
+[[pattern]]
+template = '''{policy['pattern']}'''
+sites = ["wiki.core.wiki.Wiki._naming_policy"]
+rust = "wiki_pytext"
+probe = "regex_verdict"
+note = "The pattern a wiki's settings give for page names, compiled by the regex gateway."
+
+[[pattern]]
+literal = '%.?'
+flags = "DOTALL"
+sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
+rust = "wiki_core"
+probe = "TIMESTAMP_DIRECTIVE"
+
+[[pattern]]
+literal = '%.|[^%]'
+flags = "DOTALL"
+sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
+rust = "wiki_core"
+probe = "TIMESTAMP_TOKEN"
+
+[[pattern]]
+template = '{wiki.util.glob.translate(pattern)}'
+sites = ["wiki.core.wiki.Wiki._exclude_policy"]
+rust = "wiki_core"
+probe = "exclusion_verdict"
+note = "The pattern an exclude entry translates to."
+
+[[pattern]]
+literal = '^\[\[.+?\|.+?\]\](?::\s*.*)?$'
+sites = ["wiki.core.wiki.Wiki._index_mangled_marker"]
+rust = "wiki_core"
+probe = "LINK_ROW_SHAPE"
+
+[[pattern]]
+literal = '\S+'
+sites = ["wiki.core.wiki.Wiki._slice"]
+rust = "wiki_core"
+probe = "WORD"
+
+[[pattern]]
+literal = '^\[([^\]]+)\] (.+)$'
+sites = ["wiki.core.wiki.Wiki._parse_category"]
+rust = "wiki_core"
+probe = "CATEGORY_LABEL"
+
+[[pattern]]
+literal = '\[\[([^\]|]+)(?:\|([^\]]*))?'
+sites = ["wiki.core.wiki.Wiki._lint_stale_links"]
+rust = "wiki_core"
+probe = "WIKILINK"
+
+# the pattern texts wiki.core._search spells first, in its order
+[[pattern]]
+literal = '^#{1,6}\s+(.*)$'
+flags = "MULTILINE"
+sites = [
+    "wiki.core._search._HEADING",
+    "wiki.core._search._read_fields",
+]
+rust = "wiki_core"
+probe = "SEARCH_HEADING"
+
+# the pattern texts wiki.core.event spells first, in its order
+[[pattern]]
+literal = '(?<!^)(?=[A-Z])'
+sites = ["wiki.core.event.Event.name"]
+dropped = "A notice kind is a variant of one enum, whose name the source states: none is derived from the name of a class."
+
+# the pattern texts wiki.util.glob spells first, in its order
+[[pattern]]
+literal = '\*{2,}'
+sites = ["wiki.util.glob._translate_segment"]
+rust = "wiki_core"
+probe = "GLOB_STAR_RUN"
+
+[[pattern]]
+literal = '([&~|])'
+sites = ["wiki.util.glob._translate_segment"]
+rust = "wiki_core"
+probe = "GLOB_SET_OPERATOR"
+
+# the pattern texts wiki.util.json spells first, in its order
+[[pattern]]
+literal = '"[^"\\]*(?:\\.[^"\\]*)*"?|[\[\]{}]'
+flags = "DOTALL"
+sites = [
+    "wiki.util.json._NESTING_TOKEN",
+    "wiki.util.json.strict_loads",
+]
+rust = "wiki_pytext"
+probe = "JSON_NESTING_TOKEN"
+
+[[pattern]]
+literal = '"[\ud800-\udfff]"'
+json = true
+sites = [
+    "wiki.util.json._SURROGATE",
+    "wiki.util.json.strict_loads",
+]
+dropped = "A Rust string holds no lone surrogate: the JSON reader meets one as the escape that spells it."
+
+# the pattern texts wiki.util.re spells first, in its order
+[[pattern]]
+template = '{pattern}'
+flags = "{flags}"
+sites = [
+    "wiki.core.wiki.Wiki.match",
+    "wiki.util.re.quiet_compile",
+]
+rust = "wiki_pytext"
+probe = "regex_verdict"
+note = "A pattern a user wrote, compiled by the regex gateway."
+
+# the pattern texts wiki.cli.utils spells first, in its order
+[[pattern]]
+literal = '([+-]?)0*([0-9]+)'
+sites = [
+    "wiki.cli.utils._INTEGER",
+    "wiki.cli.utils.parse_int",
+]
+rust = "wiki_cli"
+probe = "INTEGER"
+
+[[pattern]]
+template = '{pattern}'
+sites = [
+    "wiki.cli.cmd.wiki.match._match",
+    "wiki.cli.utils.pattern_hints",
+]
+rust = "wiki_pytext"
+probe = "regex_verdict"
+note = "A pattern a user wrote, parsed by the regex gateway for the constructs its hint lines name."

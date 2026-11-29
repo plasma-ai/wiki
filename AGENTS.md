@@ -105,6 +105,9 @@ git fetch origin
 uv run --no-sync python -m parity oracle ensure
 uv run --no-sync python -m parity oracle check
 
+# hold the format map (parity/format_map.toml) to v1 at the oracle commit
+uv run --no-sync python -m parity formatmap
+
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
 
@@ -540,6 +543,53 @@ full-text table, so a binary whose C code does not work leaves none.
   A function ported from v1 keeps the order of v1's steps, so the two read side
   by side; where it is long and does not split well, a short sentence labels
   each logical block, the one case in which a Rust comment labels a block.
+- **The format map names every home.** `parity/format_map.toml` gives each
+  function of v1's `wiki.core.format` and `wiki.util.markdown`, and each pattern
+  text v1 hands to `re`, its Rust path and the name the probe answers under, or
+  the reason the engine has no counterpart. A ported function and a pattern are
+  written where their rows say. A function keeps v1's name, less the underscores
+  it opens with. One that reads or edits one frontmatter block is a method of
+  `Frontmatter`, named as a method is; one that takes two blocks, or builds a
+  file from a block, stays a free function, and its row says so. A change that
+  gives a home another name, splits it or merges two changes the row and states
+  why in its note. A row for a crate whose modules are not laid out names the
+  crate alone, and the change that lays them out completes the path.
+- **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
+  the value of a block, and below it `block` (what a strict reader composes,
+  with its findings), `grammar` (how a line reads by its shape alone), `read`
+  and `write` (the readers and the writers of a block) and `scalar` (how a value
+  is quoted, and how a quoted one reads). `index` holds the link rows and the
+  parse and render of an index, `page` those of a page, `markdown` the masks and
+  the first heading, `scan` the scans `lint` runs over lines, and `patterns`
+  every pattern. A module is written with its first item, and the crate root
+  names each public item once.
+- **A frontmatter block is one value.** `Frontmatter` holds the text of a block,
+  and every reader and writer of a block is written to these rules. What a
+  strict reader composes from the text belongs to the value: it is composed
+  once, when it is first read, and every clone shares it. A writer leaves the
+  value it reads and returns another, and an edit that changes no byte returns
+  the value it was given, with what was composed from it. So nothing caches a
+  parse under its text, and no function takes a block as a bare string to
+  compose it again: a planner holds the block as it read it and each candidate
+  as values of their own, which is how the check that a repair breaks a block
+  reads both at once. No block is written out again from what was composed: a
+  writer replaces spans of the text and moves whole lines.
+- **A position is a byte offset, and a width is a count of code points.** A
+  position that slices a text is a byte offset on a character boundary. A width
+  that is compared or added, such as an indentation, a column or the length of a
+  description, is a count of code points, as Python counts it. A file line
+  counts from 1. A block line counts from 0 at the first fence of its block, and
+  the doc comment of a field or a parameter that holds one calls it a block
+  line.
+- **A pattern of the page format is a static under v1's text.** Every pattern
+  that v1 hands to `re` whole is a static of the `patterns` module of
+  `wiki-format`, compiled through the regex gateway from the text its row of the
+  format map states, byte for byte. A pattern built for a key is a function of
+  that module, which keeps what it builds. A piece, which a row marks with
+  `piece = true`, is a text v1 runs only inside other patterns: it is a `const`
+  text of the module, or a function that builds one for a key, and it has no
+  compiled static and no probe. A hand scanner that stands for a pattern carries
+  the pattern's name, and its doc comment states the text.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -620,11 +670,26 @@ every comparison runs, and not from another branch or an installed package.
 `git fetch origin` when a work session starts. When its `level` check fails, v1
 has gained a commit, and a sync brings this branch level: it merges `dev`, keeps
 the listed paths removed and this branch's version, moves `commit` and `version`
-of the file to the new merge base, and carries the port of each change to a
-command the binary has. The five scripts the harness runs inside a side's
-interpreter, `launcher.py`, `facts.py`, `judge.py`, `tap.py` and `points.py`,
-import nothing from `parity`, and neither do the modules in `parity/plugins/`,
-which are loaded there by names of their own.
+of the file to the new merge base, brings the format map level with it
+(`python -m parity formatmap`), and carries the port of each change to a command
+the binary has. The five scripts the harness runs inside a side's interpreter,
+`launcher.py`, `facts.py`, `judge.py`, `tap.py` and `points.py`, import nothing
+from `parity`, and neither do the modules in `parity/plugins/`, which are loaded
+there by names of their own.
+
+`python -m parity formatmap` holds `parity/format_map.toml` to v1
+(`parity/formatmap.py`). It walks v1's sources as git holds them at the oracle
+commit and lists the functions of the modules the format crate ports and every
+pattern text a module hands to `re`; each needs a row. A sync that brings a new
+function, a new pattern or a pattern in a new place therefore changes the map in
+the same pull request. The walk follows a pattern argument through names, the
+module's own functions and f-strings, and through a top-level function that
+hands a parameter on as a pattern to every call of it in any module, as the spec
+states. A text that reaches `re` another way shows as a template of the
+expression that hands it over, and so does a pattern that a method takes: no
+call on an instance is resolved by name, so the walk does not follow a method to
+its callers. Where a template hides a pattern the engine ports, extend the walk
+to follow it instead of giving the template a row.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal
