@@ -25,7 +25,7 @@ from ._helpers import SampleCategorizedWiki, _capture_notices, _make_wiki
 
 __all__ = [
     'test_init_creates_structure',
-    'test_validate_name',
+    'test_validate_name_default_policy_refuses_only_structural_characters',
     'test_validate_name_strict_via_settings',
     'test_naming_policy_knobs',
     'test_init_scaffolds_settings',
@@ -125,7 +125,11 @@ def test_init_creates_structure(tmp_path: pathlib.Path) -> None:
         'empty',
     ],
 )
-def test_validate_name(tmp_path: pathlib.Path, name: str, valid: bool) -> None:
+def test_validate_name_default_policy_refuses_only_structural_characters(
+    tmp_path: pathlib.Path,
+    name: str,
+    valid: bool,
+) -> None:
     """The default policy is lenient: any name except the structural characters."""
     wiki = Wiki(tmp_path)
     assert wiki.validate_name(name) is valid
