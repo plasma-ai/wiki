@@ -839,9 +839,8 @@ class Wiki:
         """
         for folder, joined in self._links_policy:
             if pathlib.Path(os.path.realpath(joined)).is_relative_to(self._root):
-                raise _link_folder_error(
-                    folder, 'resolves inside the wiki root through an alias'
-                )
+                reason = 'resolves inside the wiki root through an alias'
+                raise _link_folder_error(folder, reason)
 
     @functools.cached_property
     def _gitignore_matches(self: Wiki) -> Optional[frozenset[str]]:
@@ -1301,7 +1300,6 @@ class Wiki:
             self.on_merge_driver_unconfigured()
         # the ignored-wiki test runs the fence's batch probe, which lint's walk
         # then reuses, so only a wiki whose walk weighs no entry pays a git call
-        # for it
         if (f'{_PAGE_PROBE}: merge: wiki' not in lines) and not self._gitignored_wiki:
             self.on_page_merge_unmapped()
 
@@ -2294,8 +2292,8 @@ class Wiki:
         self._warn_merge_wiring()
         # inside a repository the untrackable-row note walks the scope and the
         # plan reads that walk (nothing between the walk and the plan touches
-        # the walked tree); outside one there is no note, and the plan walks
-        # for itself
+        # the walked tree); outside one there is no note, and the plan
+        # walks for itself
         walk = None
         if self._in_repository():
             walk = self._walk(folder)
@@ -4066,7 +4064,10 @@ class Wiki:
                     raise ValueError(f'Path is inside an excluded directory: {path!r}')
             return resolved
         hint = self._suggest_scope(path)
-        raise self._folder_not_found(path, hint)
+        message = f'Wiki folder not found: {path!r}'
+        if hint is not None:
+            message += f' ({hint})'
+        raise FileNotFoundError(message)
 
     def _suggest_scope(self: Wiki, path: str) -> Optional[str]:
         """Suggest the fix for a scope name that reaches no folder.
@@ -4112,17 +4113,6 @@ class Wiki:
         except ValueError:
             return False
         return True
-
-    def _folder_not_found(
-        self: Wiki,
-        path: str,
-        hint: Optional[str] = None,
-    ) -> FileNotFoundError:
-        """Build the folder not-found error, carrying any hint in parentheses."""
-        message = f'Wiki folder not found: {path!r}'
-        if hint is not None:
-            message += f' ({hint})'
-        return FileNotFoundError(message)
 
     def _true_case(self: Wiki, resolved: pathlib.Path) -> pathlib.Path:
         """Return ``resolved`` with every component in its on-disk casing.
@@ -4794,7 +4784,12 @@ class Wiki:
         except UnicodeDecodeError as e:
             relpath = str(path.relative_to(self._root))
             raise PageDecodeError(
-                e.encoding, e.object, e.start, e.end, e.reason, path=relpath
+                e.encoding,
+                e.object,
+                e.start,
+                e.end,
+                e.reason,
+                path=relpath,
             ) from e
 
     def _has_crlf(self: Wiki, path: pathlib.Path) -> bool:
@@ -7241,8 +7236,8 @@ class DescOverwriteEvent(Event):
     @property
     def description(self: DescOverwriteEvent) -> str:
         """Return the overwritten-desc notice line."""
-        # an event built without its page names the target plus the .md it
-        # strips
+        # an event built without its page names the target plus the
+        # .md it strips
         page = self.page or f'{self.target}.md'
         return (
             f'Overwrote desc: [[{self.target}|{self.label}]] in {self.path}'

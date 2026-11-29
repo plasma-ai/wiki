@@ -30,6 +30,10 @@ if any(arg == '--cov' or arg.startswith('--cov=') for arg in sys.argv):
 # clock (see _isolate_ambient_env)
 _AMBIENT_ENV_VARS = [OFFLINE_MODE, WIKI_FREEZE_TIME]
 
+# env vars that point git's user config away from HOME -- dropped with HOME
+# pinned, so no git lookup reads the developer's files (see _isolate_git_home)
+_GIT_HOME_ENV_VARS = ['XDG_CONFIG_HOME']
+
 
 @pytest.fixture(autouse=True)
 def _isolate_trust_store(
@@ -85,7 +89,8 @@ def _isolate_git_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None
     """
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setenv('HOME', str(tmp_path_factory.mktemp('home')))
-    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    for var in _GIT_HOME_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
     yield
     monkeypatch.undo()
 
