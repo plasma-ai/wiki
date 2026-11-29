@@ -2381,6 +2381,18 @@ turns on something its arguments do not hold shows as a difference.
   Python itself does (`nfc`). The script lists each name with its function and
   that function's parameters, binds a recorded call to the request that makes
   it, and cuts the frontmatter block from a file as v1 reads and splits it.
+- **Patterns.** Python's `re` stands behind eight names of the reference side.
+  `re_search`, `re_match`, `re_fullmatch`, `re_finditer`, `re_findall` and
+  `re_split` take `pattern`, `flags` and `text`, `re_sub` takes `repl` after
+  them, and `re_escape` takes `text` alone. `flags` holds the letters of the
+  flags the pattern is compiled under, of `i`, `m`, `s` and `x`. A match is a
+  list of two. The first lists the span of each group by its number, the whole
+  match first: a pair of positions, or null for a group that took no part. The
+  second lists each named group in the order of the pattern, as its name and its
+  span. `re_search`, `re_match` and `re_fullmatch` return a match or null, and
+  `re_finditer` a list of matches. `re_findall` and `re_split` return Python's
+  lists as they are, so `re_findall` holds a tuple for each match of a pattern
+  with two groups or more.
 - **Listing.** What an engine lists is held to what v1 has. A function of the
   format map must be at a path its row states (`home`). Something of v1 must
   stand behind every name: a function of the reference side or a character table
@@ -2429,7 +2441,19 @@ turns on something its arguments do not hold shows as a difference.
 - **Refusal.** `refused` is a difference, unless a parameter of the case is an
   input of registry entry D3 (its kind says which: a pattern or a zone) and the
   judge of the reference side calls the argument outside the supported set
-  (Registry, Classifiers). Such a case is counted as `excused`.
+  (Registry, Classifiers). Such a case is counted as `excused`. A pattern is
+  judged under the flags of the case, which a parameter whose kind is `flags`
+  gives as letters.
+- **A pattern `re` does not take.** Where a parameter of the function takes a
+  pattern and the reference side raised an error of `re`'s own (`re.error`,
+  `OverflowError` or `RecursionError`; from Python 3.13 on an answer names the
+  first `PatternError`), an engine that raised agrees, whatever type and text
+  its answer gives: the words are the library's, which registry entry D1
+  excuses. Such a case is counted as `excused`. An engine that refused the case
+  is judged as any refusal is, and the judge calls no pattern outside the set
+  that `re` itself rejects, so that refusal is a difference. An engine that
+  returned a value is a difference, and so is one that raised where the
+  reference side returned.
 - **Findings.** Besides those above: a name listed twice (`listing`), a request
   a probe does not take (`invalid`), a run of the engine's probe that leaves no
   identity record (`identity`), a probe that fails after its last answer

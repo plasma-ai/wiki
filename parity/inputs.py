@@ -105,8 +105,10 @@ class Kind:
             none.
         judged: The input of the registry's refusal entry the parameter is,
             as the judge names it (``regex`` or ``zone``): an engine may
-            refuse a value the judge calls outside the supported set. Empty
-            for a parameter no engine may refuse.
+            refuse a value the judge calls outside the supported set.
+            ``flags`` for a parameter that gives the flag letters a pattern
+            of the same call is judged under. Empty for any other
+            parameter, which no engine may refuse.
 
     """
 

@@ -39,8 +39,10 @@ import importlib
 import inspect
 import json
 import pathlib
+import re
 import sys
 import unicodedata
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -50,6 +52,13 @@ __all__ = []
 
 # the function that cuts the frontmatter block from the lines of a file
 _EXTRACT = 'extract_frontmatter'
+# the flag a pattern is compiled under for each letter a request may give
+_FLAGS = {
+    'i': re.IGNORECASE,
+    'm': re.MULTILINE,
+    's': re.DOTALL,
+    'x': re.VERBOSE,
+}
 
 
 def nfc(text: str) -> str:
@@ -57,9 +66,65 @@ def nfc(text: str) -> str:
     return unicodedata.normalize('NFC', text)
 
 
+def re_search(pattern: str, flags: str, text: str) -> Any:
+    """Return the first match of ``pattern`` in ``text``, as ``re.search`` finds it.
+
+    ``flags`` holds the letters of the flags the pattern is compiled under
+    (``i``, ``m``, ``s``, ``x``), here and in every function below. A match
+    is the list :func:`_match` writes, and no match is ``None``.
+    """
+    found = _compile(pattern, flags).search(text)
+    return None if found is None else _match(found)
+
+
+def re_match(pattern: str, flags: str, text: str) -> Any:
+    """Return the match of ``pattern`` at the start of ``text``, as ``re.match`` finds it."""
+    found = _compile(pattern, flags).match(text)
+    return None if found is None else _match(found)
+
+
+def re_fullmatch(pattern: str, flags: str, text: str) -> Any:
+    """Return the match of ``pattern`` over all of ``text``, as ``re.fullmatch`` finds it."""
+    found = _compile(pattern, flags).fullmatch(text)
+    return None if found is None else _match(found)
+
+
+def re_finditer(pattern: str, flags: str, text: str) -> list[Any]:
+    """Return every match of ``pattern`` in ``text``, as ``re.finditer`` gives them."""
+    return [_match(found) for found in _compile(pattern, flags).finditer(text)]
+
+
+def re_findall(pattern: str, flags: str, text: str) -> list[Any]:
+    """Return what ``re.findall`` lists for ``pattern`` in ``text``."""
+    return _compile(pattern, flags).findall(text)
+
+
+def re_split(pattern: str, flags: str, text: str) -> list[Any]:
+    """Return the pieces ``re.split`` cuts ``text`` into at ``pattern``."""
+    return _compile(pattern, flags).split(text)
+
+
+def re_sub(pattern: str, flags: str, text: str, repl: str) -> str:
+    """Return ``text`` with each match of ``pattern`` replaced by ``repl``, as ``re.sub`` does."""
+    return _compile(pattern, flags).sub(repl, text)
+
+
+def re_escape(text: str) -> str:
+    """Return ``text`` with every special character escaped, as ``re.escape`` does."""
+    return re.escape(text)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
+    're_search': re_search,
+    're_match': re_match,
+    're_fullmatch': re_fullmatch,
+    're_finditer': re_finditer,
+    're_findall': re_findall,
+    're_split': re_split,
+    're_sub': re_sub,
+    're_escape': re_escape,
 }
 
 
@@ -83,6 +148,36 @@ def main(argv: Sequence[str]) -> int:
 
 
 # ------ helper functions
+
+
+def _compile(pattern: str, flags: str) -> re.Pattern[str]:
+    """Compile ``pattern`` under the flag letters ``flags``, with no warning.
+
+    ``re.compile`` warns of a set it may read otherwise one day, on stderr,
+    which is no part of an answer.
+    """
+    bits = 0
+    for letter in flags:
+        bits |= _FLAGS[letter]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', FutureWarning)
+        return re.compile(pattern, bits)
+
+
+def _match(found: re.Match[str]) -> list[Any]:
+    """Return a match as JSON data: its spans, then its named groups.
+
+    The first item lists the span of each group by its number, the whole
+    match first: a pair of positions, each a count of code points, or
+    ``None`` for a group that took no part. The second lists each named
+    group in the order of the pattern, as its name and its span.
+    """
+    spans = [
+        None if found.span(group) == (-1, -1) else list(found.span(group))
+        for group in range(found.re.groups + 1)
+    ]
+    names = sorted(found.re.groupindex.items(), key=lambda item: item[1])
+    return [spans, [[name, spans[group]] for name, group in names]]
 
 
 def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
