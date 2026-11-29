@@ -76,7 +76,7 @@ _STAMP_DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
 # offset's seconds wherever the rest still parses, so none of these follows it
 _STAMP_DIGITS = ('%Y', '%m', '%d', '%H', '%M', '%S', *'0123456789')
 
-# the instants an authored timestamp.format must read back. A misread
+# the instants an authored timestamp.format must read back -- a misread
 # regroups digits, which %m and %d allow only on nonzero ones: so the month,
 # day, minute and second hold two nonzero digits in every zone, and the
 # hours sit twelve apart, so one of the two opens on a nonzero digit
@@ -89,7 +89,8 @@ _STAMP_PROBES = (
 # since every map row and parent index link reproduces the whole desc
 _DESC_NOTE_CHARS = 500
 
-# how much of a wrong settings value an error prints before cutting it
+# how much of a wrong settings value an error prints before cutting it: one
+# standard terminal width, so the value alone never wraps the error
 _VALUE_CHARS = 80
 
 # closing words shared by the index merge driver's repair hints, which it
@@ -191,7 +192,7 @@ class Wiki:
     index_delimiter: str = '***'
     category_order: Optional[list[str]] = None
     #: the keys ``.wiki/settings.json`` may hold: each block with the keys
-    #: read inside it. A key outside the table draws a settings warning, so
+    #: read inside it; a key outside the table draws a settings warning, so
     #: a subclass that reads a key of its own lists it here
     settings_keys: dict[str, tuple[str, ...]] = {
         'naming': tuple(_NAMING_DEFAULTS),
@@ -7417,7 +7418,7 @@ class SettingsRestoreEvent(Event):
 
 
 class SettingsWarningEvent(Event):
-    """Emitted for a setting that is accepted and does nothing as written."""
+    """Emitted when a command warns of a setting the file holds to no effect."""
 
     path: str
     key: str

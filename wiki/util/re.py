@@ -9,7 +9,7 @@ __all__ = []
 
 
 def quiet_compile(pattern: str, flags: int = 0, /) -> re.Pattern[str]:
-    """Extends ``re.compile`` to silence its warnings about set syntax.
+    """Compile ``pattern``, silencing the set syntax warnings ``re.compile`` gives.
 
     ``re.compile`` warns that ``[[`` and a doubled ``--``, ``&&``, ``~~``
     or ``||`` inside a character class may change meaning. The warning
