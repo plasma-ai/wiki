@@ -51,7 +51,9 @@ may include breaking changes, each listed under a Breaking heading.
   `--settings was not applied: init leaves the settings of the wiki at <path> as they are.`
   It still exits 0, and `--quiet` does not hide the line. The same object in
   another key order or spacing prints nothing.
-- `-h` works as `--help`, on `wiki` and on every command.
+- `-h` works as `--help`, on `wiki` and on every command but the merge driver's
+  `wiki _merge`, which takes no help option, so a pathname such as `-h.md` is
+  always merged.
 - `wiki` with no command prints the help page, on stderr, and exits 2. Before,
   it printed a usage line and `Error: Missing command.`
 - `wiki lint` reports a `name`, `title`, `desc` or `category` in double quotes
