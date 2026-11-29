@@ -398,13 +398,13 @@ nested region markers, a missing or unfilled ``title:`` under
 ``lint.strict``.
 
 Notes flag soft hygiene: placeholder (``...``) and oversized descriptions,
-empty index content sections, CRLF line endings, control characters in a
-page body, and stale ``[[wikilinks]]``
-in prose (issues instead under ``lint.strict``). Every target is read from
-the wiki root, so a stale note suggests the root-relative form the author
-likely meant when one resolves: ``(use [[canonical]])`` for a prefix-free
-slip, or the root-relative spelling of an allowlisted file for a prefixed or
-absolute one.
+empty index content sections, CRLF line endings, control characters in
+authored content (a page body or an index's text below ``***``), and stale
+``[[wikilinks]]`` in prose (issues instead under ``lint.strict``). Every
+target is read from the wiki root, so a stale note suggests the root-relative
+form the author likely meant when one resolves: ``(use [[canonical]])`` for a
+prefix-free slip, or the root-relative spelling of an allowlisted file for a
+prefixed or absolute one.
 Six environment notes ride along and count in the closing summary: a
 ``.gitattributes`` ``merge=wiki`` mapping with no ``merge.wiki.driver``
 configured in the clone (the fresh-clone state — run ``wiki config``); index
