@@ -162,6 +162,11 @@ may include breaking changes, each listed under a Breaking heading.
   `Malformed JSON in .wiki/settings.json: `, gets a message that says to remove
   it. A `links.external` wiki's settings file gets the same sentence after its
   `links.external wiki '<path>': ` prefix.
+- `wiki init` on a folder with no root `_index.md` gives the same error, and
+  writes nothing, when a symlink loop stands at the settings path or a file
+  stands where the `.wiki` folder belongs, such as
+  `Cannot read .wiki/settings.json (Not a directory).` Before, it took the
+  settings file for missing and failed with Python's error for the path.
 - A page that is not valid UTF-8 stops `wiki read`, `wiki update` and
   `wiki lint` with a message that leads with the page's path and gives the
   offset of the first invalid byte, such as

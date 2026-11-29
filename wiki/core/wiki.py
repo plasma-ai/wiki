@@ -1533,12 +1533,17 @@ class Wiki:
         # NOTE: the priming assignment shadows the _settings cached_property --
         #   the instance attribute takes precedence over the descriptor, so
         #   the seed becomes the cached value
+        # NOTE: only a path that holds nothing is an absent file -- one the
+        #   filesystem cannot reach is unreadable, never seeded over
         settings_path = self._root / WIKI_SETTINGS
-        if settings_path.exists():
-            seed = None
-        else:
+        seed = None
+        try:
+            os.stat(settings_path)
+        except FileNotFoundError:
             seed = settings if settings is not None else {'naming': _NAMING_DEFAULTS}
             self._settings = seed
+        except OSError as e:
+            raise _unreadable_settings_error(e.strerror) from e
         # validate the seeded policies BEFORE any filesystem write: a rejected
         # seed must fail cleanly rather than strand a wiki whose settings.json
         # every later command (and re-init, which never overwrites it) rejects
