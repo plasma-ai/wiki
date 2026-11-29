@@ -68,6 +68,9 @@ python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR -
 
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
+
+# hold the character tables of the Rust engine to the oracle's interpreter
+python -m parity tables [--write]
 ```
 
 A side name is `oracle`, `alt` or `crossed`, the three v1 sides that
@@ -444,8 +447,8 @@ The side's own variables are applied last. stdin is the null device.
   the interpreter imports, with `argv[0]` set to `wiki`. Its `describe` command
   runs `parity/facts.py`, its `judge` command `parity/judge.py`, its `tap`
   command `parity/tap.py` (Perturbation, Kinds), and its `points` command
-  `parity/points.py` (Interpreters Run, Names). Only a v1 side has a tap or a
-  `points` command.
+  `parity/points.py` (Interpreters Run, Names; Character Tables). Only a v1 side
+  has a tap or a `points` command.
 - **Rust side.** The side named `rust` is the binary of a release build of the
   checkout that holds the harness, `target/release/wiki`, called by its resolved
   path. The harness builds nothing: `cargo build --release --locked` runs first,
@@ -2256,3 +2259,68 @@ piece = true
   one. Each finding is one line that says what the map must state, with a text
   spelled as a row spells it. The command exits 0 when there is none, 1 when
   there is one, and 2 on a map it refuses.
+
+## Character Tables
+
+A second engine that runs no interpreter holds what Python's `str` and `re` make
+of a code point as tables. `python -m parity tables` holds the tables of the
+Rust engine to the interpreter of the oracle side at every code point, and
+`python -m parity tables --write` writes them from it. It compares no two
+engines.
+
+- **Answers.** The tables are built from what the `points` command of the oracle
+  side prints (Interpreters Run, Names): the interpreter's own answer for each
+  of the 1,114,112 code points, the surrogates among them.
+- **Tables.** A set holds every code point a property is true of. A mapping
+  holds every code point a property changes, each with what the property changes
+  it to, so a code point a mapping does not hold stands for itself. The table
+  below names each table with its property.
+- **Read as one.** Where the engine reads two properties as one, the command
+  first holds the two against each other at every code point, and refuses the
+  answers at the first code point they differ at: `isspace` and `\s`;
+  `isdecimal`, `\d` and the code points with a `decimal`; and `isalnum` and
+  `\w`, which also holds the underscore.
+- **Surrogates.** A Rust `char` holds no surrogate. The command refuses answers
+  under which a table holds a surrogate or maps to one, so no answer of the
+  interpreter is left out of a table.
+- **Two files.** `crates/wiki-pytext/src/unicode/tables.rs` is the Rust source
+  the engine compiles, formatted as `cargo fmt` leaves it.
+  `crates/wiki-pytext/tests/fixtures/unicode.txt` states the same tables for the
+  engine's tests, which hold every lookup of the engine to it at every code
+  point, and one table more, `NFC`, which the engine reads from a library. Both
+  name the version of the interpreter's Unicode tables, as the oracle file
+  states it.
+- **The tests' file.** A line that opens with `#` is a comment, and `[NAME]`
+  opens the table of that name; the tables stand in the order of the table
+  below. A set lists its code points as ranges in ascending order, one
+  `first..last` on a line, no two of which overlap or touch. Every other table
+  lists each code point it holds on a line of its own, in ascending order,
+  followed by what the code point maps to. Every number is in hexadecimal: a
+  code point, or in `DECIMAL_VALUE` the digit a code point stands for.
+- **Check.** The command reads the tests' file back, expands each table to the
+  code points it states, and compares it with the answers at every code point. A
+  table that differs is a finding that names the first such code point, and so
+  is a file that states no table for a name, a table twice or a line that is no
+  entry. Both files must then be the ones the answers render, byte for byte. The
+  command exits 0 when there is no finding, 1 when there is one, and 2 on a side
+  the oracle rules refuse and on answers it refuses.
+
+| Table                 | Property                                         | Holds                                             |
+| --------------------- | ------------------------------------------------ | ------------------------------------------------- |
+| `WHITESPACE`          | `isspace`                                        | a set                                             |
+| `LINE_BREAK`          | `splitlines`, as the end of a line               | a set                                             |
+| `PRINTABLE`           | `isprintable`                                    | a set                                             |
+| `ALPHA`               | `isalpha`                                        | a set                                             |
+| `ALNUM`               | `isalnum`                                        | a set                                             |
+| `DECIMAL`             | `isdecimal`                                      | a set                                             |
+| `IDENTIFIER_START`    | `isidentifier`, as the start of an identifier    | a set                                             |
+| `IDENTIFIER_CONTINUE` | `isidentifier`, as a later part of an identifier | a set                                             |
+| `CASED`               | `title`, as a cased letter                       | a set                                             |
+| `CASE_IGNORABLE`      | `lower`, as a code point it reads past           | a set                                             |
+| `LOWER`               | `lower`                                          | a text for each code point                        |
+| `CASEFOLD`            | `casefold`                                       | a text for each code point                        |
+| `DECIMAL_VALUE`       | `decimal`                                        | a digit for each code point                       |
+| `RE_LOWER`            | the lower case `re` compares by                  | a code point for each code point                  |
+| `RE_UPPER`            | the upper case `re` compares by                  | a code point for each code point                  |
+| `RE_CASES`            | the other code points `re` matches               | code points for each code point                   |
+| `NFC`                 | the normal form NFC                              | a text for each code point; the tests' file alone |

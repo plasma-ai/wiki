@@ -14,7 +14,8 @@ for share one run.
 
 The harness holds the answers of two sides against each other: a code point
 whose properties differ is one the two interpreters may treat differently
-(``SPEC.md``, Interpreters Run).
+(``SPEC.md``, Interpreters Run). It writes the character tables of the Rust
+engine from the answers of the oracle side (``SPEC.md``, Character Tables).
 
 Run with ``-P`` so the script's folder stays off ``sys.path``.
 """

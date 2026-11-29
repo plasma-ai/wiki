@@ -108,6 +108,9 @@ uv run --no-sync python -m parity oracle check
 # hold the format map (parity/format_map.toml) to v1 at the oracle commit
 uv run --no-sync python -m parity formatmap
 
+# hold the character tables of wiki-pytext to the oracle's interpreter
+uv run --no-sync python -m parity tables
+
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
 
@@ -690,6 +693,17 @@ expression that hands it over, and so does a pattern that a method takes: no
 call on an instance is resolved by name, so the walk does not follow a method to
 its callers. Where a template hides a pattern the engine ports, extend the walk
 to follow it instead of giving the template a row.
+
+`python -m parity tables` holds the character tables of the Rust engine to the
+oracle's interpreter (`parity/tables.py`, and Character Tables in the spec). It
+builds each table from what the oracle side's `points` command answers for every
+code point, so a property a table needs is first a property of
+`parity/points.py`, which the interpreters run then also compares between the
+two interpreters. Where the engine reads two properties as one, the command
+refuses answers that hold them apart, and it refuses a surrogate in a table.
+`--write` writes the engine's source file and the file its tests read; without
+it the command fails until both are the files the answers render. A change to a
+table changes `TABLES`, the spec's table and both files in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal
