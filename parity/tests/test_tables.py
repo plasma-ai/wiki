@@ -29,27 +29,57 @@ __all__ = [
     'test_file_that_states_no_tables_is_refused',
 ]
 
-# what a stand-in side answers for a few code points, beside the underscore:
-# a space, a digit, a letter with its cases, and a letter that normalizes
+# what a stand-in side answers for a few code points: a line end, a space, an
+# apostrophe, a digit, two letters with their cases, the underscore, a letter
+# `re` matches another for, and a letter that normalizes. No two tables hold
+# the same, so each is bound to its property
 _ANSWERS = {
+    0x0A: {'line break': True, 'isspace': True, r'\s': True},
     0x20: {'isspace': True, r'\s': True, 'isprintable': True},
-    0x35: {'isdecimal': True, r'\d': True, 'decimal': 5, 'isalnum': True, r'\w': True},
-    0x41: {'isalpha': True, 'lower': 'a', 're lower': 'a', 'cased': True},
-    0x42: {'isalpha': True, 'lower': 'b', 're lower': 'b', 'cased': True},
+    0x27: {'case ignorable': True},
+    0x35: {
+        'isdecimal': True,
+        r'\d': True,
+        'decimal': 5,
+        'isalnum': True,
+        r'\w': True,
+        'identifier part': True,
+    },
+    0x41: {
+        'isalpha': True,
+        'isalnum': True,
+        r'\w': True,
+        'lower': 'a',
+        're lower': 'a',
+        'cased': True,
+    },
+    0x42: {
+        'isalpha': True,
+        'isalnum': True,
+        r'\w': True,
+        'lower': 'b',
+        're lower': 'b',
+        'cased': True,
+    },
+    0x5F: {r'\w': True, 'identifier start': True, 'identifier part': True},
     0x73: {'re upper': 'S', 're cases': '\u017f', 'cased': True},
     0x130: {'lower': 'i\u0307', 're lower': 'i', 'casefold': 'i\u0307'},
     0x1F600: {'isprintable': True},
     0x1F601: {'isprintable': True},
     0x2F800: {'NFC': '\u4e3d'},
 }
-# the tables those answers make, less the ones that hold nothing
+# the tables those answers make
 _HELD = {
-    'WHITESPACE': {0x20: ()},
+    'WHITESPACE': {0x0A: (), 0x20: ()},
+    'LINE_BREAK': {0x0A: ()},
     'PRINTABLE': {0x20: (), 0x1F600: (), 0x1F601: ()},
     'ALPHA': {0x41: (), 0x42: ()},
-    'ALNUM': {0x35: ()},
+    'ALNUM': {0x35: (), 0x41: (), 0x42: ()},
     'DECIMAL': {0x35: ()},
+    'IDENTIFIER_START': {0x5F: ()},
+    'IDENTIFIER_CONTINUE': {0x35: (), 0x5F: ()},
     'CASED': {0x41: (), 0x42: (), 0x73: ()},
+    'CASE_IGNORABLE': {0x27: ()},
     'LOWER': {0x41: (0x61,), 0x42: (0x62,), 0x130: (0x69, 0x307)},
     'CASEFOLD': {0x130: (0x69, 0x307)},
     'DECIMAL_VALUE': {0x35: (5,)},
@@ -63,14 +93,48 @@ _RUST = r"""
 pub(super) const VERSION: &str = "1.2.3";
 
 pub(super) const WHITESPACE: &[RangeInclusive<char>] = &[
+    '\u{000A}'..='\u{000A}',
     '\u{0020}'..='\u{0020}',
 ];
 
-pub(super) const LINE_BREAK: &[RangeInclusive<char>] = &[];
+pub(super) const LINE_BREAK: &[RangeInclusive<char>] = &[
+    '\u{000A}'..='\u{000A}',
+];
 
 pub(super) const PRINTABLE: &[RangeInclusive<char>] = &[
     '\u{0020}'..='\u{0020}',
     '\u{1F600}'..='\u{1F601}',
+];
+
+pub(super) const ALPHA: &[RangeInclusive<char>] = &[
+    '\u{0041}'..='\u{0042}',
+];
+
+pub(super) const ALNUM: &[RangeInclusive<char>] = &[
+    '\u{0035}'..='\u{0035}',
+    '\u{0041}'..='\u{0042}',
+];
+
+pub(super) const DECIMAL: &[RangeInclusive<char>] = &[
+    '\u{0035}'..='\u{0035}',
+];
+
+pub(super) const IDENTIFIER_START: &[RangeInclusive<char>] = &[
+    '\u{005F}'..='\u{005F}',
+];
+
+pub(super) const IDENTIFIER_CONTINUE: &[RangeInclusive<char>] = &[
+    '\u{0035}'..='\u{0035}',
+    '\u{005F}'..='\u{005F}',
+];
+
+pub(super) const CASED: &[RangeInclusive<char>] = &[
+    '\u{0041}'..='\u{0042}',
+    '\u{0073}'..='\u{0073}',
+];
+
+pub(super) const CASE_IGNORABLE: &[RangeInclusive<char>] = &[
+    '\u{0027}'..='\u{0027}',
 ];
 """
 _MAPPED = r"""
@@ -105,9 +169,11 @@ pub(super) const RE_CASES: &[(char, &[char])] = &[
 # the same in the file the engine's tests read
 _EXPECTED = """
 [WHITESPACE]
+000A..000A
 0020..0020
 
 [LINE_BREAK]
+000A..000A
 
 [PRINTABLE]
 0020..0020
@@ -115,6 +181,27 @@ _EXPECTED = """
 
 [ALPHA]
 0041..0042
+
+[ALNUM]
+0035..0035
+0041..0042
+
+[DECIMAL]
+0035..0035
+
+[IDENTIFIER_START]
+005F..005F
+
+[IDENTIFIER_CONTINUE]
+0035..0035
+005F..005F
+
+[CASED]
+0041..0042
+0073..0073
+
+[CASE_IGNORABLE]
+0027..0027
 """
 _LISTED = """
 [LOWER]
@@ -191,24 +278,33 @@ def test_tables_render_as_the_two_files_and_read_back(tmp_path: pathlib.Path) ->
 
     A set is the code points a property is true of, as ranges; a mapping is
     the code points a property changes, each with what it changes it to. A
-    code point no property holds is in no table. The file the tests read
-    states what was read, so reading it back gives the same tables.
+    code point no property holds is in no table, and a table that holds no
+    code point is still stated. The file the tests read states what was
+    read, so reading it back gives the same tables.
     """
     held = tables.read(_standin(tmp_path, _ANSWERS))
-    assert held == {table.name: _HELD.get(table.name, {}) for table in tables.TABLES}
+    assert held == _HELD
+    # each table is bound to its property, since no two hold the same
+    assert len({f'{entries}' for entries in held.values()}) == len(tables.TABLES)
     # the engine's source file, which holds no table the engine does not read
     rust = tables.rust(held, unicode='1.2.3')
     assert rust.startswith('//! What the interpreter of the oracle makes of')
     assert 'whose Unicode tables are\n//! version 1.2.3.' in rust
-    assert _RUST in rust
-    assert rust.endswith(_MAPPED)
+    assert rust.endswith(_RUST + _MAPPED)
     assert 'NFC' not in rust
     # the file the tests read
     expected = tables.expected(held, unicode='1.2.3')
     assert expected.startswith('# What the interpreter of the oracle makes of')
-    assert _EXPECTED in expected
-    assert expected.endswith(_LISTED)
+    assert expected.endswith(_EXPECTED + _LISTED)
     assert tables.parse(expected) == held
+    # a table that holds nothing
+    empty = tables.read(_standin(tmp_path, {}))
+    assert set(map(len, empty.values())) == {0}
+    opening = 'pub(super) const LINE_BREAK: &[RangeInclusive<char>] = &['
+    assert f'\n{opening}];\n' in tables.rust(empty, unicode='1.2.3')
+    listed = tables.expected(empty, unicode='1.2.3')
+    assert '\n[LINE_BREAK]\n\n[PRINTABLE]\n' in listed
+    assert tables.parse(listed) == empty
 
 
 @pytest.mark.parametrize(
@@ -236,7 +332,7 @@ def test_tables_render_as_the_two_files_and_read_back(tmp_path: pathlib.Path) ->
         (
             'entry',
             [
-                "unicode.txt: Line 13 states no entry: '0020'.",
+                "unicode.txt: Line 14 states no entry: '0020'.",
                 'unicode.txt: not the file the tables render; run',
             ],
         ),
@@ -356,12 +452,12 @@ def test_answers_no_table_can_hold_are_refused(
 @pytest.mark.parametrize(
     argnames=('old', 'new', 'message'),
     argvalues=[
-        ('[ALPHA]\n', '[ALPHABET]\n', "Line 21 opens no table: '[ALPHABET]'."),
-        ('[ALPHA]\n', '[WHITESPACE]\n', "Line 21 opens no table: '[WHITESPACE]'."),
+        ('[ALPHA]\n', '[ALPHABET]\n', "Line 23 opens no table: '[ALPHABET]'."),
+        ('[ALPHA]\n', '[WHITESPACE]\n', "Line 23 opens no table: '[WHITESPACE]'."),
         ('[ALPHA]\n', '', "The tables are ['WHITESPACE', 'LINE_BREAK', 'PRINTABLE',"),
-        ('[WHITESPACE]\n', '', "Line 12 states no entry: '0020..0020'."),
-        ('0020..0020\n', '0020..002G\n', "Line 13 states no entry: '0020..002G'."),
-        ('0035 5\n', '0035\n', "Line 49 states no entry: '0035'."),
+        ('[WHITESPACE]\n', '', "Line 12 states no entry: '000A..000A'."),
+        ('0020..0020\n', '0020..002G\n', "Line 14 states no entry: '0020..002G'."),
+        ('0035 5\n', '0035\n', "Line 56 states no entry: '0035'."),
     ],
     ids=['unknown', 'twice', 'absent', 'outside', 'number', 'unmapped'],
 )
@@ -395,8 +491,8 @@ def _standin(
     r"""Return a side whose ``points`` command prints ``answers``.
 
     The side holds no property for any code point but the underscore,
-    which ``\w`` matches, and the code points of ``answers``: each states
-    the properties it holds, by name.
+    which ``\w`` matches unless ``answers`` state it, and the code points
+    of ``answers``: each states the properties it holds, by name.
     """
     stated = {ord('_'): {r'\w': True}, **answers}
     plain: list[Any] = [None] * len(points.PROPERTIES)
