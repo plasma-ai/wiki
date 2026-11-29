@@ -216,6 +216,10 @@ class _Played:
         outside: Why an input of the call lies outside the supported
             set, as the judge of v1's side says; empty for a call whose
             inputs are inside it, and where no judge was asked.
+        raised: The text ``json`` raises with on the settings file of
+            each wiki the command may read, as the judge of v1's side
+            says; empty where it raises on none, and where no judge was
+            asked.
         passes: What each side did.
 
     """
@@ -226,6 +230,7 @@ class _Played:
     differences: tuple[Difference, ...] = ()
     excused: tuple[Excused, ...] = ()
     outside: tuple[str, ...] = ()
+    raised: tuple[str, ...] = ()
     passes: tuple[_Pass, ...] = ()
 
 
@@ -688,12 +693,16 @@ def _play_one(
     # a wiki need not have a cache folder yet
     with lock:
         outside = classify.outside(case.args, passes[0].files, judge)
+        answers = [
+            classify._settings(data, judge) for data in passes[0].settings.values()
+        ]
     return _Played(
         call=call,
         problems=tuple(problems),
         differences=tuple(differences),
         excused=tuple(excused),
         outside=tuple(outside),
+        raised=tuple(answer['error'] for answer in answers if answer['error']),
         passes=tuple(passes),
     )
 
@@ -1159,7 +1168,13 @@ def _is_about(entry: str, item: _Played) -> bool:
     first = item.passes[0]
     if entry == 'D1':
         stderr = first.outcome.stderr
-        named = (classify._NAMING in stderr) or (classify._MALFORMED in stderr)
+        # v1 refuses some settings text in words of its own behind the
+        # malformed prefix, so only the text `json` raises with is a library's
+        tails = classify._tails(stderr, stderr, classify._MALFORMED)
+        malformed = (tails is not None) and any(
+            tails[0] == text.encode('utf-8') for text in item.raised
+        )
+        named = (classify._NAMING in stderr) or malformed
         failed = (item.call.command == 'match') and (first.outcome.code == 2)
         return named or failed or (classify._QUERY.search(stderr) is not None)
     if entry == _REFUSAL:

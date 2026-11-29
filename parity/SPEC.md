@@ -1782,7 +1782,9 @@ reason = "<why the replay cannot hold the tests>"
 | D6    | the call's trees hold a hook file, or the command is `trust`                  |
 | D10   | the command is `install`                                                      |
 
-No call is about another entry, so a row that cites one covers nothing.
+Behind the malformed-settings prefix, a library's text is the text the judge's
+`json.loads` raises with, as D1's classifier holds it (Classifiers, above). No
+call is about another entry, so a row that cites one covers nothing.
 
 ### Format Calls
 

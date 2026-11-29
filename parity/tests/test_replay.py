@@ -470,7 +470,9 @@ _HOOKED = _UNDECLARED.replace(
 )
 
 # commands a registry entry is about, on wikis with no hook file: a pattern
-# that the library refuses, the skill install, and the command that trusts
+# that the library refuses, a settings file that `json` refuses, the skill
+# install, and the command that trusts; and a settings file v1 refuses in its
+# own words, which no entry is about
 _CLI_ABOUT = """
 from .conftest import _wiki
 
@@ -479,6 +481,20 @@ def test_library(tmp_path):
     root = str(tmp_path / 'w')
     assert _wiki(tmp_path, 'init', 'root', '--path', root).returncode == 0
     assert _wiki(tmp_path, 'match', '(', '--path', root).returncode == 2
+
+
+def test_malformed(tmp_path):
+    root = tmp_path / 'w'
+    assert _wiki(tmp_path, 'init', 'root', '--path', str(root)).returncode == 0
+    (root / '.wiki' / 'settings.json').write_text('{"parity": ', encoding='utf-8')
+    assert _wiki(tmp_path, 'lint', '--path', str(root)).returncode == 2
+
+
+def test_refused(tmp_path):
+    root = tmp_path / 'w'
+    assert _wiki(tmp_path, 'init', 'root', '--path', str(root)).returncode == 0
+    (root / '.wiki' / 'settings.json').write_text('{"parity": NaN}', encoding='utf-8')
+    assert _wiki(tmp_path, 'lint', '--path', str(root)).returncode == 2
 
 
 def test_install(tmp_path):
@@ -1035,28 +1051,44 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     """A row that cites a registry entry covers the calls that can show its difference.
 
     The entry of library text is about a command that ends in a library's
-    text, here a pattern ``re`` refuses, and not about the ``init``
-    before it. The entry of the skill install is about ``install``, and
-    the entry of hooked wikis about ``trust`` on a wiki with no hook
-    file. Under any other entry the same calls are about nothing, and
-    each row is not needed.
+    text, here a pattern ``re`` refuses and a settings file ``json``
+    refuses, and not about the ``init`` before it. It is not about a
+    settings file that ``json`` reads and v1 refuses in its own words,
+    so that row is not needed. The entry of the skill install is about
+    ``install``, and the entry of hooked wikis about ``trust`` on a wiki
+    with no hook file. Under any other entry the same calls are about
+    nothing, and each row is not needed.
     """
     recording = _record(tmp_path, engine, cli=_CLI_ABOUT, jobs=0)
     cli = 'tests/test_cli/test_commands.py'
-    library, install, trust = (
+    library, malformed, refused, install, trust = (
         f'{cli}::test_library',
+        f'{cli}::test_malformed',
+        f'{cli}::test_refused',
         f'{cli}::test_install',
         f'{cli}::test_trust',
     )
     seeded = selfcheck._seeded(engine)
-    explained = {library: 'D1', install: 'D10', trust: 'D6'}
+    explained = {
+        library: 'D1',
+        malformed: 'D1',
+        refused: 'D1',
+        install: 'D10',
+        trust: 'D6',
+    }
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert result.findings == ()
     about = [
         (row['test'], row['command']) for row in result.report['calls'] if row['about']
     ]
-    assert about == [(library, 'match'), (install, 'install'), (trust, 'trust')]
-    assert replay.unneeded(explained, result.report) == []
+    assert about == [
+        (library, 'match'),
+        (malformed, 'lint'),
+        (install, 'install'),
+        (trust, 'trust'),
+    ]
+    unneeded = replay.unneeded(explained, result.report)
+    assert [finding.subject for finding in unneeded] == [refused]
     explained = {library: 'D10', install: 'D6', trust: 'D1'}
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert not any(row['about'] for row in result.report['calls'])
