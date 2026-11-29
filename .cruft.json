@@ -1,6 +1,6 @@
 {
   "template": "https://github.com/plasma-ai/templates.git",
-  "commit": "9f6ed7f76f545e24ebd7086bd878de316a314dd0",
+  "commit": "8a765021d8f163772d104e5b932114c01fa26da0",
   "checkout": null,
   "context": {
     "cookiecutter": {
@@ -40,7 +40,7 @@
         "docs": "docs.plasma.ai/wiki"
       },
       "_template": "https://github.com/plasma-ai/templates.git",
-      "_commit": "9f6ed7f76f545e24ebd7086bd878de316a314dd0"
+      "_commit": "8a765021d8f163772d104e5b932114c01fa26da0"
     }
   },
   "directory": "rust"
