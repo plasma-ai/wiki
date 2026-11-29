@@ -33,7 +33,7 @@ from wiki.constants import (
     WIKI_INDEX,
     WIKI_SETTINGS,
 )
-from wiki.exceptions import PageDecodeError, PluginChecksumError
+from wiki.exceptions import PageDecodeError, _PluginChecksumError
 from wiki.typing import Link, PathLike
 
 from . import _obsidian, _search, format
@@ -1672,11 +1672,11 @@ class Wiki:
                             # vault (the check sits above _download overrides)
                             digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
                             if digest != digests[asset]:
-                                raise PluginChecksumError(
+                                raise _PluginChecksumError(
                                     f'{asset} digest {digest[:16]}... does not'
                                     f' match the pinned release'
                                 )
-                    except PluginChecksumError as e:
+                    except _PluginChecksumError as e:
                         # discard everything: a failed digest is a refusal,
                         # not a retryable network hiccup
                         for tmp, _ in staged:

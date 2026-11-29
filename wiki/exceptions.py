@@ -5,10 +5,7 @@ from __future__ import annotations
 import functools
 from typing import Any
 
-__all__ = [
-    'PageDecodeError',
-    'PluginChecksumError',
-]
+__all__ = ['PageDecodeError']
 
 
 class PageDecodeError(UnicodeDecodeError):
@@ -48,7 +45,10 @@ class PageDecodeError(UnicodeDecodeError):
         return f'{self.path}: {_invalid_utf8(self)}; re-save the file as UTF-8'
 
 
-class PluginChecksumError(ValueError):
+# ------ helper classes
+
+
+class _PluginChecksumError(ValueError):
     """A downloaded plugin asset failed its pinned-digest check."""
 
 
