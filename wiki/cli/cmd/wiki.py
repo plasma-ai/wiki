@@ -211,8 +211,10 @@ def version(app: typer.Typer) -> typer.Typer:
     )
 
     # a run with no command reaches this callback, which refuses it with the
-    # help page as its usage error; the metavar keeps the usage line naming
-    # the command as required, where click would bracket it as optional
+    # help page as its usage error; click's no_args_is_help would act only on
+    # an empty argument list and leave `wiki --` a bare "Missing command."
+    # error; the metavar keeps the usage line naming the command as required,
+    # where click would bracket it as optional
     @app.callback(
         invoke_without_command=True,
         subcommand_metavar='COMMAND [ARGS]...',
