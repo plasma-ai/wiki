@@ -327,6 +327,13 @@ def test_init_refuses_conflict_markers(tmp_path: pathlib.Path) -> None:
         ('{"naming": {"leading_digits": "yes"}}', r'leading_digits must be a boolean'),
         ('{"naming": {"pattern": 5}}', r'pattern must be a string'),
         ('{"naming": {"pattern": "["}}', r'not a valid regex'),
+        # one past the parser's repeat cap of 2**32 - 1
+        ('{"naming": {"pattern": "a{4294967296}"}}', r'not a valid regex'),
+        # nesting deeper than the interpreter's recursion limit
+        (
+            '{"naming": {"pattern": "' + '(' * 3000 + 'a' + ')' * 3000 + '"}}',
+            r'not a valid regex',
+        ),
         ('{"timestamp": "now"}', r'timestamp block must be a JSON object'),
         ('{"timestamp": {"format": 5}}', r'format must be a string'),
         ('{"timestamp": {"timezone": 5}}', r'timezone must be a string'),
@@ -346,6 +353,8 @@ def test_init_refuses_conflict_markers(tmp_path: pathlib.Path) -> None:
         'bad-leading-digits',
         'non-string-pattern',
         'bad-pattern',
+        'pattern-repeat-count',
+        'pattern-nesting',
         'non-object-timestamp',
         'non-string-format',
         'non-string-timezone',

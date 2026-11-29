@@ -392,9 +392,11 @@ class Wiki:
                     f'naming.pattern must be a string or null, got'
                     f' {_as_json(pattern)} in {WIKI_SETTINGS}.'
                 )
+            # the parser refuses a repeat count past its limit and a nesting
+            # past the interpreter's stack with errors of their own
             try:
                 pattern = wiki.util.re.quiet_compile(pattern)
-            except re.error as e:
+            except (re.error, OverflowError, RecursionError) as e:
                 raise ValueError(
                     f'naming.pattern in {WIKI_SETTINGS} is not a valid regex: {e}'
                 ) from e
