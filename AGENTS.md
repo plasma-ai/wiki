@@ -541,6 +541,18 @@ full-text table, so a binary whose C code does not work leaves none.
   covers. No entry catches a regex built through a trait (`str::parse`,
   `FromStr::from_str`, `TryFrom::try_from`): build every pattern through the
   regex gateway of `wiki-pytext`.
+- **The character tables are written from the oracle's interpreter.**
+  `crates/wiki-pytext/src/unicode/tables.rs` holds what Python's `str` and `re`
+  make of every character. `python -m parity tables --write` writes it from the
+  answers of the oracle side's interpreter, with the file the crate's tests read
+  (`tests/fixtures/unicode.txt`), and neither file is edited by hand.
+  `python -m parity tables` holds both to the interpreter at every code point,
+  on every pull request, and the crate's tests hold every lookup to the tests'
+  file, so a sync that moves the oracle to other Unicode tables writes them
+  again. A new table is a row of `TABLES` in `parity/tables.py`, a static of
+  `wiki_pytext::unicode` and a case of the crate's tests, in one commit. Code
+  reads what Python makes of a character through those statics, and holds no
+  table and no list of characters of its own.
 - **Ported code takes Rust's shapes.** No integer sentinel, no kind carried as a
   string, no unnamed tuple of three or more fields and no collected `Vec<char>`.
   A function ported from v1 keeps the order of v1's steps, so the two read side

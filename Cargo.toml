@@ -19,7 +19,11 @@ include_dir = "0.7.4"
 insta = "1.49.0"
 rusqlite = { version = "0.43.0", default-features = false }
 tempfile = "3.27.0"
+test-case = "3.4.1"
 thiserror = "2.0.21"
+# The crate's tables are Unicode 16.0, the version of the oracle's interpreter:
+# what a wiki's names and links normalize to is part of the output.
+unicode-normalization = "=0.1.24"
 
 wiki-core = { path = "crates/wiki-core" }
 

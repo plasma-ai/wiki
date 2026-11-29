@@ -1,8 +1,9 @@
 """Test the ``parity.tables`` module.
 
-What the tables read, render and refuse is held on answers written here: a
-stand-in side prints them, so each case states the few code points it is
-about.
+The committed tables are held to the oracle's interpreter through the
+command a sync runs. What the command reads, renders and refuses is held on
+answers written here: a stand-in side prints them, so each case states the
+few code points it is about.
 """
 
 from __future__ import annotations
@@ -15,9 +16,13 @@ from typing import Any
 
 import pytest
 
-from parity import points, side, tables
+from parity import __main__ as cli, points, side, tables
+
+from .conftest import _needs_git
 
 __all__ = [
+    'test_tables_command_holds_the_committed_tables_to_the_interpreter',
+    'test_tables_command_writes_the_committed_tables',
     'test_tables_render_as_the_two_files_and_read_back',
     'test_check_names_the_file_that_is_not_what_the_interpreter_answers',
     'test_answers_no_table_can_hold_are_refused',
@@ -137,6 +142,48 @@ _LISTED = """
 [NFC]
 2F800 4E3D
 """
+
+
+@_needs_git
+def test_tables_command_holds_the_committed_tables_to_the_interpreter(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The committed tables are what the oracle's interpreter answers.
+
+    The command asks the interpreter of the oracle side what it makes of
+    every code point, and holds the engine's source file and the file its
+    tests read to the answers: it exits 0. A sync that moves the oracle to
+    an interpreter with other Unicode tables meets exit 1 here until it
+    writes the tables again.
+    """
+    assert cli.main(['tables']) == 0
+    printed = capsys.readouterr().out
+    held = f"hold the oracle's {len(tables.TABLES)} tables over 1,114,112 code points"
+    assert printed.startswith(f'tables.rs and unicode.txt: {held} (Unicode ')
+
+
+@_needs_git
+def test_tables_command_writes_the_committed_tables(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--write`` writes the two committed files, byte for byte.
+
+    The files are written where there were none, folders and all, and the
+    check then holds them.
+    """
+    committed = {'RUST': tables.RUST, 'EXPECTED': tables.EXPECTED}
+    for name, path in committed.items():
+        monkeypatch.setattr(tables, name, tmp_path / name.lower() / path.name)
+    assert cli.main(['tables']) == 1
+    assert 'tables.rs: no such file' in capsys.readouterr().out
+    # the command as a sync runs it
+    assert cli.main(['tables', '--write']) == 0
+    assert 'tables.rs and unicode.txt: wrote' in capsys.readouterr().out
+    for name, path in committed.items():
+        assert getattr(tables, name).read_bytes() == path.read_bytes()
+    assert cli.main(['tables']) == 0
 
 
 def test_tables_render_as_the_two_files_and_read_back(tmp_path: pathlib.Path) -> None:
