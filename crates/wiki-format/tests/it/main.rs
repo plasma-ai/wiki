@@ -1,4 +1,6 @@
 //! Integration tests for `wiki-format`.
 
+#![forbid(unsafe_code)]
+
 mod frontmatter;
 mod link;

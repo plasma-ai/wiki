@@ -3,6 +3,8 @@
 //! The crate exports one function, [`main`], which the `wiki` binary
 //! calls.
 
+#![forbid(unsafe_code)]
+
 use std::io;
 use std::io::Write as _;
 use std::panic;
