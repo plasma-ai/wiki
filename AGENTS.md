@@ -433,6 +433,17 @@ See `pyproject.toml` for formatter/linter config.
   `_canonicalize_index`, each under a `# NOTE:` giving this reason. They catch
   `SystemExit` too: a hook's exit would end the driver before the merge runs
 
+### Errors
+
+A refusal of the state of the wiki or its checkout raises `ValueError`, as a bad
+argument or setting does, though `RuntimeError` is the usual type for an invalid
+state: merge conflict markers, the legacy `_config/` layout, a path that
+encloses a wiki, a settings file the checkout lost while git still holds it.
+Changing the type would break every Python caller that catches `ValueError`, and
+2.0 has no Python API, so the change would buy nothing that lasts. A new state
+refusal raises `ValueError` too; the `@command` wrapper prints either type as
+the same `Error:` line with exit 2.
+
 ### Event Hooks
 
 Event hooks follow a uniform shape: the per-kind `on_<kind>` hooks on `Wiki`
