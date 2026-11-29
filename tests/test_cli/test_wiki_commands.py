@@ -2580,10 +2580,11 @@ def test_scope_that_is_not_found_suggests_the_fix(tmp_path: pathlib.Path) -> Non
         assert result.returncode == 2, name
         assert result.stderr == f'Error: {line}\n'
     # every command that takes a scope resolves it the same way
+    page_line = lines['core/design']
     for command in (('update', '--check'), ('map',), ('search', 'x'), ('match', 'x')):
         result = _wiki(tmp_path, *command, 'core/design', '--path', 'wiki')
         assert result.returncode == 2, command
-        assert result.stderr == f'Error: {lines["core/design"]}\n'
+        assert result.stderr == f'Error: {page_line}\n'
 
 
 def test_exclude_patterns_end_to_end(tmp_path: pathlib.Path) -> None:
