@@ -65,7 +65,9 @@ pub static DECIMAL_VALUE: CharMap<u8> = CharMap::new(tables::DECIMAL_VALUE);
 pub static RE_LOWER: CharMap<char> = CharMap::new(tables::RE_LOWER);
 
 /// The upper case `re` reads for a character under `IGNORECASE`, for each
-/// character it changes.
+/// character it changes. It is the first character of what `str.upper`
+/// writes (`S` for U+00DF, where `str.upper` writes `SS`), so it is no table
+/// for `str.upper`.
 pub static RE_UPPER: CharMap<char> = CharMap::new(tables::RE_UPPER);
 
 /// The other characters a `str` pattern matches under `IGNORECASE` for a
