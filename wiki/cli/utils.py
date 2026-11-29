@@ -20,6 +20,7 @@ from typing import Any, Literal, Optional
 
 import typer
 
+import wiki.exceptions
 import wiki.util
 from wiki.constants import (
     DEFAULT_WIKI_NAME,
@@ -33,7 +34,6 @@ from wiki.core.event import Event
 from wiki.core.wiki import (
     Wiki,
     _encloses_wiki_error,
-    _invalid_utf8,
     _now,
     _pinned_now,
 )
@@ -1011,7 +1011,10 @@ def _read_global_settings(*, strict: bool = False) -> dict:
         # undecodable bytes are corruption too, and escape json's own error
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             if strict:
-                reason = _invalid_utf8(e) if isinstance(e, UnicodeDecodeError) else e
+                if isinstance(e, UnicodeDecodeError):
+                    reason = wiki.exceptions._invalid_utf8(e)
+                else:
+                    reason = e
                 raise ValueError(
                     f'Trust store is corrupt: {path} ({reason});{stakes}'
                 ) from e

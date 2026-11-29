@@ -22,6 +22,7 @@ import zoneinfo
 from collections.abc import Iterable, Iterator
 from typing import Any, Optional
 
+import wiki.exceptions
 import wiki.util
 from wiki.constants import (
     OFFLINE_MODE,
@@ -32,6 +33,7 @@ from wiki.constants import (
     WIKI_INDEX,
     WIKI_SETTINGS,
 )
+from wiki.exceptions import PageDecodeError, PluginChecksumError
 from wiki.typing import Link, PathLike
 
 from . import _obsidian, _search, format
@@ -1670,11 +1672,11 @@ class Wiki:
                             # vault (the check sits above _download overrides)
                             digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
                             if digest != digests[asset]:
-                                raise _obsidian.PluginChecksumError(
+                                raise PluginChecksumError(
                                     f'{asset} digest {digest[:16]}... does not'
                                     f' match the pinned release'
                                 )
-                    except _obsidian.PluginChecksumError as e:
+                    except PluginChecksumError as e:
                         # discard everything: a failed digest is a refusal,
                         # not a retryable network hiccup
                         for tmp, _ in staged:
@@ -7126,46 +7128,6 @@ class Issue(str):
         return result
 
 
-# ------ errors
-
-
-class PageDecodeError(UnicodeDecodeError):
-    """A file of the wiki holds bytes that are not valid UTF-8.
-
-    Reads as the file's path, the offset of its first invalid byte and
-    the remedy, where the base class reads as the codec's own sentence.
-    It stays a ``UnicodeDecodeError``, so a handler for one catches it.
-    """
-
-    #: the file's path, relative to the wiki root
-    path: str
-
-    def __init__(
-        self: PageDecodeError,
-        encoding: str,
-        object: bytes,
-        start: int,
-        end: int,
-        reason: str,
-        /,
-        *,
-        path: str,
-    ) -> None:
-        """Bind the codec's arguments and the file's ``path``."""
-        super().__init__(encoding, object, start, end, reason)
-        self.path = path
-
-    def __reduce__(
-        self: PageDecodeError,
-    ) -> tuple[functools.partial[PageDecodeError], tuple[Any, ...]]:
-        """Rebuild the error with its ``path``, so it crosses a process boundary."""
-        return functools.partial(type(self), path=self.path), self.args
-
-    def __str__(self: PageDecodeError) -> str:
-        """Return the error line: the path, the byte and the remedy."""
-        return f'{self.path}: {_invalid_utf8(self)}; re-save the file as UTF-8'
-
-
 # ------ events
 
 
@@ -7753,15 +7715,13 @@ def _encloses_wiki_error(nested: pathlib.Path) -> ValueError:
     )
 
 
-def _invalid_utf8(e: UnicodeDecodeError) -> str:
-    """Return the phrase for undecodable bytes, giving the first invalid byte."""
-    return f'not valid UTF-8 at byte {e.start}'
-
-
 def _malformed_json_error(name: str, e: Exception) -> ValueError:
     """Build the malformed-JSON error, naming the user-editable file."""
     # undecodable bytes read as the package's phrase, not the codec's sentence
-    reason = _invalid_utf8(e) if isinstance(e, UnicodeDecodeError) else e
+    if isinstance(e, UnicodeDecodeError):
+        reason = wiki.exceptions._invalid_utf8(e)
+    else:
+        reason = e
     return ValueError(f'Malformed JSON in {name}: {reason}')
 
 
