@@ -33,7 +33,7 @@ from wiki.constants import (
     WIKI_INDEX,
     WIKI_SETTINGS,
 )
-from wiki.exceptions import PageDecodeError, PluginChecksumError
+from wiki.exceptions import PageDecodeError, _PluginChecksumError
 from wiki.typing import Link, PathLike
 
 from . import _obsidian, _search, format
@@ -1532,9 +1532,6 @@ class Wiki:
         # resolve the settings seed and prime the _settings cache with it, so
         # the accesses below (_name_violation, _utc_now) read this wiki's real
         # policy rather than caching {} from the not-yet-written file
-        # NOTE: the priming assignment shadows the _settings cached_property --
-        #   the instance attribute takes precedence over the descriptor, so
-        #   the seed becomes the cached value
         settings_path = self._root / WIKI_SETTINGS
         seed = None
         # NOTE: only a path that holds nothing is an absent file -- one the
@@ -1543,6 +1540,9 @@ class Wiki:
             os.stat(settings_path)
         except FileNotFoundError:
             seed = settings if settings is not None else {'naming': _NAMING_DEFAULTS}
+            # NOTE: the priming assignment shadows the _settings
+            #   cached_property -- the instance attribute takes precedence
+            #   over the descriptor, so the seed becomes the cached value
             self._settings = seed
         except OSError as e:
             raise _unreadable_settings_error(e.strerror) from e
@@ -1672,11 +1672,11 @@ class Wiki:
                             # vault (the check sits above _download overrides)
                             digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
                             if digest != digests[asset]:
-                                raise PluginChecksumError(
+                                raise _PluginChecksumError(
                                     f'{asset} digest {digest[:16]}... does not'
                                     f' match the pinned release'
                                 )
-                    except PluginChecksumError as e:
+                    except _PluginChecksumError as e:
                         # discard everything: a failed digest is a refusal,
                         # not a retryable network hiccup
                         for tmp, _ in staged:

@@ -22,12 +22,12 @@ from typing import Optional
 
 import pytest
 
-from tests._helpers import _needs_git, _needs_unprivileged
+from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
 
-from .conftest import GIT, _env, _git, _git_repo, _needs_wiki, _wiki
+from .conftest import _git_repo, _needs_wiki, _wiki
 
 __all__ = [
     'test_command_errors_exit_two',
@@ -816,7 +816,7 @@ def test_home_directory_is_never_a_wiki(tmp_path: pathlib.Path) -> None:
     # a wiki below HOME resolves whether the config home is the default
     # (where the exemption already held) or redirected away from it
     for config_dir in (home / '.wiki', tmp_path / 'elsewhere'):
-        env = {'WIKI_CONFIG_DIR': str(config_dir)}
+        env = {WIKI_CONFIG_DIR: str(config_dir)}
         result = _wiki(root, 'map', home=home, env=env)
         assert result.returncode == 0, result.stdout + result.stderr
 
@@ -6530,7 +6530,7 @@ def test_trust_store_does_not_mark_home_as_wiki_root(tmp_path: pathlib.Path) -> 
     run would make every wiki under the home directory resolve as nested
     inside a wiki at ``$HOME``.
     """
-    env = {'WIKI_CONFIG_DIR': None}
+    env = {WIKI_CONFIG_DIR: None}
     root = tmp_path / 'projects' / 'wiki'
     assert _wiki(tmp_path, 'init', 'Home', '--path', str(root), env=env).returncode == 0
     # trust writes the default store under $HOME (the runner pins it to cwd)
@@ -6550,7 +6550,7 @@ def test_trust_store_exemption_survives_symlinked_home(tmp_path: pathlib.Path) -
     the physical home directory itself a wiki root and commands
     resolving from inside it sweep the entire home tree.
     """
-    env = {'WIKI_CONFIG_DIR': None}
+    env = {WIKI_CONFIG_DIR: None}
     physical = tmp_path / 'physical_home'
     physical.mkdir()
     home = tmp_path / 'home'

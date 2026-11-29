@@ -443,8 +443,8 @@ state: merge conflict markers, the legacy `_config/` layout, a path that
 encloses a wiki, a settings file the checkout lost while git still holds it.
 Changing the type would break every Python caller that catches `ValueError`, and
 2.0 has no Python API, so the change would buy nothing that lasts. A new state
-refusal raises `ValueError` too; the `@command` wrapper prints either type as
-the same `Error:` line with exit 2.
+refusal raises `ValueError` too; a public command prints either type as the same
+`Error:` line with exit 2.
 
 ### Event Hooks
 

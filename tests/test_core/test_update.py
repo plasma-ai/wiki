@@ -25,6 +25,7 @@ import yaml
 from tests._helpers import _needs_git
 from wiki.core import format
 from wiki.core.wiki import Wiki
+from wiki.exceptions import PageDecodeError
 from wiki.util import filesystem
 
 from ._helpers import (
@@ -2821,16 +2822,19 @@ def test_undecodable_page_error_names_the_file(
 
     The decode error alone carries only a byte offset -- unactionable on
     a tree of thousands of files -- so the error leads with the offending
-    file's relative path. It stays a ``UnicodeDecodeError``, so a caller's
-    handler for one still catches it, and it pickles, so a caller that
-    runs the wiki in a worker process receives it with its message.
+    file's relative path and carries it as ``path``. It stays a
+    ``UnicodeDecodeError``, so a caller's handler for one still catches
+    it, and it pickles, so a caller that runs the wiki in a worker process
+    receives it with its message and path.
     """
     wiki = _make_wiki(tmp_path, folders={'core': ['design']})
     (tmp_path / 'core' / 'badpage.md').write_bytes(b'# bad\n\nbody \xff\xfe\n')
     with pytest.raises(UnicodeDecodeError, match=r'^core/badpage\.md: ') as excinfo:
         getattr(wiki, command)()
+    assert isinstance(excinfo.value, PageDecodeError)
     received = pickle.loads(pickle.dumps(excinfo.value))  # noqa: S301
     assert str(received) == str(excinfo.value)
+    assert (excinfo.value.path, received.path) == ('core/badpage.md', 'core/badpage.md')
 
 
 @pytest.mark.parametrize(
