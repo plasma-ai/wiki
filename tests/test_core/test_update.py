@@ -22,18 +22,18 @@ from typing import Optional
 import pytest
 import yaml
 
+from tests._helpers import _needs_git
 from wiki.core import format
 from wiki.core.wiki import Wiki
 from wiki.util import filesystem
 
 from ._helpers import (
-    CategorizedWiki,
+    SampleCategorizedWiki,
     _capture_notices,
     _git,
     _git_repo,
     _make_category_folder,
     _make_wiki,
-    _needs_git,
     _set_exclude_patterns,
     page_index,
 )
@@ -107,7 +107,7 @@ __all__ = [
     'test_update_inserts_timestamps_in_canonical_order',
     'test_update_inserts_desc_in_schema_order',
     'test_update_enforces_canonical_field_order',
-    'test_read_frontmatter_category',
+    'test_read_frontmatter_category_returns_one_line_or_an_empty_string',
     'test_quoted_desc_propagates_and_lints_clean',
     'test_update_reads_category_and_title_per_yaml',
     'test_update_category_labels',
@@ -2465,7 +2465,7 @@ def test_update_enforces_canonical_field_order(tmp_path: pathlib.Path) -> None:
         'absent',
     ],
 )
-def test_read_frontmatter_category(
+def test_read_frontmatter_category_returns_one_line_or_an_empty_string(
     frontmatter: str,
     expected: str,
 ) -> None:
@@ -2551,7 +2551,7 @@ def test_update_reads_category_and_title_per_yaml(
 def test_update_category_labels(tmp_path: pathlib.Path) -> None:
     """Update generates bracketed categorized labels from child category fields."""
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # create child folders, some carrying a category field
     for name, category in [('cache', 'node'), ('db', 'store'), ('util', '')]:
@@ -2573,7 +2573,7 @@ def test_category_propagates_and_clears(tmp_path: pathlib.Path) -> None:
     removes the line itself -- absence is the canonical unset form.
     """
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # create a folder with no category; first update -> plain parent label
     (tmp_path / 'cache').mkdir()
@@ -2604,7 +2604,7 @@ def test_category_propagates_and_clears(tmp_path: pathlib.Path) -> None:
 def test_sort_unlisted_category(tmp_path: pathlib.Path) -> None:
     """Categories not in category_order sort after listed ones, before uncategorized."""
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # listed category, unlisted category, and uncategorized
     _make_category_folder(tmp_path, 'a_listed', 'node')
@@ -2621,7 +2621,7 @@ def test_sort_unlisted_category(tmp_path: pathlib.Path) -> None:
 def test_page_category(tmp_path: pathlib.Path) -> None:
     """A categorized .md page gets a bracketed prefix; a non-md file never does."""
     # init a category-ordered wiki
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init()
     # a markdown page with a category field
     (tmp_path / 'design.md').write_text(

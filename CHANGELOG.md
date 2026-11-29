@@ -26,6 +26,29 @@ may include breaking changes, each listed under a Breaking heading.
   digits, are usage errors: write the number in plain digits. The three options
   are labeled `INTEGER` in help and refuse a value as
   `'<value>' is not a valid integer.` whatever version of typer is installed.
+- `wiki lint` reports a `name`, `title`, `desc` or `category` in double quotes
+  that holds a control character as a new hard issue. YAML reads a backslash
+  there as an escape, so `"$\frac{1}{2}$"` holds a form feed, and `wiki update`
+  copies it into the parent index. The issue names the field, its line and each
+  character, such as `U+000C (\f)`, and says to write LaTeX in single quotes or
+  a block scalar, or to double each backslash. In `--json` its kind is
+  `control_character`. A wiki that linted clean with such a value now exits 1
+  until the value is rewritten; `wiki update` never rewrites an authored value.
+  A wiki with no such value draws no new issue and exits as before.
+- `wiki lint` reports a `name`, `title`, `desc` or `category` that is a YAML
+  mapping or list, such as an indented `Key: value` line under a bare `desc:`,
+  or `title: [Draft]`, as a new hard issue. `wiki update` writes the field's
+  source lines into the parent index while other tools read a mapping or a list.
+  The issue names the field and its line, and says to quote the value or write
+  it as a `>-` block. In `--json` its kind is `nonscalar_field`. A wiki that
+  linted clean with such a field now exits 1 until the field is quoted or
+  rewritten. A wiki with no such field draws no new issue and exits as before.
+- `Wiki.match` raises a `ValueError` for a pattern that does not compile, with
+  the message `wiki match` prints (`Invalid regex '<pattern>': <reason>`) and
+  Python's error as its cause. Before, it raised Python's error itself:
+  `re.error`, or `OverflowError` or `RecursionError` for a repeat count or a
+  nesting past the parser's limits. A caller that catches `re.error` catches
+  `ValueError` instead. The `wiki match` command still exits 2.
 
 ### Added
 
@@ -54,18 +77,6 @@ may include breaking changes, each listed under a Breaking heading.
 - `-h` works as `--help`, on `wiki` and on every command but the merge driver's
   `wiki _merge`, which takes no help option, so a pathname such as `-h.md` is
   always merged.
-- `wiki lint` reports a `name`, `title`, `desc` or `category` in double quotes
-  that holds a control character. YAML reads a backslash there as an escape, so
-  `"$\frac{1}{2}$"` holds a form feed, and `wiki update` copies it into the
-  parent index. The issue names the field, its line and each character, such as
-  `U+000C (\f)`, and says to write LaTeX in single quotes or a block scalar, or
-  to double each backslash. In `--json` its kind is `control_character`.
-- `wiki lint` reports a `name`, `title`, `desc` or `category` that is a YAML
-  mapping or list, such as an indented `Key: value` line under a bare `desc:`,
-  or `title: [Draft]`. `wiki update` writes the field's source lines into the
-  parent index while other tools read a mapping or a list. The issue names the
-  field and its line, and says to quote the value or write it as a `>-` block.
-  In `--json` its kind is `nonscalar_field`.
 - `wiki lint` notes a control character in a page body, or in an index's text
   below `***`: a C0 control other than a tab or a line break, or DEL, such as
   the form feed a tool leaves where `\frac` stood. There is one note for each
@@ -144,6 +155,12 @@ may include breaking changes, each listed under a Breaking heading.
   `naming.reserved entry must be a string, got ["x"] in .wiki/settings.json.`,
   in place of a raw Python error or, for a number in `naming.reserved`, no error
   at all.
+- A `naming.pattern` with a repeat count past the regex parser's limit, such as
+  `a{4294967296}`, or nested deeper than the interpreter's recursion limit, is a
+  settings error like any other invalid regex:
+  `naming.pattern in .wiki/settings.json is not a valid regex: <reason>`.
+  Before, a command printed Python's error alone, naming neither the file nor
+  the key.
 - A `.wiki/settings.json` that cannot be read (no permission, a folder or a
   symlink loop at its path, a file where the `.wiki` folder belongs) stops each
   command that reads it with an error that names the file and the cause, such as
@@ -156,6 +173,11 @@ may include breaking changes, each listed under a Breaking heading.
   `Malformed JSON in .wiki/settings.json: `, gets a message that says to remove
   it. A `links.external` wiki's settings file gets the same sentence after its
   `links.external wiki '<path>': ` prefix.
+- `wiki init` on a folder with no root `_index.md` gives the same error, and
+  writes nothing, when a symlink loop stands at the settings path or a file
+  stands where the `.wiki` folder belongs, such as
+  `Cannot read .wiki/settings.json (Not a directory).` Before, it took the
+  settings file for missing and failed with Python's error for the path.
 - A page that is not valid UTF-8 stops `wiki read`, `wiki update` and
   `wiki lint` with a message that leads with the page's path and gives the
   offset of the first invalid byte, such as
@@ -182,8 +204,6 @@ may include breaking changes, each listed under a Breaking heading.
   own. Before, each printed a Python warning that showed an install path and a
   line of wiki's source. The matches and the exit code are unchanged. A
   `naming.pattern` that Python warns about no longer prints that warning either.
-  `Wiki.match` raises a `ValueError` for a pattern that does not compile, with
-  Python's error as its cause. Before, it raised `re.error`.
 - `wiki match` no longer reports a line past the end of a file that ends with a
   newline: the final newline ends the last line and opens no empty one. Before,
   `wiki match '^$' --lines` reported line 15 of a 14-line file, and a pattern

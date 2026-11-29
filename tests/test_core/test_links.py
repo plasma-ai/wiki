@@ -27,14 +27,13 @@ import pathlib
 
 import pytest
 
+from tests._helpers import _needs_git, _needs_unprivileged
 from wiki.core.wiki import Wiki
 
-from .._helpers import _needs_unprivileged
 from ._helpers import (
     _capture_notices,
     _git_repo,
     _make_wiki,
-    _needs_git,
     _set_exclude_patterns,
     bare_anchored,
     page_index,

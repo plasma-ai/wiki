@@ -21,11 +21,11 @@ import pytest
 from wiki.constants import WIKI_FREEZE_TIME
 from wiki.core.wiki import Wiki
 
-from ._helpers import CategorizedWiki, _capture_notices, _make_wiki
+from ._helpers import SampleCategorizedWiki, _capture_notices, _make_wiki
 
 __all__ = [
     'test_init_creates_structure',
-    'test_validate_name',
+    'test_validate_name_default_policy_refuses_only_structural_characters',
     'test_validate_name_strict_via_settings',
     'test_naming_policy_knobs',
     'test_init_scaffolds_settings',
@@ -125,7 +125,11 @@ def test_init_creates_structure(tmp_path: pathlib.Path) -> None:
         'empty',
     ],
 )
-def test_validate_name(tmp_path: pathlib.Path, name: str, valid: bool) -> None:
+def test_validate_name_default_policy_refuses_only_structural_characters(
+    tmp_path: pathlib.Path,
+    name: str,
+    valid: bool,
+) -> None:
     """The default policy is lenient: any name except the structural characters."""
     wiki = Wiki(tmp_path)
     assert wiki.validate_name(name) is valid
@@ -327,6 +331,13 @@ def test_init_refuses_conflict_markers(tmp_path: pathlib.Path) -> None:
         ('{"naming": {"leading_digits": "yes"}}', r'leading_digits must be a boolean'),
         ('{"naming": {"pattern": 5}}', r'pattern must be a string'),
         ('{"naming": {"pattern": "["}}', r'not a valid regex'),
+        # a repeat count past the parser's limit: 2**32 - 1 and above overflow
+        ('{"naming": {"pattern": "a{4294967296}"}}', r'not a valid regex'),
+        # nesting deeper than the interpreter's recursion limit
+        (
+            '{"naming": {"pattern": "' + '(' * 3000 + 'a' + ')' * 3000 + '"}}',
+            r'not a valid regex',
+        ),
         ('{"timestamp": "now"}', r'timestamp block must be a JSON object'),
         ('{"timestamp": {"format": 5}}', r'format must be a string'),
         ('{"timestamp": {"timezone": 5}}', r'timezone must be a string'),
@@ -346,6 +357,8 @@ def test_init_refuses_conflict_markers(tmp_path: pathlib.Path) -> None:
         'bad-leading-digits',
         'non-string-pattern',
         'bad-pattern',
+        'pattern-repeat-count',
+        'pattern-nesting',
         'non-object-timestamp',
         'non-string-format',
         'non-string-timezone',
@@ -528,14 +541,14 @@ def test_settings_warnings_name_only_keys_nothing_reads(
     assert [type(event).__name__ for event in notices] == []
 
     # a subclass's own key is known; a key beside or inside it is named
-    class ReviewedWiki(Wiki):
+    class SampleReviewedWiki(Wiki):
         """Wiki subclass that reads a ``review`` block of its own."""
 
         settings_keys = {**Wiki.settings_keys, 'review': ('owner',)}
 
     settings = {'review': {'owner': 'ada', 'cadence': 7}, 'labels': ['draft']}
     path.write_text(json.dumps(settings), encoding='utf-8')
-    wiki = ReviewedWiki(tmp_path)
+    wiki = SampleReviewedWiki(tmp_path)
     notices = _capture_notices(wiki)
     wiki.update(check=True)
     assert [event.description for event in notices] == [
@@ -1019,7 +1032,7 @@ def test_init_refuses_legacy_layout_before_writing(
         ),
         # the class's category order places the categorized rows
         (
-            CategorizedWiki,
+            SampleCategorizedWiki,
             f'{_HEAD}{_PARENT}{_API}{_STORE}{_CONTENT}',
             f'{_HEAD}{_PARENT}{_STORE}{_API}{_CONTENT}',
         ),

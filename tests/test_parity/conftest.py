@@ -13,8 +13,7 @@ import shutil
 import pytest
 
 from parity import runner, side
-
-from ..test_cli.conftest import GIT, WIKI, _git
+from tests.test_cli.conftest import GIT, WIKI, _git
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: the instant every side's clock is fixed at

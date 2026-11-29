@@ -19,9 +19,9 @@ from typing import Any, Optional
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki.core.wiki import Wiki
 
-from .._helpers import _needs_unprivileged
 from ._helpers import _capture_notices, _make_wiki, page_index
 
 __all__ = [
@@ -112,11 +112,11 @@ def test_update_preserves_concurrent_edit(
     _make_wiki(tmp_path, folders={'notes': ['readme']})
     page = tmp_path / 'notes' / 'readme.md'
 
-    class RacingWiki(Wiki):
+    class _RacingWiki(Wiki):
         """Wiki whose plan is immediately followed by a concurrent edit."""
 
         def _plan(
-            self: RacingWiki,
+            self: _RacingWiki,
             folder: pathlib.Path,
             **kwargs: Any,
         ) -> tuple:
@@ -127,7 +127,7 @@ def test_update_preserves_concurrent_edit(
             return result
 
     # the concurrent edit survives and the skipped file is named
-    racing = RacingWiki(tmp_path)
+    racing = _RacingWiki(tmp_path)
     notices = _capture_notices(racing)
     racing.update()
     err = '\n'.join(event.description for event in notices)

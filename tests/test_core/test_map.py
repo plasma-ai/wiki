@@ -18,7 +18,7 @@ import pytest
 from wiki.core.wiki import Wiki
 
 from ._helpers import (
-    CategorizedWiki,
+    SampleCategorizedWiki,
     _capture_notices,
     _make_category_folder,
     _make_wiki,
@@ -301,7 +301,7 @@ def test_map_output(tmp_path: pathlib.Path) -> None:
     """Map renders an indented tree with category prefixes, words, and filters."""
     # build a category-ordered wiki with a categorized folder, an
     # uncategorized folder, a page, and a non-markdown file
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init(name='root')
     _make_category_folder(tmp_path, 'cache', 'node', 'The cache layer.')
     _make_category_folder(tmp_path, 'notes', '', 'Free-form notes.')

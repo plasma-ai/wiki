@@ -7,9 +7,9 @@ import pytest
 from wiki.util.dict import merge
 
 __all__ = [
-    'test_merge',
+    'test_merge_recurses_into_dicts_and_replaces_other_values',
     'test_merge_copies_by_default',
-    'test_merge_inplace',
+    'test_merge_inplace_mutates_and_returns_data',
 ]
 
 
@@ -33,7 +33,11 @@ __all__ = [
     ],
     ids=['recursive', 'replace-non-dict', 'empty-override'],
 )
-def test_merge(data: dict, other: dict, expected: dict) -> None:
+def test_merge_recurses_into_dicts_and_replaces_other_values(
+    data: dict,
+    other: dict,
+    expected: dict,
+) -> None:
     """``merge`` merges dict values recursively and replaces all others."""
     assert merge(data, other) == expected
 
@@ -46,7 +50,7 @@ def test_merge_copies_by_default() -> None:
     assert data == {'a': {'x': 1}}
 
 
-def test_merge_inplace() -> None:
+def test_merge_inplace_mutates_and_returns_data() -> None:
     """``merge(inplace=True)`` mutates and returns ``data`` itself."""
     data = {'a': {'x': 1}}
     result = merge(data, {'a': {'y': 2}}, inplace=True)

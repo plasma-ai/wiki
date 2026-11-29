@@ -12,6 +12,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from typing import Optional
 
 from wiki.constants import OFFLINE_MODE
@@ -23,8 +24,12 @@ WIKI = shutil.which('wiki', path=VENV_BIN) or shutil.which('wiki')
 GIT = shutil.which('git')
 
 
-def _env() -> dict[str, str]:
-    """Build the hermetic base environment for suite subprocesses."""
+def _env(overlay: Optional[Mapping[str, Optional[str]]] = None) -> dict[str, str]:
+    """Build the hermetic base environment for suite subprocesses.
+
+    ``overlay`` holds one call's own variables, set last so each wins
+    over the value built here; a ``None`` value removes its variable.
+    """
     env = dict(os.environ)
     # drop color-forcing vars: typer force-enables ANSI when any is set (e.g.
     # GITHUB_ACTIONS in CI), and the escapes it injects inside option names
@@ -47,6 +52,12 @@ def _env() -> dict[str, str]:
     # this checkout's install
     path = env.get('PATH', '')
     env['PATH'] = f'{VENV_BIN}{os.pathsep}{path}'
+    # overlay the call's own variables
+    for name, value in (overlay or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
     return env
 
 
@@ -55,6 +66,7 @@ def _wiki(
     *args: str,
     allow_download: bool = False,
     home: Optional[pathlib.Path] = None,
+    env: Optional[Mapping[str, Optional[str]]] = None,
 ) -> subprocess.CompletedProcess:
     """Run the ``wiki`` CLI in ``cwd`` and capture text output.
 
@@ -62,33 +74,44 @@ def _wiki(
     pass ``allow_download=True`` to exercise the real network fetch.
     ``HOME`` is always isolated -- to ``home`` when given, else ``cwd``
     -- so commands that write under the home directory (install
-    targets) never touch or depend on the developer's real one.
+    targets) never touch or depend on the developer's real one. ``env``
+    sets or removes variables for this run alone (see ``_env``), so a
+    test never changes ``os.environ`` to reach the subprocess. ``env``
+    cannot set ``HOME`` or ``OFFLINE_MODE``: ``home`` and
+    ``allow_download`` control those.
     """
-    env = _env()
-    env[OFFLINE_MODE] = 'false' if allow_download else 'true'
-    env['HOME'] = str(home if home is not None else cwd)
+    overlay = {
+        **(env or {}),
+        OFFLINE_MODE: 'false' if allow_download else 'true',
+        'HOME': str(home if home is not None else cwd),
+    }
     return subprocess.run(
         [WIKI, *args],
         cwd=cwd,
         capture_output=True,
         text=True,
-        env=env,
+        env=_env(overlay),
     )
 
 
-def _git(cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+def _git(
+    cwd: pathlib.Path,
+    *args: str,
+    env: Optional[Mapping[str, Optional[str]]] = None,
+) -> subprocess.CompletedProcess:
     """Run a git command in ``cwd``, capturing text output.
 
     Runs under the suite's hermetic environment (see ``_env``), whose
     PATH prepend lets a ``git merge`` resolve the registered
-    ``wiki _merge`` driver by bare name. No ``check``: the merge tests
-    assert on conflict exit codes.
+    ``wiki _merge`` driver by bare name; ``env`` sets or removes
+    variables for this run alone, as ``_wiki``'s does. No ``check``:
+    the merge tests assert on conflict exit codes.
     """
     return subprocess.run(
         [GIT, '-C', f'{cwd}', *args],
         capture_output=True,
         text=True,
-        env=_env(),
+        env=_env(env),
     )
 
 

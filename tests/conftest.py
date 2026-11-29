@@ -62,11 +62,12 @@ def _isolate_ambient_env() -> Iterator[None]:
     tests assert on, and a value outside true/false makes every in-process
     ``init``/``update_config`` call raise ``ValueError``. A shell set up
     for a fixed-clock run exports ``WIKI_FREEZE_TIME``; inherited, it fixes
-    every stamp and opens every command's stderr with its notice. Tests that
-    need a var set it themselves with the function-scoped ``monkeypatch``,
-    which runs later and is undone per test; the CLI suite's ``_wiki``
-    runner pins ``OFFLINE_MODE`` per subprocess and passes the rest of
-    this environment on.
+    every stamp and opens every command's stderr with its notice. An
+    in-process test that needs a var sets it with the function-scoped
+    ``monkeypatch``, which runs later and is undone per test; a CLI test
+    hands it to the ``_wiki`` runner's ``env`` overlay, and the runner
+    pins ``OFFLINE_MODE`` per subprocess and passes the rest of this
+    environment on.
     """
     monkeypatch = pytest.MonkeyPatch()
     for var in _AMBIENT_ENV_VARS:
