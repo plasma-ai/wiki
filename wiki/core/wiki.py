@@ -762,10 +762,7 @@ class Wiki:
             else:
                 reason = None
             if reason is not None:
-                raise ValueError(
-                    f'Invalid links.external folder {folder!r}: {reason}'
-                    f' in {WIKI_SETTINGS}.'
-                )
+                raise _link_folder_error(folder, reason)
             # one folder, one entry: a repeated spelling adds nothing
             if any(joined == seen for _folder, seen in result):
                 continue
@@ -850,9 +847,8 @@ class Wiki:
         """
         for folder, joined in self._links_policy:
             if pathlib.Path(os.path.realpath(joined)).is_relative_to(self._root):
-                raise ValueError(
-                    f'Invalid links.external folder {folder!r}: resolves inside'
-                    f' the wiki root through an alias in {WIKI_SETTINGS}.'
+                raise _link_folder_error(
+                    folder, 'resolves inside the wiki root through an alias'
                 )
 
     @functools.cached_property
@@ -7755,6 +7751,13 @@ def _malformed_json_error(name: str, e: Exception) -> ValueError:
 def _unreadable_settings_error(reason: str) -> ValueError:
     """Build the unreadable-settings error, naming the file and the cause."""
     return ValueError(f'Cannot read {WIKI_SETTINGS} ({reason}).')
+
+
+def _link_folder_error(folder: str, reason: str) -> ValueError:
+    """Build the invalid ``links.external`` folder error, naming the folder."""
+    return ValueError(
+        f'Invalid links.external folder {folder!r}: {reason} in {WIKI_SETTINGS}.'
+    )
 
 
 def _as_json(value: Any) -> str:
