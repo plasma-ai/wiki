@@ -48,7 +48,7 @@ class PageDecodeError(UnicodeDecodeError):
         return f'{self.path}: {_invalid_utf8(self)}; re-save the file as UTF-8'
 
 
-class PluginChecksumError(Exception):
+class PluginChecksumError(ValueError):
     """A downloaded plugin asset failed its pinned-digest check."""
 
 
