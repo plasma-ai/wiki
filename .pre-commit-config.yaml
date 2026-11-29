@@ -1,6 +1,6 @@
 # https://pre-commit.com
 
-exclude: ^crates/wiki-yaml/unsafe-libyaml-norway/
+exclude: ^crates/wiki-yaml/(unsafe-libyaml-norway|fuzz/seeds)/
 
 repos:
   - repo: local

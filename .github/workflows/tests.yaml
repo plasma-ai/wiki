@@ -173,11 +173,19 @@ jobs:
       - name: Install cargo tools
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.152,cargo-fuzz@0.13.2
       - name: Run the YAML reader's tests under Miri
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
         run: cargo miri nextest run -p wiki-yaml --locked
+      - name: Fetch the dependencies of the fuzz crate
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
+        run: cargo fetch --locked --manifest-path crates/wiki-yaml/fuzz/Cargo.toml
+      - name: Build the fuzz target
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
+        run: cargo fuzz build --fuzz-dir crates/wiki-yaml/fuzz
   nightly:
     name: nightly
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -246,12 +254,45 @@ jobs:
           name: differential-out-${{ matrix.shard }}
           path: ${{ runner.temp }}/probe-out
           if-no-files-found: ignore
+  fuzz:
+    name: fuzz
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust nightly toolchain
+        run: rustup toolchain install "$RUST_NIGHTLY" --profile minimal
+      - name: Install cargo tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: Fetch the dependencies of the fuzz crate
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
+        run: cargo fetch --locked --manifest-path crates/wiki-yaml/fuzz/Cargo.toml
+      - name: Fuzz the YAML reader for an hour under AddressSanitizer
+        timeout-minutes: 90
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
+        run: |
+          mkdir -p crates/wiki-yaml/fuzz/corpus/reader
+          cargo fuzz run --fuzz-dir crates/wiki-yaml/fuzz --sanitizer address reader \
+            crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader \
+            -- -max_total_time=3600 -max_len=16384
+      - name: Keep the input of a crash
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: crates/wiki-yaml/fuzz/artifacts
+          if-no-files-found: ignore
   issue:
     name: issue
     if: failure()
     needs:
       - nightly
       - differential
+      - fuzz
     runs-on: ubuntu-latest
     permissions:
       issues: write
