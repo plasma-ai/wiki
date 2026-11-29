@@ -1041,6 +1041,7 @@ class Wiki:
         # a literal ./<path>, so no character of a folder's name reads as
         # pathspec magic or as a glob that matches a sibling
         cmd = [
+            '--no-optional-locks',
             '--literal-pathspecs',
             'ls-files',
             '-z',
