@@ -540,6 +540,31 @@ full-text table, so a binary whose C code does not work leaves none.
   A function ported from v1 keeps the order of v1's steps, so the two read side
   by side; where it is long and does not split well, a short sentence labels
   each logical block, the one case in which a Rust comment labels a block.
+- **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
+  the value of a block, and below it `block` (what a strict reader composes,
+  with its findings), `grammar` (how a line reads by its shape alone), `read`
+  and `write` (the readers and the writers of a block) and `scalar` (how a value
+  is quoted, and how a quoted one reads). `index` holds the link rows and the
+  parse and render of an index, `page` those of a page, `markdown` the masks and
+  the first heading, `scan` the scans `lint` runs over lines, and `patterns`
+  every pattern. A module is written with its first item, and the crate root
+  names each public item once.
+- **A frontmatter block is one value.** `Frontmatter` holds the text of a block,
+  and every reader and writer of a block is written to these rules. What a
+  strict reader composes from the text belongs to the value: it is composed
+  once, when it is first read, and every clone shares it. A writer leaves the
+  value it reads and returns another, and an edit that changes no byte returns
+  the value it was given, with what was composed from it. So nothing caches a
+  parse under its text, and no function takes a block as a bare string to
+  compose it again: a planner holds the block as it read it and each candidate
+  as values of their own, which is how the check that a repair breaks a block
+  reads both at once. No block is written out again from what was composed: a
+  writer replaces spans of the text and moves whole lines.
+- **A position is a byte offset, and a width is a count of code points.** A
+  position that slices a text is a byte offset on a character boundary. A width
+  that is compared or added, such as an indentation, a column or the length of a
+  description, is a count of code points, as Python counts it. A line number
+  that leaves `wiki-format` counts from 1, as the lines of a file do.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
