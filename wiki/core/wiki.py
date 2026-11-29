@@ -1535,10 +1535,10 @@ class Wiki:
         # NOTE: the priming assignment shadows the _settings cached_property --
         #   the instance attribute takes precedence over the descriptor, so
         #   the seed becomes the cached value
-        # NOTE: only a path that holds nothing is an absent file -- one the
-        #   filesystem cannot reach is unreadable, never seeded over
         settings_path = self._root / WIKI_SETTINGS
         seed = None
+        # NOTE: only a path that holds nothing is an absent file -- one the
+        #   filesystem cannot reach is unreadable, never seeded over
         try:
             os.stat(settings_path)
         except FileNotFoundError:
