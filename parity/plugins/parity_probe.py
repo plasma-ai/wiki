@@ -45,7 +45,6 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import parity_values
-import yaml
 
 __all__ = []
 
@@ -69,6 +68,9 @@ def yaml_events(text: str) -> list[list[Any]]:
     tag whose escapes spell no UTF-8 ends the list with the
     ``UnicodeDecodeError``, as its bytes, start and end.
     """
+    # NOTE: PyYAML is a package of v1's sides, and the harness's own
+    #   interpreter collects this module for its doctests without it
+    yaml = importlib.import_module('yaml')
     events: list[list[Any]] = []
     try:
         for event in yaml.parse(text, Loader=yaml.CSafeLoader):
@@ -187,21 +189,22 @@ def _block(functions: Mapping[str, Callable[..., Any]], path: Any) -> dict[str, 
     return {'block': block}
 
 
-def _event(event: yaml.Event) -> list[Any]:
+def _event(event: Any) -> list[Any]:
     """Return an event of the C parser as :func:`yaml_events` lists it."""
-    listed = [type(event).__name__, _mark(event.start_mark), _mark(event.end_mark)]
-    if isinstance(event, yaml.DocumentStartEvent):
+    name = type(event).__name__
+    listed = [name, _mark(event.start_mark), _mark(event.end_mark)]
+    if name == 'DocumentStartEvent':
         version = list(event.version) if event.version else None
         tags = [list(pair) for pair in event.tags.items()] if event.tags else None
         listed.extend([event.explicit, version, tags])
-    elif isinstance(event, yaml.DocumentEndEvent):
+    elif name == 'DocumentEndEvent':
         listed.append(event.explicit)
-    elif isinstance(event, yaml.AliasEvent):
+    elif name == 'AliasEvent':
         listed.append(event.anchor)
-    elif isinstance(event, yaml.ScalarEvent):
+    elif name == 'ScalarEvent':
         implicit = list(event.implicit)
         listed.extend([event.anchor, event.tag, implicit, event.style, event.value])
-    elif isinstance(event, yaml.CollectionStartEvent):
+    elif name in ('SequenceStartEvent', 'MappingStartEvent'):
         listed.extend([event.anchor, event.tag, event.implicit, event.flow_style])
     return listed
 
