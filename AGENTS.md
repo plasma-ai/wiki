@@ -422,7 +422,9 @@ See `pyproject.toml` for formatter/linter config.
   flag would exit 0 with nothing merged
 - Do not inline method calls in `typer.echo()` — assign to a variable first
 - When mixing positional and keyword args in multi-line calls, pass all as
-  kwargs (unless the param is positional-only with `/`)
+  kwargs, except a single obvious main argument and an argument Python will not
+  take by name (a positional-only parameter, or one `*args` collects, as
+  `typer.Option` collects its flag strings)
 - A command never catches `Exception` itself; the `@command` wrapper owns that.
   The one sanctioned case is the `_merge` driver. A merge driver passes git's
   merge exit code through, and hook code is loaded from outside the package and
