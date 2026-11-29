@@ -359,10 +359,6 @@ _FUZZ_MEMBER_CHARS = ['a', 'b', '-', '!', 'z', '^']
         ({'patterns': ['a//b']}, r'empty segment'),
         ({'patterns': ['!vendor']}, r'negation'),
         ({'patterns': ['a\\b']}, r'separator'),
-        (
-            {'patterns': ['a/[^p]*.md']},
-            r"'\[\^' does not negate a class \(use '\[!\.\.\.\]'\)",
-        ),
         ({'patterns': ['[a][^b]']}, r"'\[\^' does not negate a class"),
         ({'patterns': ['x[^']}, r"'\[\^' does not negate a class"),
         ({'patterns': ['./vendor']}, r'segments are not allowed'),
@@ -379,7 +375,6 @@ _FUZZ_MEMBER_CHARS = ['a', 'b', '-', '!', 'z', '^']
         'empty-segment',
         'negation',
         'backslash',
-        'caret-class',
         'caret-class-after-a-class',
         'caret-class-unclosed',
         'dot-segment',

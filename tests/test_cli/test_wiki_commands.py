@@ -46,7 +46,7 @@ __all__ = [
     'test_init_quiet_suppresses_chatter',
     'test_settings_file_refuses_text_that_is_not_strict_json',
     'test_init_refuses_settings_that_are_not_strict_json',
-    'test_settings_nesting_is_refused_from_128_levels',
+    'test_settings_nested_127_levels_deep_are_read',
     'test_settings_file_that_cannot_be_read_is_named_with_its_cause',
     'test_lost_settings_file_that_git_holds_stops_every_sweep',
     'test_missing_settings_file_that_git_does_not_hold_is_recreated',
@@ -902,16 +902,16 @@ def test_init_refuses_settings_that_are_not_strict_json(
     assert not root.exists()
 
 
-def test_settings_nesting_is_refused_from_128_levels(tmp_path: pathlib.Path) -> None:
-    """Settings nested 127 levels deep are read; one level more is refused.
+def test_settings_nested_127_levels_deep_are_read(tmp_path: pathlib.Path) -> None:
+    """Settings nested 127 levels deep are seeded and read back.
 
     The depth is counted on the text before it is parsed, so the limit is
-    the same on every interpreter, whatever its stack allows.
+    the same on every interpreter, whatever its stack allows. One level
+    more is refused, as ``_not_strict_json`` checks.
     """
     limit = 127
     # an object holding arrays, one inside the next
     accepted = '{"x": ' + '[' * (limit - 1) + ']' * (limit - 1) + '}'
-    refused = '{"x": ' + '[' * limit + ']' * limit + '}'
     root = tmp_path / 'wiki'
 
     # the deepest seed is written, and the file it makes is read back
@@ -919,17 +919,6 @@ def test_settings_nesting_is_refused_from_128_levels(tmp_path: pathlib.Path) -> 
     assert seeded.returncode == 0, seeded.stdout + seeded.stderr
     listed = _wiki(tmp_path, 'map', '--path', str(root))
     assert listed.returncode == 0, listed.stdout + listed.stderr
-
-    # one level more stops both readers
-    _write(root / '.wiki' / 'settings.json', refused)
-    listed = _wiki(tmp_path, 'map', '--path', str(root))
-    assert listed.returncode == 2, listed.stdout + listed.stderr
-    assert 'nested more than 127 levels deep' in listed.stderr
-    fresh = tmp_path / 'fresh'
-    seeded = _wiki(tmp_path, 'init', '--path', str(fresh), '--settings', refused)
-    assert seeded.returncode == 2, seeded.stdout + seeded.stderr
-    assert 'nested more than 127 levels deep' in seeded.stderr
-    assert not fresh.exists()
 
 
 @pytest.mark.parametrize(
