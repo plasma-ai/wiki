@@ -48,6 +48,7 @@ __all__ = [
     'test_init_refuses_settings_that_are_not_strict_json',
     'test_settings_nested_127_levels_deep_are_read',
     'test_settings_file_that_cannot_be_read_is_named_with_its_cause',
+    'test_init_names_a_settings_path_it_cannot_reach',
     'test_lost_settings_file_that_git_holds_stops_every_sweep',
     'test_missing_settings_file_that_git_does_not_hold_is_recreated',
     'test_malformed_settings_block_stops_every_policy_command',
@@ -966,6 +967,41 @@ def test_settings_file_that_cannot_be_read_is_named_with_its_cause(
     finally:
         if fault == 'no-permission':
             os.chmod(settings, 0o600)
+
+
+@pytest.mark.parametrize(
+    argnames=('fault', 'reason'),
+    argvalues=[
+        ('looped-symlink', os.strerror(errno.ELOOP)),
+        ('file-for-folder', os.strerror(errno.ENOTDIR)),
+    ],
+    ids=['looped-symlink', 'file-for-folder'],
+)
+def test_init_names_a_settings_path_it_cannot_reach(
+    tmp_path: pathlib.Path,
+    fault: str,
+    reason: str,
+) -> None:
+    """``init`` stops at a settings path it cannot reach, scaffolding nothing.
+
+    A symlink loop at the path, or a file where the ``.wiki`` folder
+    belongs, is not a missing settings file, so ``init`` seeds none over
+    it and says the line each command that reads policy says.
+    """
+    root = tmp_path / 'wiki'
+    if fault == 'looped-symlink':
+        settings = root / '.wiki' / 'settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.symlink_to(settings.name)
+    else:
+        _write(root / '.wiki', 'A file.\n')
+    before = _tree(root)
+
+    # init says the one line and writes nothing
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr == f'Error: Cannot read .wiki/settings.json ({reason}).\n'
+    assert _tree(root) == before
 
 
 @pytest.mark.skipif(GIT is None, reason='git not on PATH')
