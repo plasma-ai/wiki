@@ -17,11 +17,11 @@ from typing import Optional
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki.core import format
 from wiki.core.wiki import Issue, Wiki
 from wiki.util import markdown
 
-from .._helpers import _needs_unprivileged
 from ._helpers import (
     _capture_notices,
     _git,
