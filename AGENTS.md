@@ -78,6 +78,9 @@ rustup toolchain install
 # install the cargo tools, at the versions the workflows' tool: lines name
 cargo install --locked cargo-nextest@<version> cargo-deny@<version> cargo-shear@<version>
 
+# install the snapshot review tool (local only: no workflow uses it)
+cargo install --locked cargo-insta
+
 # install dev dependencies and the binary (creates a .venv if none is active)
 ./install.sh --groups=lint,docs,parity,type
 
