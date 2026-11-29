@@ -1299,10 +1299,9 @@ class Wiki:
             return
         if not self._git_read(['config', '--get', 'merge.wiki.driver']):
             self.on_merge_driver_unconfigured()
-        # NOTE: the ignored-wiki test reads the fence's batch probe, which
-        #   lint's walk runs for the first entry it weighs against the fence,
-        #   so the note costs a git call of its own only where the walk
-        #   weighs none (a wiki that holds nothing but its root index)
+        # the ignored-wiki test runs the fence's batch probe, which lint's walk
+        # then reuses, so only a wiki whose walk weighs no entry pays a git call
+        # for it
         if (f'{_PAGE_PROBE}: merge: wiki' not in lines) and not self._gitignored_wiki:
             self.on_page_merge_unmapped()
 
@@ -2887,8 +2886,8 @@ class Wiki:
         self._validate_settings()
         # compile pattern
         flags = re.IGNORECASE if ignore_case else 0
-        # NOTE: the parser refuses a repeat count past its limit and a nesting
-        #   past the interpreter's stack with errors of their own
+        # the parser refuses a repeat count past its limit and a nesting past
+        # the interpreter's stack with errors of their own
         try:
             regex = wiki.util.re.quiet_compile(pattern, flags=flags)
         except (re.error, OverflowError, RecursionError) as e:
