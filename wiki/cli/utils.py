@@ -719,6 +719,27 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     return [line for line in skipped if line is not None]
 
 
+# ------ events
+
+
+class ResolverNoticeEvent(Event):
+    """Emitted for a diagnostic wiki resolution tolerated or adjusted.
+
+    The resolver's counterpart of the engine's notice events: upward
+    resolution into an enclosing root, a missing settings marker or root
+    index, and an index chain extending above a declared root each
+    record one, so a machine consumer reads them typed instead of
+    scraping the stderr prose.
+    """
+
+    text: str
+
+    @property
+    def description(self: ResolverNoticeEvent) -> str:
+        """Return the recorded diagnostic line."""
+        return self.text
+
+
 # ------ helper functions
 
 
@@ -1073,24 +1094,6 @@ def _is_wiki_root(path: pathlib.Path) -> bool:
     if pathlib.Path(os.path.realpath(path / WIKI_DIR)) == config_home:
         return False
     return os.path.isfile(path / WIKI_SETTINGS)
-
-
-class ResolverNoticeEvent(Event):
-    """Emitted for a diagnostic wiki resolution tolerated or adjusted.
-
-    The resolver's counterpart of the engine's notice events: upward
-    resolution into an enclosing root, a missing settings marker or root
-    index, and an index chain extending above a declared root each
-    record one, so a machine consumer reads them typed instead of
-    scraping the stderr prose.
-    """
-
-    text: str
-
-    @property
-    def description(self: ResolverNoticeEvent) -> str:
-        """Return the recorded diagnostic line."""
-        return self.text
 
 
 def _inside_wiki_error(enclosing: pathlib.Path) -> ValueError:
