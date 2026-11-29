@@ -22,12 +22,12 @@ from typing import Optional
 
 import pytest
 
-from tests._helpers import _needs_git, _needs_unprivileged
+from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
 
-from .conftest import GIT, _env, _git, _git_repo, _needs_wiki, _wiki
+from .conftest import _git_repo, _needs_wiki, _wiki
 
 __all__ = [
     'test_command_errors_exit_two',

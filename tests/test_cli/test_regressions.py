@@ -5,7 +5,9 @@ from __future__ import annotations
 import pathlib
 import subprocess
 
-from .conftest import WIKI, _env, _needs_wiki, _wiki
+from tests._helpers import WIKI, _env
+
+from .conftest import _needs_wiki, _wiki
 
 __all__ = [
     'test_not_found_message_is_clean',

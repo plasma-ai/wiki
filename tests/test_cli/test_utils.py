@@ -19,7 +19,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from tests._helpers import _needs_git
+from tests._helpers import _env, _git, _needs_git
 from wiki.cli import cmd, utils
 from wiki.cli.utils import (
     configure_git_merge_driver,
@@ -33,7 +33,7 @@ from wiki.cli.utils import (
 )
 from wiki.core.wiki import Wiki
 
-from .conftest import _env, _git, _git_repo
+from .conftest import _git_repo
 
 __all__ = [
     'test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir',
