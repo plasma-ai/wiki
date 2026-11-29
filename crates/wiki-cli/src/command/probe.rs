@@ -18,6 +18,7 @@ use crate::output::Output;
 mod format;
 mod pytext;
 mod request;
+mod yaml;
 
 /// Answer for single functions of the engine, for a differential harness
 ///
@@ -79,7 +80,10 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
 /// Returns every function the probe answers for, in the order `--list` prints
 /// them.
 fn entries() -> impl Iterator<Item = &'static Entry> {
-    format::ENTRIES.iter().chain(pytext::ENTRIES)
+    format::ENTRIES
+        .iter()
+        .chain(pytext::ENTRIES)
+        .chain(yaml::ENTRIES)
 }
 
 /// Answers the request one line of stdin holds.

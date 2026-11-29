@@ -32,3 +32,8 @@
 # Files a command writes: the character tables of the oracle's interpreter
 crates/wiki-pytext/src/unicode/tables.rs linguist-generated
 crates/wiki-pytext/tests/fixtures/unicode.txt linguist-generated
+
+# Code kept as its authors released it, and the fuzz target's seeds, which are
+# bytes and not lines
+crates/wiki-yaml/unsafe-libyaml-norway/** linguist-vendored
+crates/wiki-yaml/fuzz/seeds/** binary

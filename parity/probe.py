@@ -5,9 +5,10 @@ one function at a time (``wiki _probe``). The differential puts each function
 the probe answers for to the same arguments on both engines and compares
 what they return: v1's function, or Python's own, in the interpreter of the
 reference side (``parity/plugins/parity_probe.py``), and the engine's through
-its probe. The arguments come from four sources: the calls v1's format tests
+its probe. The arguments come from five sources: the calls v1's format tests
 make, cases drawn from a seed, the blocks and the indexes of the corpora,
-and every code point for the character tables.
+every code point for the character tables, and the requests of a file a run
+is given.
 
 :class:`Probe` asks one side, :func:`hold` holds what an engine's probe
 lists to the format map, and :func:`run` makes the whole comparison.
@@ -41,7 +42,8 @@ SUITE = 'suite'
 GENERATED = 'generated'
 CORPUS = 'corpus'
 TABLES = 'tables'
-SOURCES = (SUITE, GENERATED, CORPUS, TABLES)
+GIVEN = 'given'
+SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN)
 
 # the hash seeds the reference side answers under: the first gives what is
 # expected, and with no second engine the second is compared with it
@@ -83,7 +85,8 @@ class Case:
         args: The argument of every parameter, by name, as JSON data.
         source: One of :data:`SOURCES`.
         origin: Where the case comes from: the test that made the call, the
-            number of the draw, or the corpus and the file.
+            number of the draw, the corpus and the file, or the line of the
+            file of requests.
 
     """
 
@@ -514,6 +517,7 @@ def run(
     cases: int = 0,
     seed: int = 0,
     only: Sequence[str] = (),
+    given: Sequence[Case] = (),
     every: bool = False,
     work: pathlib.Path,
 ) -> Result:
@@ -545,6 +549,8 @@ def run(
         seed: The seed the cases are drawn from.
         only: The functions to compare, by probe name; the default is
             every function the second side answers for.
+        given: Cases of :data:`GIVEN`, each put to its function besides
+            the cases of the other sources.
         every: Whether a function that waits for the engine is a finding.
         work: New folder for the run.
 
@@ -553,7 +559,8 @@ def run(
 
     Raises:
         ValueError: If ``only`` names a function the second side does not
-            answer for.
+            answer for, or if a given case names a function the run does
+            not compare or one that is a character table.
         RuntimeError: If a probe fails in a way that is no answer.
 
     """
@@ -582,6 +589,12 @@ def run(
             f'Side {answering.item.name!r} answers for no function named {unknown[0]!r}.'
         )
     chosen = [name for name in listed if (not only) or (name in only)]
+    asked = sorted({case.name for case in given} - (set(chosen) & set(known)))
+    if asked:
+        raise ValueError(
+            f'A given request names {asked[0]!r}, a function the run does not'
+            ' compare with v1 case by case.'
+        )
     # hold the stated parameters to v1's, and name what no case is drawn for
     drawn = {}
     for name in chosen:
@@ -648,6 +661,7 @@ def run(
             recorded.get(name, ()),
             _generated(name, kinds, seeds, count=cases, seed=seed),
             _pooled(name, kinds, seeds, held, seed=seed),
+            (case for case in given if case.name == name),
         )
         found, shown = _compare(
             stream,

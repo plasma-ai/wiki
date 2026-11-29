@@ -16,7 +16,7 @@ usage: python -m parity matrix --a NAME --b NAME [--registered] [--sides FILE] -
        python -m parity oracle check [--skip NAME]
        python -m parity formatmap
        python -m parity tables [--write]
-       python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--every] --work DIR --out DIR
+       python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--requests FILE] [--every] --work DIR --out DIR
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
@@ -156,14 +156,17 @@ render, byte for byte. It exits 0 when they are and 1 when they are not.
 
 ``probe`` puts each function a probe answers for to the same cases on two
 sides: the calls v1's format tests make, cases drawn from a seed, the blocks
-and the indexes of the corpora ``--corpora`` names, and each character
-table over every code point. With no ``--engine`` the second side is v1
-under another hash seed; with one it is that side's own probe, whose list
-of functions is also held to the format map. It exits 0 when no case is
-answered differently and the run has no finding, and 1 otherwise;
-``--every`` makes a finding of each function that still waits for the
-engine. It exits 2 as ``suite`` does, on a function ``--name`` gives that
-the second side does not answer for, and on ``--every`` with no engine.
+and the indexes of the corpora ``--corpora`` names, each character table
+over every code point, and each request of the file ``--requests`` names,
+one JSON object of a ``name`` and its ``args`` on each line. With no
+``--engine`` the second side is v1 under another hash seed; with one it is
+that side's own probe, whose list of functions is also held to the format
+map. It exits 0 when no case is answered differently and the run has no
+finding, and 1 otherwise; ``--every`` makes a finding of each function that
+still waits for the engine. It exits 2 as ``suite`` does, on a function
+``--name`` gives that the second side does not answer for, on a request of
+the file that is none or that names a function the run does not compare,
+and on ``--every`` with no engine.
 
 ``container`` runs a command in the Linux container: a clone of the
 repository at ``HEAD``, or at the commit ``--commit`` names, on a file system
@@ -697,6 +700,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # fresh seed option
     fresh_help = 'Draw the cases from a fresh seed.'
     command.add_argument('--fresh', action='store_true', help=fresh_help)
+    # requests file option
+    requests_help = (
+        'JSON Lines file of requests, each put to both sides besides the other cases.'
+    )
+    command.add_argument('--requests', type=pathlib.Path, help=requests_help)
     # every function option
     every_help = (
         'Fail while a function or a pattern the format map names, or a test'
@@ -2034,6 +2042,9 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         corpora = {}
         if options.corpora is not None:
             corpora = config.load_corpora(options.corpora)
+        given = []
+        if options.requests is not None:
+            given = _requests(options.requests)
     except ValueError as e:
         parser.error(f'{e}')
     labels = options.corpus or list(corpora)
@@ -2094,6 +2105,7 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             cases=options.cases,
             seed=seed,
             only=options.name or (),
+            given=given,
             every=options.every,
             work=work / 'cases',
         )
@@ -2171,6 +2183,41 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return 1
     shutil.rmtree(work, ignore_errors=True)
     return 0
+
+
+def _requests(path: pathlib.Path) -> list[probe.Case]:
+    """Return the requests of a JSON Lines file as given cases.
+
+    Raises:
+        ValueError: If a line is no object of a ``name`` and its ``args``.
+
+    """
+    cases = []
+    with open(path, encoding='utf-8') as handle:
+        for number, line in enumerate(handle, start=1):
+            try:
+                request = json.loads(line)
+            except ValueError:
+                request = None
+            if not (
+                isinstance(request, dict)
+                and (set(request) == {'name', 'args'})
+                and isinstance(request['name'], str)
+                and isinstance(request['args'], dict)
+            ):
+                raise ValueError(
+                    f'Line {number} of {path} is no object of a name and its args.'
+                )
+            origin = f'{path.name}: line {number}'
+            cases.append(
+                probe.Case(
+                    name=request['name'],
+                    args=request['args'],
+                    source=probe.GIVEN,
+                    origin=origin,
+                )
+            )
+    return cases
 
 
 def _container(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:

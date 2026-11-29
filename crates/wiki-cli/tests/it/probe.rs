@@ -65,14 +65,15 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"RE_UPPER","rust":"wiki_pytext::unicode::RE_UPPER"}
     {"name":"RE_CASES","rust":"wiki_pytext::unicode::RE_CASES"}
     {"name":"nfc","rust":"wiki_pytext::unicode::nfc"}
+    {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     "#);
     Ok(())
 }
 
 /// Checks that each request gets the value its function returns, on a line
 /// of its own and in the order of the requests: a text for a text, the code
-/// points a set holds as ranges, and those a mapping holds with what each
-/// maps to.
+/// points a set holds as ranges, those a mapping holds with what each maps
+/// to, and the events of a YAML text up to the tag that is no UTF-8.
 #[test]
 fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -83,6 +84,7 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
         r#"{"name": "RE_CASES", "args": {"first": 0, "last": 200}}"#,
         r#"{"name": "LOWER", "args": {"first": 304, "last": 304}}"#,
         r#"{"name": "nfc", "args": {"text": "e\u0301"}}"#,
+        r#"{"name": "yaml_events", "args": {"text": "a: !<%C0%80> [b]"}}"#,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":"[[a/b|b]]: ..."}
@@ -91,6 +93,40 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     {"returned":[[105,[305]],[115,[383]],[181,[956]]]}
     {"returned":[[304,[105,775]]]}
     {"returned":"é"}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["MappingStartEvent",[0,0,0],[0,0,0],null,null,true,false],["ScalarEvent",[0,0,0],[1,0,1],null,null,[true,false],"","a"],["UnicodeDecodeError",[192,128],0,1]]}
+    "#);
+    Ok(())
+}
+
+/// Checks that the events of a YAML text are each listed as the oracle's
+/// loader lists them, with code-point indexes past a byte order mark, and
+/// that an error, or a tag or directive prefix that is no UTF-8, ends the
+/// list in place of the event the reader does not give.
+#[test]
+fn yaml_events_are_listed_as_the_oracles_loader_lists_them() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let texts = [
+        r#"%YAML 1.1\n%TAG !e! tag:e,2000:\n--- !e!x &a\n- *a\n- 'q'\n- \"\\x41\"\n- |\n  l\n- >\n  f\n- {k: [v]}\n...\n"#,
+        r#"\ufeff\u00e9: \u0001"#,
+        r#"a: [b"#,
+        r#"%YAML 1.3\n---\n"#,
+        r#"%TAG !e! tag:%C0%80\n--- a\n"#,
+        r#"!<%C0%80> [a]"#,
+        r#"!<%C0%80> {a: b}"#,
+    ];
+    let requests: Vec<String> = texts
+        .iter()
+        .map(|text| format!(r#"{{"name": "yaml_events", "args": {{"text": "{text}"}}}}"#))
+        .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[34,2,3],true,[1,1],[["!e!","tag:e,2000:"]]],["SequenceStartEvent",[35,2,4],[43,3,0],"a","tag:e,2000:x",false,false],["AliasEvent",[45,3,2],[47,3,4],"a"],["ScalarEvent",[50,4,2],[53,4,5],null,null,[false,true],"'","q"],["ScalarEvent",[56,5,2],[62,5,8],null,null,[false,true],"\"","A"],["ScalarEvent",[65,6,2],[71,8,0],null,null,[false,true],"|","l\n"],["ScalarEvent",[73,8,2],[79,10,0],null,null,[false,true],">","f\n"],["MappingStartEvent",[81,10,2],[82,10,3],null,null,true,true],["ScalarEvent",[82,10,3],[83,10,4],null,null,[true,false],"","k"],["SequenceStartEvent",[85,10,6],[86,10,7],null,null,true,true],["ScalarEvent",[86,10,7],[87,10,8],null,null,[true,false],"","v"],["SequenceEndEvent",[87,10,8],[88,10,9]],["MappingEndEvent",[88,10,9],[89,10,10]],["SequenceEndEvent",[90,11,0],[90,11,0]],["DocumentEndEvent",[90,11,0],[93,11,3],true],["StreamEndEvent",[94,12,0],[94,12,0]]]}
+    {"returned":[["ReaderError","control characters are not allowed",7,1]]}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["MappingStartEvent",[0,0,0],[0,0,0],null,null,true,false],["ScalarEvent",[0,0,0],[1,0,1],null,null,[true,false],"","a"],["SequenceStartEvent",[3,0,3],[4,0,4],null,null,true,true],["ScalarEvent",[4,0,4],[5,0,5],null,null,[true,false],"","b"],["ParserError","did not find expected ',' or ']'",[5,1,0],"while parsing a flow sequence",[3,0,3]]]}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["ParserError","found incompatible YAML document",[0,0,0],null,null]]}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["UnicodeDecodeError",[116,97,103,58,192,128],4,5]]}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["UnicodeDecodeError",[192,128],0,1]]}
+    {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["UnicodeDecodeError",[192,128],0,1]]}
     "#);
     Ok(())
 }

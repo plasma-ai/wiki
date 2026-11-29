@@ -1,0 +1,5 @@
+%TAG !e! a
+%TAG !e! b
+---  #"\u00e9"!<%41> %TAG !e! tag:e,2000:
+"\L"!local !<%C0%80> "a
+  b""\N"

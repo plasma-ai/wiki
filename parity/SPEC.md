@@ -2378,9 +2378,11 @@ turns on something its arguments do not hold shows as a difference.
   `parity/plugins/parity_probe.py`, in its own interpreter and under a fixed
   hash seed. Behind a name stands the function of v1 that the format map gives
   the name to as `probe`, or one of the script's own functions, which state what
-  Python itself does (`nfc`). The script lists each name with its function and
-  that function's parameters, binds a recorded call to the request that makes
-  it, and cuts the frontmatter block from a file as v1 reads and splits it.
+  Python itself does (`nfc`) or what a library v1 loads with does
+  (`yaml_events`, the events and the error of PyYAML's C parser, as v1 loads
+  it). The script lists each name with its function and that function's
+  parameters, binds a recorded call to the request that makes it, and cuts the
+  frontmatter block from a file as v1 reads and splits it.
 - **Listing.** What an engine lists is held to what v1 has. A function of the
   format map must be at a path its row states (`home`). Something of v1 must
   stand behind every name: a function of the reference side or a character table
@@ -2417,6 +2419,14 @@ turns on something its arguments do not hold shows as a difference.
   (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
   takes no block and no index: a row that states a block as plain text fails the
   run and does not pass with no corpus case.
+- **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
+  an object of a `name` and its `args`, and puts each request to both sides as a
+  case of its own source, `given`, besides the cases of the other sources. A
+  line that is no such object, and a request for a function the run does not
+  compare case by case (one `--name` leaves out, one the second side does not
+  answer for, or a character table), exit 2 before anything is asked. The file
+  carries cases no generator draws, such as the inputs of an earlier study, and
+  never enters the repository when its text is private.
 - **Tables.** A character table (Character Tables) is one case over every code
   point: the engine answers the ranges a set holds, or each code point a mapping
   holds with what it maps to, from a lookup of every code point, and the answer

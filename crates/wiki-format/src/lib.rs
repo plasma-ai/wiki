@@ -4,6 +4,8 @@
 //! `wiki.util.markdown`. `parity/format_map.toml` names the home of each of
 //! their functions and of every pattern text the Python tool holds.
 
+#![forbid(unsafe_code)]
+
 mod frontmatter;
 mod index;
 

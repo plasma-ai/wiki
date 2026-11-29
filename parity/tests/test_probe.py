@@ -40,10 +40,13 @@ __all__ = [
     'test_every_value_of_a_pool_is_a_case',
     'test_function_given_no_corpus_case_is_a_finding',
     'test_character_table_is_held_at_every_code_point',
+    'test_given_requests_are_cases_of_their_own',
+    'test_given_request_for_a_function_the_run_does_not_compare_is_refused',
     'test_probe_command_compares_v1_with_itself',
     'test_probe_command_fails_on_an_engine_that_differs',
     'test_one_seed_asks_an_engine_the_same_requests_on_every_run',
     'test_probe_command_refuses_what_compares_nothing',
+    'test_probe_command_refuses_a_file_of_requests_it_cannot_read',
 ]
 
 # a second engine that answers as v1 does, but for what its settings name:
@@ -242,7 +245,7 @@ def test_v1_answers_its_recorded_and_drawn_cases_alike_under_two_seeds(
         named=named,
         formats=_FORMATS,
         cases=50,
-        only=['quote', 'repair_frontmatter', 'format_link', 'nfc'],
+        only=['quote', 'repair_frontmatter', 'format_link', 'nfc', 'yaml_events'],
         work=tmp_path / 'work',
     )
     assert (result.findings, result.differences) == ((), ())
@@ -256,6 +259,7 @@ def test_v1_answers_its_recorded_and_drawn_cases_alike_under_two_seeds(
     }
     assert counts['format_link'][probe.GENERATED] == 50
     assert counts['nfc'][probe.GENERATED] == 50
+    assert counts['yaml_events'][probe.GENERATED] == 50
     assert result.report['functions']['quote']['python'] == 'wiki.core.format.quote'
 
 
@@ -926,6 +930,88 @@ def test_character_table_is_held_at_every_code_point(
 
 
 @_needs_git
+def test_given_requests_are_cases_of_their_own(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """Each request a run is given is a case of its own source.
+
+    The engine answers one of the two requests otherwise: it shows as a
+    difference with the line of the file it comes from, and both count as
+    given, beside the cases drawn for the function.
+    """
+    requests = [
+        {'name': 'yaml_events', 'args': {'text': 'a: b'}},
+        {'name': 'yaml_events', 'args': {'text': '!<%C0%80> a'}},
+    ]
+    given = [
+        probe.Case(**request, source=probe.GIVEN, origin=f'requests: line {number}')
+        for number, request in enumerate(requests, start=1)
+    ]
+    other = {'returned': [['UnicodeDecodeError', [192, 128], 0, 2]]}
+    second = _engine(
+        tmp_path, engine, named, listed=['yaml_events'], edits=[(requests[1], other)]
+    )
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        cases=5,
+        given=given,
+        work=tmp_path / 'work',
+    )
+    assert result.findings == ()
+    (item,) = result.differences
+    assert (item.case.source, item.case.origin) == (probe.GIVEN, 'requests: line 2')
+    assert item.got == other
+    assert result.report['functions']['yaml_events']['cases'] == {
+        **dict.fromkeys(probe.SOURCES, 0),
+        'generated': 5,
+        'given': 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ('listed', 'only', 'name'),
+    [
+        (['yaml_events'], [], 'nfc'),
+        (['yaml_events', 'nfc'], ['yaml_events'], 'nfc'),
+        (['WHITESPACE'], [], 'WHITESPACE'),
+    ],
+    ids=['unanswered', 'left-out', 'table'],
+)
+@_needs_git
+def test_given_request_for_a_function_the_run_does_not_compare_is_refused(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    listed: Sequence[str],
+    only: Sequence[str],
+    name: str,
+) -> None:
+    """A given request must name a function the run compares case by case.
+
+    One the engine does not answer for, one ``only`` leaves out and a
+    character table, which is compared whole, are each refused before a
+    case is asked.
+    """
+    second = _engine(tmp_path, engine, named, listed=listed, tables={name: []})
+    given = [probe.Case(name=name, args={}, source=probe.GIVEN)]
+    with pytest.raises(ValueError, match=f'names {name!r}'):
+        probe.run(
+            engine,
+            second,
+            python=_python(engine),
+            named=named,
+            only=only,
+            given=given,
+            work=tmp_path / 'work',
+        )
+
+
+@_needs_git
 def test_probe_command_compares_v1_with_itself(
     tmp_path: pathlib.Path,
     capsys: pytest.CaptureFixture[str],
@@ -1056,3 +1142,23 @@ def test_probe_command_refuses_what_compares_nothing(
         cli.main(['probe', *argv, *folders])
     assert raised.value.code == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    'line',
+    ['no json', '["yaml_events", {}]', '{"name": "nfc"}', '{"name": 1, "args": {}}'],
+    ids=['text', 'list', 'no-args', 'name'],
+)
+def test_probe_command_refuses_a_file_of_requests_it_cannot_read(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    line: str,
+) -> None:
+    """A line of the file that is no request exits 2 and names the line."""
+    requests = tmp_path / 'requests.jsonl'
+    requests.write_text(f'{{"name": "nfc", "args": {{"text": "a"}}}}\n{line}\n')
+    folders = ['--work', f'{tmp_path / "work"}', '--out', f'{tmp_path / "out"}']
+    with pytest.raises(SystemExit) as raised:
+        cli.main(['probe', '--requests', f'{requests}', *folders])
+    assert raised.value.code == 2
+    assert 'Line 2 of' in capsys.readouterr().err

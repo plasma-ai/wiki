@@ -4,6 +4,8 @@
 //! has an empty one. The script reads git's files and never runs git, which
 //! refuses a checkout that another user owns.
 
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::fs;
 use std::path::Path;
