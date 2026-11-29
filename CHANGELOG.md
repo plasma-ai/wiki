@@ -112,8 +112,8 @@ may include breaking changes, each listed under a Breaking heading.
   still run. A file that `git status` does not list counts as held too, so these
   commands stop in a sparse checkout that leaves `.wiki/` out, and for a file
   marked skip-worktree or assume-unchanged. A wiki whose settings file git does
-  not hold is restored as before: outside a repository, with a file never
-  committed, or once the file's removal is committed.
+  not hold is restored as before: outside a repository, with a file never staged
+  or committed, or once the file's removal is committed.
 - The stderr line that names a missing `.wiki/settings.json` says to restore the
   file from git, or to run `wiki update` to recreate it with default settings.
   Before, it said only that `wiki update` will restore the file. The line prints
