@@ -10,12 +10,14 @@ use wiki_format::ScalarStyle;
 
 /// Checks that a block holds what a file does, with nothing normalized: a
 /// mark before the fence, the line endings and the spaces at a line's end.
+/// Two blocks are equal when their texts are.
 #[test]
 fn frontmatter_holds_its_text_byte_for_byte() {
     let text = "\u{feff}---\r\nname: page  \r\n---";
     let block = Frontmatter::new(text);
     assert_eq!(block.as_str(), text);
     assert_eq!(block.clone(), block);
+    assert_eq!(Frontmatter::new(text), block);
     assert_ne!(block, Frontmatter::new("---\nname: page\n---"));
 }
 

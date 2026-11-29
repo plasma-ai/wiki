@@ -126,9 +126,10 @@ pub enum IssueCause {
 /// One top-level key of a frontmatter block, with the line that opens it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyLine {
-    /// The key, as the reader resolves it; empty for a key that is no scalar.
-    pub key: String,
-    /// The line of the block the key opens, counted from 0 at the first
-    /// fence.
+    /// The key, as the reader resolves it, or `None` for a key that is a
+    /// sequence or a mapping.
+    pub key: Option<String>,
+    /// The block line the key opens: a line of the block, counted from 0 at
+    /// its first fence, and no line of the file.
     pub line: usize,
 }

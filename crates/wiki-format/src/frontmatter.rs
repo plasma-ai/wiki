@@ -21,11 +21,20 @@ pub use block::ScalarStyle;
 /// one text, so a planner keeps a block as it read it beside every candidate
 /// it derives from it.
 ///
-/// Any text is a block: the value checks nothing about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Any text is a block: the value checks nothing about it. Two blocks are
+/// equal when their texts are, whatever has been read from either.
+#[derive(Debug, Clone)]
 pub struct Frontmatter {
     text: Arc<str>,
 }
+
+impl PartialEq for Frontmatter {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Frontmatter {}
 
 impl Frontmatter {
     /// Wraps the text of a block.
