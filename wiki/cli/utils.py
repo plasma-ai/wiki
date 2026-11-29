@@ -20,6 +20,7 @@ from typing import Any, Literal, Optional
 
 import typer
 
+import wiki.core.wiki
 import wiki.exceptions
 import wiki.util
 from wiki.constants import (
@@ -31,13 +32,7 @@ from wiki.constants import (
     WIKI_SETTINGS,
 )
 from wiki.core.event import Event
-from wiki.core.wiki import (
-    Wiki,
-    _encloses_wiki_error,
-    _now,
-    _pinned_now,
-)
-from wiki.util.git import _git
+from wiki.core.wiki import Wiki
 
 __all__ = [
     'command',
@@ -137,7 +132,7 @@ def command(
                 # NOTE: a private command's exit code is its caller's protocol
                 #   (git reads the merge driver's as the merge outcome), so a
                 #   WIKI_FREEZE_TIME the command never reads must not fail it
-                if (not private) and (_pinned_now() is not None):
+                if (not private) and (wiki.core.wiki._pinned_now() is not None):
                     typer.echo(_PINNED_CLOCK_NOTICE, err=True)
                 return f(*args, **kwargs)
             except (typer.Exit, typer.Abort, typer.BadParameter):
@@ -350,7 +345,8 @@ def trust_root(root: pathlib.Path) -> pathlib.Path:
         settings = _read_global_settings(strict=True)
         # strict admits a dict or no 'trusted' key at all, never another shape
         trusted = settings.get('trusted', {})
-        trusted[str(resolved)] = _now(dt.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+        now = wiki.core.wiki._now(dt.UTC)
+        trusted[str(resolved)] = now.strftime('%Y-%m-%dT%H:%M:%SZ')
         settings['trusted'] = trusted
         content = json.dumps(settings, indent=2, sort_keys=True)
         wiki.util.fs.write_atomic(path, content + '\n')
@@ -490,7 +486,7 @@ def resolve_wiki(
     if not declared:
         nested = _nested_wiki_root(wiki_root)
         if nested is not None:
-            raise _encloses_wiki_error(nested)
+            raise wiki.core.wiki._encloses_wiki_error(nested)
         # an undeclared wiki below an unindexed folder is islanded from
         # this tree -- its own root, not a subtree of one -- and only a
         # guessed root would sweep it up, so refuse rather than absorb
@@ -683,7 +679,7 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     """
     # resolve enclosing git repo (no-op outside one)
     cmd = ['rev-parse', '--show-toplevel']
-    toplevel = _git(cmd, cwd=path, check=False)
+    toplevel = wiki.util.git._git(cmd, cwd=path, check=False)
     if toplevel is None:
         return []
     repo = pathlib.Path(toplevel)
@@ -693,7 +689,7 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         'merge.wiki.name',
         'wiki merge (auto-resolve generated sections)',
     ]
-    _git(cmd, cwd=repo)
+    wiki.util.git._git(cmd, cwd=repo)
     # point the merge driver at the stable CLI entry point -- an absolute
     # path into the installing venv silently breaks on a rebuild/move
     cmd = [
@@ -701,12 +697,12 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         'merge.wiki.driver',
         _MERGE_DRIVER,
     ]
-    _git(cmd, cwd=repo)
+    wiki.util.git._git(cmd, cwd=repo)
     # map index files at the root and pages in the wiki's own file; git names
     # the wiki's place in the repo (an empty prefix at the top level), so no
     # path comparison can misjudge a case-folded or symlinked spelling
     cmd = ['rev-parse', '--show-prefix']
-    prefix = _git(cmd, cwd=path, check=False)
+    prefix = wiki.util.git._git(cmd, cwd=path, check=False)
     # a failed query names no place: map nothing rather than take it for the
     # top level, which would map every page in the repo
     if prefix is None:
@@ -759,7 +755,7 @@ def _append_attributes(
     # read without the optional index lock a plain status takes, which would
     # fail a concurrent git add or commit in the same repository
     cmd = ['--no-optional-locks', 'status', '--porcelain', '--', f'./{path.name}']
-    if _git(cmd, cwd=path.parent, check=False):
+    if wiki.util.git._git(cmd, cwd=path.parent, check=False):
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
         return (
             f'Skipping {path}: it has uncommitted changes, so wiki did not add'
