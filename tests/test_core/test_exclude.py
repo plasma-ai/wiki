@@ -16,6 +16,7 @@ import json
 import pathlib
 import random
 import re
+import sys
 from collections.abc import Iterator
 from typing import Optional
 
@@ -866,9 +867,9 @@ def test_scope_led_by_the_root_name_many_times_is_a_plain_miss(
     root = tmp_path / 'w'
     root.mkdir()
     _make_wiki(root, folders={'core': ['mod']})
-    # enough leading root names that a hint lookup per name would pass the
-    # interpreter's recursion limit
-    depth = 350
+    # a leading root name per frame the interpreter allows, so a hint lookup
+    # that recursed per name would pass the limit whatever each level costs
+    depth = sys.getrecursionlimit()
     name = '/'.join(['w'] * depth + ['core'])
     with pytest.raises(FileNotFoundError) as excinfo:
         Wiki(root).lint(name)
