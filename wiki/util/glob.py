@@ -124,6 +124,9 @@ def literal(pattern: str, /) -> Optional[tuple[str, bool]]:
     return pattern, '/' not in pattern
 
 
+# ------ helper functions
+
+
 def _translate_segment(segment: str) -> str:
     """Translate one path segment's fnmatch-style wildcards to regex source.
 
