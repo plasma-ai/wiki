@@ -576,7 +576,9 @@ one skip of a kind keeps its own line, which names the file (``Skipping
 <path>: invalid name (<rule>)``); two or more print a count line (``Skipped 3
 invalid names``), and the narration then ends with ``Run with --full to list
 each line.`` The stdout summary is ``Updated N file(s).`` or ``Nothing to
-update.``
+update.`` A setting ``.wiki/settings.json`` holds to no effect draws a
+settings warning on stderr before the narration, ``--check`` included (see
+:doc:`/configuration`).
 
 The sweep refuses (exit 2, dry run included) when the scope crosses a nested
 declared wiki or when any in-scope file carries git merge conflict markers
@@ -766,9 +768,15 @@ link), a gitignore fence the probe cannot read inside an enclosing repository
 indexing proceeds unfenced and adopts what the repository ignores), a
 ``.gitattributes`` mapping ``merge=wiki`` with no ``merge.wiki.driver``
 configured — the fresh-clone state where index and page merges silently fall
-back to a plain text merge until ``wiki config`` registers the driver — and
+back to a plain text merge until ``wiki config`` registers the driver —
 index files mapped to ``merge=wiki`` while the wiki's pages are not, so the
-pages merge as plain text until ``wiki config`` adds their mapping. Resolver
+pages merge as plain text until ``wiki config`` adds their mapping, and a
+setting ``.wiki/settings.json`` holds to no effect (an unknown key, an
+``exclude.patterns`` entry with a space at either end, or
+``naming.leading_digits`` false without ``identifier`` in
+``naming.validate``; printed before the other notes and after any resolver
+diagnostic, typed ``settings_warning`` in ``--json``; see
+:doc:`/configuration`). Resolver
 diagnostics (an upward resolution, a missing settings marker or root index,
 an outer index above the declared root) join the notes too — counted in the
 closing summary and typed as ``resolver_notice`` rows in ``--json`` — beside

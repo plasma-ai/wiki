@@ -418,7 +418,9 @@ repository (git missing or broken), so indexing proceeds unfenced; a
 unchecked); and any root-resolution diagnostic the command printed while
 starting — a ``--path`` inside the wiki resolved upward to its root, a
 missing ``.wiki/settings.json`` or root ``_index.md``, or an index chain
-extending above the declared root.
+extending above the declared root. Settings warnings (a key or value
+``.wiki/settings.json`` holds to no effect) count in the closing summary too
+and print before the other notes; see :doc:`/configuration`.
 
 Exempt intentional content
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
