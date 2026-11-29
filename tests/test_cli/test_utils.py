@@ -908,15 +908,15 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
     present.
     """
 
-    class WrapperWiki(Wiki):
+    class SampleWrapperWiki(Wiki):
         """Wiki subclass standing in for a wrapping CLI's default."""
 
     root = tmp_path / 'docs'
     root.mkdir()
     _declare_root(root)
     # the passed default is instantiated for a hookless wiki
-    wiki = resolve_wiki(str(root), default=WrapperWiki)
-    assert type(wiki) is WrapperWiki
+    wiki = resolve_wiki(str(root), default=SampleWrapperWiki)
+    assert type(wiki) is SampleWrapperWiki
     # the bare default remains the base class
     assert type(resolve_wiki(str(root))) is Wiki
     # a hook still overrides any default (once the root is trusted to run it)
@@ -928,7 +928,8 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
         "__all__ = ['HookWiki']\n",
         encoding='utf-8',
     )
-    assert type(resolve_wiki(str(root), default=WrapperWiki)).__name__ == 'HookWiki'
+    hooked = resolve_wiki(str(root), default=SampleWrapperWiki)
+    assert type(hooked).__name__ == 'HookWiki'
 
 
 # ------ command error wrapper

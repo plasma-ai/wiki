@@ -21,7 +21,7 @@ import pytest
 from wiki.constants import WIKI_FREEZE_TIME
 from wiki.core.wiki import Wiki
 
-from ._helpers import CategorizedWiki, _capture_notices, _make_wiki
+from ._helpers import SampleCategorizedWiki, _capture_notices, _make_wiki
 
 __all__ = [
     'test_init_creates_structure',
@@ -537,14 +537,14 @@ def test_settings_warnings_name_only_keys_nothing_reads(
     assert [type(event).__name__ for event in notices] == []
 
     # a subclass's own key is known; a key beside or inside it is named
-    class ReviewedWiki(Wiki):
+    class SampleReviewedWiki(Wiki):
         """Wiki subclass that reads a ``review`` block of its own."""
 
         settings_keys = {**Wiki.settings_keys, 'review': ('owner',)}
 
     settings = {'review': {'owner': 'ada', 'cadence': 7}, 'labels': ['draft']}
     path.write_text(json.dumps(settings), encoding='utf-8')
-    wiki = ReviewedWiki(tmp_path)
+    wiki = SampleReviewedWiki(tmp_path)
     notices = _capture_notices(wiki)
     wiki.update(check=True)
     assert [event.description for event in notices] == [
@@ -1028,7 +1028,7 @@ def test_init_refuses_legacy_layout_before_writing(
         ),
         # the class's category order places the categorized rows
         (
-            CategorizedWiki,
+            SampleCategorizedWiki,
             f'{_HEAD}{_PARENT}{_API}{_STORE}{_CONTENT}',
             f'{_HEAD}{_PARENT}{_STORE}{_API}{_CONTENT}',
         ),
