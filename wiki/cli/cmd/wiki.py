@@ -832,7 +832,7 @@ def update(
         finally:
             if not full:
                 pointer = 'Run with --full to list each line.'
-                for line in _condense(notices, check, pointer):
+                for line in _condense(notices, pointer=pointer, check=check):
                     typer.echo(line, err=True)
         file_count = len(updated)
         s = 's' if file_count != 1 else ''
@@ -925,7 +925,13 @@ def new(
             # during a run, which only a write meets and whose count line
             # names its own remedy
             pointer = 'Run `wiki update --check --full` to list each line.'
-            for line in _condense(notices, False, pointer, unlisted=(WriteSkipEvent,)):
+            lines = _condense(
+                notices,
+                pointer=pointer,
+                unlisted=(WriteSkipEvent,),
+                check=False,
+            )
+            for line in lines:
                 typer.echo(line, err=True)
         typer.echo(f'Created {created}.')
 
@@ -1343,9 +1349,10 @@ def _lint_document(issues: list[Issue], notices: list[Event]) -> dict:
 
 def _condense(
     notices: list[Event],
-    check: bool,
+    *,
     pointer: str,
     unlisted: tuple[type[Event], ...] = (),
+    check: bool,
 ) -> list[str]:
     """Collapse captured update events to one line per category.
 
@@ -1359,11 +1366,11 @@ def _condense(
 
     Args:
         notices: Captured update events, in emission order.
-        check: Whether the run is a ``--check`` dry run.
         pointer: The line that says how to list what a count line of
             ``_UPDATE_NOTE_CATEGORIES`` stands for.
         unlisted: The kinds of ``_UPDATE_NOTE_CATEGORIES`` the pointer's
             command never lists; a count line of one draws no pointer.
+        check: Whether the run is a ``--check`` dry run.
 
     Returns:
         Condensed narration lines, in first-occurrence order.
