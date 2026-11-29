@@ -27,7 +27,7 @@ from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
 
-from .conftest import GIT, WIKI, _env, _git, _git_repo, _wiki
+from .conftest import GIT, _env, _git, _git_repo, _needs_wiki, _wiki
 
 __all__ = [
     'test_command_errors_exit_two',
@@ -366,10 +366,7 @@ _POLICY_COMMANDS = (
     ('match', 'design'),
 )
 
-pytestmark = pytest.mark.skipif(
-    WIKI is None,
-    reason='wiki console script not installed',
-)
+pytestmark = _needs_wiki
 
 
 @pytest.fixture(scope='module')
@@ -6416,15 +6413,22 @@ def test_usage_error_points_at_the_long_help_flag(tmp_path: pathlib.Path) -> Non
     assert "Try 'wiki map --help' for help.\n" in result.stderr
 
 
+@pytest.mark.parametrize(
+    argnames='args',
+    argvalues=[(), ('--',)],
+    ids=['bare', 'end-of-options'],
+)
 def test_wiki_with_no_command_prints_help_as_a_usage_error(
     tmp_path: pathlib.Path,
+    args: tuple[str, ...],
 ) -> None:
-    """Bare ``wiki`` prints the help page on stderr and exits 2.
+    """``wiki`` with no command prints the help page on stderr and exits 2.
 
     The page tells a person what to run next, and the stream and the exit
-    code tell a script that nothing ran.
+    code tell a script that nothing ran. A lone ``--`` names no command
+    either, so it gets the same page.
     """
-    result = _wiki(tmp_path)
+    result = _wiki(tmp_path, *args)
     assert result.returncode == 2, result.stdout + result.stderr
     assert result.stdout == ''
     assert result.stderr == _wiki(tmp_path, '--help').stdout

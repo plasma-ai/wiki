@@ -92,6 +92,13 @@ may include breaking changes, each listed under a Breaking heading.
   repository ignores and a wiki outside a repository draw no note. In `--json`
   its kind is `page_merge_unmapped` (`PageMergeUnmappedEvent`, hook
   `on_page_merge_unmapped`).
+- A public module, `wiki.exceptions`, holds the package's exception classes.
+  `PageDecodeError` is the `UnicodeDecodeError` that `Wiki` raises for a file of
+  the wiki that is not valid UTF-8. Its `path` attribute is the file's path from
+  the wiki root, and a handler for `UnicodeDecodeError` still catches it.
+  `PluginChecksumError` is a `ValueError` for a downloaded Obsidian plugin file
+  that does not match its pinned digest. `Wiki.update_config` catches it and
+  returns the refusal among its warnings.
 
 ### Changed
 

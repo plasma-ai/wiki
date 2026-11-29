@@ -2,7 +2,8 @@
 
 The CLI suite drives the real ``wiki`` console script as a subprocess;
 test modules pull the hermetic runner in with ``from .conftest import
-_wiki`` and skip themselves when the script is not installed.
+_wiki`` and skip themselves with ``_needs_wiki`` when the script is not
+installed.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import sys
 from collections.abc import Mapping
 from typing import Optional
 
+import pytest
+
 from wiki.constants import OFFLINE_MODE
 
 # prefer the console script beside the running interpreter (this checkout's
@@ -22,6 +25,12 @@ from wiki.constants import OFFLINE_MODE
 VENV_BIN = pathlib.Path(sys.executable).parent
 WIKI = shutil.which('wiki', path=VENV_BIN) or shutil.which('wiki')
 GIT = shutil.which('git')
+
+# gates the tests that run the wiki console script
+_needs_wiki = pytest.mark.skipif(
+    WIKI is None,
+    reason='wiki console script not installed',
+)
 
 
 def _env(overlay: Optional[Mapping[str, Optional[str]]] = None) -> dict[str, str]:
