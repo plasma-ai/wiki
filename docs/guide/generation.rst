@@ -656,9 +656,9 @@ notes is clean — lint exits 0.
      - The settings file holds a key the wiki does not know, so it sets
        nothing: a misspelled key leaves its policy off. The key is a dotted
        path inside a block (``exclude.pattern``). Printed before the other
-       notes, after any resolver diagnostic, in file order. Typed ``settings_warning`` in ``--json``, with
-       ``path`` (the settings file), ``key`` and ``reason`` fields (see
-       :doc:`/configuration`).
+       notes, after any resolver diagnostic, in file order. Typed
+       ``settings_warning`` in ``--json``, with ``path`` (the settings file),
+       ``key`` and ``reason`` fields (see :doc:`/configuration`).
    * - ``.wiki/settings.json: exclude.patterns entry '<pattern>' starts or ends with a space (the space is part of the pattern)``
      - The pattern is matched as written, so it excludes only a name that
        carries the space: remove the space to exclude the name beside it.
