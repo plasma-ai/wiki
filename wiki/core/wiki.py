@@ -76,7 +76,7 @@ _STAMP_DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
 # offset's seconds wherever the rest still parses, so none of these follows it
 _STAMP_DIGITS = ('%Y', '%m', '%d', '%H', '%M', '%S', *'0123456789')
 
-# the instants an authored timestamp.format must read back. A misread
+# the instants an authored timestamp.format must read back -- a misread
 # regroups digits, which %m and %d allow only on nonzero ones: so the month,
 # day, minute and second hold two nonzero digits in every zone, and the
 # hours sit twelve apart, so one of the two opens on a nonzero digit
@@ -89,7 +89,8 @@ _STAMP_PROBES = (
 # since every map row and parent index link reproduces the whole desc
 _DESC_NOTE_CHARS = 500
 
-# how much of a wrong settings value an error prints before cutting it
+# how much of a wrong settings value an error prints before cutting it: one
+# standard terminal width, so the value alone never wraps the error
 _VALUE_CHARS = 80
 
 # closing words shared by the index merge driver's repair hints, which it
@@ -191,19 +192,10 @@ class Wiki:
     index_delimiter: str = '***'
     category_order: Optional[list[str]] = None
     #: the keys ``.wiki/settings.json`` may hold: each block with the keys
-    #: read inside it. A key outside the table draws a settings warning, so
+    #: read inside it; a key outside the table draws a settings warning, so
     #: a subclass that reads a key of its own lists it here
     settings_keys: dict[str, tuple[str, ...]] = {
-        'naming': (
-            'validate',
-            'allow',
-            'deny',
-            'pattern',
-            'min_length',
-            'max_length',
-            'leading_digits',
-            'reserved',
-        ),
+        'naming': tuple(_NAMING_DEFAULTS),
         'timestamp': ('timezone', 'format'),
         'map': ('desc_limit', 'indent', 'ellipsis'),
         'titles': ('required',),
@@ -762,10 +754,7 @@ class Wiki:
             else:
                 reason = None
             if reason is not None:
-                raise ValueError(
-                    f'Invalid links.external folder {folder!r}: {reason}'
-                    f' in {WIKI_SETTINGS}.'
-                )
+                raise _link_folder_error(folder, reason)
             # one folder, one entry: a repeated spelling adds nothing
             if any(joined == seen for _folder, seen in result):
                 continue
@@ -850,9 +839,8 @@ class Wiki:
         """
         for folder, joined in self._links_policy:
             if pathlib.Path(os.path.realpath(joined)).is_relative_to(self._root):
-                raise ValueError(
-                    f'Invalid links.external folder {folder!r}: resolves inside'
-                    f' the wiki root through an alias in {WIKI_SETTINGS}.'
+                raise _link_folder_error(
+                    folder, 'resolves inside the wiki root through an alias'
                 )
 
     @functools.cached_property
@@ -1041,6 +1029,7 @@ class Wiki:
         # a literal ./<path>, so no character of a folder's name reads as
         # pathspec magic or as a glob that matches a sibling
         cmd = [
+            '--no-optional-locks',
             '--literal-pathspecs',
             'ls-files',
             '-z',
@@ -1310,10 +1299,9 @@ class Wiki:
             return
         if not self._git_read(['config', '--get', 'merge.wiki.driver']):
             self.on_merge_driver_unconfigured()
-        # NOTE: the ignored-wiki test reads the fence's batch probe, which
-        #   lint's walk runs for the first entry it weighs against the fence,
-        #   so the note costs a git call of its own only where the walk
-        #   weighs none (a wiki that holds nothing but its root index)
+        # the ignored-wiki test runs the fence's batch probe, which lint's walk
+        # then reuses, so only a wiki whose walk weighs no entry pays a git call
+        # for it
         if (f'{_PAGE_PROBE}: merge: wiki' not in lines) and not self._gitignored_wiki:
             self.on_page_merge_unmapped()
 
@@ -2898,10 +2886,10 @@ class Wiki:
         self._validate_settings()
         # compile pattern
         flags = re.IGNORECASE if ignore_case else 0
-        # NOTE: the parser refuses a repeat count past its limit and a nesting
-        #   past the interpreter's stack with errors of their own
+        # the parser refuses a repeat count past its limit and a nesting past
+        # the interpreter's stack with errors of their own
         try:
-            regex = wiki.util.re.quiet_compile(pattern, flags)
+            regex = wiki.util.re.quiet_compile(pattern, flags=flags)
         except (re.error, OverflowError, RecursionError) as e:
             raise ValueError(f'Invalid regex {pattern!r}: {e}') from e
         # resolve folder scope
@@ -4804,11 +4792,10 @@ class Wiki:
         try:
             return path.read_text(encoding='utf-8')
         except UnicodeDecodeError as e:
-            # the base class's own arguments, with the path bound after: an
-            # error built this way pickles, so it crosses a process boundary
-            error = PageDecodeError(e.encoding, e.object, e.start, e.end, e.reason)
-            error.path = str(path.relative_to(self._root))
-            raise error from e
+            relpath = str(path.relative_to(self._root))
+            raise PageDecodeError(
+                e.encoding, e.object, e.start, e.end, e.reason, path=relpath
+            ) from e
 
     def _has_crlf(self: Wiki, path: pathlib.Path) -> bool:
         r"""Return ``True`` if ``path``'s bytes carry CR line endings.
@@ -6548,9 +6535,14 @@ class Wiki:
             relpath = path.relative_to(self._root)
             # name each character by its code point, with the escape that
             # spells it where one letter does
-            named = ', '.join(
-                f'{code} ({escape})' if escape else code for code, escape in controls
-            )
+            names = []
+            for code, escape in controls:
+                if escape:
+                    names.append(f'{code} ({escape})')
+                else:
+                    names.append(code)
+            named = ', '.join(names)
+            characters = [code for code, _ in controls]
             result.append(
                 Issue(
                     f'{relpath}: Control character in {field} (line {line}):'
@@ -6559,7 +6551,7 @@ class Wiki:
                     path=str(relpath),
                     field=field,
                     line=line,
-                    characters=[code for code, _ in controls],
+                    characters=characters,
                 )
             )
         return result
@@ -6627,14 +6619,13 @@ class Wiki:
         start = len(frontmatter.split('\n')) if frontmatter else 0
         generated = None
         if path.name == WIKI_INDEX:
-            start = next(
-                (
-                    index + 1
-                    for index in range(start, len(lines))
-                    if lines[index].rstrip() == self.index_delimiter
-                ),
-                len(lines),
-            )
+            # find the first delimiter; the authored text starts below it
+            end = len(lines)
+            for index in range(start, len(lines)):
+                if lines[index].rstrip() == self.index_delimiter:
+                    end = index + 1
+                    break
+            start = end
         else:
             heading = wiki.util.markdown.find_heading('\n'.join(lines[start:]))
             if heading is not None:
@@ -7147,6 +7138,27 @@ class PageDecodeError(UnicodeDecodeError):
     #: the file's path, relative to the wiki root
     path: str
 
+    def __init__(
+        self: PageDecodeError,
+        encoding: str,
+        object: bytes,
+        start: int,
+        end: int,
+        reason: str,
+        /,
+        *,
+        path: str,
+    ) -> None:
+        """Bind the codec's arguments and the file's ``path``."""
+        super().__init__(encoding, object, start, end, reason)
+        self.path = path
+
+    def __reduce__(
+        self: PageDecodeError,
+    ) -> tuple[functools.partial[PageDecodeError], tuple[Any, ...]]:
+        """Rebuild the error with its ``path``, so it crosses a process boundary."""
+        return functools.partial(type(self), path=self.path), self.args
+
     def __str__(self: PageDecodeError) -> str:
         """Return the error line: the path, the byte and the remedy."""
         return f'{self.path}: {_invalid_utf8(self)}; re-save the file as UTF-8'
@@ -7429,7 +7441,7 @@ class SettingsRestoreEvent(Event):
 
 
 class SettingsWarningEvent(Event):
-    """Emitted for a setting that is accepted and does nothing as written."""
+    """Emitted when a command warns of a setting the file holds to no effect."""
 
     path: str
     key: str
@@ -7754,6 +7766,13 @@ def _malformed_json_error(name: str, e: Exception) -> ValueError:
 def _unreadable_settings_error(reason: str) -> ValueError:
     """Build the unreadable-settings error, naming the file and the cause."""
     return ValueError(f'Cannot read {WIKI_SETTINGS} ({reason}).')
+
+
+def _link_folder_error(folder: str, reason: str) -> ValueError:
+    """Build the invalid ``links.external`` folder error, naming the folder."""
+    return ValueError(
+        f'Invalid links.external folder {folder!r}: {reason} in {WIKI_SETTINGS}.'
+    )
 
 
 def _as_json(value: Any) -> str:

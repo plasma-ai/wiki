@@ -186,8 +186,9 @@ never author content there. Contents:
    with the full ``naming`` defaults block so the knobs are discoverable;
    a restored marker is bare ``{}`` — both mean the same defaults, so a
    restored file holds no custom policy. A missing file that git still holds
-   is not replaced: the commands that sweep the wiki stop until it is
-   restored from git (see :doc:`/configuration`).
+   is not replaced: ``wiki update``, ``wiki new``, ``wiki lint``,
+   ``wiki config`` and a scaffolding ``wiki init`` stop until it is restored
+   from git (see :doc:`/configuration`).
 
 ``cache/``
    Derived state: the word-counts cache and the ``wiki search`` index (see

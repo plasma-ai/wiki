@@ -210,9 +210,12 @@ def version(app: typer.Typer) -> typer.Typer:
         help=version_help,
     )
 
-    # NOTE: the group runs with no command only to refuse the run, so its
-    #   usage line names the command as required, whatever click would
-    #   derive from invoke_without_command
+    # NOTE: unlike the version-flag pattern's otherwise empty root callback,
+    #   this one has a body: a run with no command is a usage error whose
+    #   message is the help page, which an empty callback cannot produce. The
+    #   group runs with no command only to refuse the run, so its usage line
+    #   names the command as required, whatever click would derive from
+    #   invoke_without_command
     @app.callback(
         invoke_without_command=True,
         subcommand_metavar='COMMAND [ARGS]...',
@@ -832,7 +835,7 @@ def update(
         finally:
             if not full:
                 pointer = 'Run with --full to list each line.'
-                for line in _condense(notices, check, pointer):
+                for line in _condense(notices, pointer=pointer, check=check):
                     typer.echo(line, err=True)
         file_count = len(updated)
         s = 's' if file_count != 1 else ''
@@ -925,7 +928,13 @@ def new(
             # during a run, which only a write meets and whose count line
             # names its own remedy
             pointer = 'Run `wiki update --check --full` to list each line.'
-            for line in _condense(notices, False, pointer, unlisted=(WriteSkipEvent,)):
+            lines = _condense(
+                notices,
+                pointer=pointer,
+                unlisted=(WriteSkipEvent,),
+                check=False,
+            )
+            for line in lines:
                 typer.echo(line, err=True)
         typer.echo(f'Created {created}.')
 
@@ -1203,14 +1212,11 @@ def merge(app: typer.Typer) -> typer.Typer:
     pathname = typer.Argument(..., help=pathname_help)
 
     # a %P pathname may lead with a dash; never parse it as an option
+    context_settings = {'ignore_unknown_options': True}
+
     # NOTE: a help option is one too: -h.md read as a help flag would exit 0
     #   with nothing merged, which git takes for a clean merge
-    @command(
-        app=app,
-        name='_merge',
-        context_settings={'ignore_unknown_options': True},
-        add_help_option=False,
-    )
+    @command(app, '_merge', context_settings=context_settings, add_help_option=False)
     def _merge(
         base: str = base,
         ours: str = ours,
@@ -1346,9 +1352,10 @@ def _lint_document(issues: list[Issue], notices: list[Event]) -> dict:
 
 def _condense(
     notices: list[Event],
-    check: bool,
+    *,
     pointer: str,
     unlisted: tuple[type[Event], ...] = (),
+    check: bool,
 ) -> list[str]:
     """Collapse captured update events to one line per category.
 
@@ -1362,11 +1369,11 @@ def _condense(
 
     Args:
         notices: Captured update events, in emission order.
-        check: Whether the run is a ``--check`` dry run.
         pointer: The line that says how to list what a count line of
             ``_UPDATE_NOTE_CATEGORIES`` stands for.
         unlisted: The kinds of ``_UPDATE_NOTE_CATEGORIES`` the pointer's
             command never lists; a count line of one draws no pointer.
+        check: Whether the run is a ``--check`` dry run.
 
     Returns:
         Condensed narration lines, in first-occurrence order.
@@ -1511,8 +1518,8 @@ def _echo_unapplied_settings(root: pathlib.Path, settings: Optional[dict]) -> No
     """
     if settings is None:
         return
-    # NOTE: the engine reads a missing file as all defaults, as it reads an
-    #   empty object, so only a file that stands is compared
+    # the engine reads a missing file as all defaults, as it reads an empty
+    # object, so only a file that stands is compared
     held = None
     if (root / WIKI_SETTINGS).is_file():
         try:

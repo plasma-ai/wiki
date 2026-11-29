@@ -488,7 +488,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(
     files: dict[str, str],
     expected: bool,
 ) -> None:
-    """Index files mapped to the merge driver and pages not draws one note.
+    """Index files mapped to the merge driver with pages unmapped draw one note.
 
     Such a wiki merges its indexes through the driver and its pages as
     plain text, which conflict on their ``updated:`` lines. The note is

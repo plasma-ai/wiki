@@ -154,8 +154,9 @@ Seeding and restoration are asymmetric:
   below) so the knobs are discoverable, or with the object passed via
   ``--settings '<json>'``. The seed is held to the same strict JSON and
   validated before anything is written, and re-init never overwrites an
-  existing settings file: when ``--settings`` names something else than the
-  file holds, ``init`` says so on stderr and exits 0 (see :doc:`/cli/index`).
+  existing settings file: when ``--settings`` names something other than
+  what the file holds, ``init`` says so on stderr and exits 0 (see
+  :doc:`/cli/index`).
 - ``wiki update`` and ``wiki config`` restore a *missing* file as ``{}`` —
   all defaults; custom policy is never re-invented — when git holds no copy
   of it: outside a repository, or in one whose ``HEAD`` commit and index both

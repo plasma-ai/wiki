@@ -14,10 +14,11 @@ may include breaking changes, each listed under a Breaking heading.
   directive is a settings error that names it. So is a digit straight after
   `%z`, whether a directive or a literal one (`%z%H`), since it can read as the
   offset's seconds, and so is a format whose stamp does not parse back, such as
-  `%Y %Y`. Before, wiki accepted any `strftime` string: some blanked every stamp
-  (`%Ez`), some made lint report every file (`%s`), and `%Y %Y` crashed lint. A
-  wiki with such a format changes it and rewrites its stamps by hand, as any
-  format change requires.
+  `%Y %Y`. A NUL character anywhere in the format is refused too, since a stamp
+  that holds one never reads back. Before, wiki accepted any `strftime` string:
+  some blanked every stamp (`%Ez`), some made lint report every file (`%s`), and
+  `%Y %Y` crashed lint. A wiki with such a format changes it and rewrites its
+  stamps by hand, as any format change requires.
 - A number on the command line takes an optional sign and plain digits only, and
   must fit a signed 64-bit integer. That covers the bounds of a `wiki read`
   slice and the options `map --depth`, `map --desc-limit` and `search --limit`.
@@ -28,14 +29,15 @@ may include breaking changes, each listed under a Breaking heading.
 
 ### Added
 
-- `wiki init`, `wiki update`, `wiki new` and `wiki lint` warn about a key in
-  `.wiki/settings.json` that wiki does not know, at the top level or inside a
-  block, named as a dotted path:
-  `.wiki/settings.json: unknown key 'exclude.pattern' (ignored)`. Each key gets
-  one stderr line per run, before the command's other notes, in the order the
-  keys stand in the file. The key is still ignored and exit codes do not change.
-  `wiki lint --json` lists each warning in its document instead, as a note of
-  kind `settings_warning` with `path`, `key` and `reason` fields, and
+- `wiki init` (when it scaffolds a wiki), `wiki update`, `wiki new` and
+  `wiki lint` warn about a key in `.wiki/settings.json` that wiki does not know,
+  at the top level or inside a block, named as a dotted path:
+  `.wiki/settings.json: unknown key 'exclude.pattern' (ignored)`. Each warning
+  prints once per run, on stderr, before the command's other notes, in the order
+  the keys stand in the file. The key is still ignored and exit codes do not
+  change. `wiki lint --json` lists each warning in its document instead, as a
+  note of kind `settings_warning` (`SettingsWarningEvent`, hook
+  `on_settings_warning`) with `path`, `key` and `reason` fields, and
   `wiki lint --count` only counts it. `wiki read`, `search`, `match`, `map`,
   `config` and the merge driver print none. A `.wiki/wiki.py` hook that reads a
   key of its own lists it in its class's `settings_keys` table.
@@ -49,9 +51,9 @@ may include breaking changes, each listed under a Breaking heading.
   `--settings was not applied: init leaves the settings of the wiki at <path> as they are.`
   It still exits 0, and `--quiet` does not hide the line. The same object in
   another key order or spacing prints nothing.
-- `-h` works as `--help`, on `wiki` and on every command.
-- `wiki` with no command prints the help page, on stderr, and exits 2. Before,
-  it printed a usage line and `Error: Missing command.`
+- `-h` works as `--help`, on `wiki` and on every command but the merge driver's
+  `wiki _merge`, which takes no help option, so a pathname such as `-h.md` is
+  always merged.
 - `wiki lint` reports a `name`, `title`, `desc` or `category` in double quotes
   that holds a control character. YAML reads a backslash there as an escape, so
   `"$\frac{1}{2}$"` holds a form feed, and `wiki update` copies it into the
@@ -69,14 +71,16 @@ may include breaking changes, each listed under a Breaking heading.
   the form feed a tool leaves where `\frac` stood. There is one note for each
   file, with the first line and the count, and a `no-lint` region is skipped. It
   is a note under `lint.strict` too. In `--json` its kind is
-  `content_control_character`.
+  `content_control_character` (`ContentControlCharacterEvent`, hook
+  `on_content_control_character`).
 - `wiki lint` notes a wiki whose index files are mapped to the merge driver but
   whose pages are not: git maps the root `_index.md` to `merge=wiki` and not a
   page in the wiki root. Such pages merge as plain text and conflict on their
   `updated:` lines. `wiki config` adds the mapping, in a `.gitattributes` in the
   wiki root that you commit. A wiki with no mapping at all, a wiki the
   repository ignores and a wiki outside a repository draw no note. In `--json`
-  its kind is `page_merge_unmapped`.
+  its kind is `page_merge_unmapped` (`PageMergeUnmappedEvent`, hook
+  `on_page_merge_unmapped`).
 
 ### Changed
 
@@ -108,8 +112,8 @@ may include breaking changes, each listed under a Breaking heading.
   still run. A file that `git status` does not list counts as held too, so these
   commands stop in a sparse checkout that leaves `.wiki/` out, and for a file
   marked skip-worktree or assume-unchanged. A wiki whose settings file git does
-  not hold is restored as before: outside a repository, with a file never
-  committed, or once the file's removal is committed.
+  not hold is restored as before: outside a repository, with a file never staged
+  or committed, or once the file's removal is committed.
 - The stderr line that names a missing `.wiki/settings.json` says to restore the
   file from git, or to run `wiki update` to recreate it with default settings.
   Before, it said only that `wiki update` will restore the file. The line prints
@@ -127,6 +131,8 @@ may include breaking changes, each listed under a Breaking heading.
   read a page it meant to slice. `wiki read` also checks its slice before it
   looks for the wiki, so a malformed slice is reported as one whatever a
   non-empty `--path` names.
+- `wiki` with no command prints the help page, on stderr, and exits 2. Before,
+  it printed a usage line and `Error: Missing command.`
 
 ### Fixed
 
@@ -139,15 +145,17 @@ may include breaking changes, each listed under a Breaking heading.
   in place of a raw Python error or, for a number in `naming.reserved`, no error
   at all.
 - A `.wiki/settings.json` that cannot be read (no permission, a folder or a
-  symlink loop at its path, a file where the `.wiki` folder belongs, a
-  byte-order mark) gets an error that names the file and the cause, such as
+  symlink loop at its path, a file where the `.wiki` folder belongs) gets an
+  error that names the file and the cause, such as
   `Cannot read .wiki/settings.json (Permission denied).`, in place of a raw
   Python error. A folder or a symlink loop at the path is no longer first
   reported as a missing settings file that `wiki update` will restore, and
   neither a symlink loop nor a file in place of `.wiki` leaves `map` and `lint`
-  running on default settings. A byte-order mark gets a message that says to
-  remove it. A `links.external` wiki's settings file gets the same sentence
-  after its `links.external wiki '<path>': ` prefix.
+  running on default settings. A byte-order mark, which drew Python's
+  `Unexpected UTF-8 BOM` sentence after
+  `Malformed JSON in .wiki/settings.json: `, gets a message that says to remove
+  it. A `links.external` wiki's settings file gets the same sentence after its
+  `links.external wiki '<path>': ` prefix.
 - A page that is not valid UTF-8 stops `wiki read`, `wiki update` and
   `wiki lint` with a message that leads with the page's path and gives the
   offset of the first invalid byte, such as

@@ -32,7 +32,7 @@ from .conftest import GIT, WIKI, _env, _git, _git_repo, _wiki
 __all__ = [
     'test_command_errors_exit_two',
     'test_empty_path_is_a_usage_error',
-    'test_empty_path_error_order',
+    'test_empty_path_is_the_first_error_a_command_reports',
     'test_untrusted_hook_refusal_exits_two',
     'test_update_check_separates_pending_from_error',
     'test_page_that_is_not_utf8_stops_a_command_naming_the_byte',
@@ -46,7 +46,7 @@ __all__ = [
     'test_init_quiet_suppresses_chatter',
     'test_settings_file_refuses_text_that_is_not_strict_json',
     'test_init_refuses_settings_that_are_not_strict_json',
-    'test_settings_nesting_is_refused_from_128_levels',
+    'test_settings_nested_127_levels_deep_are_read',
     'test_settings_file_that_cannot_be_read_is_named_with_its_cause',
     'test_lost_settings_file_that_git_holds_stops_every_sweep',
     'test_missing_settings_file_that_git_does_not_hold_is_recreated',
@@ -510,7 +510,7 @@ def test_empty_path_is_a_usage_error(
     ],
     ids=['bad-slice', 'exclusive-pair', 'bad-number'],
 )
-def test_empty_path_error_order(
+def test_empty_path_is_the_first_error_a_command_reports(
     tmp_path: pathlib.Path,
     args: tuple[str, ...],
     error: str,
@@ -902,16 +902,16 @@ def test_init_refuses_settings_that_are_not_strict_json(
     assert not root.exists()
 
 
-def test_settings_nesting_is_refused_from_128_levels(tmp_path: pathlib.Path) -> None:
-    """Settings nested 127 levels deep are read; one level more is refused.
+def test_settings_nested_127_levels_deep_are_read(tmp_path: pathlib.Path) -> None:
+    """Settings nested 127 levels deep are seeded and read back.
 
     The depth is counted on the text before it is parsed, so the limit is
-    the same on every interpreter, whatever its stack allows.
+    the same on every interpreter, whatever its stack allows. One level
+    more is refused, as ``_not_strict_json`` checks.
     """
     limit = 127
     # an object holding arrays, one inside the next
     accepted = '{"x": ' + '[' * (limit - 1) + ']' * (limit - 1) + '}'
-    refused = '{"x": ' + '[' * limit + ']' * limit + '}'
     root = tmp_path / 'wiki'
 
     # the deepest seed is written, and the file it makes is read back
@@ -919,17 +919,6 @@ def test_settings_nesting_is_refused_from_128_levels(tmp_path: pathlib.Path) -> 
     assert seeded.returncode == 0, seeded.stdout + seeded.stderr
     listed = _wiki(tmp_path, 'map', '--path', str(root))
     assert listed.returncode == 0, listed.stdout + listed.stderr
-
-    # one level more stops both readers
-    _write(root / '.wiki' / 'settings.json', refused)
-    listed = _wiki(tmp_path, 'map', '--path', str(root))
-    assert listed.returncode == 2, listed.stdout + listed.stderr
-    assert 'nested more than 127 levels deep' in listed.stderr
-    fresh = tmp_path / 'fresh'
-    seeded = _wiki(tmp_path, 'init', '--path', str(fresh), '--settings', refused)
-    assert seeded.returncode == 2, seeded.stdout + seeded.stderr
-    assert 'nested more than 127 levels deep' in seeded.stderr
-    assert not fresh.exists()
 
 
 @pytest.mark.parametrize(
@@ -2046,7 +2035,7 @@ def test_update_counts_files_with_malformed_frontmatter(tmp_path: pathlib.Path) 
             '3 empty or truncated indexes (restore from git or delete to rebuild)',
         ),
     ],
-    ids=['invalid_name', 'concurrent_edit', 'malformed_frontmatter', 'empty_index'],
+    ids=['invalid-name', 'concurrent-edit', 'malformed-frontmatter', 'empty-index'],
 )
 def test_update_names_a_lone_skip_and_counts_a_repeated_kind(
     tmp_path: pathlib.Path,
@@ -2085,6 +2074,7 @@ def test_update_names_a_lone_skip_and_counts_a_repeated_kind(
     runs = [[]] if racing else [[], ['--check']]
     for args in runs:
         three = _wiki(root, 'update', *args, '--path', str(root))
+        assert three.returncode == 0, (args, three.stdout + three.stderr)
         lines = three.stderr.splitlines()
         assert many in lines
         assert lone not in lines
@@ -2580,10 +2570,11 @@ def test_scope_that_is_not_found_suggests_the_fix(tmp_path: pathlib.Path) -> Non
         assert result.returncode == 2, name
         assert result.stderr == f'Error: {line}\n'
     # every command that takes a scope resolves it the same way
+    page_line = lines['core/design']
     for command in (('update', '--check'), ('map',), ('search', 'x'), ('match', 'x')):
         result = _wiki(tmp_path, *command, 'core/design', '--path', 'wiki')
         assert result.returncode == 2, command
-        assert result.stderr == f'Error: {lines["core/design"]}\n'
+        assert result.stderr == f'Error: {page_line}\n'
 
 
 def test_exclude_patterns_end_to_end(tmp_path: pathlib.Path) -> None:
@@ -2981,14 +2972,14 @@ def test_lint_fails_on_latex_in_a_double_quoted_desc(tmp_path: pathlib.Path) -> 
     assert _wiki(root, 'update', '--path', str(root)).returncode == 0
 
     prose = _wiki(root, 'lint', '--path', str(root))
-    assert prose.returncode == 1
+    assert prose.returncode == 1, prose.stdout + prose.stderr
     assert prose.stdout.splitlines()[0] == (
         'bound.md: Control character in desc (line 3): U+000A (\\n), U+0009 (\\t),'
         ' U+000C (\\f); a backslash starts an escape inside double quotes, so write'
         ' LaTeX in single quotes or a block scalar, or double each backslash'
     )
     as_json = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert as_json.returncode == 1
+    assert as_json.returncode == 1, as_json.stdout + as_json.stderr
     assert json.loads(as_json.stdout)['issues'] == [
         {
             'severity': 'issue',
@@ -3019,7 +3010,7 @@ def test_lint_notes_a_form_feed_in_a_page_body(tmp_path: pathlib.Path) -> None:
     line = 'half.md: Control character in content (line 10): U+000C'
     assert line in prose.stderr.splitlines()
     as_json = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert as_json.returncode == 0
+    assert as_json.returncode == 0, as_json.stdout + as_json.stderr
     notes = json.loads(as_json.stdout)['notes']
     assert [note for note in notes if note['kind'] == 'content_control_character'] == [
         {
@@ -3037,7 +3028,7 @@ def test_lint_notes_a_form_feed_in_a_page_body(tmp_path: pathlib.Path) -> None:
     _write(root / 'third.md', _page('third', 'A third.', 'The value $\x0crac13$.'))
     assert _wiki(root, 'update', '--path', str(root)).returncode == 0
     condensed = _wiki(root, 'lint', '--path', str(root))
-    assert condensed.returncode == 0
+    assert condensed.returncode == 0, condensed.stdout + condensed.stderr
     assert '2 files have control characters in content' in condensed.stderr.splitlines()
 
 
@@ -3390,7 +3381,7 @@ def test_match_invalid_regex_reports_error(wiki: pathlib.Path, pattern: str) -> 
     same words as a syntax error.
     """
     result = _wiki(wiki, 'match', pattern, '--path', str(wiki))
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     # one line names the pattern as a regex, ahead of the parser's reason
     assert result.stderr.startswith(f'Error: Invalid regex {pattern!r}: ')
     assert result.stderr.count('\n') == 1
@@ -3645,7 +3636,7 @@ def test_search_json_prints_an_empty_list_for_no_match(wiki: pathlib.Path) -> No
     """
     args = ('search', 'zzz_no_such_token', '--json', '--path', str(wiki))
     result = _wiki(wiki, *args)
-    assert result.returncode == 1
+    assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout == '[]\n'
     assert json.loads(result.stdout) == []
     assert result.stderr == 'No matches found.\n'
@@ -3728,7 +3719,7 @@ def test_number_options_take_plain_digits_only(
     """
     option, value = args[-2:]
     result = _wiki(wiki, *args, '--path', str(wiki))
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert result.stdout == ''
     error = f"Error: Invalid value for '{option}': {value!r} is not a valid integer."
     assert result.stderr.splitlines()[-1] == error
@@ -3942,12 +3933,12 @@ def test_read_checks_its_slice_before_the_wiki(tmp_path: pathlib.Path) -> None:
     """
     missing = tmp_path / 'nonexistent'
     result = _wiki(tmp_path, 'read', 'a/p', '--path', str(missing), '--lines', 'zz')
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert "Invalid slice format: 'zz'" in result.stderr
     assert 'No wiki' not in result.stderr
     # a well-formed slice leaves the missing wiki as the error
     result = _wiki(tmp_path, 'read', 'a/p', '--path', str(missing), '--lines', '0:1')
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert 'No wiki' in result.stderr
 
 
@@ -4317,7 +4308,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
         unmapped
     ]
     as_json = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert as_json.returncode == 0
+    assert as_json.returncode == 0, as_json.stdout + as_json.stderr
     notes = json.loads(as_json.stdout)['notes']
     assert [note for note in notes if 'merge' in note['kind']] == [
         {'severity': 'note', 'kind': 'page_merge_unmapped', 'text': unmapped}
@@ -4326,7 +4317,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
     # a clone with no driver registered either draws that note first
     _git(tmp_path, 'config', '--unset', 'merge.wiki.driver')
     both = _wiki(root, 'lint', '--path', str(root), '--json')
-    assert both.returncode == 0
+    assert both.returncode == 0, both.stdout + both.stderr
     notes = json.loads(both.stdout)['notes']
     assert [note['kind'] for note in notes if 'merge' in note['kind']] == [
         'merge_driver_unconfigured',
@@ -4336,7 +4327,7 @@ def test_lint_notes_pages_unmapped_to_the_merge_driver(tmp_path: pathlib.Path) -
     # config wires both halves, and neither note is left
     assert _wiki(root, 'config', '--path', str(root)).returncode == 0
     wired = _wiki(root, 'lint', '--path', str(root))
-    assert wired.returncode == 0
+    assert wired.returncode == 0, wired.stdout + wired.stderr
     assert 'merge=wiki' not in wired.stderr
 
 
@@ -6361,7 +6352,20 @@ def test_version_flag_reports_a_version(tmp_path: pathlib.Path) -> None:
         ('lint',),
         ('map',),
     ],
-    ids=lambda command: command[0] if command else 'wiki',
+    ids=[
+        'wiki',
+        'install',
+        'init',
+        'config',
+        'trust',
+        'read',
+        'search',
+        'match',
+        'update',
+        'new',
+        'lint',
+        'map',
+    ],
 )
 def test_short_help_flag_prints_the_help_page(
     tmp_path: pathlib.Path,
@@ -6379,7 +6383,7 @@ def test_short_help_flag_prints_the_help_page(
 def test_usage_error_points_at_the_long_help_flag(tmp_path: pathlib.Path) -> None:
     """A usage error names ``--help`` as the way to the help page."""
     result = _wiki(tmp_path, 'map', '--depth', 'deep')
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert "Try 'wiki map --help' for help.\n" in result.stderr
 
 
@@ -6392,7 +6396,7 @@ def test_wiki_with_no_command_prints_help_as_a_usage_error(
     code tell a script that nothing ran.
     """
     result = _wiki(tmp_path)
-    assert result.returncode == 2
+    assert result.returncode == 2, result.stdout + result.stderr
     assert result.stdout == ''
     assert result.stderr == _wiki(tmp_path, '--help').stdout
     assert result.stderr.startswith('Usage: wiki [OPTIONS] COMMAND [ARGS]...\n')

@@ -422,7 +422,9 @@ See `pyproject.toml` for formatter/linter config.
   flag would exit 0 with nothing merged
 - Do not inline method calls in `typer.echo()` — assign to a variable first
 - When mixing positional and keyword args in multi-line calls, pass all as
-  kwargs (unless the param is positional-only with `/`)
+  kwargs, except a single obvious main argument and an argument Python will not
+  take by name (a positional-only parameter, or one `*args` collects, as
+  `typer.Option` collects its flag strings)
 - A command never catches `Exception` itself; the `@command` wrapper owns that.
   The one sanctioned case is the `_merge` driver. A merge driver passes git's
   merge exit code through, and hook code is loaded from outside the package and
@@ -507,11 +509,12 @@ the interpreter's zone database.
 `init`, `update`, `new` and `lint` then call `self._warn_settings()`, which
 emits a `settings_warning` notice for each setting the file holds to no effect,
 ahead of every other notice: `update`, `new` and `lint` straight after the
-check, `init` once it has written its seed. No other operation calls it and no
-settings property emits a notice, so `read`, `search`, `match`, `map`,
-`update_config`, the merge driver's engines and a linked wiki's stay silent. The
-keys the file may hold are the `Wiki.settings_keys` table; a new settings key
-joins the table and `docs/configuration.rst` together.
+check, `init` once its settings file stands (the seed it writes, or the file it
+keeps). No other operation calls it and no settings property emits a notice, so
+`read`, `search`, `match`, `map`, `update_config`, the merge driver's engines
+and a linked wiki's stay silent. The keys the file may hold are the
+`Wiki.settings_keys` table; a new settings key joins the table and
+`docs/configuration.rst` together.
 
 ### Shell Scripts
 

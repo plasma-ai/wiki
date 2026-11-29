@@ -500,6 +500,7 @@ def test_settings_warnings_name_only_keys_nothing_reads(
     a key of its own lists it in ``settings_keys``: the key is then known,
     and a key beside it or inside it that the table does not list is named.
     """
+    # a file that sets every documented key draws nothing
     _make_wiki(tmp_path, folders={'core': ['design']})
     path = tmp_path / '.wiki' / 'settings.json'
     settings: dict = {
@@ -526,6 +527,7 @@ def test_settings_warnings_name_only_keys_nothing_reads(
     wiki.update(check=True)
     assert [type(event).__name__ for event in notices] == []
 
+    # a subclass's own key is known; a key beside or inside it is named
     class ReviewedWiki(Wiki):
         """Wiki subclass that reads a ``review`` block of its own."""
 
@@ -551,6 +553,7 @@ def test_settings_warnings_come_from_every_operation(
     from every one of them, ahead of its other notices. ``new`` runs an
     update inside and still says each line once.
     """
+    # a file with two keys nothing reads
     _make_wiki(tmp_path, folders={'core': ['design']})
     path = tmp_path / '.wiki' / 'settings.json'
     settings = {'labels': ['draft'], 'exclude': {'pattern': ['drafts/']}}
@@ -559,6 +562,7 @@ def test_settings_warnings_come_from_every_operation(
         ".wiki/settings.json: unknown key 'labels' (ignored)",
         ".wiki/settings.json: unknown key 'exclude.pattern' (ignored)",
     ]
+    # each operation opens with the warnings and repeats none
     wiki = Wiki(tmp_path)
     notices = _capture_notices(wiki)
     operations = [
@@ -616,10 +620,12 @@ def test_leading_digits_warns_without_the_identifier_rule(
         ".wiki/settings.json: naming.leading_digits is false without 'identifier'"
         ' in naming.validate (it has no effect)'
     )
-    assert [event.description for event in notices] == [line] * warned
-    assert [event.key for event in notices] == ['naming.leading_digits'] * warned
+    expected = [line] if warned else []
+    keys = ['naming.leading_digits'] if warned else []
+    assert [event.description for event in notices] == expected
+    assert [event.key for event in notices] == keys
     if warned:
-        assert wiki.validate_name('2026-plan')
+        assert wiki.validate_name('2026-plan') is True
 
 
 # ------ timestamps
@@ -828,20 +834,22 @@ def test_timestamp_format_rejects_an_unsupported_directive(
 
     The first one at fault is named by its ``%`` and the character after
     it, a ``%`` that ends the format by itself, and the message lists the
-    set. Nothing is stamped under the format first.
+    set. Nothing is stamped under the format, and lint refuses it alike.
     """
     _make_wiki(tmp_path, folders={'core': ['design']})
     (tmp_path / 'page.md').write_text('Body.\n', encoding='utf-8')
     path = tmp_path / '.wiki' / 'settings.json'
     path.write_text(json.dumps({'timestamp': {'format': format}}), encoding='utf-8')
-
-    with pytest.raises(ValueError) as excinfo:
-        Wiki(tmp_path).update()
-    assert str(excinfo.value) == (
+    message = (
         f'Unsupported timestamp.format directive {directive!r} (must be one of'
         f' %Y, %m, %d, %H, %M, %S, %z, %%), got {json.dumps(format)} in'
         ' .wiki/settings.json.'
     )
+
+    for operation in (Wiki(tmp_path).update, Wiki(tmp_path).lint):
+        with pytest.raises(ValueError) as excinfo:
+            operation()
+        assert str(excinfo.value) == message
     assert (tmp_path / 'page.md').read_text(encoding='utf-8') == 'Body.\n'
 
 

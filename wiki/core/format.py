@@ -1014,7 +1014,8 @@ def quoted_controls(
     result = []
     for char in dict.fromkeys(_FIELD_CONTROLS.findall(value)):
         escape = _SHORT_ESCAPES.get(char)
-        result.append((f'U+{ord(char):04X}', f'\\{escape}' if escape else None))
+        spelling = f'\\{escape}' if escape else None
+        result.append((f'U+{ord(char):04X}', spelling))
     return result
 
 
