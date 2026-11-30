@@ -15,7 +15,6 @@ use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Hint;
 use wiki_pytext::re::InvalidReplacementError;
-use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
@@ -23,9 +22,10 @@ use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
 use crate::command::probe::chain;
-use crate::command::probe::points;
+use crate::command::probe::found;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
+use crate::command::probe::spelled;
 
 /// The key that marks a value JSON has no form for, as the spec states.
 const TAG: &str = "~";
@@ -264,27 +264,4 @@ fn uncompiled(error: &CompileError) -> ProbeOutcome {
             ProbeOutcome::Refused(chain(error))
         }
     }
-}
-
-/// Returns a match, or none, as the spec states it.
-fn found(pattern: &Pattern, text: &str, matched: Option<&Match<'_, '_>>) -> Value {
-    matched.map_or(Value::Null, |matched| spelled(pattern, text, matched))
-}
-
-/// Returns a match as the spec states it: the span of each group by its
-/// number, the whole match first, then each named group with its span, every
-/// position a count of code points.
-fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
-    let spans: Vec<Value> = (0..=pattern.groups())
-        .map(|group| {
-            matched.span(group).map_or(Value::Null, |span| {
-                json!([points(text, span.start), points(text, span.end)])
-            })
-        })
-        .collect();
-    let named: Vec<Value> = pattern
-        .group_names()
-        .map(|(name, group)| json!([name, spans[group]]))
-        .collect();
-    json!([spans, named])
 }

@@ -1,10 +1,15 @@
-//! Tests for the hand scanners: what the function differential cannot show.
+//! Tests for the patterns: what the function differential cannot show.
 //!
-//! The differential holds each scanner to Python's `re` on drawn texts, so
-//! these tests pin the rest: that no text makes a scan panic, and that every
-//! span a scan returns cuts the text at character boundaries.
+//! The differential holds each pattern to Python's `re` on drawn texts, so
+//! these tests pin the rest: that no text makes a scan panic, that every
+//! span a scan returns cuts the text at character boundaries, and that a
+//! pattern built for a key is built once for every thread.
+
+use std::sync::Arc;
+use std::thread;
 
 use proptest::prelude::*;
+use wiki_format::patterns;
 use wiki_format::patterns::CODE_SPAN;
 use wiki_format::patterns::ESCAPED_WIKILINK;
 use wiki_format::patterns::FENCE_OPEN;
@@ -46,4 +51,23 @@ proptest! {
             prop_assert!(found.starts_with('`') && found.ends_with('`'), "{found:?}");
         }
     }
+}
+
+/// Checks that a pattern built for a key is kept: every thread that asks for
+/// the key again is given the one pattern, and another key another one.
+#[test]
+fn a_pattern_built_for_a_key_is_kept_for_every_thread() {
+    let kept = patterns::field_extent("name");
+    let asked: Vec<_> = thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| patterns::field_extent("name")))
+            .collect();
+        threads.into_iter().map(|thread| thread.join()).collect()
+    });
+    for pattern in asked {
+        let pattern = pattern.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        assert!(Arc::ptr_eq(&kept, &pattern));
+    }
+    assert!(!Arc::ptr_eq(&kept, &patterns::field_extent("title")));
+    assert!(!Arc::ptr_eq(&kept, &patterns::valued_extent("name")));
 }

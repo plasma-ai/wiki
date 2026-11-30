@@ -49,6 +49,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["_probe", "--list"])?, @r#"
     {"name":"format_link","rust":"wiki_format::index::format_link"}
+    {"name":"_key_pattern","rust":"wiki_format::patterns::key_pattern"}
     {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
     {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
     {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
@@ -76,9 +77,56 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"re_escape","rust":"wiki_pytext::re::pattern::escape"}
     {"name":"regex_verdict","rust":"wiki_pytext::re::pattern::Pattern::new"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
+    {"flags":"","name":"LINK_ROW","operations":["search","match","fullmatch","finditer"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
+    {"flags":"","name":"REGION_DIRECTIVE","operations":["search","match","fullmatch","finditer"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
+    {"flags":"","name":"HYPHEN_DANGLE","operations":["search","match","fullmatch","finditer"],"pattern":"\\w-$","rust":"wiki_format::patterns::HYPHEN_DANGLE"}
+    {"flags":"","name":"WORD_START","operations":["search","match","fullmatch","finditer"],"pattern":"\\w","rust":"wiki_format::patterns::WORD_START"}
+    {"flags":"","name":"SUSPENDED_HYPHEN","operations":["search","match","fullmatch","finditer"],"pattern":"(?:and|n?or) ","rust":"wiki_format::patterns::SUSPENDED_HYPHEN"}
+    {"flags":"","name":"LIST_MARKER","operations":["search","match","fullmatch","finditer"],"pattern":"(?:[-+*]|\\d+[.)]) ","rust":"wiki_format::patterns::LIST_MARKER"}
+    {"flags":"","name":"BULLET","operations":["search","match","fullmatch","finditer"],"pattern":"[-+*] ","rust":"wiki_format::patterns::BULLET"}
+    {"flags":"","name":"THEMATIC_BREAK","operations":["search","match","fullmatch","finditer"],"pattern":"\\*{3,}|-{3,}|_{3,}","rust":"wiki_format::patterns::THEMATIC_BREAK"}
+    {"flags":"","name":"SCALAR_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"\\w+:\\s*[|>][-+0-9]*","rust":"wiki_format::patterns::SCALAR_HEADER"}
+    {"flags":"","name":"ESCAPED_CHARS","operations":["search","match","fullmatch","finditer"],"pattern":"[\\x00-\\x08\\x0a-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ud800-\\udfff\\ufffe\\uffff]","rust":"wiki_format::patterns::ESCAPED_CHARS"}
+    {"flags":"","name":"FIELD_CONTROLS","operations":["search","match","fullmatch","finditer"],"pattern":"[\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]","rust":"wiki_format::patterns::FIELD_CONTROLS"}
+    {"flags":"","name":"CONTENT_CONTROLS","operations":["search","match","fullmatch","finditer"],"pattern":"[\\x00-\\x08\\x0b-\\x1f\\x7f]","rust":"wiki_format::patterns::CONTENT_CONTROLS"}
+    {"flags":"","name":"KEY_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"([\\w.-]+)\"|\\'([\\w.-]+)\\'|([\\w.-]+))[ \\t]*:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEY_LINE"}
+    {"flags":"","name":"FORMATTER_ESCAPE","operations":["search","match","fullmatch","finditer"],"pattern":"\\\\([\\[\\]_])","rust":"wiki_format::patterns::FORMATTER_ESCAPE"}
+    {"flags":"","name":"H1_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"^#\\s","rust":"wiki_format::patterns::H1_LINE"}
+    {"flags":"","name":"PROPERTIES_THEN_SPACE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*\\s+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE"}
+    {"flags":"","name":"BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"([|>][-+]?([0-9])?[-+]?)(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::BLOCK_HEADER"}
+    {"flags":"m","name":"LINE_BOM","operations":["search","match","fullmatch","finditer"],"pattern":"^\\ufeff","rust":"wiki_format::patterns::LINE_BOM"}
+    {"flags":"","name":"GRAMMAR_KEY","operations":["search","match","fullmatch","finditer"],"pattern":"[\\w.-]+","rust":"wiki_format::patterns::GRAMMAR_KEY"}
+    {"flags":"","name":"PROPERTIES_THEN_SPACE_OR_END","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*(?:\\s+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"}
+    {"flags":"","name":"KEYED_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:\\S.*?)?:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEYED_LINE"}
+    {"flags":"","name":"ITEM_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"-(?:[ \\t]|$)","rust":"wiki_format::patterns::ITEM_LINE"}
+    {"flags":"","name":"COMMENT_AFTER_TEXT","operations":["search","match","fullmatch","finditer"],"pattern":"\\S[ \\t]+#","rust":"wiki_format::patterns::COMMENT_AFTER_TEXT"}
+    {"flags":"","name":"keyed_value","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::keyed_value"}
+    {"flags":"","name":"PROPERTIES_THEN_BLANK","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK"}
+    {"flags":"","name":"DOUBLE_QUOTED_ESCAPE","operations":["search","match","fullmatch","finditer"],"pattern":"\\\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))","rust":"wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"}
+    {"flags":"","name":"PROPERTIES_RUN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[&!]\\S*\\s*)+)","rust":"wiki_format::patterns::PROPERTIES_RUN"}
+    {"flags":"","name":"INDICATOR_CHAIN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[-?]\\s+)*)","rust":"wiki_format::patterns::INDICATOR_CHAIN"}
+    {"flags":"","name":"COMMENTED_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::COMMENTED_BLOCK_HEADER"}
+    {"flags":"","name":"ITEM_MARKERS","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:-[ \\t]+)+","rust":"wiki_format::patterns::ITEM_MARKERS"}
+    {"flags":"","name":"KEY_PREFIX","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:\"[^\"]*\"|\\'[^\\']*\\'|[^\\s#\"\\'][^:]*)[ \\t]*:(?:[ \\t]+|$)","rust":"wiki_format::patterns::KEY_PREFIX"}
+    {"flags":"","name":"BARE_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*","rust":"wiki_format::patterns::BARE_BLOCK_HEADER"}
+    {"flags":"","name":"COMMENT_TAIL","operations":["search","match","fullmatch","finditer"],"pattern":"(?:^|\\s)(#.*)$","rust":"wiki_format::patterns::COMMENT_TAIL"}
+    {"flags":"","name":"COMMENT_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"[ \\t]*#","rust":"wiki_format::patterns::COMMENT_LINE"}
+    {"flags":"","name":"DOCUMENT_END","operations":["search","match","fullmatch","finditer"],"pattern":"\\.\\.\\.(?:[ \\t]+#.*)?[ \\t]*","rust":"wiki_format::patterns::DOCUMENT_END"}
+    {"flags":"m","name":"field_extent","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::field_extent"}
+    {"flags":"m","name":"valued_extent","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::valued_extent"}
+    {"flags":"m","name":"key_value","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::key_value"}
+    {"flags":"","name":"PROPERTIES_THEN_BLANK_OR_END","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*(?:[ \\t]+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK_OR_END"}
+    {"flags":"m","name":"plain_body","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::plain_body"}
+    {"flags":"m","name":"block_body","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::block_body"}
+    {"flags":"","name":"INDENT_DIGIT","operations":["search","match","fullmatch","finditer"],"pattern":"[0-9]","rust":"wiki_format::patterns::INDENT_DIGIT"}
+    {"flags":"","name":"QUOTE_TAIL","operations":["search","match","fullmatch","finditer"],"pattern":"[ \\t]*(?:#.*)?","rust":"wiki_format::patterns::QUOTE_TAIL"}
     {"flags":"","name":"FENCE_OPEN","operations":["match"],"pattern":"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})","rust":"wiki_format::patterns::FENCE_OPEN"}
+    {"flags":"","name":"FENCE_CLOSE","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}(`+|~+)[ \\t]*$","rust":"wiki_format::patterns::FENCE_CLOSE"}
     {"flags":"","name":"CODE_SPAN","operations":["finditer"],"pattern":"(?<!`)(`+)(?!`)(?:[^`\\n]|\\n(?![ \\t]*\\n)|(?!\\1(?!`))`+(?!`))+?\\1(?!`)","rust":"wiki_format::patterns::CODE_SPAN"}
+    {"flags":"","name":"LIST_MARKER_LINE","operations":["search","match","fullmatch","finditer"],"pattern":" {0,3}(?:[-*+]|\\d{1,9}[.)])(?:\\s|$)","rust":"wiki_format::patterns::LIST_MARKER_LINE"}
+    {"flags":"","name":"HEADING","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}# (.+)$","rust":"wiki_format::patterns::HEADING"}
+    {"flags":"s","name":"HTML_COMMENT","operations":["search","match","fullmatch","finditer"],"pattern":"<!--.*?-->","rust":"wiki_format::patterns::HTML_COMMENT"}
     "#);
     Ok(())
 }

@@ -63,6 +63,31 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    /// Returns the argument of the parameter `name`, a text or `None`.
+    pub(super) fn optional_text(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Option<&'a str>, InvalidRequestError> {
+        match self.argument(name)? {
+            Value::Null => Ok(None),
+            Value::String(text) => Ok(Some(text)),
+            _ => Err(InvalidRequestError::WrongType {
+                name,
+                expected: "a string or null",
+            }),
+        }
+    }
+
+    /// Returns the argument of the parameter `name`, a boolean.
+    pub(super) fn boolean(&mut self, name: &'static str) -> Result<bool, InvalidRequestError> {
+        self.argument(name)?
+            .as_bool()
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a boolean",
+            })
+    }
+
     /// Returns the argument of the parameter `name`, a list of texts.
     pub(super) fn texts(
         &mut self,
