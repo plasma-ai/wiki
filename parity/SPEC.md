@@ -2537,6 +2537,27 @@ turns on something its arguments do not hold shows as a difference.
   it. A text for `json.loads` is drawn so that it reads into no string with a
   lone surrogate, which Python holds and an engine's text does not; v1's strict
   reader refuses one, and its texts draw them.
+- **Timestamps.** Python's `datetime` stands behind three names, for the
+  directives v1 takes in a timestamp format (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`,
+  `%z` and `%%`). `strftime` takes `format`, `instant`, in seconds since the
+  epoch, and `zone`, a key of `zoneinfo` or null for UTC, and returns what
+  `datetime.fromtimestamp(instant, zone).strftime(format)` writes. `strptime`
+  takes `data_string` and `format` and returns what `datetime.strptime` reads:
+  the year, the month, the day, the hour, the minute and the second, the offset
+  from UTC in microseconds or null, and the text `strftime` writes it in again.
+  `strptime_pattern` takes `format` and returns the pattern `strptime` reads a
+  text of it by. v1 reads every failure of these calls alike, so each answers
+  null where Python raises: a key `zoneinfo` refuses or finds no zone for, an
+  instant outside the years `datetime` holds, a text that does not read and a
+  format that names a directive twice. An engine finds a zone on the folders
+  `PYTHONTZPATH` names, or where it is not set on those the interpreter is built
+  with, as `zoneinfo` does, so on one host both sides read one file; a key no
+  folder holds a file of is a refusal, which the judge excuses where it finds no
+  such file either. An engine may also refuse a zone file whose first local time
+  type is daylight time while a later type that is not has another offset, which
+  `zoneinfo` reads in two ways at once before its first transition, and a format
+  whose pattern is past its regex engine's size limit. The judge excuses
+  neither: no file of the IANA database and no drawn format is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
@@ -2571,8 +2592,9 @@ turns on something its arguments do not hold shows as a difference.
   seed chooses. So one seed gives the same cases again wherever the recorded
   calls and the corpora are the same. A kind may be drawn beside another
   parameter of the case, which it names: it is drawn after the others and handed
-  that parameter's value, as the second sequence of a diff is a changed copy of
-  the first. The case still names its parameters in the order of the row.
+  that parameter's value, as a stamp is written in the format the case reads it
+  by and the second sequence of a diff is a changed copy of the first. The case
+  still names its parameters in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

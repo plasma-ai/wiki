@@ -48,4 +48,13 @@ disallowed-methods = [
     { path = "regex::bytes::RegexSetBuilder::new", reason = "a pattern is Python's: compile it as a wiki_pytext::re::Pattern" },
     { path = "fancy_regex::Regex::new", reason = "a pattern is Python's: compile it as a wiki_pytext::re::Pattern" },
     { path = "fancy_regex::RegexBuilder::new", reason = "a pattern is Python's: compile it as a wiki_pytext::re::Pattern" },
+    { path = "jiff::tz::TimeZone::get", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::tz::db", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::Timestamp::in_tz", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::ZonedDateTime::in_tz", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::civil::DateTime::in_tz", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::civil::Date::in_tz", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::tz::TimeZone::system", reason = "jiff reads no zone of the host here and answers UTC for it: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::tz::TimeZone::try_system", reason = "jiff reads no zone of the host here and answers UTC for it: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::ZonedDateTime::now", reason = "jiff reads no zone of the host here and answers UTC for it: use wiki_pytext::time::TzInfo::zoneinfo" },
 ]
