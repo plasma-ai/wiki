@@ -29,6 +29,7 @@ from wiki.exceptions import PageDecodeError
 from wiki.util import filesystem
 
 from ._helpers import (
+    _SEXAGESIMAL_OVERFLOW,
     SampleCategorizedWiki,
     _capture_notices,
     _git,
@@ -3218,10 +3219,6 @@ def test_quoted_colon_title_renders_unquoted_heading(
     assert "title: 'Core: Internals'\n" in updated
     assert '# Core: Internals\n' in updated
     assert wiki.update() == []
-
-
-# a sexagesimal float whose leading digit weighs 60**174, past the largest double
-_SEXAGESIMAL_OVERFLOW = '1' + ':0' * 174 + '.'
 
 
 @pytest.mark.parametrize(

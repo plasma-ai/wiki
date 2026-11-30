@@ -31,7 +31,7 @@ from wiki.core import format
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
 
-from ._helpers import _make_wiki
+from ._helpers import _SEXAGESIMAL_OVERFLOW, _make_wiki
 from ._oracle import (
     EXTRAS,
     KEYS,
@@ -1759,9 +1759,6 @@ def test_title_reader_applies_the_null_idiom(field: str, expected: str) -> None:
 
 
 # ------ writer twin
-
-# a sexagesimal float whose leading digit weighs 60**174, past the largest double
-_SEXAGESIMAL_OVERFLOW = '1' + ':0' * 174 + '.'
 
 
 @pytest.mark.parametrize(

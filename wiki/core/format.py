@@ -2766,9 +2766,10 @@ def _is_plain_safe(value: str) -> bool:
         return False
     # a value a strict reader resolves as a typed scalar and then cannot
     # construct -- a date no calendar has (2024-02-30), a numeral of
-    # underscores alone (0x_), a sexagesimal float past the largest double
-    # (1:0:...:0.) -- is one it rejects; yaml loads here, after the cheap
-    # tests above, so the common plain value stays import-free
+    # underscores alone (0x_), a sexagesimal float whose place values pass
+    # the largest double (1:0:...:0.) -- is one it rejects; yaml loads here,
+    # after the cheap tests above, so the common plain value stays
+    # import-free
     import yaml
 
     resolved = yaml.resolver.Resolver().resolve(yaml.ScalarNode, value, (True, False))
