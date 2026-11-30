@@ -39,7 +39,7 @@ probe = "strip_blank_lines"
 [function."wiki.core.format.repair_frontmatter"]
 rust = "wiki_format::frontmatter::Frontmatter::repair"
 probe = "repair_frontmatter"
-note = "A function that reads or edits one block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value. Its three options are fields of one struct, `RepairOptions`."
 
 [function."wiki.core.format.order_frontmatter"]
 rust = "wiki_format::frontmatter::Frontmatter::order"
@@ -47,9 +47,12 @@ probe = "order_frontmatter"
 note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.seed_frontmatter_title"]
-rust = "wiki_format::frontmatter::Frontmatter::seed_title"
+rust = [
+    "wiki_format::frontmatter::Frontmatter::seed_title",
+    "wiki_format::frontmatter::Frontmatter::seed_title_placeholder",
+]
 probe = "seed_frontmatter_title"
-note = "A function that reads or edits one block is a method of the block's value."
+note = "A function that reads or edits one block is a method of the block's value. Split in two at the optional title, which every caller gives as a title or not at all: the placeholder quotes nothing, so it cannot fail."
 
 [function."wiki.core.format.replace_heading"]
 rust = "wiki_format::page::replace_heading"

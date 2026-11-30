@@ -501,7 +501,7 @@ pub fn quote_close(value: &str) -> Option<usize> {
 /// # Panics
 ///
 /// Panics where `line` holds no colon.
-fn after_colon(line: &str) -> &str {
+pub(super) fn after_colon(line: &str) -> &str {
     line.split_once(':')
         .expect("a key line should hold the colon after its key")
         .1
