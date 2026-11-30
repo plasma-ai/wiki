@@ -1472,12 +1472,18 @@ def _pooled(
 ) -> Iterator[Case]:
     """Yield a case for every value of the pool of each parameter that has one.
 
-    The parameter takes the value, and every other parameter is drawn. A
-    parameter whose kind cuts the values takes each distinct part once,
-    with the first value that holds it as the case's origin.
+    The parameter takes the value, every other parameter whose kind fixes
+    its value takes that one, and the rest are drawn. A parameter whose kind
+    cuts the values takes each distinct part once, with the first value that
+    holds it as the case's origin.
     """
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
     for taking, kind in kinds.items():
+        fixed = {
+            parameter: other.fixed
+            for parameter, other in kinds.items()
+            if (parameter != taking) and (other.fixed is not None)
+        }
         given: set[str] = set()
         for value, origin in held.get(kind.pool, ()):
             for part in _parts(kind, value):
@@ -1486,7 +1492,7 @@ def _pooled(
                     if spelled in given:
                         continue
                     given.add(spelled)
-                args = _drawn(generator, kinds, known, {taking: part})
+                args = _drawn(generator, kinds, known, {**fixed, taking: part})
                 yield Case(name=name, args=args, source=CORPUS, origin=origin)
 
 

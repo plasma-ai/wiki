@@ -8,6 +8,7 @@ import difflib
 import errno
 import fractions
 import importlib
+import itertools
 import json
 import math
 import os
@@ -1053,8 +1054,8 @@ def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:
     generator = random.Random('0/f')
     drawn = [inputs.index(generator, ()) for _ in range(_DRAWS)]
     reached = (
-        r'\A﻿+---\n',
-        r'\A---\n(?:(?!^---).*\n?)*\Z',
+        r'\A\ufeff+---\n',
+        r'\A---\n(?:(?!---).*\n)*(?!---).*\Z',
         r'^\[\[[^\]\n]*\|[^\]\n]*\]\]: \S',
         r'^\[\[[^\]\n]*\|[^\]\n]*\]\]$',
         r'^\[\[[^\]\n]*\|\[cat\] ',
@@ -1063,7 +1064,7 @@ def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:
         r'\\_',
         r'^\x1f\S|\]\]\x1f|\]\]:\x1f',
         r'^\[\[.*\n[^\n\[#*]\S.*$',
-        r'^\[\[.*\n[ \t\x1f　]*\n.*\S',
+        r'^\[\[.*\n[ \t\x1f\u3000]*\n.*\S',
         r'^# \S',
         r'^\*\*\*$',
         r'^\*\*\*[ \t\x1f\x85]+$',
@@ -1086,7 +1087,8 @@ def test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart() -> N
 
     A line is a row, escaped or out of form, a delimiter or a blank line. A
     body opens with rows and goes on with a thematic break, the delimiter or
-    prose, and some open with prose. A description goes on with lines a
+    prose, and some open with prose; a line below a row opens with a thematic
+    break and goes on, which continues the row's description. A description goes on with lines a
     reader would take for a delimiter or a row, escaped or not, with white
     space around them. The rows a writer is given hold a parent link, an
     empty description, one that opens with a line break and one of several
@@ -1103,12 +1105,22 @@ def test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart() -> N
     assert any(body and not body[0].startswith(('[', '\\')) for body in bodies)
     for ending in ('***', '---', '___'):
         assert any(ending in body for body in bodies), ending
+    below_rows = [
+        below
+        for body in bodies
+        for row, below in itertools.pairwise(body)
+        if row.startswith('[[')
+    ]
+    thematic = re.compile(r'\*{3,}|-{3,}|_{3,}')
+    assert any(
+        thematic.match(line) and not thematic.fullmatch(line) for line in below_rows
+    )
     descriptions = [inputs.desc(generator, ()) for _ in range(_DRAWS)]
     for pattern in (
         r'\n\s*\*\*\*\s*(?:\n|$)',
         r'\n\s*\[\[',
         r'\n\s*\\\[',
-        r'\n[\x1f　 \t]',
+        r'\n[\x1f\u3000 \t]',
     ):
         assert any(re.search(pattern, value) for value in descriptions), pattern
     rows = [
@@ -1127,7 +1139,7 @@ def test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart() -> N
     assert len(delimiters) > 3
     pages = [inputs.page(generator, ()) for _ in range(_DRAWS)]
     assert any(value.startswith('---\n') for value in pages)
-    assert any(not value.startswith(('-', '﻿', ' ')) for value in pages)
+    assert any(not value.startswith(('-', '\ufeff', ' ')) for value in pages)
     files = [inputs.file_lines(generator, ()) for _ in range(_DRAWS)]
     assert all(isinstance(value, list) for value in files)
 

@@ -725,7 +725,8 @@ _UNFORMED_ROWS = (
 _CONTINUATIONS = (
     'more of it', 'more of it', '  indented', '- item', '***', ' *** ', '\\***',
     '***\x1f', '[[a|b]]', ' [[a|b]]: c ', '\\[\\[a|b]]', '\\[[a|b]]: c',
-    '[\\[a|b]]', '# a heading', '---', '___', '* * *', '\x1f', 'a\x1f', 'a: b',
+    '[\\[a|b]]', '# a heading', '---', '___', '* * *', '***bold*** text', '--- x',
+    '___a', '**', '--', '\x1f', 'a\x1f', 'a: b',
 )  # fmt: skip
 _DELIMITERS = (
     '***', '***', '***', '***', '***', '***', '*** ', '***\t', '***\x1f',
@@ -783,6 +784,10 @@ class Kind:
             given every distinct part of the pool once, and the values it
             is known to take are the parts of the sample. ``None`` for a
             parameter given each value whole.
+        fixed: The value the parameter takes in a corpus case where another
+            parameter takes the value of a pool: the one every caller of v1
+            gives, so that each value of the pool is read as the tool reads
+            it. ``None`` for a parameter drawn there as in any case.
 
     """
 
@@ -793,6 +798,7 @@ class Kind:
     worded: str = ''
     beside: str = ''
     cut: Optional[Callable[[str], Sequence[Any]]] = None
+    fixed: Any = None
 
 
 def line(generator: random.Random, known: Sequence[Any]) -> str:
@@ -2025,13 +2031,15 @@ SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
 #: of a row with the lines that go on with it, and the rows an index is
 #: written with, each also taken from every index of a corpus, cut from it;
-#: the delimiter of an index; and the text of a page and the lines of a file,
-#: an index of a corpus each
+#: the delimiter of an index and v1's flag that repairs a row, each v1's own
+#: in a corpus case; and the text of a page and the lines of a file, an index
+#: of a corpus each
 INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
 INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
 DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
 LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
-DELIMITER = Kind(name='delimiter', draw=delimiter)
+DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
+REPAIR = Kind(name='repair', draw=boolean, fixed=True)
 PAGE = Kind(name='page', draw=page, pool=INDEXES)
 FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
 #: what each parameter of a function takes, by the name the probe answers
@@ -2125,7 +2133,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'yaml_resolve': {'value': SCALAR},
     'yaml_constructs': {'value': SCALAR},
     'extract_frontmatter': {'lines': FILE_LINES},
-    'match_link_row': {'line': INDEX_LINE, 'repair': BOOLEAN},
+    'match_link_row': {'line': INDEX_LINE, 'repair': REPAIR},
     'parse_index': {'text': INDEX, 'delimiter': DELIMITER},
     'reclaim_link_run': {'body': INDEX_BODY},
     'parse_page': {'text': PAGE},
