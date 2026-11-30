@@ -6,6 +6,7 @@
 //! limit; the parser's warnings; that no text panics; and what the Rust
 //! shape adds, a fallible search and a pattern shared between threads.
 
+use std::error::Error as _;
 use std::sync::LazyLock;
 use std::thread;
 
@@ -284,13 +285,33 @@ fn a_construct_beside_the_line_compiles(pattern: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that groups nested deeper than the gateway reads are refused, and
-/// that a pattern that holds no group nested that deep compiles however long
-/// it is.
+/// Checks both sides of the nesting the parser reads: a pattern nested
+/// deeper than the gateway compiles is read to its end, so Python's error
+/// and warnings past the deep groups are the pattern's, and one nested
+/// deeper than the parser reads is refused there. A pattern that holds no
+/// group nested that deep compiles however long it is.
 #[test]
-fn nesting_past_the_limit_is_refused() -> TestResult {
-    let deep = format!("{}a{}", "(".repeat(101), ")".repeat(101));
-    let compiled = Pattern::new(&deep, Flags::default());
+fn nesting_past_what_the_parser_reads_is_refused() -> TestResult {
+    let read = format!("{}a{}[[b](", "(".repeat(100), ")".repeat(100));
+    let compiled = Pattern::new(&read, Flags::default());
+    assert!(
+        matches!(
+            &compiled,
+            Err(CompileError::Invalid {
+                position: Some(205),
+                ..
+            })
+        ),
+        "{compiled:?}"
+    );
+    let warnings = re::warnings(&read, Flags::default());
+    let warned: Vec<_> = warnings
+        .iter()
+        .map(|warning| (warning.kind, warning.position))
+        .collect();
+    assert_eq!(warned, [(ParseWarningKind::NestedSet, 202)]);
+    let unread = format!("{}a{}[[b](", "(".repeat(101), ")".repeat(101));
+    let compiled = Pattern::new(&unread, Flags::default());
     assert!(
         matches!(
             compiled,
@@ -306,15 +327,20 @@ fn nesting_past_the_limit_is_refused() -> TestResult {
 
 /// Checks both sides of the compiled-size limit: a pattern Python compiles
 /// that the native engine's default limit refuses compiles, and one past the
-/// gateway's limit is refused with the native engine's error as the cause.
+/// gateway's limit is refused with the native engine's error, which names
+/// the limit, as the cause.
 #[test]
 fn the_compiled_size_limit_holds_on_both_sides() -> TestResult {
     let pattern = Pattern::new(r"^\w{1,255}$", Flags::default())?;
     assert!(pattern.is_match(&"é".repeat(255)));
     let compiled = Pattern::new(r"(?:\w{1,255}){1,50}", Flags::default());
-    assert!(
-        matches!(compiled, Err(CompileError::Native(_))),
-        "{compiled:?}"
+    let Err(error @ CompileError::Native(_)) = compiled else {
+        panic!("the pattern should be past the size limit: {compiled:?}");
+    };
+    let cause = error.source().map(ToString::to_string);
+    assert_eq!(
+        cause.as_deref(),
+        Some("Compiled regex exceeds size limit of 104857600 bytes.")
     );
     Ok(())
 }

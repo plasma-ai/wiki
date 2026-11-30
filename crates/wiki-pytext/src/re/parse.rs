@@ -27,9 +27,13 @@ const MAX_WIDTH: u128 = 1 << 64;
 /// Python's `MAXCODE`, the widest look-behind `_sre` holds.
 const MAX_CODE: u128 = (1 << 32) - 1;
 
-/// How deep groups may nest. The parser calls itself once for a group, so
-/// the limit also bounds its stack.
-const NESTING_LIMIT: usize = 100;
+/// How deep groups may nest for the parser to read them. The parser calls
+/// itself for each level, so the limit bounds its stack: a pattern at the
+/// limit takes less than 256 KiB of it in a release build and 1 MiB in a
+/// debug one. Python reads deeper, until its own stack runs out several
+/// hundred levels down; a pattern past this limit is refused unread, as one
+/// nested deeper than the gateway compiles.
+const PARSE_LIMIT: usize = 100;
 
 /// A warning of Python's parser about a character class, which `re.compile`
 /// raises as a `FutureWarning`.
@@ -90,6 +94,9 @@ pub(super) struct Tree {
     /// The fewest and the most code points a match holds.
     pub(super) width: Width,
     pub(super) uses: Uses,
+    /// How deep its groups nest: the most groups, lookarounds and
+    /// conditionals that hold one place of the pattern.
+    pub(super) depth: usize,
 }
 
 /// What a tree holds that decides how it runs.
@@ -239,6 +246,7 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
         look_behind_groups: None,
         conditions: Vec::new(),
         depth: 0,
+        deepest: 0,
         uses: Uses::default(),
         warnings: Vec::new(),
         outside: None,
@@ -566,6 +574,7 @@ struct Parser<'a> {
     /// Each group number a conditional names, with where it first did.
     conditions: Vec<(u64, usize)>,
     depth: usize,
+    deepest: usize,
     uses: Uses,
     warnings: Vec<ParseWarning>,
     /// The first construct outside the supported set.
@@ -611,6 +620,7 @@ impl Parser<'_> {
             names: std::mem::take(&mut self.names),
             width: sub.width,
             uses: self.uses,
+            depth: self.deepest,
         })
     }
 
@@ -1217,15 +1227,22 @@ impl Parser<'_> {
 
     /// Parses what a group holds, one level deeper.
     fn nested(&mut self, scope: Scope) -> Result<Sub, CompileError> {
-        if self.depth == NESTING_LIMIT {
+        self.descend()?;
+        let sub = self.alternation(scope, self.depth);
+        self.depth -= 1;
+        sub
+    }
+
+    /// Goes one level deeper, where the parser reads that deep.
+    fn descend(&mut self) -> Result<(), CompileError> {
+        if self.depth == PARSE_LIMIT {
             return Err(CompileError::Unsupported {
                 construct: Construct::Nesting,
             });
         }
         self.depth += 1;
-        let sub = self.alternation(scope, self.depth);
-        self.depth -= 1;
-        sub
+        self.deepest = self.deepest.max(self.depth);
+        Ok(())
     }
 
     /// Python's `opengroup`.
@@ -1352,12 +1369,7 @@ impl Parser<'_> {
             group
         };
         self.check_look_behind_group(group)?;
-        if self.depth == NESTING_LIMIT {
-            return Err(CompileError::Unsupported {
-                construct: Construct::Nesting,
-            });
-        }
-        self.depth += 1;
+        self.descend()?;
         let yes = self.sequence(scope, false)?;
         let no = if self.source.eat('|')? {
             let no = self.sequence(scope, false)?;

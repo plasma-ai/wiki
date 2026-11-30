@@ -54,9 +54,12 @@ tests = []
 [D3]
 scope = """
 Input the Rust engine refuses with a clear error where v1 would run it: a \
-user regex outside the supported set or past the size limits, and a named \
-time zone on a host with no system zone files, which v1 can load from the \
-`tzdata` package. "Outside" is decided from the oracle side only.\
+user regex outside the supported set, past the size limits or with groups \
+nested more than 20 deep, and a named time zone on a host with no system \
+zone files, which v1 can load from the `tzdata` package. "Outside" is decided \
+from the oracle side only. Nesting is decided by depth alone, as far as \
+Python's parser reads: a pattern nested more than 100 deep, past what the \
+engine's parser reads, is outside the set whatever `re` makes of it.\
 """
 reason = """
 Running the input on a different regex library would give silently different \

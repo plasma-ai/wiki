@@ -18,6 +18,14 @@ use crate::unicode;
 /// the size the cache of its lazy automaton may grow to.
 const SIZE_LIMIT: usize = 100 * (1 << 20);
 
+/// The deepest nesting of groups the gateway compiles. One level translates
+/// to as many as three native ones (a group that may be left out, of an
+/// alternation, is a choice that holds the group that holds it), an
+/// alternation of the whole pattern to one, and a spelled `\b` or `$` to two
+/// more; the backtracking engine reads at most 63. So every pattern nested
+/// this deep compiles, and one level more does not always.
+const NESTING_LIMIT: usize = 20;
+
 /// Why an operation that returns no [`SearchError`] may expect none: its
 /// caller passes text no repeat runs over for long enough (see [`Pattern`],
 /// Panics).
@@ -57,7 +65,7 @@ pub enum Construct {
     IgnoreCaseBackreference,
     /// A repeat, of two times or more, of what can match the empty text.
     EmptyRepeat,
-    /// Groups nested deeper than the gateway reads.
+    /// Groups nested deeper than the gateway compiles.
     Nesting,
 }
 
@@ -193,6 +201,11 @@ impl Pattern {
     /// engine refuses.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
         let tree = parse::parse(text, flags).tree?;
+        if tree.depth > NESTING_LIMIT {
+            return Err(CompileError::Unsupported {
+                construct: Construct::Nesting,
+            });
+        }
         let pattern = Self {
             text: String::from(text),
             flags,
@@ -860,6 +873,54 @@ mod tests {
         let pattern = Pattern::new(pattern, Flags::default()).expect("the pattern should compile");
         let engine = pattern.engine(Anchor::Search, text);
         assert_eq!(matches!(engine, Engine::Backtracking(_)), backtracks);
+    }
+
+    /// Checks both sides of the nesting the gateway compiles, on the pattern
+    /// whose translation nests deepest for its nesting: at the limit it
+    /// compiles, and runs in every form a text may ask for; one level more
+    /// is refused, and its translation is one the backtracking engine does
+    /// not compile, so no deeper limit would hold.
+    #[test_case(r"\b"; "word boundary")]
+    #[test_case("$"; "end")]
+    fn the_nesting_limit_is_the_deepest_that_compiles(leaf: &str) {
+        let pattern = Pattern::new(&deepest(NESTING_LIMIT, leaf), Flags::default())
+            .expect("the pattern at the limit should compile");
+        for text in ["y", "y\n", "é y\ny\n"] {
+            for anchor in [Anchor::Search, Anchor::Start, Anchor::Whole] {
+                let engine = pattern.engine(anchor, text);
+                assert!(engine.search(text, 0, pattern.groups(), anchor).is_ok());
+            }
+        }
+        let past = deepest(NESTING_LIMIT + 1, leaf);
+        assert!(matches!(
+            Pattern::new(&past, Flags::default()),
+            Err(CompileError::Unsupported {
+                construct: Construct::Nesting
+            })
+        ));
+        let tree = parse::parse(&past, Flags::default())
+            .tree
+            .expect("the parser should read one level past the limit");
+        let native = translate::translate(&tree, Boundary::Spelled, Dollar::Spelled);
+        assert!(
+            compile(
+                &native,
+                Native::Backtracking { not_empty: false },
+                SIZE_LIMIT
+            )
+            .is_err()
+        );
+    }
+
+    /// Returns the pattern whose translation nests deepest for `depth`:
+    /// `depth` levels of a group of an alternation that may be left out,
+    /// around `leaf`, in an alternation of the whole pattern.
+    fn deepest(depth: usize, leaf: &str) -> String {
+        let mut text = String::from(leaf);
+        for _ in 0..depth {
+            text = format!("({text}|y)?");
+        }
+        text + "|z"
     }
 
     proptest! {
