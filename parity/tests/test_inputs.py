@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import fractions
 import importlib
 import json
 import math
+import os
+import pathlib
 import random
 import re
 import sys
@@ -46,6 +49,9 @@ __all__ = [
     'test_counts_end_in_50_at_every_scale_and_meet_each_tiers_edges',
     'test_json_texts_meet_each_refusal_and_each_syntax_error',
     'test_plain_json_texts_read_into_no_lone_surrogate',
+    'test_paths_meet_what_pathlib_and_normpath_read_otherwise',
+    'test_starts_share_a_beginning_with_their_path',
+    'test_trees_meet_loops_missing_names_and_another_case',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -93,6 +99,10 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.STAMP_FORMAT,
         inputs.INSTANT,
         inputs.ZONE,
+        inputs.PATH,
+        inputs.ABSOLUTE,
+        inputs.SUFFIX,
+        inputs.TREE,
     ],
     ids=lambda kind: kind.name,
 )
@@ -680,3 +690,98 @@ def _depth(text: str) -> int:
         elif token in (']', '}'):
             depth -= 1
     return deepest
+
+
+def test_paths_meet_what_pathlib_and_normpath_read_otherwise() -> None:
+    """Drawn paths hold what ``pathlib`` and ``normpath`` read otherwise than Rust's paths.
+
+    They open with one separator, two and three, and with a ``.`` part;
+    they hold doubled separators, ``.`` and ``..`` parts and a separator at
+    the end; their names open with dots, are past ASCII in both normal forms
+    and hold a NUL; and some are longer than a path or a name may be.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.path(generator, ()) for _ in range(_DRAWS)]
+    anchors = {path[: len(path) - len(path.lstrip('/'))] for path in drawn}
+    assert {'', '/', '//', '///'} <= anchors
+    assert any(path.startswith('./') for path in drawn)
+    for piece in ('//', '/./', '/../', '..md', '\xe9', 'e\u0301', '\x00'):
+        assert any(piece in path for path in drawn), piece
+    assert any(path.endswith('/') for path in drawn)
+    assert any(len(path) > 1_024 for path in drawn)
+    assert any(len(max(path.split('/'), key=len)) > 255 for path in drawn)
+    assert all(inputs.absolute(generator, ()).startswith('/') for _ in range(_DRAWS))
+
+
+def test_starts_share_a_beginning_with_their_path() -> None:
+    """A path is read from one that shares a beginning with it, or from one that does not.
+
+    Beside an absolute path each is absolute, and some lead to the path in
+    no step, some climb out of it and some come down into it; beside a
+    relative one the path is now and then relative to it and now and then
+    not.
+    """
+    generator = random.Random('0/f')
+    kinds = inputs.PARAMETERS['os_path_relpath']
+    steps: set[str] = set()
+    for _ in range(_DRAWS):
+        args = probe._drawn(generator, kinds, {'path': [], 'start': []}, {})
+        assert args['start'].startswith('/')
+        relative = os.path.relpath(args['path'], args['start'])
+        steps.add('.' if relative == '.' else relative.split('/')[0] == '..')
+    assert steps == {'.', True, False}
+    kinds = inputs.PARAMETERS['pathlib_relative_to']
+    verdicts = set()
+    for _ in range(_DRAWS):
+        args = probe._drawn(generator, kinds, {'path': [], 'other': []}, {})
+        parsed = pathlib.PurePosixPath(args['path'])
+        verdicts.add(parsed.is_relative_to(args['other']))
+    assert verdicts == {True, False}
+
+
+def test_trees_meet_loops_missing_names_and_another_case(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A path below a drawn tree resolves past each way a part may fail to be read.
+
+    Some resolve to what is there; others meet a missing name, a file where
+    a folder should be, a loop of links or a name longer than a file system
+    holds, and some hold a NUL, which ``realpath`` refuses. Some name what
+    is there in another case or normal form than the tree's.
+    """
+    generator = random.Random('0/f')
+    kinds = inputs.PARAMETERS['os_path_realpath']
+    reasons: set[Any] = set()
+    for at in range(_DRAWS):
+        args = probe._drawn(generator, kinds, {'tree': [], 'path': []}, {})
+        root = tmp_path / f'{at}'
+        root.mkdir()
+        for kind, entry, *target in args['tree']:
+            built = root / entry
+            if kind == 'dir':
+                built.mkdir()
+            elif kind == 'file':
+                built.write_bytes(b'')
+            else:
+                link = target[0]
+                built.symlink_to(f'{root}{link}' if link.startswith('/') else link)
+        joined = f'{root}/{args["path"]}'
+        try:
+            os.path.realpath(joined, strict=True)
+            reasons.add('read')
+        except ValueError:
+            reasons.add('nul')
+        except OSError as error:
+            reasons.add(error.errno)
+        parts = set(args['path'].split('/'))
+        if parts & {'A', 'B', 'C.MD', '\xc9', 'e\u0301', 'd D'}:
+            reasons.add('respelt')
+    assert {
+        'read',
+        'nul',
+        'respelt',
+        errno.ENOENT,
+        errno.ENOTDIR,
+        errno.ELOOP,
+        errno.ENAMETOOLONG,
+    } <= reasons

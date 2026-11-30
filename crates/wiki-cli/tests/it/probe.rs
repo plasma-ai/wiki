@@ -106,6 +106,14 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"strftime","rust":"wiki_pytext::time::datetime::DateTime::strftime"}
     {"name":"strptime","rust":"wiki_pytext::time::datetime::DateTime::strptime"}
     {"name":"strptime_pattern","rust":"wiki_pytext::time::format::Format::pattern"}
+    {"name":"os_path_normpath","rust":"wiki_pytext::path::normpath"}
+    {"name":"os_path_relpath","rust":"wiki_pytext::path::relpath"}
+    {"name":"os_path_realpath","rust":"wiki_pytext::path::realpath"}
+    {"name":"pathlib_parse","rust":"wiki_pytext::path::PurePath::new"}
+    {"name":"pathlib_joinpath","rust":"wiki_pytext::path::PurePath::joinpath"}
+    {"name":"pathlib_relative_to","rust":"wiki_pytext::path::PurePath::relative_to"}
+    {"name":"pathlib_with_name","rust":"wiki_pytext::path::PurePath::with_name"}
+    {"name":"pathlib_with_suffix","rust":"wiki_pytext::path::PurePath::with_suffix"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     {"flags":"","name":"LINK_ROW","operations":["search","match","fullmatch","finditer"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["search","match","fullmatch","finditer"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
@@ -577,6 +585,54 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
     {"returned":"(?P<Y>\\d\\d\\d\\d)\\s+['ʼ]%\\s+(?P<z>[+-]\\d\\d:?[0-5]\\d(:?[0-5]\\d(\\.\\d{1,6})?)?|(?-i:Z))"}
     {"invalid":"the argument for `format` is not a format of the directives v1 takes"}
     {"invalid":"the argument for `instant` is not an integer of 64 bits"}
+    "#);
+    Ok(())
+}
+
+/// Checks one answer of each path function, each checked against CPython
+/// 3.14.6: a normal form that keeps two separators that open a path, a
+/// path read from another, a name that opens with dots, a path that is no
+/// subpath, a root that has no name, a loop of links and an absolute link
+/// below a tree, a NUL, and the refusal of a relative path for `relpath`
+/// and of a tree entry that is no folder, file or link.
+#[test]
+fn a_path_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "os_path_normpath", "args": {"path": "//a//b/./../c/"}}"#,
+        r#"{"name": "os_path_normpath", "args": {"path": "///../a/.."}}"#,
+        r#"{"name": "os_path_relpath", "args": {"path": "/a/b/c", "start": "/a/d/"}}"#,
+        r#"{"name": "pathlib_parse", "args": {"path": "//a/..md/"}}"#,
+        r#"{"name": "pathlib_joinpath", "args": {"path": "a", "other": "//b/"}}"#,
+        r#"{"name": "pathlib_relative_to", "args": {"path": "/a", "other": "//a"}}"#,
+        r#"{"name": "pathlib_with_name", "args": {"path": "/", "name": "x.md"}}"#,
+        r#"{"name": "pathlib_with_suffix", "args": {"path": "a/..b", "suffix": ".md"}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": [["dir", "d"], ["link", "l", "d"], ["link", "x", "x"]], "path": "l/new/../../x/y"}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": [["dir", "d"], ["link", "a", "/d/e"]], "path": "a//f/.."}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": [], "path": "a\u0000"}}"#,
+        r#"{"name": "os_path_relpath", "args": {"path": "a", "start": "/a"}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": [["fifo", "a"]], "path": "a"}}"#,
+    ];
+    let path = sandbox.work().join("requests");
+    fs::write(&path, requests.join("\n") + "\n")?;
+    let mut command = sandbox.command(&["_probe"]);
+    command
+        .env("TMPDIR", sandbox.work())
+        .stdin(File::open(path)?);
+    assert_snapshot!(sandbox.observe(command)?, @r#"
+    {"returned":"//a/c"}
+    {"returned":"/"}
+    {"returned":"../b/c"}
+    {"returned":["//a/..md",["//","a","..md"],"..md","..md","","//a",["//a","//"],true]}
+    {"returned":"//b"}
+    {"returned":[false,null]}
+    {"returned":null}
+    {"returned":"a/..b.md"}
+    {"returned":["<root>/x/y","<root>/x/y"]}
+    {"returned":["<root>/d/e","<root>/d/e"]}
+    {"raised":"ValueError","text":"lstat: embedded null character in path"}
+    {"invalid":"the argument for `path` is not an absolute path"}
+    {"invalid":"the argument for `tree` is not a list of folders, files and links"}
     "#);
     Ok(())
 }

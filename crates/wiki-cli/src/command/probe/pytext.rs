@@ -4,6 +4,7 @@
 pub(super) mod codec;
 pub(super) mod float;
 pub(super) mod json;
+pub(super) mod path;
 pub(super) mod re;
 pub(super) mod repr;
 pub(super) mod text;

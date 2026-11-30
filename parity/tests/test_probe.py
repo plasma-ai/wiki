@@ -56,6 +56,7 @@ __all__ = [
     'test_pools_hold_every_block_and_every_index',
     'test_every_value_of_a_pool_is_a_case',
     'test_kind_drawn_beside_another_is_handed_its_value',
+    'test_sides_build_their_trees_in_one_folder',
     'test_function_given_no_corpus_case_is_a_finding',
     'test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus',
     'test_character_table_is_held_at_every_code_point',
@@ -1448,6 +1449,36 @@ def test_every_value_of_a_pool_is_a_case(
     (item,) = result.differences
     assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: page.md')
     assert item.expected == {'returned': 'page'}
+
+
+def test_sides_build_their_trees_in_one_folder(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A side builds a tree of files in the folder for temporary files the run names.
+
+    The sides of a run share that folder, so a path that climbs out of its
+    tree reaches the same folder on each, and its answer names it alike.
+    """
+    temp = tmp_path / 'temp'
+    temp.mkdir()
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+        temp=temp,
+    )
+    case = probe.Case(
+        name='os_path_realpath',
+        args={'tree': [['dir', 'a']], 'path': 'a/../../x'},
+        source=probe.GENERATED,
+    )
+    (answer,) = reference.ask([case])
+    climbed = f'{temp.resolve()}/x'
+    assert answer == {'returned': [climbed, climbed]}
+    assert list(temp.iterdir()) == []
 
 
 def test_kind_drawn_beside_another_is_handed_its_value() -> None:
