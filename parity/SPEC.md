@@ -2602,7 +2602,9 @@ turns on something its arguments do not hold shows as a difference.
   reference side's script puts v1's `repair_breaks_frontmatter` to what the
   writer writes: the answer is a list of the block written and whether it breaks
   the block the writer was given, or the empty block for a new page's, so a
-  write that breaks a block shows in the verdict as well as in the text. A drawn
+  write that breaks a block shows in the verdict as well as in the text. The
+  reference side lists the writer behind a second name as its `checks`, and a
+  recorded call of a writer is a suite case of its second name too. A drawn
   block is drawn as a block is, and most take a field of a stamp or two, behind
   node properties now and then, with no value, comments alone, node properties
   over nothing, a stamp or a value over lines, and lines below it; one in ten
@@ -2770,7 +2772,9 @@ turns on something its arguments do not hold shows as a difference.
   `m`, `s` and `x` (`counterpart`). A method is held to its row by its type: an
   engine lists one whose `impl` stands outside the module of its type as that
   module, `<impl`, the type's path, `>` and the method, and the format map names
-  it as the type's path and the method, whichever module holds it. A name of the
+  it as the type's path and the method, whichever module holds it. An engine
+  that answers for a writer of a block answers for its checked form too
+  (`unchecked`, Writers above), at the path of the writer's row. A name of the
   format map the engine does not answer for waits, and so does a test that the
   routing table sends to the probe with no `target`; a `target` the engine does
   not answer for is a finding (`routed`). The run prints how many wait, and

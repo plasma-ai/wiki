@@ -18,7 +18,8 @@ the reason a returned value has no JSON form, or ``invalid`` with the reason
 the request is not one the function takes.
 
 ``--list`` prints one line for each name: the ``name``, the function behind
-it as ``python``, and its ``parameters`` in order. ``--library`` prints one
+it as ``python``, and its ``parameters`` in order, with ``checks``, the name
+of the writer, for a writer checked. ``--library`` prints one
 line for each pattern of the loader v1 reads a block with: ``library``, where
 the loader holds it, with its text as ``pattern`` and its ``flags`` as
 letters. ``--bind`` reads calls as
@@ -610,6 +611,8 @@ def main(argv: Sequence[str]) -> int:
                 'python': f'{function.__module__}.{function.__qualname__}',
                 'parameters': list(_signature(function).parameters),
             }
+            if name in CHECKED:
+                listed['checks'] = CHECKED[name]
             print(_text(listed))
         return 0
     if mode == '--library':

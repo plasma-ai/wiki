@@ -714,8 +714,10 @@ full-text table, so a binary whose C code does not work leaves none.
   block it writes and whether that breaks the block it was given, so a write
   that breaks a block shows in the verdict too: its entry sits beside the
   writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's check to
-  v1's writer under the same name. A method lists under the module that holds
-  its `impl`
+  v1's writer under the same name. The probe driver holds an engine that answers
+  for a writer to its checked form too (`unchecked`), and gives the checked form
+  the writer's recorded calls. A method lists under the module that holds its
+  `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A
