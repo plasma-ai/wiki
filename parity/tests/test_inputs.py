@@ -1355,7 +1355,8 @@ def test_stamped_blocks_meet_each_field_a_writer_of_a_stamp_tells_apart() -> Non
     Among them a stamp's field with no value, an empty quoted value, a
     comment alone, an anchor over nothing, a value continued below its key
     line and a comment line below it, a key line that ends with a carriage
-    return, and a block every line of which ends with one.
+    return, a block every line of which ends with one, and one whose last
+    line is the key line of a stamp, with no closing fence.
     """
     generator = random.Random('0/s')
     drawn = [inputs.stamped(generator, ()) for _ in range(_DRAWS)]
@@ -1377,6 +1378,10 @@ def test_stamped_blocks_meet_each_field_a_writer_of_a_stamp_tells_apart() -> Non
         re.search(r'\n(?:created|updated):[^\n]*\n  # c\n', value) for value in drawn
     )
     assert any(value.count('\r\n') == value.count('\n') > 2 for value in drawn)
+    assert any(
+        re.search(r'\n(?:\S+ )?(?:created|updated)\s*:[^\n]*$', value)
+        for value in drawn
+    )
 
 
 def test_key_before_a_missing_stamp_is_most_often_the_one_v1_pairs_it_with() -> None:

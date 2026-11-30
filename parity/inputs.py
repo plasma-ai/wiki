@@ -2370,16 +2370,13 @@ def stamped(generator: random.Random, known: Sequence[Any]) -> str:
     properties over nothing, a stamp, or a value that runs over lines, and
     lines below it, comments, items and the stamp continued among them. One
     in ten ends the key line of such a field with a carriage return, and one
-    in ten ends every line of the block with one.
+    in ten ends every line of the block with one. One in twenty has the key
+    line of such a field in place of its closing fence, a field v1 splits
+    past its end.
     """
     lines = block(generator, known).split(_NEWLINE)
     for _ in range(generator.choice((0, 1, 1, 1, 2))):
-        key_line = (
-            generator.choice(_FIELD_PROPERTIES)
-            + generator.choice(_STAMP_KEYS)
-            + generator.choice(_BLOCK_COLONS)
-            + generator.choice(_STAMP_FIELD_VALUES)
-        )
+        key_line = _stamp_key_line(generator)
         if generator.random() < 0.1:
             key_line += '\r'
         count = generator.randint(0, _STAMP_FIELD_LINES)
@@ -2388,6 +2385,8 @@ def stamped(generator: random.Random, known: Sequence[Any]) -> str:
         lines[at:at] = f'{key_line}{_NEWLINE}{below}'.removesuffix(_NEWLINE).split(
             _NEWLINE
         )
+    if (len(lines) > 1) and (generator.random() < 0.05):
+        lines[-1] = _stamp_key_line(generator)
     if generator.random() < 0.1:
         return '\r\n'.join(lines)
     return _NEWLINE.join(lines)
@@ -3235,6 +3234,16 @@ def _unplanned(generator: random.Random, text: str) -> str:
     if generator.random() < 0.5:
         return _NEWLINE.join([lines[0], *(f'  {drawn}' for drawn in body), lines[-1]])
     return _NEWLINE.join([lines[0], *body])
+
+
+def _stamp_key_line(generator: random.Random) -> str:
+    """Draw the key line of a field of a stamp, after node properties now and then."""
+    return (
+        generator.choice(_FIELD_PROPERTIES)
+        + generator.choice(_STAMP_KEYS)
+        + generator.choice(_BLOCK_COLONS)
+        + generator.choice(_STAMP_FIELD_VALUES)
+    )
 
 
 def _long_key(generator: random.Random) -> str:

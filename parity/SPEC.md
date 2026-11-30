@@ -2606,21 +2606,22 @@ turns on something its arguments do not hold shows as a difference.
   block is drawn as a block is, and most take a field of a stamp or two, behind
   node properties now and then, with no value, comments alone, node properties
   over nothing, a stamp or a value over lines, and lines below it; one in ten
-  ends such a key line with a carriage return, and one in ten ends every line of
-  the block with one. The key is a stamp's most often, else one the block holds,
-  and the key a missing stamp goes before is most often the one v1 pairs it
-  with: `updated` for `created`, and none for any other. A stamp is a clock's,
-  one `strftime` writes in a drawn format at UTC or at an offset from it, the
-  format holding a backslash now and then, or a value a plain scalar would
-  misread, drawn as a scalar is. A name is words of a page or such a value, and
-  a description the placeholder, one line, or lines a literal block scalar
-  takes, whose first line of content opens with white space now and then and
-  some of which hold a character that leaves them a double-quoted scalar. A
-  corpus case gives each writer of a stamp every block of the pool, and the
-  writer of a new page's block every description of a row of an index. Where the
-  field of the key opens on the last line of a block with no closing fence, v1
-  splits its empty key line past its end and raises `IndexError`, which an
-  engine answers as v1 raises it.
+  ends such a key line with a carriage return, one in ten ends every line of the
+  block with one, and one in twenty has such a key line in place of its closing
+  fence. The key is a stamp's most often, else one the block holds, and the key
+  a missing stamp goes before is most often the one v1 pairs it with: `updated`
+  for `created`, and none for any other. A stamp is a clock's, one `strftime`
+  writes in a drawn format at UTC or at an offset from it, the format holding a
+  backslash now and then, or a value a plain scalar would misread, drawn as a
+  scalar is. A name is words of a page or such a value, and a description the
+  placeholder, one line, or lines a literal block scalar takes, whose first line
+  of content opens with white space now and then and some of which hold a
+  character that leaves them a double-quoted scalar. A corpus case gives each
+  writer of a stamp every block of the pool, and the writer of a new page's
+  block every description of a row of an index. Where the field of the key opens
+  on the last line of a block with no closing fence, v1 splits its empty key
+  line past its end and raises `IndexError`, which an engine answers as v1
+  raises it.
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index
