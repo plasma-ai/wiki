@@ -352,7 +352,7 @@ fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
         ),
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
-    {"returned":[["An unescaped '[[' opens a character class; match a wikilink with '\\[\\['."],[[true,true],[true,false],[true,false]]]}
+    {"returned":[["An unescaped '[[' opens a character class; match a wikilink with '\\[\\['."],[[true,true,true],[true,true,false],[true,true,false]]]}
     {"returned":[["An unescaped '[[' opens a character class; match a wikilink with '\\[\\['.","A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written."],null]}
     {"refused":"unsupported construct: groups nested too deep"}
     {"invalid":"the argument for `texts` is not a list of strings"}

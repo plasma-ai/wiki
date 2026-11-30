@@ -140,8 +140,11 @@ def regex_verdict(pattern: str, flags: str, texts: list[str]) -> list[Any]:
 
     The first item lists the lines ``wiki match`` prints for the pattern.
     The second lists, for each text, whether the pattern compiled under
-    ``flags`` finds it, as ``match`` asks of a line, and whether it matches
-    all of it, as ``naming.pattern`` asks of a name. It is ``None`` where
+    ``flags`` finds it, twice, and whether it matches all of it, as
+    ``naming.pattern`` asks of a name. An engine answers the first of the
+    two finds from the pattern alone and the second through the line filter
+    ``match`` searches a line with, which must not change it: v1 has no
+    filter, so both are what ``search`` finds. The list is ``None`` where
     ``re`` does not compile the pattern, whose words are the library's. A
     pattern nested past the interpreter's own stack raises the
     ``RecursionError`` of the compile.
@@ -154,10 +157,10 @@ def regex_verdict(pattern: str, flags: str, texts: list[str]) -> list[Any]:
         compiled = compiling.quiet_compile(pattern, flags=_bits(flags))
     except (re.error, OverflowError):
         return [hints, None]
-    verdicts = [
-        [compiled.search(text) is not None, compiled.fullmatch(text) is not None]
-        for text in texts
-    ]
+    verdicts = []
+    for text in texts:
+        found = compiled.search(text) is not None
+        verdicts.append([found, found, compiled.fullmatch(text) is not None])
     return [hints, verdicts]
 
 

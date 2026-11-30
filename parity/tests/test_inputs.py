@@ -30,6 +30,7 @@ __all__ = [
     'test_patterns_reach_the_set_and_what_lies_outside_it',
     'test_deep_patterns_nest_either_side_of_each_limit',
     'test_texts_are_lines_and_page_names',
+    'test_texts_hold_what_a_line_filter_takes',
     'test_every_pattern_of_the_format_map_is_reached',
     'test_pattern_is_put_to_what_it_looks_at_around_a_match',
     'test_field_of_a_key_is_one_its_key_line_opens',
@@ -243,6 +244,32 @@ def test_texts_are_lines_and_page_names() -> None:
     drawn = [text for _ in range(_DRAWS) for text in inputs.texts(generator, ())]
     assert not any('\n' in text for text in drawn)
     assert {'page', 'Lemma'} <= {word for text in drawn for word in text.split()}
+
+
+def test_texts_hold_what_a_line_filter_takes() -> None:
+    """The texts drawn beside a pattern hold a walk of it, which reads past what it asserts.
+
+    A second engine's line filter is the pattern with what it asserts left
+    out, so it takes each such text, and the pattern itself takes some of
+    them and refuses others. A pattern ``re`` does not compile is put to
+    texts all the same, and one with a repeat inside a repeat to shorter
+    ones, which Python's engine ends at once.
+    """
+    generator = random.Random('0/f')
+    pattern = '(?<!x)ab(?=c)'
+    drawn = [
+        text for _ in range(_DRAWS) for text in inputs.texts(generator, (), pattern)
+    ]
+    walked = [text for text in drawn if 'ab' in text]
+    assert len(walked) > len(drawn) // 4
+    found = [re.search(pattern, text) is not None for text in walked]
+    assert any(found)
+    assert not all(found)
+    assert any(inputs.texts(generator, (), '(') for _ in range(_DRAWS))
+    nested = [
+        text for _ in range(_DRAWS) for text in inputs.texts(generator, (), '(a+)+b')
+    ]
+    assert max(len(text) for text in nested) == inputs._NESTED_LENGTH
 
 
 def test_every_pattern_of_the_format_map_is_reached() -> None:

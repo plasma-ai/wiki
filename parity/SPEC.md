@@ -2439,12 +2439,16 @@ turns on something its arguments do not hold shows as a difference.
   asks `search` of each line; `naming.pattern`, which compiles it under no flag
   and asks `fullmatch` of each page name; and the hint lines `match` prints,
   which v1 reads from the warnings of a compile under no flag. It returns a list
-  of two: the hint lines, and for each text whether the pattern finds it and
-  whether it matches all of it, or null where `re` does not compile the pattern.
-  So the hints of a pattern `re` rejects are compared too, as far as its parse
-  reached, and its error is not: the words are the library's. A pattern nested
-  past the interpreter's own stack raises that `RecursionError`, which no
-  engine's hints can follow, so it is judged as a refusal is (below).
+  of two: the hint lines, and for each text a list of three, or null where `re`
+  does not compile the pattern. The three are whether the pattern finds the
+  text, whether it finds it through the line filter an engine's `match` searches
+  a line with, and whether it matches all of it. v1 has no filter, so the
+  reference side's second item is its first, and an engine whose filter changes
+  a verdict, or whose two finds differ, shows. So the hints of a pattern `re`
+  rejects are compared too, as far as its parse reached, and its error is not:
+  the words are the library's. A pattern nested past the interpreter's own stack
+  raises that `RecursionError`, which no engine's hints can follow, so it is
+  judged as a refusal is (below).
 - **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
   under the name the format map gives the text as `probe`. No function of v1
   stands behind such a name: the text does. The reference side runs it under
