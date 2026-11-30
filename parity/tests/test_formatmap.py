@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
+from typing import Optional
 
 import pytest
 
@@ -24,6 +25,7 @@ __all__ = [
     'test_walk_follows_a_wrapper_to_the_calls_that_name_it',
     'test_map_that_breaks_a_rule_is_refused',
     'test_check_names_what_the_map_and_v1_do_not_share',
+    'test_row_of_the_loader_names_where_the_loader_holds_its_text',
     'test_formatmap_command_holds_the_committed_map_to_v1',
 ]
 
@@ -563,6 +565,68 @@ def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) ->
         "pattern template = '^{spelled}:{{2}}':"
         ' the map has a row, and v1 has no such text',
     ]
+
+
+# a row for a pattern of the loader v1 reads a block with
+_LOADED = """
+[[pattern]]
+literal = '^(?:<<)$'
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:merge]"
+rust = "wiki_format::patterns::IMPLICIT_MERGE"
+probe = "IMPLICIT_MERGE"
+"""
+
+
+@pytest.mark.parametrize(
+    argnames=('old', 'new', 'message'),
+    argvalues=[
+        (None, None, ''),
+        ('library = ', 'sites = ["wiki.a"]\nlibrary = ', 'in place of sites'),
+        (
+            'library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:merge]"',
+            'library = 1',
+            'library must be a text',
+        ),
+        ("literal = '^(?:<<)$'", "template = '^(?:<<)$'", 'is a literal'),
+        ('probe = "IMPLICIT_MERGE"', 'piece = true', 'is a literal'),
+        (
+            'rust = "wiki_format::patterns::IMPLICIT_MERGE"\nprobe = "IMPLICIT_MERGE"',
+            'dropped = "No engine runs it."',
+            'is a literal',
+        ),
+    ],
+    ids=['kept', 'sites', 'not text', 'template', 'piece', 'dropped'],
+)
+def test_row_of_the_loader_names_where_the_loader_holds_its_text(
+    tmp_path: pathlib.Path,
+    old: Optional[str],
+    new: Optional[str],
+    message: str,
+) -> None:
+    """A pattern of the loader v1 reads with has no site in v1, so its row names the loader's.
+
+    The row names where the installed loader holds the text in place of
+    sites, and it is a literal with a home and no piece. The check of v1
+    passes it by: the run of the probe holds it to the installed loader.
+    """
+    path = tmp_path / 'format_map.toml'
+    text = _MAP + _LOADED
+    if old is not None:
+        assert old in text
+        path.write_text(text.replace(old, new or ''), encoding='utf-8')
+        with pytest.raises(ValueError, match=message):
+            formatmap.load(path)
+        return
+    path.write_text(text, encoding='utf-8')
+    held = formatmap.load(path)
+    loaded = held.patterns[-1][0]
+    assert loaded.sites == ()
+    assert loaded.library.endswith('[tag:yaml.org,2002:merge]')
+    listing = Listing(
+        tuple(held.functions),
+        tuple(pattern for pattern, _ in held.patterns if not pattern.library),
+    )
+    assert formatmap.check(listing, held) == []
 
 
 @_needs_git

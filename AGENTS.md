@@ -602,15 +602,17 @@ full-text table, so a binary whose C code does not work leaves none.
 - **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
   the value of a block, and below it `block` (what a strict reader composes,
   with its findings), `grammar` (how a line reads by its shape alone), `read`
-  and `write` (the readers and the writers of a block) and `scalar` (how a value
-  is quoted, and how a quoted one reads). `index` holds the link rows and the
-  parse and render of an index, `page` those of a page, `markdown` the masks and
-  the first heading, `scan` the scans `lint` runs over lines, and `patterns`
-  every pattern. A module is written with its first item, and the crate root
-  names each public item once. `patterns` is the one public module, and the root
-  names none of its items: the format map names each pattern at its path in
-  `patterns`, which is where the probe reads it, and its fifty-odd statics,
-  texts and functions would bury the crate's functions at the root.
+  and `write` (the readers and the writers of a block), `scalar` (how a value is
+  quoted, and how a quoted one reads) and `resolve` (the tag a strict reader
+  gives a scalar whose text states none, and whether its constructor builds a
+  value of it). `index` holds the link rows and the parse and render of an
+  index, `page` those of a page, `markdown` the masks and the first heading,
+  `scan` the scans `lint` runs over lines, and `patterns` every pattern. A
+  module is written with its first item, and the crate root names each public
+  item once. `patterns` is the one public module, and the root names none of its
+  items: the format map names each pattern at its path in `patterns`, which is
+  where the probe reads it, and its fifty-odd statics, texts and functions would
+  bury the crate's functions at the root.
 - **A frontmatter block is one value.** `Frontmatter` holds the text of a block,
   and every reader and writer of a block is written to these rules. What a
   strict reader composes from the text belongs to the value: it is composed
@@ -648,7 +650,11 @@ full-text table, so a binary whose C code does not work leaves none.
   its doc comment states the text, and it offers the operations v1 calls on the
   pattern, which its row lists as `operations`. A static that the gateway runs
   on the backtracking engine, or whose `$` is outside the multiline flag, says
-  in its doc comment which text v1 runs it on.
+  in its doc comment which text v1 runs it on. The patterns of the loader v1
+  reads a block with, which v1's sources never name, are statics of the module
+  too, after v1's, under the texts the oracle's PyYAML holds: their rows of the
+  format map name where the loader holds each (`library`) in place of sites, and
+  every run of the probe holds those rows to the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the

@@ -50,7 +50,7 @@ _PACKAGE = 'wiki'
 _FUNCTION = 'function'
 _PATTERN = 'pattern'
 _HOME = ('rust', 'probe', 'dropped', 'note')
-_TEXT = ('json', 'flags', 'sites', 'piece')
+_TEXT = ('json', 'flags', 'sites', 'library', 'piece')
 _OPERATIONS = 'operations'
 # the functions of ``re`` that take a pattern, each with the position of its
 # flags among the positional arguments, and the one that returns the pattern
@@ -105,9 +105,12 @@ class Pattern:
             expression in braces where v1 has them only at run time.
         sites: Where v1 names the text, sorted: the module-level name it
             is bound to, and every function that spells it, names that
-            name or hands it to a wrapper.
+            name or hands it to a wrapper. Empty for a text of the
+            loader.
         piece: Whether v1 hands the text to ``re`` only inside other
             texts, as a value an f-string holds.
+        library: Where the loader v1 reads a block with holds the text,
+            for a pattern of the loader's own; empty for a text of v1.
 
     """
 
@@ -116,6 +119,7 @@ class Pattern:
     flags: str
     sites: tuple[str, ...]
     piece: bool = False
+    library: str = ''
 
 
 @dataclasses.dataclass(frozen=True)
@@ -282,8 +286,10 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             shares gives no note, if a pattern row states no text or two
             or names no site, if a row states operations and no probe or
             others than one or more of :data:`OPERATIONS`, each once, if
-            two rows state one text under the same flags, or if one probe
-            name stands for two homes.
+            two rows state one text under the same flags, if one probe
+            name stands for two homes, or if a row names both sites and a
+            place of the loader, or a template, a piece or a dropped home
+            with the loader's place.
 
     """
     path = path or PATH
@@ -327,6 +333,12 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
         pattern = _pattern(row, where)
         if pattern.piece and home.probe:
             raise ValueError(f'{where}: a piece names no probe.')
+        if pattern.library and (
+            (pattern.form != 'literal') or pattern.piece or bool(home.dropped)
+        ):
+            raise ValueError(
+                f'{where}: a text of the loader is a literal with a home, and no piece.'
+            )
         if (not home.dropped) and (not pattern.piece) and not home.probe:
             raise ValueError(f'{where}: a pattern with a home names a probe.')
         home = dataclasses.replace(home, operations=_operations(row, home, where))
@@ -348,7 +360,9 @@ def check(listing: Listing, named: Map) -> list[str]:
     Every function of the listing has a row and every row a function.
     Every pattern text has a row that states its form, its text and its
     flags, and every such row a text; the sites of the row are the sites
-    of the text, and the row marks a piece when the text is one.
+    of the text, and the row marks a piece when the text is one. A row
+    for a text of the loader is held to the installed loader by the run of
+    the probe, not here.
 
     Args:
         listing: What v1's sources hold, from :func:`walk`.
@@ -367,7 +381,11 @@ def check(listing: Listing, named: Map) -> list[str]:
         if name not in listing.functions:
             findings.append(f'{_FUNCTION} {name}: the map has a row, and v1 has none')
     listed = {(item.form, item.text, item.flags): item for item in listing.patterns}
-    rows = {(item.form, item.text, item.flags): item for item, _ in named.patterns}
+    rows = {
+        (item.form, item.text, item.flags): item
+        for item, _ in named.patterns
+        if not item.library
+    }
     for key, item in listed.items():
         row = rows.get(key)
         if row is None:
@@ -1144,12 +1162,21 @@ def _pattern(row: dict[str, Any], where: str) -> Pattern:
     if (not isinstance(text, str)) or not text:
         raise ValueError(f'{where}: {form} states no text.')
     flags = row.get('flags', '')
-    sites = row.get('sites')
     piece = row.get('piece', False)
     if not isinstance(flags, str):
         raise ValueError(f'{where}: flags must be a text, got {flags!r}.')
     if not isinstance(piece, bool):
         raise ValueError(f'{where}: piece must be a boolean, got {piece!r}.')
+    if 'library' in row:
+        library = row['library']
+        if ('sites' in row) or (not isinstance(library, str)) or not library:
+            raise ValueError(
+                f'{where}: library must be a text, in place of sites, got {library!r}.'
+            )
+        return Pattern(
+            form=form, text=text, flags=flags, sites=(), piece=piece, library=library
+        )
+    sites = row.get('sites')
     if (
         (not isinstance(sites, list))
         or (not sites)

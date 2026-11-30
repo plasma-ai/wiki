@@ -2280,6 +2280,15 @@ piece = true
   wrapper, each by its qualified name. A pattern that a module spells outside
   every function and binds to no name has the module for its site. One text is
   one row, whichever modules spell it.
+- **Loader.** v1 reads a block with PyYAML, which holds patterns of its own: one
+  for each tag its resolver gives a scalar with no tag, the one by which its
+  constructor reads the parts of a timestamp, and the class of the characters
+  its reader refuses. v1 names none of them in its sources, so the walk lists
+  none, and a second engine that runs one has a row for it all the same. Its
+  `library` names where the installed loader holds the text, in place of
+  `sites`, and the row is a literal with a home and no piece. The check of the
+  map passes such a row by; the run of the probe holds it to the installed
+  loader (Function Differential).
 - **Home.** `rust` is the Rust path of the home, by the module that defines it,
   or a list of paths for a function the second engine splits. A path opens with
   a crate of the workspace, and one that names a crate alone waits for the
@@ -2303,7 +2312,9 @@ piece = true
   the note the rules above ask for, a pattern row with no text, with both forms
   or with no site, a row that states operations and no probe, or others than one
   or more of the four, each once, two rows that state one text under the same
-  flags, or a probe name that stands for two homes.
+  flags, a probe name that stands for two homes, or a row that names both sites
+  and a place of the loader, or a place of the loader on a template, a piece or
+  a dropped row.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
   row for a function or a text v1 does not have, a row whose sites are not the
   text's, and a row that marks a piece where v1 has none or none where v1 has
@@ -2417,10 +2428,13 @@ turns on something its arguments do not hold shows as a difference.
   hash seed. Behind a name stands the function of v1 that the format map gives
   the name to as `probe`, or one of the script's own functions, which state what
   Python itself does (`nfc`) or what a library v1 loads with does
-  (`yaml_events`, the events and the error of PyYAML's C parser, as v1 loads
-  it). The script lists each name with its function and that function's
-  parameters, binds a recorded call to the request that makes it, and cuts the
-  frontmatter block from a file as v1 reads and splits it.
+  (`yaml_events`, the events and the error of PyYAML's C parser, as v1 loads it;
+  `yaml_resolve`, the tag its resolver gives a `value` whose text states none;
+  and `yaml_constructs`, the name of the class of the error its safe constructor
+  raises on that value under that tag, or null where it builds one). The script
+  lists each name with its function and that function's parameters, binds a
+  recorded call to the request that makes it, and cuts the frontmatter block
+  from a file as v1 reads and splits it.
 - **Patterns.** Python's `re` stands behind eight names of the reference side.
   `re_search`, `re_match`, `re_fullmatch`, `re_finditer`, `re_findall` and
   `re_split` take `pattern`, `flags` and `text`, `re_sub` takes `repl` after
@@ -2588,6 +2602,15 @@ turns on something its arguments do not hold shows as a difference.
   climbs out of its tree reaches the same folders on each side. What a path
   resolves to depends on the host's file system, which may fold case and normal
   forms, so on each host the engine is held to the interpreter there.
+- **A pattern of the loader.** At the start of each run the reference side lists
+  every pattern of the loader v1 reads a block with, as the installed package
+  holds it: where it holds it, its text and its flags. Each must have the row of
+  the format map that names that place, with that text and those flags, and each
+  such row a pattern; a place that holds two patterns, a row for a place the
+  loader does not hold, and a text or flags that differ are each a finding
+  (`library`). So a pin that moves the loader to another text fails every run
+  until the map and the engine follow it, and each row is held to the engine as
+  a pattern of v1 is.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a

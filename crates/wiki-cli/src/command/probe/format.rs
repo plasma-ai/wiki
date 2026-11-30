@@ -11,6 +11,7 @@ use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
 pub(super) mod patterns;
+pub(super) mod scalar;
 
 /// The entries, in the order of the format map.
 pub(super) const ENTRIES: &[ProbeEntry] = &[

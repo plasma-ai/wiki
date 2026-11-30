@@ -6,3 +6,4 @@ mod frontmatter;
 mod link;
 mod patterns;
 mod resolve;
+mod scalar;

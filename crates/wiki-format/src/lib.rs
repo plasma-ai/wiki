@@ -22,5 +22,8 @@ pub use crate::frontmatter::KeyLine;
 pub use crate::frontmatter::Scalar;
 pub use crate::frontmatter::ScalarStyle;
 pub use crate::frontmatter::ScalarTag;
+pub use crate::frontmatter::is_plain_safe;
+pub use crate::frontmatter::quote;
+pub use crate::frontmatter::unquote;
 pub use crate::index::Link;
 pub use crate::index::format_link;

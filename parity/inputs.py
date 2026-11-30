@@ -522,6 +522,106 @@ _DIFF_EDGES = (199, 200, 201, 299, 300, 301)
 # lines one edit puts in, takes out or moves
 _DIFF_EDITS = 4
 _DIFF_RUN = 8
+# the words the loader resolves a value to a boolean or a null by, in each
+# case it reads and in some it does not, a tilde, and words near them
+_SCALAR_WORDS = (
+    'yes', 'Yes', 'YES', 'yEs', 'y', 'Y', 'no', 'No', 'NO', 'nO', 'n', 'N', 'true',
+    'True', 'TRUE', 'tRUE', 'false', 'False', 'FALSE', 'fALSE', 'on', 'On', 'ON', 'oN',
+    'off', 'Off', 'OFF', 'oFf', '', '~', '~~', 'null', 'Null', 'NULL', 'nULL', 'nul',
+    'nil', 'None',
+)  # fmt: skip
+# the keys the loader resolves to tags of its own, and texts near them
+_SCALAR_KEYS = ('<<', '=', '!', '&', '*', '<', '<<<', '==', '!!', '&a', '*a', '<<=')
+# the infinities and the NaNs of a float, in each case it reads and in some it
+# does not
+_SCALAR_SPECIALS = (
+    '.inf', '.Inf', '.INF', '.iNF', '.inF', '.nan', '.NaN', '.NAN', '.nAn', 'inf',
+    'nan', '.infinity',
+)  # fmt: skip
+# the signs of a number, two the loader does not read among them, and the
+# exponents of a float
+_SCALAR_SIGNS = ('', '', '', '-', '+', '--', '+-')
+_SCALAR_EXPONENTS = ('', '', 'e+5', 'E-12', 'e5', 'e+', 'E+0_1', 'e+999')
+# the lengths of a run of decimal digits, either side of the most Python's
+# `int` reads (4,300) and far from it; and the places of a sexagesimal float,
+# either side of the first power of 60 that is no double (174 colons) and far
+# past it
+_SCALAR_DIGITS = (640, 641, 4_299, 4_300, 4_301, 4_302, 5_000)
+_SCALAR_PLACES = (172, 173, 174, 175, 200, 400)
+# the parts of a timestamp: dates no calendar has and days at the end of a
+# month, in leap years and in century years; times no clock shows; and offsets
+# either side of a day
+_SCALAR_YEARS = (
+    '0000', '0001', '1900', '2000', '2001', '2023', '2024', '2100', '2400', '9999',
+    '999', '10000',
+)  # fmt: skip
+_SCALAR_MONTHS = (
+    '01',
+    '02',
+    '02',
+    '02',
+    '04',
+    '09',
+    '11',
+    '12',
+    '13',
+    '00',
+    '1',
+    '9',
+    '99',
+)
+_SCALAR_DAYS = (
+    '01',
+    '15',
+    '28',
+    '29',
+    '29',
+    '29',
+    '30',
+    '31',
+    '32',
+    '00',
+    '1',
+    '9',
+    '99',
+)
+_SCALAR_GAPS = ('T', 't', ' ', ' ', '  ', '\t', ' \t ', '', 'x')
+_SCALAR_HOURS = ('00', '0', '9', '12', '23', '23', '24', '25', '99')
+_SCALAR_MINUTES = ('00', '30', '59', '59', '60', '61', '99', '5')
+_SCALAR_ZONES = (
+    'Z', 'z', '+00', '-5', '+5:30', '-05:00', '+23:59', '-23:59', '+24', '-24:00',
+    '+23:60', '+99:99', '+12:5', '+123', '-1:00', '+0:99',
+)  # fmt: skip
+# what a value holds at either end or inside: white space and line breaks,
+# the characters that read as structure, a comment, an indicator or a quote,
+# the controls and noncharacters no stream carries plain, and digits and
+# letters past ASCII
+_SCALAR_ODD = (
+    '\n', '\n\n', ' ', '\t', '\r', '\x0b', '\x85', '\xa0', '\u3000', '\x1c', '_', ':',
+    '.', '-', '+', '#', ' #', ': ', '- ', '? ', ',', '[', '{', '|', '>', "'", '"',
+    "''", '%', '@', '`', '!', '&', '*', '\\', '\x00', '\x07', '\x1b', '\x7f', '\x9f',
+    '\u2028', '\ufeff', '\ufffe', '\uffff', '\u0661', '\uff11', '\xe9',
+    '\U0001f600',
+)  # fmt: skip
+# the escapes of a double-quoted scalar: each letter, code points in
+# hexadecimal (one past U+10FFFF and a surrogate among them), and escapes it
+# does not hold or that are cut short
+_SCALAR_ESCAPES = (
+    '\\0', '\\a', '\\b', '\\t', '\\\t', '\\n', '\\v', '\\f', '\\r', '\\e', '\\ ',
+    '\\"', '\\/', '\\\\', '\\N', '\\_', '\\L', '\\P', '\\x41', '\\xe9', '\\u00e9',
+    '\\u2028', '\\uD800', '\\U0001F600', '\\U00110000', '\\U0000DFFF', '\\q',
+    '\\x4', '\\u12', '\\\n', '\\',
+)  # fmt: skip
+# the values a run puts to the resolver most often: a line break alone, which
+# the null pattern takes and which opens with no character the resolver
+# selects a pattern by, the null words before a line break, and nothing
+_SCALAR_FIXED = ('\n', '~\n', 'null\n', '')
+# the digits of the bases of a number
+_DECIMALS = '0123456789'
+_HEXADECIMALS = '0123456789abcdefABCDEF'
+# the characters a drawn value is made of, and how many a short one holds
+_SCALAR_ALPHABET = '0123456789_:.-+eExXbBoOinfINFaAnNyYsStTrRuUlL~<=!&* \t\nZz'
+_SCALAR_LENGTH = 12
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1266,6 +1366,40 @@ def tree_path(generator: random.Random, known: Sequence[Any], tree: Any) -> str:
     return '/'.join(parts)
 
 
+def scalar(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the value of a scalar, as the resolver, the constructor and a writer take it.
+
+    Most are near a pattern of the loader's resolver: the boolean and null
+    words, the keys of the loader's own, integers in each base, floats with
+    exponents, infinities and NaNs, sexagesimal numbers, digit runs either
+    side of Python's limit, and timestamps with dates, times and offsets
+    either side of what the constructor builds. Others are quoted, with the
+    escapes of a double-quoted scalar, changed from a value the tests give,
+    or a value the resolver selects no pattern for. Each may then take
+    white space, a line break or a character that reads as structure at
+    either end or inside, or lose one.
+    """
+    drawn = generator.random()
+    if drawn < 0.02:
+        return generator.choice(_SCALAR_FIXED)
+    if known and (drawn < 0.1):
+        value = _changed(generator, known, breaks=True)
+    elif drawn < 0.2:
+        value = _quoted_scalar(generator, known)
+    elif drawn < 0.28:
+        value = generator.choice((*_SCALAR_WORDS, *_SCALAR_KEYS))
+    elif drawn < 0.5:
+        value = _scalar_int(generator)
+    elif drawn < 0.7:
+        value = _scalar_float(generator)
+    elif drawn < 0.92:
+        value = _scalar_timestamp(generator)
+    else:
+        length = generator.randint(0, _SCALAR_LENGTH)
+        value = ''.join(generator.choice(_SCALAR_ALPHABET) for _ in range(length))
+    return _touched(generator, value)
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -1335,6 +1469,8 @@ PATH_NAME = Kind(name='path name', draw=path_name, beside='path')
 SUFFIX = Kind(name='suffix', draw=suffix)
 TREE = Kind(name='tree', draw=tree)
 TREE_PATH = Kind(name='tree path', draw=tree_path, beside='tree')
+#: the value of a scalar
+SCALAR = Kind(name='scalar', draw=scalar)
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
@@ -1406,6 +1542,11 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'pathlib_relative_to': {'path': PATH, 'other': PATH_START},
     'pathlib_with_name': {'path': PATH, 'name': PATH_NAME},
     'pathlib_with_suffix': {'path': PATH, 'suffix': SUFFIX},
+    'quote': {'value': SCALAR},
+    'unquote': {'value': SCALAR},
+    '_is_plain_safe': {'value': SCALAR},
+    'yaml_resolve': {'value': SCALAR},
+    'yaml_constructs': {'value': SCALAR},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -1464,6 +1605,11 @@ UNPOOLED = frozenset({
     'pathlib_relative_to',
     'pathlib_with_name',
     'pathlib_with_suffix',
+    'quote',
+    'unquote',
+    '_is_plain_safe',
+    'yaml_resolve',
+    'yaml_constructs',
 })  # fmt: skip
 
 
@@ -2186,3 +2332,183 @@ def _instant(year: int, month: int, day: int, hour: int, minute: int) -> int:
 def _zone_keys() -> tuple[str, ...]:
     """Return the keys of the zones of the IANA database, as the committed list names them."""
     return tuple(_ZONES.read_text(encoding='utf-8').splitlines())
+
+
+def _digits(generator: random.Random, low: int, high: int, chars: str) -> str:
+    """Draw a run of ``low`` to ``high`` characters of ``chars``."""
+    return ''.join(generator.choice(chars) for _ in range(generator.randint(low, high)))
+
+
+def _scored(generator: random.Random, run: str) -> str:
+    """Put underscores into a run now and then, as a number of YAML may hold them."""
+    if run and (generator.random() < 0.3):
+        at = generator.randint(0, len(run))
+        return run[:at] + '_' * generator.randint(1, 2) + run[at:]
+    return run
+
+
+def _sixty(generator: random.Random) -> str:
+    """Draw one place of a sexagesimal number the resolver takes, from 0 to 59."""
+    return generator.choice(('', '', '0', '1', '5')) + generator.choice(_DECIMALS)
+
+
+def _place(generator: random.Random) -> str:
+    """Draw one place of a sexagesimal number: most from 0 to 59, some past it."""
+    drawn = generator.random()
+    if drawn < 0.8:
+        return _sixty(generator)
+    if drawn < 0.9:
+        return generator.choice('6789') + generator.choice(_DECIMALS)
+    return _digits(generator, 0, 3, _DECIMALS)
+
+
+def _places(generator: random.Random) -> str:
+    """Draw the places of a sexagesimal number after its first, each after a colon."""
+    count = generator.randint(1, 4)
+    return ''.join(':' + _place(generator) for _ in range(count))
+
+
+def _scalar_int(generator: random.Random) -> str:
+    """Draw an integer of YAML: binary, octal, decimal, hexadecimal or sexagesimal.
+
+    A base prefix may have no digit after it, a run of decimal digits is
+    drawn either side of Python's limit, in a first place too, and a run in
+    a base that is a power of two past it.
+    """
+    sign = generator.choice(_SCALAR_SIGNS)
+    drawn = generator.random()
+    if drawn < 0.15:
+        run = _scored(generator, _digits(generator, 0, 6, '01'))
+        return f'{sign}0b{run}' + generator.choice(('', '', '', '2', '_'))
+    if drawn < 0.3:
+        run = _scored(generator, _digits(generator, 0, 6, _HEXADECIMALS))
+        return f'{sign}0x{run}' + generator.choice(('', '', '', 'g', '_'))
+    if drawn < 0.45:
+        run = _scored(generator, _digits(generator, 0, 6, '01234567'))
+        return f'{sign}0{run}' + generator.choice(('', '', '', '8', '_', 'o7'))
+    if drawn < 0.6:
+        return sign + _scored(generator, _digits(generator, 1, 8, _DECIMALS))
+    if drawn < 0.7:
+        count = generator.choice(_SCALAR_DIGITS)
+        run = generator.choice('123456789') + _digits(
+            generator, count - 1, count - 1, _DECIMALS
+        )
+        tail = generator.choice(('', '', '', ':30', ':5:59', '.', '.5', '_'))
+        return sign + _scored(generator, run) + tail
+    if drawn < 0.75:
+        count = generator.choice(_SCALAR_DIGITS[-3:])
+        base = generator.choice(('0b', '0x', '0'))
+        run = _digits(generator, count, count, '01' if base == '0b' else '01234567')
+        return sign + base + run
+    return (
+        sign
+        + _scored(generator, _digits(generator, 1, 4, _DECIMALS))
+        + _places(generator)
+    )
+
+
+def _scalar_float(generator: random.Random) -> str:
+    """Draw a float of YAML: digits around a dot, an infinity, a NaN or a sexagesimal one.
+
+    A sexagesimal float is drawn either side of the places past which the
+    constructor overflows, and a float with a run of digits past Python's
+    limit for an integer, which a float does not have.
+    """
+    sign = generator.choice(_SCALAR_SIGNS)
+    exponent = generator.choice(_SCALAR_EXPONENTS)
+    drawn = generator.random()
+    if drawn < 0.3:
+        whole = _scored(generator, _digits(generator, 0, 5, _DECIMALS))
+        fraction = _scored(generator, _digits(generator, 0, 5, _DECIMALS))
+        return f'{sign}{whole}.{fraction}{exponent}'
+    if drawn < 0.4:
+        return sign + generator.choice(_SCALAR_SPECIALS)
+    if drawn < 0.6:
+        first = _scored(generator, _digits(generator, 1, 4, _DECIMALS))
+        fraction = _scored(generator, _digits(generator, 0, 3, _DECIMALS))
+        return f'{sign}{first}{_places(generator)}.{fraction}'
+    if drawn < 0.75:
+        count = generator.choice(_SCALAR_PLACES)
+        # each place is one the resolver takes, so the value is a float on
+        # either side of the overflow; now and then one place is not
+        body = generator.choice(('0', '1', '9', '00', '59'))
+        places = [
+            body if generator.random() < 0.5 else _sixty(generator)
+            for _ in range(count)
+        ]
+        if generator.random() < 0.1:
+            places[generator.randrange(count)] = _place(generator)
+        first = _digits(generator, 1, 3, _DECIMALS)
+        end = generator.choice(('.', '.0', '.5', '.5', '', '._', '.\n'))
+        return (
+            generator.choice(('', '', '-', '+')) + first + ':' + ':'.join(places) + end
+        )
+    if drawn < 0.85:
+        run = _digits(generator, _SCALAR_DIGITS[-1], _SCALAR_DIGITS[-1], _DECIMALS)
+        return _scored(generator, run) + '.' + _digits(generator, 0, 3, _DECIMALS)
+    return sign + _digits(generator, 1, 3, _DECIMALS) + exponent
+
+
+def _scalar_timestamp(generator: random.Random) -> str:
+    """Draw a timestamp of YAML: a date, or a date and a time with a fraction and an offset."""
+    year = generator.choice(_SCALAR_YEARS)
+    month = generator.choice(_SCALAR_MONTHS)
+    day = generator.choice(_SCALAR_DAYS)
+    value = f'{year}-{month}-{day}'
+    if generator.random() < 0.35:
+        return value
+    hour = generator.choice(_SCALAR_HOURS)
+    minute = generator.choice(_SCALAR_MINUTES)
+    second = generator.choice(_SCALAR_MINUTES)
+    value += f'{generator.choice(_SCALAR_GAPS)}{hour}:{minute}:{second}'
+    if generator.random() < 0.5:
+        value += '.' + _digits(generator, 0, 9, _DECIMALS)
+    if generator.random() < 0.5:
+        value += generator.choice(('', '', ' ', '  ', '\t')) + generator.choice(
+            _SCALAR_ZONES
+        )
+    return value
+
+
+def _quoted_scalar(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a quoted value: pieces and escapes between quotes, which may not match."""
+    quote = generator.choice(('"', '"', "'", "'", ''))
+    pieces = []
+    for _ in range(generator.randint(0, _TOKENS)):
+        drawn = generator.random()
+        if drawn < 0.35:
+            pieces.append(generator.choice(_SCALAR_ESCAPES))
+        elif drawn < 0.6:
+            pieces.append(generator.choice(_SCALAR_ODD))
+        elif drawn < 0.7:
+            pieces.append(_char(generator))
+        else:
+            pieces.append(_token(generator, breaks=True))
+    end = quote if generator.random() < 0.9 else generator.choice(('"', "'", ''))
+    return quote + ''.join(pieces) + end
+
+
+def _touched(generator: random.Random, value: str) -> str:
+    """Return ``value`` as it is, or touched in one place.
+
+    White space or a line break may end it, a character that reads as
+    structure open it, or such a character go in anywhere; or one of its
+    characters is taken out or replaced.
+    """
+    drawn = generator.random()
+    if drawn < 0.55:
+        return value
+    if drawn < 0.65:
+        return value + generator.choice(
+            ('\n', '\n', '\n\n', ' ', '\t', '\r', '\x85', '\n ')
+        )
+    if drawn < 0.7:
+        return generator.choice(_SCALAR_ODD) + value
+    odd = generator.choice((*_SCALAR_ODD, *_SCALAR_ALPHABET))
+    at = generator.randint(0, len(value))
+    if (drawn < 0.8) or not value:
+        return value[:at] + odd + value[at:]
+    at = min(at, len(value) - 1)
+    if drawn < 0.9:
+        return value[:at] + value[at + 1 :]
+    return value[:at] + odd + value[at + 1 :]
