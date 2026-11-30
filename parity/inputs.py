@@ -625,6 +625,9 @@ _BLOCK_CLOSINGS = (
     '---', '---', '---', '---', '---', '---', '---', '---', '---', '---',
     '--- ', '---\t\r', '', '...', ' ---', '----', '\ufeff---',
 )  # fmt: skip
+# lines of white space alone that end a body, where a finding past the end of
+# the content names the last line that holds any
+_BLOCK_TAILS = ('  \n', '\t\n', ' \t', '   \n \n', '\n\n\n', ' \n\t', '\xa0\n', '\x0c')
 # how many parts a drawn block holds at most, the depths a drawn nest
 # reaches, either side of the deepest v1 reads, and how many lines of a nest
 # by indentation a drawn block holds
@@ -1384,7 +1387,8 @@ def body(generator: random.Random, known: Sequence[Any]) -> str:
     A body of the grammar is a run of parts most often, and else a YAML
     text, a nest of collections about as deep as v1 reads, or a root that
     is no block mapping of plain keys. It ends with a newline, as the body
-    v1 hands its reader does, but for a few.
+    v1 hands its reader does, but for a few, and a few end with lines of
+    white space alone.
     """
     drawn = generator.random()
     if known and (drawn < 0.2):
@@ -1397,9 +1401,11 @@ def body(generator: random.Random, known: Sequence[Any]) -> str:
         written = generator.choice(_BLOCK_ROOTS)
     else:
         written = _block_parts(generator, generator.randint(0, _BLOCK_PARTS))
-    if written.endswith(_NEWLINE) or (generator.random() < 0.05):
-        return written
-    return written + _NEWLINE
+    if not (written.endswith(_NEWLINE) or (generator.random() < 0.05)):
+        written += _NEWLINE
+    if generator.random() < 0.06:
+        written += generator.choice(_BLOCK_TAILS)
+    return written
 
 
 def cut_body(block: str) -> list[str]:

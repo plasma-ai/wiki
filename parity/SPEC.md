@@ -2553,10 +2553,12 @@ turns on something its arguments do not hold shows as a difference.
   of flow brackets on one line or across lines and of the indicators of items
   and of explicit keys, where v1 counts a level, and inside a quoted scalar, a
   block scalar, a continued value and a comment, or made by indentation alone,
-  where it counts none. The fences are plain most often, and some blocks have
-  none, one after a byte order mark, or a body a second mark opens.
-  `_nested_too_deep` takes the body of a block: a drawn one, and the lines
-  between the fences of each block of the pool.
+  where it counts none. A few bodies end with lines of white space alone, where
+  a finding past the end of the content names the last line that holds any. The
+  fences are plain most often, and some blocks have none, one after a byte order
+  mark, or a body a second mark opens. `_nested_too_deep` takes the body of a
+  block: a drawn one, and the lines between the fences of each block of the
+  pool.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
