@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import random
 import re
+import textwrap
 import unicodedata
 import warnings
 from typing import Any
@@ -23,6 +24,11 @@ __all__ = [
     'test_deep_patterns_nest_either_side_of_each_limit',
     'test_texts_are_lines_and_page_names',
     'test_yaml_meets_the_limits_of_libyaml',
+    'test_quoted_texts_meet_every_escape_of_repr',
+    'test_margins_and_strips_meet_what_dedent_and_strip_tell_apart',
+    'test_words_meet_the_case_and_name_rules',
+    'test_bytes_meet_every_way_utf8_does_not_decode',
+    'test_error_numbers_lie_within_and_past_the_table',
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
 
@@ -50,6 +56,14 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.SUBJECT,
         inputs.REPLACEMENT,
         inputs.TEXTS,
+        inputs.QUOTED,
+        inputs.CHARS,
+        inputs.WORD,
+        inputs.MARGINED,
+        inputs.BYTES,
+        inputs.ERRNO,
+        inputs.TABSIZE,
+        inputs.POSITION,
     ],
     ids=lambda kind: kind.name,
 )
@@ -218,6 +232,101 @@ def test_yaml_meets_the_limits_of_libyaml() -> None:
     assert any(1_024 < length <= 1_032 for length in keys)
     assert any('%C0%80' in value for value in drawn)
     assert any(value.startswith('%TAG') for value in drawn)
+
+
+def test_quoted_texts_meet_every_escape_of_repr() -> None:
+    """Drawn texts make ``repr`` choose each quote and write each escape.
+
+    A text with a single quote and no double one is written in double
+    quotes, one with both escapes its single quotes, and a character that
+    is not printable is escaped by ``x``, ``u`` or ``U`` for its width. An
+    escaped backslash is taken out first, so it is not read as the start of
+    an escape.
+    """
+    generator = random.Random('0/f')
+    drawn = [
+        repr(inputs.quoted(generator, ())).replace('\\\\', '') for _ in range(_DRAWS)
+    ]
+    assert any(value.startswith('"') for value in drawn)
+    assert any("\\'" in value for value in drawn)
+    for escape in ('\\x', '\\u', '\\U'):
+        assert any(escape in value for value in drawn)
+
+
+def test_margins_and_strips_meet_what_dedent_and_strip_tell_apart() -> None:
+    """Drawn margins are both removed and kept, and strips take each form.
+
+    Some lines are white space other than spaces and tabs, which ``dedent``
+    empties but does not count as a margin. A strip is given ``None``, no
+    characters, or a set of them.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.margined(generator, ()) for _ in range(_DRAWS)]
+    changed = [value for value in drawn if textwrap.dedent(value) != value]
+    assert 0 < len(changed) < len(drawn)
+    lines = [line for value in drawn for line in value.split('\n')]
+    assert any(line.isspace() and line.strip(' \t') for line in lines)
+    chars = [inputs.chars(generator, ()) for _ in range(_DRAWS)]
+    assert None in chars
+    assert '' in chars
+    assert any(value for value in chars)
+
+
+def test_words_meet_the_case_and_name_rules() -> None:
+    """Drawn words lower a capital sigma both ways and answer each predicate both ways.
+
+    A capital sigma lowers to the final form where it ends a word and to the
+    small one elsewhere, and some words fold otherwise than they lower.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.word(generator, ()) for _ in range(_DRAWS)]
+    sigmas = [
+        value.lower()
+        for value in drawn
+        if ('\u03a3' in value) and not ({'\u03c2', '\u03c3'} & set(value))
+    ]
+    assert any('\u03c2' in value for value in sigmas)
+    assert any('\u03c3' in value for value in sigmas)
+    for predicate in (str.isalpha, str.isalnum, str.isidentifier, str.isprintable):
+        assert {predicate(value) for value in drawn} == {True, False}
+    assert any(value.lower() != value.casefold() for value in drawn)
+
+
+def test_bytes_meet_every_way_utf8_does_not_decode() -> None:
+    """Drawn bytes decode, and fail to decode for each reason over each length.
+
+    A sequence that is not continued or ends early fails over one, two or
+    three bytes. Some bytes that decode end a line with a carriage return,
+    alone or before a newline, which a read writes as a newline.
+    """
+    generator = random.Random('0/f')
+    failed: set[tuple[str, int]] = set()
+    decoded = []
+    for _ in range(_DRAWS):
+        data = bytes(inputs.utf8(generator, ()))
+        try:
+            decoded.append(data.decode('utf-8'))
+        except UnicodeDecodeError as error:
+            failed.add((error.reason, error.end - error.start))
+    assert decoded
+    assert ('invalid start byte', 1) in failed
+    for reason in ('invalid continuation byte', 'unexpected end of data'):
+        assert {(reason, 1), (reason, 2), (reason, 3)} <= failed
+    assert any('\r\n' in value for value in decoded)
+    assert any(re.search('\r(?!\n)', value) for value in decoded)
+
+
+def test_error_numbers_lie_within_and_past_the_table() -> None:
+    """Drawn error numbers lie within the table of each system, past it, and outside both.
+
+    The numbers to 107 have a message on every system the differential runs
+    on; those past it have one on some systems only.
+    """
+    generator = random.Random('0/f')
+    drawn = {inputs.errno(generator, ()) for _ in range(_DRAWS)}
+    assert any(1 <= value <= 107 for value in drawn)
+    assert any(108 <= value <= 140 for value in drawn)
+    assert any((value < 1) or (value > 140) for value in drawn)
 
 
 def test_held_names_the_text_an_engine_cannot_hold() -> None:

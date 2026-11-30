@@ -19,7 +19,7 @@ import functools
 import random
 import re
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Optional
 
 from . import formatmap, judge
 
@@ -203,6 +203,52 @@ _SEPARATORS = ('', '', '-', '_', ' ', '.')
 # what groups nested around one of a second engine's nesting limits open
 # with, the levels of the deepest translation among them
 _OPENERS = ('(', '(?:', '(?=', '(?!', '(?i:', '(?P<d{level}>')
+# what decides how ``repr`` writes a text: both quotes, a backslash, the
+# controls it names, and characters it writes by their code points
+_QUOTED = (
+    "'", '"', '\\', '\t', '\n', '\r', '\x00', '\x7f', '\x85', '\xa0', '\xad', '\u2028',
+    '\ufeff', '\U000e0001', '\U0010ffff',
+)  # fmt: skip
+# the characters a strip is given: white space, the line ends, the byte order
+# mark, the characters v1 strips by name, and ones a text holds
+_STRIPPED = (
+    ' ', '\t', '\n', '\r', '\x0b', '\x1f', '\xa0', '\u3000', '\u200b', '\ufeff',
+    '/', '\\', '#', '-', '.', 'a', '\xe9', '\U0001f600',
+)  # fmt: skip
+# the pieces of a word for the case and the name rules of `str`: letters
+# whose case maps to more than one or by what stands around them (the capital,
+# small and final sigma among them), characters the sigma rule reads past,
+# digits and numbers of several kinds, the marks and joiners a name may hold,
+# and characters that are not printable
+_WORD = (
+    'a', 'B', 'z', '_', '1', ' ', "'", '.', ':', '-', '\xad', '\u0301', '\u0345',
+    '\u02b0', '\xaa', '\xb2', '\xbd', '\u0662', '\u2160', '\u2167', '\xdf', '\u1e9e',
+    '\u0130', '\u0131', '\u01c5', '\u03a3', '\u03c3', '\u03c2', '\u0391', '\u1f88',
+    '\ufb03', '\u0587', '\u5b57', '\u200c', '\u200d', '\x00', '\x7f', '\x85',
+    '\u2028', '\ue000', '\U000e0001', '\U0001d4b3', '\U00010400',
+)  # fmt: skip
+# the margins of a line: spaces and tabs, and white space that is neither
+_MARGINS = ('', ' ', '  ', '    ', '\t', ' \t', '\t ', '\xa0', '\x0c', '\u3000')
+# the bytes UTF-8 reads otherwise than one byte of text: the start of each
+# length of sequence with its continuation bytes, overlong forms, surrogates,
+# code points past U+10FFFF, bytes no sequence starts with, sequences cut
+# short, and the line ends a read writes as a newline
+_UTF8 = (
+    b'a', b' ', b'\n', b'\r\n', b'\r', b'\x00', b'\x7f', b'\xc3\xa9', b'\xe2\x82\xac',
+    b'\xf0\x9f\x98\x80', b'\xef\xbb\xbf', b'\xc2\x85', b'\xe2\x80\xa8', b'\xc0\x80',
+    b'\xc1\xbf', b'\xe0\x80\x80', b'\xe0\x9f\xbf', b'\xf0\x80\x80\x80',
+    b'\xf0\x8f\xbf\xbf', b'\xed\xa0\x80', b'\xed\xbf\xbf', b'\xed\x9f\xbf',
+    b'\xf4\x8f\xbf\xbf', b'\xf4\x90\x80\x80', b'\xf5\x80\x80\x80', b'\xf8', b'\xfe',
+    b'\xff', b'\x80', b'\xbf', b'\xc3', b'\xe2\x82', b'\xf0\x9f', b'\xf0\x9f\x98',
+    b'\xed', b'\xe0', b'\xf4',
+)  # fmt: skip
+# the error numbers an operating system gives, those past its last, and
+# numbers no call gives
+_ERRNO_LAST = 107
+_ERRNO_PAST = range(108, 141)
+_ERRNO_ODD = (0, -1, 255, 1_000, 2**31 - 1)
+# the sizes of a tab, the one v1 gives most often
+_TABSIZES = (4, 4, 4, 0, 1, 2, 3, 8)
 # how many tokens a drawn text may hold, how many changes a changed one, how
 # many pieces a YAML text, how deep the groups of a drawn pattern nest and how
 # many characters a text a pattern runs over may hold: a pattern runs as Python
@@ -216,6 +262,12 @@ _SUBJECT_LENGTH = 12
 # page name holds
 _TEXTS = 4
 _NAME_WORDS = 3
+# how many pieces a word, lines a text with margins and pieces drawn bytes
+# hold, and the last position a slice is given
+_WORD_PIECES = 6
+_MARGIN_LINES = 6
+_BYTE_PIECES = 12
+_POSITION = 16
 
 
 @dataclasses.dataclass(frozen=True)
@@ -362,6 +414,99 @@ def replacement(generator: random.Random, known: Sequence[Any]) -> str:
     return ''.join(generator.choice(_REFERENCES) for _ in range(count))
 
 
+def quoted(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a text with quotes, backslashes and characters ``repr`` escapes put in."""
+    value = text(generator, known)
+    for _ in range(generator.randint(0, _CHANGES)):
+        at = generator.randint(0, len(value))
+        value = value[:at] + generator.choice(_QUOTED) + value[at:]
+    return value
+
+
+def chars(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw what a strip is given: ``None`` for white space, or characters."""
+    if generator.random() < 0.3:
+        return None
+    count = generator.randint(0, 4)
+    return ''.join(generator.choice(_STRIPPED) for _ in range(count))
+
+
+def word(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a word for the case and the name rules: a run of their pieces."""
+    pieces = []
+    for _ in range(generator.randint(0, _WORD_PIECES)):
+        if generator.random() < 0.1:
+            pieces.append(_char(generator))
+        else:
+            pieces.append(generator.choice(_WORD))
+    return ''.join(pieces)
+
+
+def margined(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw lines with margins of spaces, tabs and other white space.
+
+    A line is empty, white space alone, or a margin and a line of text, so
+    that lines share a margin, share part of one, or share none.
+    """
+    lines = []
+    shared = generator.choice(_MARGINS)
+    for _ in range(generator.randint(1, _MARGIN_LINES)):
+        drawn = generator.random()
+        if drawn < 0.15:
+            lines.append('')
+        elif drawn < 0.3:
+            lines.append(generator.choice(_MARGINS) + generator.choice(_SPACES))
+        else:
+            margin = shared + generator.choice(_MARGINS)
+            lines.append(margin + line(generator, known))
+    return '\n'.join(lines)
+
+
+def utf8(generator: random.Random, known: Sequence[Any]) -> list[int]:
+    """Draw bytes for a decode: a text in UTF-8, changed, or a run of UTF-8's pieces.
+
+    A changed text has a byte changed, cut or put in, or ends inside a
+    character. The pieces hold every way a sequence does not decode. Bytes
+    are a list of integers, which JSON holds.
+    """
+    if generator.random() < 0.4:
+        data = bytearray(text(generator, known).encode('utf-8'))
+        for _ in range(generator.randint(0, _CHANGES)):
+            at = generator.randint(0, len(data))
+            change = generator.randrange(4)
+            if (change == 0) and (at < len(data)):
+                data[at] = generator.randrange(256)
+            elif (change == 1) and (at < len(data)):
+                del data[at]
+            elif change == 2:
+                data[at:at] = generator.choice(_UTF8)
+            else:
+                del data[at:]
+        return list(data)
+    count = generator.randint(0, _BYTE_PIECES)
+    return list(b''.join(generator.choice(_UTF8) for _ in range(count)))
+
+
+def errno(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw an error number: most often one an operating system gives."""
+    drawn = generator.random()
+    if drawn < 0.85:
+        return generator.randint(1, _ERRNO_LAST)
+    if drawn < 0.95:
+        return generator.choice(_ERRNO_PAST)
+    return generator.choice(_ERRNO_ODD)
+
+
+def tabsize(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw the size of a tab: most often v1's."""
+    return generator.choice(_TABSIZES)
+
+
+def position(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw a position in a text, past the end of a short one now and then."""
+    return generator.randint(0, _POSITION)
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -380,6 +525,18 @@ FLAGS = Kind(name='flags', draw=flags, judged='flags')
 SUBJECT = Kind(name='subject', draw=subject)
 REPLACEMENT = Kind(name='replacement', draw=replacement)
 TEXTS = Kind(name='texts', draw=texts)
+#: a text with what ``repr`` escapes, what a strip strips, a word for the
+#: case and the name rules, and lines with margins
+QUOTED = Kind(name='quoted', draw=quoted)
+CHARS = Kind(name='chars', draw=chars)
+WORD = Kind(name='word', draw=word)
+MARGINED = Kind(name='margined', draw=margined)
+#: bytes a read decodes, an error number, the size of a tab and a position
+#: that a slice starts or stops at
+BYTES = Kind(name='bytes', draw=utf8)
+ERRNO = Kind(name='errno', draw=errno)
+TABSIZE = Kind(name='tabsize', draw=tabsize)
+POSITION = Kind(name='position', draw=position)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -401,6 +558,27 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     },
     're_escape': {'text': TEXT},
     'regex_verdict': {'pattern': PATTERN, 'flags': FLAGS, 'texts': TEXTS},
+    'split_lines': {'text': TEXT},
+    'str_strip': {'text': TEXT, 'chars': CHARS},
+    'str_lstrip': {'text': TEXT, 'chars': CHARS},
+    'str_rstrip': {'text': TEXT, 'chars': CHARS},
+    'str_split': {'text': TEXT},
+    'str_splitlines': {'text': TEXT},
+    'str_expandtabs': {'text': TEXT, 'tabsize': TABSIZE},
+    'str_lower': {'text': WORD},
+    'str_casefold': {'text': WORD},
+    'str_isalpha': {'text': WORD},
+    'str_isalnum': {'text': WORD},
+    'str_isidentifier': {'text': WORD},
+    'str_isprintable': {'text': WORD},
+    'textwrap_dedent': {'text': MARGINED},
+    'str_len': {'text': TEXT},
+    'str_slice': {'text': TEXT, 'start': POSITION, 'stop': POSITION},
+    'py_repr': {'text': QUOTED},
+    'read_text': {'data': BYTES},
+    'decode_replace': {'data': BYTES},
+    'os_strerror': {'errno': ERRNO},
+    'os_error': {'errno': ERRNO, 'filename': LINE},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -418,6 +596,27 @@ UNPOOLED = frozenset({
     're_sub',
     're_escape',
     'regex_verdict',
+    'split_lines',
+    'str_strip',
+    'str_lstrip',
+    'str_rstrip',
+    'str_split',
+    'str_splitlines',
+    'str_expandtabs',
+    'str_lower',
+    'str_casefold',
+    'str_isalpha',
+    'str_isalnum',
+    'str_isidentifier',
+    'str_isprintable',
+    'textwrap_dedent',
+    'str_len',
+    'str_slice',
+    'py_repr',
+    'read_text',
+    'decode_replace',
+    'os_strerror',
+    'os_error',
 })  # fmt: skip
 
 

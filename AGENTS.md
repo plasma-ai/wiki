@@ -45,8 +45,9 @@ it, so no crate depends on `wiki-cli`.
   `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its own that is no
   member of the workspace.
 - `wiki-pytext` is Python's text behavior as the oracle's interpreter has it:
-  the character tables, the rules of `str` and `re`, `repr`, JSON and float
-  text, `difflib`, paths and timestamps.
+  the character tables, the rules of `str` and `re`, `repr`, the messages of the
+  UTF-8 codec and of an `OSError`, JSON and float text, `difflib`, paths and
+  timestamps.
 - `wiki-format` is the on-disk page format, v1's `wiki.core.format` and
   `wiki.util.markdown`: frontmatter, index rows and page text. It touches no
   file, starts no thread and prints nothing.
@@ -582,18 +583,22 @@ full-text table, so a binary whose C code does not work leaves none.
   does, by the words, through named constants of the one module that ports v1's
   reading of a parser error. A type that mirrors a Python class keeps the
   class's name (`re::Pattern`, `re::Match`), and a module that uses two such
-  names of different crates names each by its module.
+  names of different crates names each by its module. A function that ports a
+  method of Python's `str` keeps the method's name (`text::isalpha`,
+  `text::splitlines`), as the gateway's operations keep `re`'s
+  (`Pattern::findall`), so a call reads as the call it ports.
 - **The format map names every home.** `parity/format_map.toml` gives each
-  function of v1's `wiki.core.format` and `wiki.util.markdown`, and each pattern
-  text v1 hands to `re`, its Rust path and the name the probe answers under, or
-  the reason the engine has no counterpart. A ported function and a pattern are
-  written where their rows say. A function keeps v1's name, less the underscores
-  it opens with. One that reads or edits one frontmatter block is a method of
-  `Frontmatter`, named as a method is; one that takes two blocks, or builds a
-  file from a block, stays a free function, and its row says so. A change that
-  gives a home another name, splits it or merges two changes the row and states
-  why in its note. A row for a crate whose modules are not laid out names the
-  crate alone, and the change that lays them out completes the path.
+  function of v1's `wiki.core.format` and `wiki.util.markdown`, and of its
+  helpers of text in `wiki.util` (`str`, `json`, `re` and `glob`), and each
+  pattern text v1 hands to `re`, its Rust path and the name the probe answers
+  under, or the reason the engine has no counterpart. A ported function and a
+  pattern are written where their rows say. A function keeps v1's name, less the
+  underscores it opens with. One that reads or edits one frontmatter block is a
+  method of `Frontmatter`, named as a method is; one that takes two blocks, or
+  builds a file from a block, stays a free function, and its row says so. A
+  change that gives a home another name, splits it or merges two changes the row
+  and states why in its note. A row for a crate whose modules are not laid out
+  names the crate alone, and the change that lays them out completes the path.
 - **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
   the value of a block, and below it `block` (what a strict reader composes,
   with its findings), `grammar` (how a line reads by its shape alone), `read`
@@ -620,10 +625,11 @@ full-text table, so a binary whose C code does not work leaves none.
   description, is a count of code points, as Python counts it. A file line
   counts from 1. A block line counts from 0 at the first fence of its block, and
   the doc comment of a field or a parameter that holds one calls it a block
-  line. Each is a bare `usize`, as in v1: v1 turns one into another by adding
-  the line of the fence, and the differential compares every line and width a
-  ported function returns with v1's, so a unit mixed up shows on the first case
-  that reaches it.
+  line. `wiki_pytext::text::len` counts the code points of a text, and
+  `wiki_pytext::text::offset` gives the byte offset of a code point. Each is a
+  bare `usize`, as in v1: v1 turns one into another by adding the line of the
+  fence, and the differential compares every line and width a ported function
+  returns with v1's, so a unit mixed up shows on the first case that reaches it.
 - **A pattern of the page format is a static under v1's text.** Every pattern
   that v1 hands to `re` whole is a static of the `patterns` module of
   `wiki-format`, compiled through the regex gateway from the text its row of the

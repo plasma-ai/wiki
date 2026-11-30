@@ -40,6 +40,26 @@ struct Rejected {
 /// Patterns Python rejects, one or more for each error of its parser.
 const INVALID_PATTERNS: &[Rejected] = &[
     Rejected {
+        text: "(?P<a'b>x)",
+        message: r#"bad character in group name "a'b""#,
+        position: Some(4),
+    },
+    Rejected {
+        text: r#"(?P<a'"b>x)"#,
+        message: r#"bad character in group name 'a\'"b'"#,
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?P<a\b>x)",
+        message: r"bad character in group name 'a\\b'",
+        position: Some(4),
+    },
+    Rejected {
+        text: "(?P<a\x01b>x)",
+        message: r"bad character in group name 'a\x01b'",
+        position: Some(4),
+    },
+    Rejected {
         text: r"(?au)a",
         message: r"bad inline flags: flags 'a', 'u' and 'L' are incompatible",
         position: Some(4),
@@ -403,6 +423,11 @@ const INVALID_PATTERNS: &[Rejected] = &[
 
 /// Replacements Python rejects for the pattern `(a)`.
 const INVALID_REPLACEMENTS: &[Rejected] = &[
+    Rejected {
+        text: r"\g<a'>",
+        message: r#"bad character in group name "a'""#,
+        position: Some(3),
+    },
     Rejected {
         text: r"\g",
         message: r"missing <",

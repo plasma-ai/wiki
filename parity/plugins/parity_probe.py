@@ -37,14 +37,17 @@ from __future__ import annotations
 import functools
 import importlib
 import inspect
+import io
 import json
+import os
 import pathlib
 import re
 import sys
+import textwrap
 import unicodedata
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Optional
 
 import parity_values
 
@@ -140,6 +143,115 @@ def regex_verdict(pattern: str, flags: str, texts: list[str]) -> list[Any]:
     return [hints, verdicts]
 
 
+def str_strip(text: str, chars: Optional[str]) -> str:
+    """Return ``text`` stripped as ``str.strip`` strips it.
+
+    ``chars`` holds the characters to strip, and ``None`` strips white space,
+    here and in the two functions below.
+    """
+    return text.strip(chars)
+
+
+def str_lstrip(text: str, chars: Optional[str]) -> str:
+    """Return ``text`` stripped at its start as ``str.lstrip`` strips it."""
+    return text.lstrip(chars)
+
+
+def str_rstrip(text: str, chars: Optional[str]) -> str:
+    """Return ``text`` stripped at its end as ``str.rstrip`` strips it."""
+    return text.rstrip(chars)
+
+
+def str_split(text: str) -> list[str]:
+    """Return the words of ``text``, as ``str.split`` gives them with no separator."""
+    return text.split()
+
+
+def str_splitlines(text: str) -> list[str]:
+    """Return the lines of ``text``, as ``str.splitlines`` gives them."""
+    return text.splitlines()
+
+
+def str_expandtabs(text: str, tabsize: int) -> str:
+    """Return ``text`` with its tabs expanded, as ``str.expandtabs`` writes it."""
+    return text.expandtabs(tabsize)
+
+
+def str_lower(text: str) -> str:
+    """Return ``text`` in lower case, as ``str.lower`` writes it."""
+    return text.lower()
+
+
+def str_casefold(text: str) -> str:
+    """Return ``text`` folded, as ``str.casefold`` writes it."""
+    return text.casefold()
+
+
+def str_isalpha(text: str) -> bool:
+    """Return what ``str.isalpha`` answers for ``text``."""
+    return text.isalpha()
+
+
+def str_isalnum(text: str) -> bool:
+    """Return what ``str.isalnum`` answers for ``text``."""
+    return text.isalnum()
+
+
+def str_isidentifier(text: str) -> bool:
+    """Return what ``str.isidentifier`` answers for ``text``."""
+    return text.isidentifier()
+
+
+def str_isprintable(text: str) -> bool:
+    """Return what ``str.isprintable`` answers for ``text``."""
+    return text.isprintable()
+
+
+def textwrap_dedent(text: str) -> str:
+    """Return ``text`` without the margin its lines share, as ``textwrap.dedent`` does."""
+    return textwrap.dedent(text)
+
+
+def str_len(text: str) -> int:
+    """Return the length of ``text``, as ``len`` counts it."""
+    return len(text)
+
+
+def str_slice(text: str, start: int, stop: int) -> str:
+    """Return ``text[start:stop]``."""
+    return text[start:stop]
+
+
+def py_repr(text: str) -> str:
+    """Return the ``repr`` of ``text``."""
+    return repr(text)
+
+
+def read_text(data: list[int]) -> str:
+    """Return the text a read of the bytes ``data`` in text mode returns.
+
+    The bytes are read as a file is read with ``encoding='utf-8'``: decoded,
+    with each line end written as a newline. Bytes that do not decode raise
+    the codec's ``UnicodeDecodeError``.
+    """
+    return io.TextIOWrapper(io.BytesIO(bytes(data)), encoding='utf-8').read()
+
+
+def decode_replace(data: list[int]) -> str:
+    """Return the bytes ``data`` decoded as UTF-8, with each bad sequence replaced."""
+    return bytes(data).decode('utf-8', errors='replace')
+
+
+def os_strerror(errno: int) -> str:
+    """Return the platform's message for the error number ``errno``."""
+    return os.strerror(errno)
+
+
+def os_error(errno: int, filename: str) -> str:
+    """Return the text of an ``OSError`` of ``errno`` for a call that names ``filename``."""
+    return f'{OSError(errno, os.strerror(errno), filename)}'
+
+
 def yaml_events(text: str) -> list[list[Any]]:
     """Return the events the C parser v1 loads with reads from ``text``.
 
@@ -182,6 +294,26 @@ OWN: Mapping[str, Callable[..., Any]] = {
     're_sub': re_sub,
     're_escape': re_escape,
     'regex_verdict': regex_verdict,
+    'str_strip': str_strip,
+    'str_lstrip': str_lstrip,
+    'str_rstrip': str_rstrip,
+    'str_split': str_split,
+    'str_splitlines': str_splitlines,
+    'str_expandtabs': str_expandtabs,
+    'str_lower': str_lower,
+    'str_casefold': str_casefold,
+    'str_isalpha': str_isalpha,
+    'str_isalnum': str_isalnum,
+    'str_isidentifier': str_isidentifier,
+    'str_isprintable': str_isprintable,
+    'textwrap_dedent': textwrap_dedent,
+    'str_len': str_len,
+    'str_slice': str_slice,
+    'py_repr': py_repr,
+    'read_text': read_text,
+    'decode_replace': decode_replace,
+    'os_strerror': os_strerror,
+    'os_error': os_error,
     'yaml_events': yaml_events,
 }
 

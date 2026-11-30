@@ -1,5 +1,8 @@
 //! The parts of Python's text behavior the probe answers for, a module for
 //! each family.
 
+pub(super) mod codec;
 pub(super) mod re;
+pub(super) mod repr;
+pub(super) mod text;
 pub(super) mod unicode;
