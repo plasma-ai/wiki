@@ -12,8 +12,9 @@
 //! The last statics are a strict YAML reader's own. The Python tool reads a
 //! block through PyYAML, and these hold that loader's texts: the patterns
 //! that resolve a scalar with no tag to one, [`IMPLICIT_BOOL`] to
-//! [`IMPLICIT_YAML`] in the loader's order, and [`TIMESTAMP_REGEXP`], by
-//! which it builds a timestamp.
+//! [`IMPLICIT_YAML`] in the loader's order, [`TIMESTAMP_REGEXP`], by which it
+//! builds a timestamp, and [`NON_PRINTABLE`], the characters its reader
+//! refuses.
 //!
 //! A pattern that holds a lookaround or a `$` outside the multiline flag
 //! states which text v1 runs it on: the gateway runs it on the backtracking
@@ -488,6 +489,17 @@ pub static TIMESTAMP_REGEXP: LazyLock<Pattern> = LazyLock::new(|| {
                 (?:[ \t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)
                 (?::(?P<tz_minute>[0-9][0-9]))?))?)?$",
         VERBOSE,
+    )
+});
+
+/// A character a strict reader allows in no stream: a control character
+/// but the tab, the line feed and the carriage return, a lone surrogate, and
+/// U+FFFE and U+FFFF. The loader's own reader holds the class, and the
+/// Python tool searches a whole body with it for the first such character.
+pub static NON_PRINTABLE: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        "[^\t\n\r -~\u{85}\u{a0}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]",
+        Flags::default(),
     )
 });
 

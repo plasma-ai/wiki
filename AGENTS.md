@@ -601,8 +601,9 @@ full-text table, so a binary whose C code does not work leaves none.
   names the crate alone, and the change that lays them out completes the path.
 - **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
   the value of a block, and below it `block` (what a strict reader composes,
-  with its findings), `grammar` (how a line reads by its shape alone), `read`
-  and `write` (the readers and the writers of a block), `scalar` (how a value is
+  with its findings), `compose` (the nodes it composes them from, which no other
+  module reads), `grammar` (how a line reads by its shape alone), `read` and
+  `write` (the readers and the writers of a block), `scalar` (how a value is
   quoted, and how a quoted one reads) and `resolve` (the tag a strict reader
   gives a scalar whose text states none, and whether its constructor builds a
   value of it). `index` holds the link rows and the parse and render of an
@@ -623,7 +624,34 @@ full-text table, so a binary whose C code does not work leaves none.
   compose it again: a planner holds the block as it read it and each candidate
   as values of their own, which is how the check that a repair breaks a block
   reads both at once. No block is written out again from what was composed: a
-  writer replaces spans of the text and moves whole lines.
+  writer replaces spans of the text and moves whole lines. Every writer edits
+  through `Frontmatter::splice`, which is where an edit of no byte keeps the
+  value. `Block::compose_count` counts every compose of the process, and a count
+  above the distinct texts of a run shows a text composed again where a value
+  should have been passed on. The count is the process's, so a test that reads
+  it is the one test of its binary that composes a block.
+- **A block is composed as the oracle's loader composes it.**
+  `frontmatter::compose` builds the nodes of a body from the reader's events in
+  the order of PyYAML's C composer, so the first error of a text is the loader's
+  first: an anchor names its node before the node's children are composed, an
+  alias is the node its anchor names and no copy of it (two paths reach one node
+  exactly when their ids are equal), and the tag a node states is decoded where
+  the node is composed, a collection's before its children. The composer's own
+  errors are typed, with the loader's words for each. A line is counted from a
+  mark's offset, by the newlines before it, and never read from the mark's own
+  line, since the parser also breaks a line at U+0085, U+2028 and U+2029.
+  libyaml counts a mark from the end of a byte order mark that opens the text
+  and v1 reads the count as a place in the whole body, so in a body such a mark
+  opens, every mark is read one character early, as v1 reads it (`place` in
+  `frontmatter/block.rs`). What only the pure Python loader reaches is not
+  ported: the bare `ValueError` of an escape past U+10FFFF, a lone surrogate in
+  a value, and its wording of a bad escape. Nor is the recursion limit: v1
+  reaches it only where the interpreter's stack runs out, which no fixed depth
+  names. The bound on nesting (`nested_too_deep`) counts brackets from a value
+  and chains of indicators, so a flow collection opened one per line behind a
+  key the line grammar reads (`{a: ` on a line of its own) passes it, and the
+  composer reads such a block at any depth. libyaml's memory error, which a text
+  meets only past 2 GiB and which v1 does not catch, is a finding on the block.
 - **A position is a byte offset, and a width is a count of code points.** A
   position that slices a text is a byte offset on a character boundary. A width
   that is compared or added, such as an indentation, a column or the length of a
@@ -676,7 +704,11 @@ full-text table, so a binary whose C code does not work leaves none.
   without a call of the function, whose doc comment states the input it takes;
   the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
   and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
-  parameter, with a new kind where none draws what a parameter takes. A
+  parameter, with a new kind where none draws what a parameter takes. A method
+  lists under the module that holds its `impl`
+  (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
+  and the harness holds it to its row by its type and its name, so the row of a
+  method names the type whichever module the layout puts the method in. A
   parameter that takes a frontmatter block or the text of an index gets a kind
   that names that pool, so the function is put to every one the corpora hold,
   and one that takes a part of a block, such as a line, a field or the lines
