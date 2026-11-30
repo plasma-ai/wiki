@@ -1,0 +1,120 @@
+//! What Python says of bytes that do not decode and of a failed call into the
+//! operating system: the message of its UTF-8 decoder, and the text of an
+//! `OSError`.
+
+use std::fmt;
+use std::io;
+use std::str;
+
+use crate::repr::py_repr;
+
+/// Python's `UnicodeDecodeError` from its UTF-8 codec: the first bytes of a
+/// text that do not decode, and why.
+///
+/// Its message is the codec's: `'utf-8' codec can't decode byte 0xff in
+/// position 3: invalid start byte` for one byte, and `'utf-8' codec can't
+/// decode bytes in position 3-4: invalid continuation byte` for more.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("'utf-8' codec can't decode {}: {reason}", place(*.start, *.end, *.byte))]
+pub struct UnicodeDecodeError {
+    /// The byte offset of the first byte that does not decode.
+    pub start: usize,
+    /// The byte offset just past the bytes that do not decode.
+    pub end: usize,
+    /// The byte at `start`.
+    pub byte: u8,
+    /// Why the bytes do not decode.
+    pub reason: DecodeReason,
+}
+
+/// Why bytes do not decode as UTF-8, in the words of Python's codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeReason {
+    /// A byte that starts no character: a continuation byte, a byte that
+    /// could start only an overlong form, or a byte past the last that UTF-8
+    /// uses.
+    InvalidStartByte,
+    /// A byte that does not continue the character the bytes before it
+    /// start, or that continues it into an overlong form, a surrogate or a
+    /// code point past U+10FFFF. The bytes are those up to it.
+    InvalidContinuationByte,
+    /// The text ends inside a character. The bytes are those to the end.
+    UnexpectedEndOfData,
+}
+
+impl fmt::Display for DecodeReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidStartByte => "invalid start byte",
+            Self::InvalidContinuationByte => "invalid continuation byte",
+            Self::UnexpectedEndOfData => "unexpected end of data",
+        })
+    }
+}
+
+/// Python's `OSError` of a call that names one file: the error number the
+/// operating system gave, and the file.
+///
+/// Its text is Python's: `[Errno 13] Permission denied: 'page.md'`, where
+/// the message is the platform's own text for the number, as [`strerror`]
+/// gives it, and the file is written as its `repr`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("[Errno {errno}] {}: {}", strerror(*.errno), py_repr(.filename))]
+pub struct OSError {
+    /// The error number.
+    pub errno: i32,
+    /// The file the call named, as the caller named it.
+    pub filename: String,
+}
+
+/// Returns `bytes` as a text, or the error of Python's UTF-8 codec for the
+/// first bytes that do not decode.
+///
+/// Python's codec and the standard library's read the same bytes as one bad
+/// sequence: a byte that starts none, or the start of a sequence up to the
+/// first byte that does not continue it, or that the text ends before.
+pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
+    str::from_utf8(bytes).map_err(|error| {
+        let start = error.valid_up_to();
+        let byte = bytes[start];
+        let (end, reason) = match error.error_len() {
+            None => (bytes.len(), DecodeReason::UnexpectedEndOfData),
+            Some(length) if matches!(byte, 0xC2..=0xF4) => {
+                (start + length, DecodeReason::InvalidContinuationByte)
+            }
+            Some(length) => (start + length, DecodeReason::InvalidStartByte),
+        };
+        UnicodeDecodeError {
+            start,
+            end,
+            byte,
+            reason,
+        }
+    })
+}
+
+/// Returns the message the platform gives for the error number `errno`, as
+/// Python's `os.strerror` does.
+pub fn strerror(errno: i32) -> String {
+    // NOTE: The standard library writes the message of the platform's C
+    // library and then this suffix, so the message is read from it rather
+    // than from a call into the C library of this crate's own.
+    let text = io::Error::from_raw_os_error(errno).to_string();
+    let suffix = format!(" (os error {errno})");
+    match text.strip_suffix(&suffix) {
+        Some(message) => message.to_owned(),
+        None => text,
+    }
+}
+
+/// Returns where the codec's message places the bytes from `start` to `end`:
+/// the one byte, `byte`, with its offset, or the offsets of the first and
+/// the last.
+fn place(start: usize, end: usize, byte: u8) -> String {
+    if end == start + 1 {
+        format!("byte {byte:#04x} in position {start}")
+    } else {
+        let last = end - 1;
+        format!("bytes in position {start}-{last}")
+    }
+}

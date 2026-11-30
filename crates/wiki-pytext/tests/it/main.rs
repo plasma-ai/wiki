@@ -5,4 +5,5 @@
 mod oracle;
 mod re;
 mod support;
+mod text;
 mod unicode;

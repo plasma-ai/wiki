@@ -12,6 +12,7 @@ use crate::re::parse::Tree;
 use crate::re::translate;
 use crate::re::translate::Boundary;
 use crate::re::translate::Dollar;
+use crate::repr::py_repr;
 use crate::unicode;
 
 /// The size, in bytes, past which a compiled native pattern is refused, and
@@ -545,9 +546,7 @@ pub enum CompileError {
     /// Python does not compile the pattern either.
     #[error("{}", located(.message, *.position, *.line_column))]
     Invalid {
-        /// What Python rejects the pattern for, in the words of its `re`,
-        /// but for a group name that holds a quote, a backslash or a
-        /// character `repr` escapes, which Python writes as its `repr`.
+        /// What Python rejects the pattern for, in the words of its `re`.
         message: String,
         /// Where in the pattern, as a count of code points, when Python
         /// names a place.
@@ -577,8 +576,7 @@ pub enum InvalidReplacementError {
     #[error("{}", located(.message, *.position, *.line_column))]
     Invalid {
         /// What Python rejects the replacement for, in the words of its
-        /// `re`, but for a group name that holds a quote, a backslash or a
-        /// character `repr` escapes, which Python writes as its `repr`.
+        /// `re`.
         message: String,
         /// Where in the replacement, as a count of code points, when Python
         /// names a place.
@@ -589,7 +587,7 @@ pub enum InvalidReplacementError {
     },
     /// The replacement names a group the pattern does not have, which Python
     /// rejects with an `IndexError`.
-    #[error("unknown group name {name:?}")]
+    #[error("unknown group name {}", py_repr(.name))]
     UnknownGroup {
         /// The name.
         name: String,
