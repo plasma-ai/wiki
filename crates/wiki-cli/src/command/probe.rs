@@ -102,7 +102,8 @@ enum PythonException {
     /// `UnicodeDecodeError`, which a read raises for bytes that do not
     /// decode.
     UnicodeDecodeError,
-    /// `ValueError`, which a reader of JSON raises for a text it refuses.
+    /// `ValueError`, which a reader of JSON raises for a text it refuses,
+    /// and `os.path.realpath` for a path that holds a NUL.
     ValueError,
     /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
     /// error.
@@ -184,6 +185,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::json::ENTRIES)
         .chain(pytext::time::ENTRIES)
         .chain(pytext::difflib::ENTRIES)
+        .chain(pytext::path::ENTRIES)
         .chain(yaml::ENTRIES)
 }
 
@@ -208,7 +210,7 @@ fn answer(line: &[u8], config: &Config) -> Result<ProbeOutcome, InvalidRequestEr
     let answer = function
         .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
-    let mut arguments = request.arguments(&config.tzpath);
+    let mut arguments = request.arguments(&config.tzpath, &config.temp);
     let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)

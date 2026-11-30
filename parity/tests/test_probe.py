@@ -56,6 +56,8 @@ __all__ = [
     'test_pools_hold_every_block_and_every_index',
     'test_every_value_of_a_pool_is_a_case',
     'test_kind_drawn_beside_another_is_handed_its_value',
+    'test_sides_build_their_trees_in_one_folder',
+    'test_run_gives_every_side_one_folder_for_temporary_files',
     'test_function_given_no_corpus_case_is_a_finding',
     'test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus',
     'test_character_table_is_held_at_every_code_point',
@@ -74,8 +76,9 @@ __all__ = [
 # there), `tables` the character tables it answers for, each with the code
 # points it leaves out, `patterns` the patterns it answers for, each with
 # what it lists for the pattern, the text it runs or builds and the
-# operations it answers, `log` a file it writes every request to, and `exit`
-# the code it ends with once it has answered every request
+# operations it answers, `log` a file it writes every request to, `tmpdir` a
+# file it writes the `TMPDIR` it answers under to, and `exit` the code it
+# ends with once it has answered every request
 _STANDIN = """
 import json, os, pathlib, sys, unicodedata
 sys.path.insert(0, {plugins!r})
@@ -93,6 +96,8 @@ if sys.argv[3:] == ['--list']:
         print(json.dumps({{'name': name, 'rust': settings['listed'][name]}}))
     sys.exit(0)
 functions = parity_probe._functions(pathlib.Path(settings['names']))
+if settings['tmpdir']:
+    pathlib.Path(settings['tmpdir']).write_text(os.environ.get('TMPDIR', ''))
 held = {{
     'WHITESPACE': lambda char: () if char.isspace() else None,
     'DECIMAL_VALUE': lambda char: (
@@ -212,6 +217,7 @@ def _engine(
     patterns: Optional[Mapping[str, Mapping[str, Any]]] = None,
     identity: Optional[Mapping[str, str]] = None,
     log: Optional[pathlib.Path] = None,
+    tmpdir: Optional[pathlib.Path] = None,
     code: int = 0,
 ) -> side.Side:
     """Return a stand-in engine that answers for the functions ``listed``.
@@ -237,6 +243,7 @@ def _engine(
             ``answers``.
         identity: The identity record the side owes and never writes.
         log: File the stand-in writes every request it reads to.
+        tmpdir: File the stand-in writes the ``TMPDIR`` it answers under to.
         code: The exit code of a run that answered every request.
 
     """
@@ -278,6 +285,7 @@ def _engine(
         },
         'tables': tables or {},
         'log': f'{log}' if log else '',
+        'tmpdir': f'{tmpdir}' if tmpdir else '',
         'exit': code,
     }
     path = tmp_path / 'standin.json'
@@ -1448,6 +1456,69 @@ def test_every_value_of_a_pool_is_a_case(
     (item,) = result.differences
     assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: page.md')
     assert item.expected == {'returned': 'page'}
+
+
+def test_sides_build_their_trees_in_one_folder(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A side builds a tree of files in the folder for temporary files it is given.
+
+    A path that climbs out of its tree reaches that folder, and the tree is
+    removed once the side has answered.
+    """
+    temp = tmp_path / 'temp'
+    temp.mkdir()
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+        temp=temp,
+    )
+    case = probe.Case(
+        name='os_path_realpath',
+        args={'tree': [['dir', 'a']], 'path': 'a/../../x'},
+        source=probe.GENERATED,
+    )
+    (answer,) = reference.ask([case])
+    climbed = f'{temp.resolve()}/x'
+    assert answer == {'returned': [climbed, climbed]}
+    assert list(temp.iterdir()) == []
+
+
+def test_run_gives_every_side_one_folder_for_temporary_files(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A run gives both of its sides one folder of its own for temporary files.
+
+    A path that climbs out of its tree reaches that folder on each side, so
+    the two answers name it alike, and the engine is started with it.
+    """
+    request = {
+        'name': 'os_path_realpath',
+        'args': {'tree': [['dir', 'a']], 'path': 'a/../../x'},
+    }
+    tmpdir = tmp_path / 'tmpdir'
+    second = _engine(
+        tmp_path, engine, named, listed=['os_path_realpath'], tmpdir=tmpdir
+    )
+    work = tmp_path / 'work'
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        cases=1,
+        given=[probe.Case(**request, source=probe.GIVEN)],
+        work=work,
+    )
+    assert (result.findings, result.differences) == ((), ())
+    assert result.report['functions']['os_path_realpath']['cases']['given'] == 1
+    assert tmpdir.read_text(encoding='utf-8') == f'{work / "temp"}'
 
 
 def test_kind_drawn_beside_another_is_handed_its_value() -> None:

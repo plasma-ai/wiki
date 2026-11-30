@@ -2570,6 +2570,29 @@ turns on something its arguments do not hold shows as a difference.
   leaves its popular lines out of the matcher's index, under each limit of a
   popular line its length gives from 200 to 400 lines, and the second sequence
   is most often a changed copy of the first.
+- **Paths.** Python's paths stand behind eight names. `os_path_normpath` takes
+  `path` and returns what `os.path.normpath` writes. `os_path_relpath` takes
+  `path` and `start`, two absolute paths, as every path v1 hands it is, and
+  returns the path `os.path.relpath` gives from `start` to `path`; an engine
+  need not take a relative one, which Python reads from the working folder.
+  `pathlib_parse` takes `path` and returns what `pathlib` makes of it: its text,
+  its parts, its name, stem and suffix, its parent, its parents and whether it
+  is absolute. `pathlib_joinpath` takes `path` and `other` and returns the text
+  of `other` read from `path` with `/`; `pathlib_relative_to` takes `path` and
+  `other` and returns whether `path` is relative to `other` and the text of
+  `path` read from it; `pathlib_with_name` and `pathlib_with_suffix` take `path`
+  and `name` or `suffix` and return the text of the path so changed. Where
+  `pathlib` raises a `ValueError`, each answers null: v1 reads none of those
+  messages. `os_path_realpath` takes `tree`, a list of entries each of which is
+  `dir` or `file` and its path, or `link`, its path and its target, and `path`.
+  Each side builds the tree in a new folder of the folder for temporary files,
+  reads `path` below it, and returns what `os.path.realpath` and `Path.resolve`
+  give, with `<root>` for the resolved folder, then removes the folder; a target
+  that opens with `/` is read below the folder. The driver gives every side of a
+  run one folder for temporary files, its own, as `TMPDIR`, so a path that
+  climbs out of its tree reaches the same folders on each side. What a path
+  resolves to depends on the host's file system, which may fold case and normal
+  forms, so on each host the engine is held to the interpreter there.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a

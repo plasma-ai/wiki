@@ -292,6 +292,7 @@ class Probe:
         python: Optional[pathlib.Path] = None,
         counterparts: Optional[Mapping[str, str]] = None,
         seed: str = '',
+        temp: Optional[pathlib.Path] = None,
     ) -> None:
         """Initialize the probe.
 
@@ -306,6 +307,11 @@ class Probe:
             counterparts: The function of v1 behind each name, for a v1
                 side, from :func:`counterparts`.
             seed: The hash seed a v1 side answers under.
+            temp: The folder for temporary files, as ``TMPDIR`` names it,
+                where a function of the file system builds its trees. The
+                sides of a run share one, so that a path that climbs out of
+                a tree reaches the same folders on each. ``None`` for the
+                one the side finds by itself.
 
         """
         self.item = item
@@ -318,6 +324,8 @@ class Probe:
         self._home = home
         self.env = side.environment(item, home, now='')
         del self.env['WIKI_FREEZE_TIME']
+        if temp is not None:
+            self.env['TMPDIR'] = f'{temp}'
         self._command: tuple[str, ...] = (*item.argv, '_probe')
         if python is not None:
             names = work / 'names.json'
@@ -728,8 +736,10 @@ def run(
     behind = counterparts(named)
     stated = patterns(named)
     work.mkdir(parents=True)
+    temp = work / 'temp'
+    temp.mkdir()
     folder = work / reference.name
-    scripted = {'python': python, 'counterparts': behind}
+    scripted = {'python': python, 'counterparts': behind, 'temp': temp}
     expecting = Probe(reference, work=folder, **scripted, seed=_SEEDS[0])
     known = expecting.listing()
     findings: set[Finding] = set()
@@ -739,7 +749,7 @@ def run(
         answering = Probe(reference, work=folder, **scripted, seed=_SEEDS[1])
         listed = answering.listing()
     else:
-        answering = Probe(engine, work=work / engine.name)
+        answering = Probe(engine, work=work / engine.name, temp=temp)
         listed = answering.listing()
         found, waiting = hold(listed, known, named, routes=routes or {}, every=every)
         findings.update(found)

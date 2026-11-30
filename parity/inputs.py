@@ -342,6 +342,38 @@ _ODD_ZONES = (
     'zone1970.tab', 'tzdata.zi', 'iso3166.tab', 'leapseconds', '+VERSION', 'localtime',
     'Nope/Zone', 'UTC\x00', ' UTC', 'utc', 'europe/paris',
 )  # fmt: skip
+# the parts of a drawn path: names that a dot splits where pathlib reads a
+# suffix and where it does not, names past ASCII in both normal forms, one
+# that holds a NUL, and parts that are no name; the separators between them,
+# what opens a path and what ends one
+_PATH_PARTS = (
+    '', '.', '..', '...', 'a', 'b', 'b.md', '_index.md', '.a', 'a.', 'a..', '..a',
+    '..md', '.a.b', 'a.tar.gz', '\xe9', 'e\u0301', '\u4e2d', ' ', 'a b', '~', '\\', ':',
+    'a\x00b',
+)  # fmt: skip
+_PATH_SEPARATORS = ('/', '/', '/', '/', '//', '///')
+_PATH_ANCHORS = ('', '', '', '/', '/', '//', '///', './', '../')
+_ABSOLUTE_ANCHORS = ('/', '/', '/', '//', '///')
+_PATH_ENDS = ('', '', '', '/', '//', '/.', '/..')
+# how many parts a drawn path holds; how many a very long one holds, and how
+# many characters a very long name: past what a path and a name may hold
+_PATH_LENGTH = 6
+_LONG_PARTS = 400
+_LONG_NAME = 300
+# the names and the suffixes a path is given in place of its own
+_PATH_NAMES = ('x.md', 'a', '', '.', '..', 'a/b', '/', '\xe9', '.md', 'a.', ' ')
+_SUFFIXES = ('', '', '', '.md', '.', 'md', '.a.b', '.a/b', '/', '.\xe9', '..', '.md/')
+# the names of a drawn tree, no two of which fold to one, so that a file
+# system that folds case and normal forms builds the same tree; the same
+# names in another case or normal form; names no tree holds; how many
+# entries a tree holds, and how many parts a link's target or a path below
+# the tree holds after its first
+_TREE_NAMES = ('a', 'b', 'c.md', '\xe9', 'D d')
+_TREE_RESPELT = ('A', 'B', 'C.MD', '\xc9', 'e\u0301', 'd D')
+_TREE_MISSING = ('missing', 'c', 'a.md')
+_TREE_ENTRIES = 7
+_TARGET_PARTS = 3
+_TREE_PATH_PARTS = 5
 # how many tokens a drawn text may hold, how many changes a changed one, how
 # many pieces a YAML text, how deep the groups of a drawn pattern nest and how
 # many characters a text a pattern runs over may hold: a pattern runs as Python
@@ -1156,6 +1188,118 @@ def changed_lines(
     return changed
 
 
+def path(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a path: names and parts that are none, between separators.
+
+    A path may open with one separator, two or three, or with a ``.`` or a
+    ``..`` part, and may end with a separator, two, or a ``.`` or a ``..``
+    part. A separator may be doubled. Now and then it is very long: hundreds
+    of parts, or a name longer than a file system holds.
+    """
+    return generator.choice(_PATH_ANCHORS) + _path_body(generator)
+
+
+def absolute(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw an absolute path: one separator, two or three, then the parts of a path."""
+    return generator.choice(_ABSOLUTE_ANCHORS) + _path_body(generator)
+
+
+def path_start(generator: random.Random, known: Sequence[Any], path: str) -> str:
+    """Draw a path that the path ``path`` is read from, written beside it.
+
+    Most share a beginning with ``path``: its parts up to one of them, now
+    and then with others after or with one in another case, spelled with
+    other separators and another end. The rest are drawn alone. Each is
+    absolute where ``path`` is, and one drawn alone beside a relative path
+    is now and then absolute.
+    """
+    if generator.random() < 0.15:
+        drawn = generator.choice(_PATH_ANCHORS) + _path_body(generator)
+    else:
+        parts = path.split('/')
+        kept = parts[: generator.randint(0, len(parts))]
+        for _ in range(generator.choice((0, 0, 0, 1, 2))):
+            kept.append(generator.choice(_PATH_PARTS))
+        if kept and (generator.random() < 0.1):
+            # a part in another case, which names another path
+            at = generator.randrange(len(kept))
+            kept[at] = kept[at].swapcase()
+        drawn = generator.choice(_PATH_SEPARATORS).join(kept)
+        drawn += generator.choice(_PATH_ENDS)
+    if path.startswith('/') and not drawn.startswith('/'):
+        return '/' + drawn
+    return drawn
+
+
+def path_name(generator: random.Random, known: Sequence[Any], path: str) -> str:
+    """Draw a name the path ``path`` is given in place of its own, written beside it.
+
+    Most are the last part of ``path`` with ``.md`` after it, as v1 names
+    the page beside a folder; the rest are names, and texts that are none.
+    """
+    if generator.random() < 0.6:
+        return path.rstrip('/').rpartition('/')[2] + '.md'
+    return generator.choice(_PATH_NAMES)
+
+
+def suffix(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a suffix a path is given in place of its own: none, one, or a text that is none."""
+    return generator.choice(_SUFFIXES)
+
+
+def tree(generator: random.Random, known: Sequence[Any]) -> list[list[str]]:
+    """Draw a tree of folders, files and links, each entry after its folder.
+
+    An entry is ``dir`` or ``file`` and its path, or ``link``, its path and
+    its target. A target is read from the link's folder: it is a path below
+    the tree, read from the tree's root; the link itself or another name in
+    its folder, which may close a loop; or parts that climb out of the folder
+    and come down by names that may not be there, in another case or normal
+    form.
+    """
+    folders = ['']
+    taken: list[str] = []
+    entries: list[list[str]] = []
+    for _ in range(generator.randint(0, _TREE_ENTRIES)):
+        folder = generator.choice(folders)
+        free = [name for name in _TREE_NAMES if _below(folder, name) not in taken]
+        if not free:
+            continue
+        entry = _below(folder, generator.choice(free))
+        taken.append(entry)
+        drawn = generator.random()
+        if drawn < 0.4:
+            folders.append(entry)
+            entries.append(['dir', entry])
+        elif drawn < 0.6:
+            entries.append(['file', entry])
+        else:
+            entries.append(['link', entry, _target(generator, folder, taken)])
+    return entries
+
+
+def tree_path(generator: random.Random, known: Sequence[Any], tree: Any) -> str:
+    """Draw a path below the tree ``tree``, written beside it.
+
+    Most open with the path of an entry of the tree. The parts after it are
+    names of the tree, now and then in another case or normal form, names
+    the tree does not hold, and ``.``, ``..`` and empty parts. Now and then a
+    part holds a NUL, or is a name longer than a file system holds.
+    """
+    parts = []
+    if tree and (generator.random() < 0.6):
+        parts.append(generator.choice(tree)[1])
+    for _ in range(generator.randint(0, _TREE_PATH_PARTS)):
+        drawn = generator.random()
+        if drawn < 0.015:
+            parts.append('a\x00')
+        elif drawn < 0.03:
+            parts.append('n' * _LONG_NAME)
+        else:
+            parts.append(_tree_part(generator))
+    return '/'.join(parts)
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -1216,6 +1360,16 @@ STAMP = Kind(name='stamp', draw=stamp, beside='format')
 LINES = Kind(name='lines', draw=lines)
 CHANGED_LINES = Kind(name='changed lines', draw=changed_lines, beside='a')
 
+#: a path; an absolute one; one a path is read from, which shares a beginning
+#: with it; a name and a suffix a path is given in place of its own; a tree of
+#: folders, files and links, and a path below it
+PATH = Kind(name='path', draw=path)
+ABSOLUTE = Kind(name='absolute path', draw=absolute)
+PATH_START = Kind(name='path start', draw=path_start, beside='path')
+PATH_NAME = Kind(name='path name', draw=path_name, beside='path')
+SUFFIX = Kind(name='suffix', draw=suffix)
+TREE = Kind(name='tree', draw=tree)
+TREE_PATH = Kind(name='tree path', draw=tree_path, beside='tree')
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
@@ -1279,6 +1433,14 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'strptime': {'data_string': STAMP, 'format': STAMP_FORMAT},
     'strptime_pattern': {'format': STAMP_FORMAT},
     'unified_diff': {'a': LINES, 'b': CHANGED_LINES},
+    'os_path_normpath': {'path': PATH},
+    'os_path_relpath': {'path': ABSOLUTE, 'start': PATH_START},
+    'os_path_realpath': {'tree': TREE, 'path': TREE_PATH},
+    'pathlib_parse': {'path': PATH},
+    'pathlib_joinpath': {'path': PATH, 'other': PATH},
+    'pathlib_relative_to': {'path': PATH, 'other': PATH_START},
+    'pathlib_with_name': {'path': PATH, 'name': PATH_NAME},
+    'pathlib_with_suffix': {'path': PATH, 'suffix': SUFFIX},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -1329,6 +1491,14 @@ UNPOOLED = frozenset({
     'strptime',
     'strptime_pattern',
     'unified_diff',
+    'os_path_normpath',
+    'os_path_relpath',
+    'os_path_realpath',
+    'pathlib_parse',
+    'pathlib_joinpath',
+    'pathlib_relative_to',
+    'pathlib_with_name',
+    'pathlib_with_suffix',
 })  # fmt: skip
 
 
@@ -2030,6 +2200,66 @@ def _stamp_changed(generator: random.Random, text: str) -> str:
         # put a character in
         return text[:at] + generator.choice(_STAMP_INSERTS) + text[at:]
     return text + generator.choice(_STAMP_TAILS)
+
+
+def _path_body(generator: random.Random) -> str:
+    """Draw the parts of a path after its anchor, the separators between them, and its end."""
+    drawn = generator.random()
+    count = _LONG_PARTS if (drawn < 0.01) else generator.randint(0, _PATH_LENGTH)
+    parts = [generator.choice(_PATH_PARTS) for _ in range(count)]
+    if 0.01 <= drawn < 0.02:
+        parts.append('n' * _LONG_NAME)
+    text = ''
+    for at, part in enumerate(parts):
+        if at:
+            text += generator.choice(_PATH_SEPARATORS)
+        text += part
+    return text + generator.choice(_PATH_ENDS)
+
+
+def _below(folder: str, name: str) -> str:
+    """Return the path of ``name`` in ``folder``, a path below a tree's root or empty for it."""
+    return f'{folder}/{name}' if folder else name
+
+
+def _target(generator: random.Random, folder: str, taken: Sequence[str]) -> str:
+    """Draw the target of a link in ``folder``, a tree of the paths ``taken``.
+
+    The link itself is the last of ``taken``.
+    """
+    drawn = generator.random()
+    if drawn < 0.2:
+        below = generator.choice(['', *taken])
+        return f'/{below}' + generator.choice(('', '', '/missing', '/..'))
+    if drawn < 0.35:
+        names = [
+            entry.rpartition('/')[2]
+            for entry in taken
+            if entry.rpartition('/')[0] == folder
+        ]
+        return generator.choice(names)
+    depth = folder.count('/') + 1 if folder else 0
+    parts = ['..'] * generator.randint(0, depth + 1)
+    for _ in range(generator.randint(0, _TARGET_PARTS)):
+        parts.append(_tree_part(generator))
+    # NOTE: no link holds an empty target
+    return '/'.join(parts) or '.'
+
+
+def _tree_part(generator: random.Random) -> str:
+    """Draw a part of a path below a tree or of a link's target."""
+    drawn = generator.random()
+    if drawn < 0.45:
+        return generator.choice(_TREE_NAMES)
+    if drawn < 0.6:
+        return generator.choice(_TREE_RESPELT)
+    if drawn < 0.72:
+        return '..'
+    if drawn < 0.8:
+        return '.'
+    if drawn < 0.88:
+        return ''
+    return generator.choice(_TREE_MISSING)
 
 
 def _instant(year: int, month: int, day: int, hour: int, minute: int) -> int:
