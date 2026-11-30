@@ -14,10 +14,12 @@
 //! set is refused, and so is one the native engine does not compile; a
 //! pattern is never run under rules that are not Python's.
 
+mod line;
 mod parse;
 mod pattern;
 mod translate;
 
+pub use crate::re::line::LineSearch;
 pub use crate::re::parse::ParseWarning;
 pub use crate::re::parse::ParseWarningKind;
 pub use crate::re::pattern::CompileError;

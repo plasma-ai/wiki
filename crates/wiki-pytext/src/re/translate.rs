@@ -66,20 +66,44 @@ pub(super) enum Dollar {
 /// Returns the native pattern of `tree`. An alternation is written inside a
 /// group, so the text takes an anchor before or after it as it is.
 pub(super) fn translate(tree: &Tree, boundary: Boundary, dollar: Dollar) -> String {
+    write(tree, ZeroWidth::Written { boundary, dollar })
+}
+
+/// Returns the line filter of `tree`: its native pattern with `\b`, `\B` and
+/// each lookaround, with what it holds, left out, and a `$` outside the
+/// multiline flag written as the end of the text. It matches every text
+/// that does not end in a newline and that `tree` matches, and holds no
+/// lookaround. An item of no width consumes nothing, so a match of `tree`
+/// takes the same path through what is left of it; the anchors are kept,
+/// so the automaton refuses a line at an anchor as the pattern does.
+pub(super) fn filter(tree: &Tree) -> String {
+    write(tree, ZeroWidth::Filter)
+}
+
+fn write(tree: &Tree, zero_width: ZeroWidth) -> String {
     let mut writer = Writer {
         text: String::new(),
-        boundary,
-        dollar,
+        zero_width,
         look_behinds: 0,
     };
     writer.node(&tree.root);
     writer.text
 }
 
+/// What a writer makes of an item of no width.
+#[derive(Debug, Clone, Copy)]
+enum ZeroWidth {
+    /// Writes it, with `\b`, `\B` and a `$` outside the multiline flag in
+    /// these spellings.
+    Written { boundary: Boundary, dollar: Dollar },
+    /// Leaves out `\b`, `\B` and each lookaround, and writes an anchor as
+    /// for a text that does not end in a newline.
+    Filter,
+}
+
 struct Writer {
     text: String,
-    boundary: Boundary,
-    dollar: Dollar,
+    zero_width: ZeroWidth,
     /// How many look-behinds hold the node being written.
     look_behinds: usize,
 }
@@ -102,7 +126,11 @@ impl Writer {
             Node::Any { dot_all: true } => self.text.push_str(r"[\x{0}-\x{10FFFF}]"),
             Node::Any { dot_all: false } => self.text.push_str(r"[^\x{A}]"),
             Node::Class(class) => members(class).write(&mut self.text),
-            Node::At(place) => self.at(*place),
+            Node::At(place) => match (self.zero_width, place) {
+                (ZeroWidth::Written { boundary, dollar }, _) => self.at(*place, boundary, dollar),
+                (ZeroWidth::Filter, At::Boundary | At::NotBoundary) => {}
+                (ZeroWidth::Filter, _) => self.at(*place, Boundary::Spelled, Dollar::End),
+            },
             Node::Group(node) => {
                 self.text.push('(');
                 self.node(node);
@@ -129,6 +157,7 @@ impl Writer {
                 lazy,
                 node,
             } => self.repeat(*min, *max, *lazy, node),
+            Node::Look { .. } if matches!(self.zero_width, ZeroWidth::Filter) => {}
             Node::Look {
                 behind,
                 negated,
@@ -221,8 +250,8 @@ impl Writer {
         }
     }
 
-    fn at(&mut self, place: At) {
-        match (place, self.boundary, self.dollar) {
+    fn at(&mut self, place: At, boundary: Boundary, dollar: Dollar) {
+        match (place, boundary, dollar) {
             (At::StartOfText, _, _) => self.text.push_str(r"\A"),
             (At::StartOfLine, _, _) => self.text.push_str("(?m:^)"),
             (At::EndOfText, _, _) | (At::Dollar, _, Dollar::End) => self.text.push_str(r"\z"),

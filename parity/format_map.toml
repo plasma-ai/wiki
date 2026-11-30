@@ -896,7 +896,11 @@ probe = "CONFLICT_MARKER"
 [[pattern]]
 template = '''{policy['pattern']}'''
 sites = ["wiki.core.wiki.Wiki._naming_policy"]
-rust = ["wiki_pytext::re::pattern::Pattern::new", "wiki_pytext::re::hints"]
+rust = [
+    "wiki_pytext::re::pattern::Pattern::new",
+    "wiki_pytext::re::line::LineSearch::try_is_match",
+    "wiki_pytext::re::hints",
+]
 probe = "regex_verdict"
 note = "The pattern a wiki's settings give for page names, compiled by the regex gateway and put to each name by `try_fullmatch`. The three places a pattern a user wrote enters share one probe and one home."
 
@@ -1003,9 +1007,13 @@ sites = [
     "wiki.core.wiki.Wiki.match",
     "wiki.util.re.quiet_compile",
 ]
-rust = ["wiki_pytext::re::pattern::Pattern::new", "wiki_pytext::re::hints"]
+rust = [
+    "wiki_pytext::re::pattern::Pattern::new",
+    "wiki_pytext::re::line::LineSearch::try_is_match",
+    "wiki_pytext::re::hints",
+]
 probe = "regex_verdict"
-note = "A pattern a user wrote, compiled by the regex gateway under the flag `i` where `--ignore-case` asks, and put to each line by `try_is_match`."
+note = "A pattern a user wrote, compiled by the regex gateway under the flag `i` where `--ignore-case` asks, and put to each line by `LineSearch::try_is_match`, through its line filter."
 
 # the pattern texts wiki.cli.utils spells first, in its order
 [[pattern]]
@@ -1023,6 +1031,10 @@ sites = [
     "wiki.cli.cmd.wiki.match._match",
     "wiki.cli.utils.pattern_hints",
 ]
-rust = ["wiki_pytext::re::pattern::Pattern::new", "wiki_pytext::re::hints"]
+rust = [
+    "wiki_pytext::re::pattern::Pattern::new",
+    "wiki_pytext::re::line::LineSearch::try_is_match",
+    "wiki_pytext::re::hints",
+]
 probe = "regex_verdict"
 note = "A pattern a user wrote, parsed by the regex gateway for the warnings its hint lines name."

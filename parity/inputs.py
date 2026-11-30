@@ -387,6 +387,15 @@ _SUBJECT_LENGTH = 12
 # page name holds
 _TEXTS = 4
 _NAME_WORDS = 3
+# the fewest characters a match of a pattern may hold for a walk of it to draw
+# one: a walk takes a few rounds past the fewest of each repeat, so it is kept
+# from a pattern whose repeats nest to a match too long to draw
+_WALK_WIDTH = 1_000
+# how many characters a text holds that a pattern with a repeat inside a
+# repeat runs over: Python's engine tries every way to share such a text out
+# between the rounds, which takes about five times as long for each character
+# more where the inner repeat can match the empty text
+_NESTED_LENGTH = 8
 # the keys of a frontmatter block: the ones an engine writes, ones that hold
 # a character a pattern reads otherwise than a key does, ones a block spells
 # in quotes or not at all, and ones past ASCII
@@ -643,6 +652,16 @@ def flags(generator: random.Random, known: Sequence[Any]) -> str:
     return ''.join(letter for letter in 'imsx' if generator.random() < 0.15)
 
 
+def user_flags(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the letters of the flags v1 compiles a pattern a user wrote under: ``i`` or none.
+
+    v1 reads the hints of such a pattern under no flag, so a flag that
+    changes how the pattern parses, such as ``x``, would put the hints and
+    the verdicts to two readings of one text, which no call of v1 makes.
+    """
+    return 'i' if (generator.random() < 0.5) else ''
+
+
 def subject(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw a short text for a pattern to run over, of the characters of its literals."""
     count = generator.randint(0, _SUBJECT_LENGTH)
@@ -660,17 +679,32 @@ def name(generator: random.Random, known: Sequence[Any]) -> str:
     return generator.choice(_SEPARATORS).join(words)
 
 
-def texts(generator: random.Random, known: Sequence[Any]) -> list[str]:
+def texts(
+    generator: random.Random, known: Sequence[Any], pattern: str = ''
+) -> list[str]:
     """Draw the texts a pattern a user wrote is put to: lines of a page and page names.
 
     A line is one of a page, or one of the characters of a pattern's
     literals; neither holds a newline, since ``match`` reads a page by its
-    lines. Each is cut to the length of a text a pattern runs over.
+    lines. One text in three holds a walk of ``pattern``, where ``re``
+    compiles it, which reads past what the pattern asserts: so a second
+    engine's line filter, the pattern with its boundaries and lookarounds
+    left out, takes the text where no anchor of the pattern stands in the
+    way, and the pattern itself may not. Each is cut to the length of a text
+    a pattern runs over, or shorter where the pattern holds a repeat inside
+    a repeat.
     """
+    parsed = _readable(pattern)
+    length = _NESTED_LENGTH if _nests_repeats(parsed) else _SUBJECT_LENGTH
     kinds = (line, name, subject)
-    count = generator.randint(0, _TEXTS)
-    drawn = (generator.choice(kinds)(generator, known) for _ in range(count))
-    return [text.replace(_NEWLINE, '')[:_SUBJECT_LENGTH] for text in drawn]
+    drawn = []
+    for _ in range(generator.randint(0, _TEXTS)):
+        text = generator.choice(kinds)(generator, known)
+        walked = _walk(generator, parsed) if (generator.random() < 1 / 3) else None
+        if walked is not None:
+            text = planted(generator, text[: max(0, length - len(walked))], walked)
+        drawn.append(text.replace(_NEWLINE, '')[:length])
+    return drawn
 
 
 def replacement(generator: random.Random, known: Sequence[Any]) -> str:
@@ -1277,13 +1311,14 @@ INDEX = Kind(name='index', draw=text, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 #: a pattern, which an engine may refuse where the judge calls it outside
 #: the supported set; the flags it is judged and compiled under; a text it
-#: runs over; a replacement of its matches; and the lines and page names a
-#: pattern a user wrote is put to
+#: runs over; a replacement of its matches; and the flags of a pattern a user
+#: wrote and the lines and page names it is put to
 PATTERN = Kind(name='pattern', draw=pattern, judged='regex')
 FLAGS = Kind(name='flags', draw=flags, judged='flags')
 SUBJECT = Kind(name='subject', draw=subject)
 REPLACEMENT = Kind(name='replacement', draw=replacement)
-TEXTS = Kind(name='texts', draw=texts)
+USER_FLAGS = Kind(name='user flags', draw=user_flags, judged='flags')
+TEXTS = Kind(name='texts', draw=texts, beside='pattern')
 #: what a pattern of the page format runs over, a line or a text of several
 #: lines, and the key a pattern is built for
 PASSAGE = Kind(name='passage', draw=passage)
@@ -1354,7 +1389,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'repl': REPLACEMENT,
     },
     're_escape': {'text': TEXT},
-    'regex_verdict': {'pattern': PATTERN, 'flags': FLAGS, 'texts': TEXTS},
+    'regex_verdict': {'pattern': PATTERN, 'flags': USER_FLAGS, 'texts': TEXTS},
     '_key_pattern': {'key': KEY},
     'keyed_value': {'text': PASSAGE, 'key': KEY_OR_NONE},
     'field_extent': {'text': BLOCK, 'key': KEY},
@@ -1817,6 +1852,56 @@ def _walked(generator: random.Random, items: Any, groups: dict[int, str]) -> str
         elif op is _constants.GROUPREF:
             parts.append(groups.get(value, ''))
     return ''.join(parts)
+
+
+def _readable(pattern: str) -> Any:
+    """Return what the parser of ``re`` reads ``pattern`` as under no flag, or ``None`` where it rejects it."""
+    try:
+        return _parsed(pattern, '')
+    except (re.error, OverflowError):
+        return None
+
+
+def _nests_repeats(items: Any, inside: bool = False) -> bool:
+    """Return whether a run of items of a parsed pattern holds a repeat of two rounds or more inside another."""
+    for op, value in items or ():
+        if op in (
+            _constants.MAX_REPEAT,
+            _constants.MIN_REPEAT,
+            _constants.POSSESSIVE_REPEAT,
+        ):
+            rounds = int(value[1]) > 1
+            if (rounds and inside) or _nests_repeats(value[2], inside or rounds):
+                return True
+        elif op is _constants.BRANCH:
+            if any(_nests_repeats(arm, inside) for arm in value[1]):
+                return True
+        elif op is _constants.SUBPATTERN:
+            if _nests_repeats(value[3], inside):
+                return True
+        elif op in (_constants.ASSERT, _constants.ASSERT_NOT):
+            if _nests_repeats(value[1], inside):
+                return True
+        elif op is _constants.ATOMIC_GROUP:
+            if _nests_repeats(value, inside):
+                return True
+        elif op is _constants.GROUPREF_EXISTS:
+            if any(_nests_repeats(arm, inside) for arm in value[1:]):
+                return True
+    return False
+
+
+def _walk(generator: random.Random, parsed: Any) -> Optional[str]:
+    """Draw a text a parsed pattern takes, by the walk of :func:`matching`.
+
+    It is ``None`` where ``re`` does not compile the pattern, where a match
+    of it holds more than :data:`_WALK_WIDTH` characters, or where the walk
+    takes a surrogate the pattern names, which an engine cannot hold.
+    """
+    if (parsed is None) or (parsed.getwidth()[0] > _WALK_WIDTH):
+        return None
+    walked = _walked(generator, parsed, {})
+    return walked if held(walked) else None
 
 
 def _member(generator: random.Random, op: Any, value: Any) -> str:

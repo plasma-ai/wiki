@@ -465,6 +465,26 @@ impl Pattern {
         form
     }
 
+    /// Returns the line filter of the pattern: the pattern with `\b`, `\B`
+    /// and each lookaround left out, compiled on the automaton. It matches
+    /// every text that does not end in a newline and that the pattern
+    /// matches. `None` where the pattern holds a backreference, which the
+    /// automaton cannot run, or neither `\b`, `\B` nor a lookaround, where
+    /// the filter would be the pattern itself, or the automaton does not
+    /// compile the filter.
+    pub(super) fn line_filter(&self) -> Option<Engine> {
+        let uses = self.tree.uses;
+        if uses.backreference || !(uses.boundary || uses.backtracking) {
+            return None;
+        }
+        compile(
+            &translate::filter(&self.tree),
+            Native::Automaton,
+            SIZE_LIMIT,
+        )
+        .ok()
+    }
+
     fn compile(&self, form: Form, size_limit: usize) -> Result<Engine, NativeError> {
         let native = translate::translate(&self.tree, form.boundary, form.dollar);
         if form.backtracks(&self.tree) {
@@ -693,7 +713,7 @@ enum Native {
 
 /// A compiled native pattern.
 #[derive(Debug)]
-enum Engine {
+pub(super) enum Engine {
     Automaton(regex::Regex),
     Backtracking(fancy_regex::Regex),
 }
@@ -707,7 +727,7 @@ struct Spans {
 }
 
 impl Engine {
-    fn is_match(&self, text: &str) -> Result<bool, SearchError> {
+    pub(super) fn is_match(&self, text: &str) -> Result<bool, SearchError> {
         match self {
             Self::Automaton(regex) => Ok(regex.is_match(text)),
             Self::Backtracking(regex) => regex.is_match(text).map_err(SearchError),

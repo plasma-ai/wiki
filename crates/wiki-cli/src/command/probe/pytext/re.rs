@@ -15,6 +15,7 @@ use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Hint;
 use wiki_pytext::re::InvalidReplacementError;
+use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
@@ -168,10 +169,11 @@ fn escape(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
 
 /// Answers what v1 makes of a pattern a user wrote: the lines `wiki match`
 /// prints for its hints, then for each text whether the pattern compiled
-/// under the flags finds it, as `match` asks of a line, and whether it
-/// matches the whole text, as `naming.pattern` asks of a name. Where Python
-/// does not compile the pattern there are no such verdicts, and its error
-/// is not part of the answer: the words are the library's.
+/// under the flags finds it, asked once of the pattern and once through the
+/// line filter, as `match` asks of a line, and whether it matches the whole
+/// text, as `naming.pattern` asks of a name. Where Python does not compile
+/// the pattern there are no such verdicts, and its error is not part of the
+/// answer: the words are the library's.
 fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
@@ -184,13 +186,20 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
         }
         Err(error) => return Ok(ProbeOutcome::Refused(chain(&error))),
     };
+    let search = LineSearch::new(pattern);
+    let pattern = search.pattern();
     let mut verdicts = Vec::with_capacity(texts.len());
     for text in texts {
         let found = pattern.try_is_match(text);
+        let filtered = search.try_is_match(text);
         let whole = pattern.try_fullmatch(text);
-        match (found, whole) {
-            (Ok(found), Ok(whole)) => verdicts.push(json!([found, whole.is_some()])),
-            (Err(error), _) | (_, Err(error)) => return Ok(ProbeOutcome::Refused(chain(&error))),
+        match (found, filtered, whole) {
+            (Ok(found), Ok(filtered), Ok(whole)) => {
+                verdicts.push(json!([found, filtered, whole.is_some()]));
+            }
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                return Ok(ProbeOutcome::Refused(chain(&error)));
+            }
         }
     }
     Ok(ProbeOutcome::Returned(json!([hints, verdicts])))
