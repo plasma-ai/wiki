@@ -48,4 +48,6 @@ disallowed-methods = [
     { path = "regex::bytes::RegexSetBuilder::new", reason = "a pattern is Python's: compile it as a wiki_pytext::re::Pattern" },
     { path = "fancy_regex::Regex::new", reason = "a pattern is Python's: compile it as a wiki_pytext::re::Pattern" },
     { path = "fancy_regex::RegexBuilder::new", reason = "a pattern is Python's: compile it as a wiki_pytext::re::Pattern" },
+    { path = "jiff::tz::TimeZone::get", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "jiff::tz::db", reason = "jiff holds no zones of its own here, and a zone is the file on zoneinfo's search path: use wiki_pytext::time::TzInfo::zoneinfo" },
 ]

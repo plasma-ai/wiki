@@ -7,4 +7,5 @@ pub mod codec;
 pub mod re;
 pub mod repr;
 pub mod text;
+pub mod time;
 pub mod unicode;

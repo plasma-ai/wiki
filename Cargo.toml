@@ -19,6 +19,10 @@ clap_complete = "4.6.12"
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "perf"] }
 include_dir = "0.7.4"
 insta = "1.49.0"
+# Only the zone a file holds: jiff's own lookup of a zone is left out, since a
+# zone is found on the search path the oracle's `zoneinfo` reads, and what a
+# stamp says depends on which file that is.
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf"] }
 rusqlite = { version = "0.43.0", default-features = false }
