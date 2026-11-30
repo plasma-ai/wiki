@@ -1114,7 +1114,9 @@ def block_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
 
     The lines before the closing fence end a document, with a comment or
     not, or are comments and blank lines, and a known block takes some of
-    them too.
+    them too. Now and then a block opens with such a line in place of its
+    fence, so the first line is one an end of a document or a comment may
+    stand on.
     """
     if known and (generator.random() < 0.4):
         value = generator.choice(known)
@@ -1123,7 +1125,7 @@ def block_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
         count = generator.randint(0, _CHANGES)
         lines[at:at] = [generator.choice(_EPILOGUE) for _ in range(count)]
         return lines
-    lines = ['---']
+    lines = ['---'] if generator.random() < 0.9 else [generator.choice(_EPILOGUE)]
     lines.extend(key_line(generator, ()) for _ in range(generator.randint(0, 3)))
     lines.extend(generator.choice(_EPILOGUE) for _ in range(generator.randint(0, 3)))
     if generator.random() < 0.9:

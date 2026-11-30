@@ -963,7 +963,8 @@ def test_lines_of_a_block_end_a_document_before_the_fence() -> None:
     """Drawn lines of a block put the end of a document and comments before the closing fence.
 
     A known block takes such lines too, and a block now and then has no
-    closing fence.
+    closing fence. Now and then a block opens with the end of a document or
+    a comment, and only comments stand between it and the last line.
     """
     generator = random.Random('0/f')
     known = [['---', 'a: b', '---']]
@@ -975,6 +976,13 @@ def test_lines_of_a_block_end_a_document_before_the_fence() -> None:
     )
     assert any(('a: b' in lines) and (len(lines) > 3) for lines in drawn)
     assert any(lines[-1] != '---' for lines in drawn)
+    for first in (r'\.\.\.', r'[ \t]*#'):
+        assert any(
+            (len(lines) > 1)
+            and re.match(first, lines[0])
+            and all(re.match(r'[ \t]*#', line) for line in lines[1:-1])
+            for lines in drawn
+        ), first
 
 
 def test_block_is_cut_into_its_lines_values_and_fields() -> None:
