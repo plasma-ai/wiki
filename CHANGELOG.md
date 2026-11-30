@@ -309,9 +309,12 @@ may include breaking changes, each listed under a Breaking heading.
 - The frontmatter nesting bound reads YAML's separators alone, spaces and tabs,
   and its line breaks, CR, NEL, LS and PS as well as LF. A no-break space or
   another Unicode space is text, so `- -` followed by a no-break space and more
-  than 100 `- ` is one plain value. Before, `wiki lint` reported
-  `collections nested deeper than 100 levels` on it, and on a run of `- `
-  markers that a line separator breaks into runs within the bound.
+  than 100 `- ` is one plain value, and a `#` after a no-break space in a flow
+  collection opens no comment. Before, `wiki lint` reported
+  `collections nested deeper than 100 levels` on that value, on a run of `- `
+  markers that a line separator breaks into runs within the bound, and on a
+  collection at the bound below a flow collection holding a no-break space
+  before a `#`.
 
 ## [1.10.0] - 2026-11-27
 

@@ -1800,12 +1800,13 @@ def _flow_depth(
     scalar -- one opening where a value starts on this line (the line
     start, or after ``[``, ``{``, ``,``, ``:``, ``-``, ``?``), or
     ``quote`` left open by the line above -- is text up to its closing
-    quote, and a ``#`` after whitespace ends the line as a comment. With
-    ``bound`` the walk stops at the first bracket nesting past it, depth
-    past the bound returned.
+    quote, and a ``#`` after a space or tab ends the line as a comment --
+    YAML's separation, which no other Unicode space joins. With ``bound``
+    the walk stops at the first bracket nesting past it, depth past the
+    bound returned.
     """
     index = 0
-    prev = None  # the last non-whitespace character; None where a value starts
+    prev = None  # the last character but a space or tab; None where a value starts
     if quote is not None:
         close = _flow_close(quote + text)
         if close == -1:
@@ -1821,7 +1822,7 @@ def _flow_depth(
             index = close + 1
             prev = char
             continue
-        if (char == '#') and ((index == 0) or text[index - 1].isspace()):
+        if (char == '#') and ((index == 0) or (text[index - 1] in ' \t')):
             return depth, None
         if char in ('[', '{'):
             depth += 1
@@ -1829,7 +1830,7 @@ def _flow_depth(
                 return depth, None
         elif char in (']', '}'):
             depth = max(depth - 1, 0)
-        if not char.isspace():
+        if char not in ' \t':
             prev = char
         index += 1
     return depth, None
@@ -1842,7 +1843,7 @@ def _flow_end(text: str, start: int) -> int:
     """
     depth = 0
     index = start
-    prev = None  # the last non-whitespace character; None where a value starts
+    prev = None  # the last character but a space or tab; None where a value starts
     while index < len(text):
         char = text[index]
         if (char in ('"', "'")) and ((prev is None) or (prev in '[{,:-?')):
@@ -1852,7 +1853,7 @@ def _flow_end(text: str, start: int) -> int:
             index = close + 1
             prev = char
             continue
-        if (char == '#') and text[index - 1].isspace():
+        if (char == '#') and (text[index - 1] in ' \t'):
             return -1
         if char in ('[', '{'):
             depth += 1
@@ -1860,7 +1861,7 @@ def _flow_end(text: str, start: int) -> int:
             depth -= 1
             if not depth:
                 return index + 1
-        if not char.isspace():
+        if char not in ' \t':
             prev = char
         index += 1
     return -1
