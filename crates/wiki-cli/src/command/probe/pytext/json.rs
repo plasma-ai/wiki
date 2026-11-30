@@ -1,0 +1,110 @@
+//! Python's `json`: v1's strict reader, the plain reader with the `repr` of
+//! what it reads, and the writer.
+
+use std::any;
+
+use serde_json::Value;
+use wiki_pytext::json;
+use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::LoadError;
+
+use crate::command::probe::ProbeEntry;
+use crate::command::probe::ProbeOutcome;
+use crate::command::probe::PythonException;
+use crate::command::probe::request::Arguments;
+use crate::command::probe::request::InvalidRequestError;
+
+/// The tag of a mapping in the form of an answer.
+const TAG: &str = "~";
+
+/// The entries: v1's function under the name its row of the format map
+/// states, then Python's own in the order of the reference side's names.
+pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+    ProbeEntry {
+        name: "strict_loads",
+        home: || any::type_name_of_val(&json::strict_loads),
+        answer: strict_loads,
+    },
+    ProbeEntry {
+        name: "json_repr",
+        home: || any::type_name_of_val(&json::Value::py_repr),
+        answer: json_repr,
+    },
+    ProbeEntry {
+        name: "json_dumps",
+        home: || any::type_name_of_val(&json::dumps),
+        answer: json_dumps,
+    },
+];
+
+/// Answers the value v1's strict reader reads from `text`, in the form of
+/// an answer: an object as a tagged mapping of its pairs.
+fn strict_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let text = arguments.text("text")?;
+    Ok(match json::strict_loads(text) {
+        Ok(value) => ProbeOutcome::Written(json::dumps(&answered(value), DumpOptions::default())),
+        Err(error) => raised(&error),
+    })
+}
+
+/// Answers the `repr` of the value `json.loads` reads from `text`.
+fn json_repr(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let text = arguments.text("text")?;
+    Ok(match json::loads(text) {
+        Ok(value) => ProbeOutcome::Returned(Value::String(value.py_repr())),
+        Err(error) => raised(&error),
+    })
+}
+
+/// Answers the text `json.dumps` writes for the value `json.loads` reads
+/// from `text`, under the options of the request.
+fn json_dumps(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let text = arguments.text("text")?;
+    let options = DumpOptions {
+        indent: arguments.optional_count("indent")?,
+        sort_keys: arguments.boolean("sort_keys")?,
+        ensure_ascii: arguments.boolean("ensure_ascii")?,
+    };
+    Ok(match json::loads(text) {
+        Ok(value) => ProbeOutcome::Returned(Value::String(json::dumps(&value, options))),
+        Err(error) => raised(&error),
+    })
+}
+
+/// Returns `value` in the form of an answer, as the reference side writes a
+/// value: a `dict` as an object of [`TAG`] and its pairs as `items`.
+fn answered(value: json::Value) -> json::Value {
+    match value {
+        json::Value::List(items) => json::Value::List(items.into_iter().map(answered).collect()),
+        json::Value::Dict(pairs) => {
+            let items = pairs
+                .into_iter()
+                .map(|(key, item)| json::Value::List(vec![json::Value::Str(key), answered(item)]))
+                .collect();
+            json::Value::Dict(vec![
+                (TAG.to_owned(), json::Value::Str("map".to_owned())),
+                ("items".to_owned(), json::Value::List(items)),
+            ])
+        }
+        scalar => scalar,
+    }
+}
+
+/// Returns the answer of a read that raised `error`, under the class Python
+/// raises it as.
+fn raised(error: &LoadError) -> ProbeOutcome {
+    let exception = match error {
+        LoadError::Syntax(_) => PythonException::JSONDecodeError,
+        LoadError::Depth => PythonException::RecursionError,
+        LoadError::Nesting
+        | LoadError::Constant(_)
+        | LoadError::TooLarge
+        | LoadError::DuplicateKey(_)
+        | LoadError::LoneSurrogate(_)
+        | LoadError::Digits(_) => PythonException::ValueError,
+    };
+    ProbeOutcome::Raised {
+        exception,
+        text: error.to_string(),
+    }
+}

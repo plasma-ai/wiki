@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import fractions
 import importlib
+import json
+import math
 import random
 import re
+import sys
 import textwrap
 import unicodedata
 import warnings
@@ -30,6 +34,10 @@ __all__ = [
     'test_bytes_meet_every_way_utf8_does_not_decode',
     'test_error_numbers_lie_within_and_past_the_table',
     'test_held_names_the_text_an_engine_cannot_hold',
+    'test_doubles_meet_every_form_of_their_text',
+    'test_counts_end_in_50_at_every_scale_and_meet_each_tiers_edges',
+    'test_json_texts_meet_each_refusal_and_each_syntax_error',
+    'test_plain_json_texts_read_into_no_lone_surrogate',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -64,6 +72,12 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.ERRNO,
         inputs.TABSIZE,
         inputs.POSITION,
+        inputs.DOUBLE,
+        inputs.COUNT,
+        inputs.STRICT_JSON,
+        inputs.PLAIN_JSON,
+        inputs.INDENT,
+        inputs.FLAG,
     ],
     ids=lambda kind: kind.name,
 )
@@ -365,3 +379,120 @@ def _nodes(parsed: Any) -> set[str]:
                     for name in _nodes(branch)
                 }
     return names
+
+
+def test_doubles_meet_every_form_of_their_text() -> None:
+    """Drawn doubles are written in the positional form and the exponent form.
+
+    They hold both zeros, both infinities, a NaN, subnormals, and ties of one
+    decimal, which the one-decimal form rounds to even.
+    """
+    generator = random.Random('0/f')
+    drawn = [float.fromhex(inputs.double(generator, ())) for _ in range(_DRAWS)]
+    texts = {repr(value) for value in drawn}
+    assert {'0.0', '-0.0', 'inf', '-inf', 'nan'} <= texts
+    assert any('e' in text for text in texts)
+    assert any(('e' not in text) and ('.' in text) for text in texts)
+    finite = [value for value in drawn if math.isfinite(value)]
+    assert any(0 < abs(value) < sys.float_info.min for value in finite)
+    assert any((fractions.Fraction(value) * 10).denominator == 2 for value in finite)
+
+
+def test_counts_end_in_50_at_every_scale_and_meet_each_tiers_edges() -> None:
+    """Drawn counts end in 50 at every length a count of 64 bits has.
+
+    They meet each tier's size, the counts whose quotient rounds to 1,000
+    and so take the next tier or the cut below the top tier's roll-over,
+    one either side of each, and the last count of 64 bits.
+    """
+    generator = random.Random('0/f')
+    drawn = {inputs.count(generator, ()) for _ in range(_DRAWS)}
+    lengths = {len(str(value)) for value in drawn if value % 100 == 50}
+    assert set(range(2, 21)) <= lengths
+    for size in (1_000, 1_000_000, 1_000_000_000, 1_000_000_000_000):
+        rounding = size * 999_950 // 1_000
+        assert {size - 1, size, rounding - 1, rounding} <= drawn
+    assert 2**64 - 1 in drawn
+
+
+def test_json_texts_meet_each_refusal_and_each_syntax_error() -> None:
+    """Drawn texts for the strict reader are read and broken in every way it tells apart.
+
+    Python's reader reads some, and raises each of its syntax errors on
+    others. Among the texts it reads are the constants, numbers past a
+    double's range, an object that names a key twice, a string with a lone
+    surrogate, and nesting either side of the strict reader's limit of 128.
+    """
+    generator = random.Random('0/f')
+    problems: set[str] = set()
+    met: set[str] = set()
+    depths: set[int] = set()
+    for _ in range(_DRAWS):
+        text = inputs.strict_json(generator, ())
+        depths.add(_depth(text))
+        try:
+            value = json.loads(
+                text,
+                parse_constant=lambda name: met.add('constant'),
+                parse_float=lambda literal: _number(literal, float, met),
+                parse_int=lambda literal: _number(literal, int, met),
+                object_pairs_hook=lambda pairs: (
+                    met.add('twice')
+                    if len({key for key, _ in pairs}) < len(pairs)
+                    else dict(pairs)
+                ),
+            )
+        except json.JSONDecodeError as error:
+            problems.add(error.msg)
+            continue
+        if not inputs.held(value):
+            met.add('lone')
+    assert problems >= {
+        'Expecting value',
+        'Extra data',
+        "Expecting ',' delimiter",
+        "Expecting ':' delimiter",
+        'Expecting property name enclosed in double quotes',
+        'Unterminated string starting at',
+        'Invalid control character at',
+        'Invalid \\escape',
+        'Invalid \\uXXXX escape',
+        'Illegal trailing comma before end of array',
+    }
+    assert met == {'constant', 'too large', 'twice', 'lone'}
+    assert {127, 128} <= depths
+
+
+def test_plain_json_texts_read_into_no_lone_surrogate() -> None:
+    """Drawn texts for ``json.loads`` read into no string a second engine cannot hold."""
+    generator = random.Random('0/f')
+    for _ in range(_DRAWS):
+        text = inputs.plain_json(generator, ())
+        try:
+            value = json.loads(text)
+        except ValueError:
+            continue
+        assert inputs.held(value)
+
+
+def _number(literal: str, parse: Any, met: set[str]) -> Any:
+    """Return a number literal as ``parse`` reads it, noting one past a double's range."""
+    if math.isinf(float(literal)):
+        met.add('too large')
+        return None
+    return parse(literal)
+
+
+def _depth(text: str) -> int:
+    """Return how many arrays and objects a JSON text opens at most at once.
+
+    The brackets inside a string, closed or not, open nothing.
+    """
+    deepest = depth = 0
+    for token in re.findall(r'"[^"\\]*(?:\\.[^"\\]*)*"?|[\[\]{}]', text, re.DOTALL):
+        if token in ('[', '{'):
+            depth += 1
+            deepest = max(deepest, depth)
+        elif token in (']', '}'):
+            depth -= 1
+    return deepest

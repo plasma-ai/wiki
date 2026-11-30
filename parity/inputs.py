@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
+import math
 import random
 import re
+import struct
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
@@ -268,6 +271,73 @@ _WORD_PIECES = 6
 _MARGIN_LINES = 6
 _BYTE_PIECES = 12
 _POSITION = 16
+# doubles whose text is a boundary of a form: zeros, the smallest and largest
+# subnormal and normal, the infinities and a NaN, where `repr` turns to an
+# exponent, 2**53 and past, ties of one decimal, and the edges of a tier of a
+# word count
+_DOUBLES = (
+    0.0, -0.0, 5e-324, 2.225073858507201e-308, 2.2250738585072014e-308,
+    1.7976931348623157e308, math.inf, -math.inf, math.nan, 1e16, 1e15,
+    9999999999999998.0, 1e17, 1e-4, 1e-5, 0.0001, 0.00009999999999999999, 0.1,
+    0.25, 0.05, 0.15, 1.05, 1.25, 2.5, 999.95, 999.9499999999999, 9.995,
+    2.0**53, 2.0**53 + 2, 2.0**63, 2.0**64, 123456789012345680.0, 1e22, 1e23,
+    5e-324 * 3, 1.5, 0.3, 2.0 / 3,
+)  # fmt: skip
+# the sizes of the tiers of a word count, and the counts at their edges:
+# each size, one either side of it, the counts whose quotient rounds to 1,000
+# and those just below them, 2**53 and the last count of 64 bits
+_TIER_SIZES = (1_000, 1_000_000, 1_000_000_000, 1_000_000_000_000)
+_LAST_COUNT = 2**64 - 1
+# the pieces of a JSON text a value is built from: literals, numbers of every
+# form (past a double's range and Python's digit limit among them), and
+# strings with every escape, brackets, characters past ASCII and the halves of
+# a surrogate pair
+_JSON_LITERALS = ('null', 'true', 'false')
+_JSON_NUMBERS = (
+    '0', '-0', '1', '-1', '42', '1.5', '-0.0', '0.1', '1e5', '1E5', '1e+5', '1e-5',
+    '2.5e-3', '1.0', '9007199254740993', '-9223372036854775809',
+    '18446744073709551616', '1e308', '1.7976931348623157e308',
+    '1.7976931348623158e308', '1e309', '1e400', '-1e400', '5e-324', '1e-400',
+    '123456789012345678901234567890', '0.30000000000000004', '1e16', '1e22',
+)  # fmt: skip
+# the opening of a JSON escape of one code unit, which four hex digits follow
+_U = '\\u'
+_JSON_STRINGS = (
+    '""', '"a"', '"k"', '"name"', '"a b"', '"[["', '"]]"', '"{"', '"}"', '"[{"',
+    r'"\""', r'"\\"', r'"\/"', r'"\b\f\n\r\t"', f'"{_U}0041"', f'"{_U}00e9"',
+    f'"{_U}0000"', f'"{_U}001f"', f'"{_U}007f"', f'"{_U}2028"', f'"{_U}FFFF"',
+    f'"{_U}d83d{_U}de00"', f'"{_U}D83D{_U}DE00"', f'"{_U}4e2d"', r'"\x41"',
+    f'"{_U}12"', f'"{_U}12G4"', r'"\\["', r'"\"["', '"\xe9"', '"\U0001f600"',
+    '"\U00004e2d"', '"\x7f"', '"\U00002028"', '"\'"',
+)  # fmt: skip
+# strings that hold a lone surrogate: each half alone, a high one before a
+# character that is no low one, and a low one before a high one
+_JSON_LONE = (
+    f'"{_U}d800"', f'"{_U}dc00"', f'"{_U}dbff"', f'"{_U}d800{_U}0041"',
+    f'"a{_U}dfffb"', f'"{_U}de00{_U}d83d"', f'"{_U}d800{_U}d800"',
+    f'"{_U}d800{_U}zzzz"',
+)  # fmt: skip
+# what breaks a JSON text, or a strict reader refuses: tokens out of place,
+# the constants, a control character, an escape outside a string, a byte
+# order mark, a space JSON does not hold, and a number past a double's range
+_JSON_FAULTS = (
+    ',', ':', '[', ']', '{', '}', '"', '\\', 'x', '-', '.', 'e', '+', '0', '01',
+    '1.', '.5', '--1', 'NaN', 'Infinity', '-Infinity', 'nan', 'Inf', 'nul', 'tru',
+    '\x01', '\x1f', '\U0000feff', f'{_U}0041', '1e400', '//', '[]', '{}', '\xa0',
+    ',]', ',}',
+)  # fmt: skip
+# the white space between the tokens of a JSON text, the reader's four
+_JSON_SPACES = ('', '', '', ' ', '\n', '\t', '\r', '  ', '\n  ')
+# the keys an object draws, few so that a key is often named twice, the
+# same key escaped among them
+_JSON_KEYS = ('"a"', '"b"', '"k"', f'"{_U}0061"', '"\xe9"', '""', '"[["')
+# the levels of nesting either side of the strict reader's limit, and how
+# deep and how wide a drawn value is
+_JSON_LEVELS = (126, 127, 128, 129, 200)
+_JSON_DEPTH = 4
+_JSON_WIDTH = 4
+# the indents a writer is given: none, v1's, and others
+_JSON_INDENTS = (None, None, 2, 2, 0, 4)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -289,6 +359,10 @@ class Kind:
             ``flags`` for a parameter that gives the flag letters a pattern
             of the same call is judged under. Empty for any other
             parameter, which no engine may refuse.
+        worded: The library whose own words for a value it rejects an
+            engine need not repeat, under the registry's entry for a
+            library's text: ``json`` for a JSON text. Empty for a parameter
+            whose errors are compared whole.
 
     """
 
@@ -296,6 +370,7 @@ class Kind:
     draw: Callable[[random.Random, Sequence[Any]], Any]
     pool: str = ''
     judged: str = ''
+    worded: str = ''
 
 
 def line(generator: random.Random, known: Sequence[Any]) -> str:
@@ -507,6 +582,75 @@ def position(generator: random.Random, known: Sequence[Any]) -> int:
     return generator.randint(0, _POSITION)
 
 
+def double(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a double as the text ``float.hex`` writes, so that it travels exactly.
+
+    The double is a boundary of a form, or a step or two from one; any 64
+    bits; a subnormal; a decimal of a few digits at any scale; or a tie of
+    one decimal.
+    """
+    drawn = generator.random()
+    if drawn < 0.2:
+        value = generator.choice(_DOUBLES)
+        for _ in range(generator.choice((0, 0, 1, 2))):
+            value = math.nextafter(value, generator.choice((math.inf, -math.inf)))
+    elif drawn < 0.4:
+        bits = generator.getrandbits(64).to_bytes(8, 'little')
+        value = struct.unpack('<d', bits)[0]
+    elif drawn < 0.5:
+        value = struct.unpack('<d', generator.getrandbits(52).to_bytes(8, 'little'))[0]
+    elif drawn < 0.85:
+        digits = generator.randint(1, 10 ** generator.randint(1, 17))
+        value = float(f'{digits}e{generator.randint(-30, 30)}')
+    else:
+        tenths = generator.randint(0, 10 ** generator.randint(1, 7))
+        value = float(f'{tenths}.{generator.choice((5, 45, 55, 95))}')
+    if generator.random() < 0.3:
+        value = -value
+    return 'nan' if math.isnan(value) else value.hex()
+
+
+def count(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw a word count: one that ends in 50 at any scale, or one at a tier's edge."""
+    drawn = generator.random()
+    if drawn < 0.6:
+        scale = min(10 ** generator.randint(2, 20), _LAST_COUNT - 50)
+        return generator.randrange(scale // 100 + 1) * 100 + 50
+    if drawn < 0.9:
+        size = generator.choice(_TIER_SIZES)
+        edge = generator.choice((size, size * 999_950 // 1_000, size * 1_000))
+        return max(0, edge + generator.randint(-2, 2))
+    return generator.choice((0, 1, 999, 2**53 - 1, 2**53, 2**53 + 1, _LAST_COUNT))
+
+
+def strict_json(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a JSON text for the strict reader: lone surrogates among its strings."""
+    return _json(generator, lone=True)
+
+
+def plain_json(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a JSON text for ``json.loads``: one whose strings hold no lone surrogate.
+
+    Python reads a lone surrogate into its text, which a second engine's
+    text cannot hold, so its reader refuses one; the strict reader's kind
+    draws them.
+    """
+    while True:
+        drawn = _json(generator, lone=False)
+        if not _holds_lone(drawn):
+            return drawn
+
+
+def indent(generator: random.Random, known: Sequence[Any]) -> Optional[int]:
+    """Draw the indent a writer is given: most often none or v1's."""
+    return generator.choice(_JSON_INDENTS)
+
+
+def flag(generator: random.Random, known: Sequence[Any]) -> bool:
+    """Draw a boolean option."""
+    return generator.random() < 0.5
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -537,6 +681,15 @@ BYTES = Kind(name='bytes', draw=utf8)
 ERRNO = Kind(name='errno', draw=errno)
 TABSIZE = Kind(name='tabsize', draw=tabsize)
 POSITION = Kind(name='position', draw=position)
+#: a double, as the text ``float.hex`` writes, and a word count
+DOUBLE = Kind(name='double', draw=double)
+COUNT = Kind(name='count', draw=count)
+#: a JSON text for the strict reader and one for ``json.loads``, each well
+#: formed or with one or two faults, and the options of a writer
+STRICT_JSON = Kind(name='strict_json', draw=strict_json, worded='json')
+PLAIN_JSON = Kind(name='plain_json', draw=plain_json, worded='json')
+INDENT = Kind(name='indent', draw=indent)
+FLAG = Kind(name='flag', draw=flag)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -579,6 +732,17 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'decode_replace': {'data': BYTES},
     'os_strerror': {'errno': ERRNO},
     'os_error': {'errno': ERRNO, 'filename': LINE},
+    'format_words': {'count': COUNT},
+    'float_repr': {'value': DOUBLE},
+    'float_format_1f': {'value': DOUBLE},
+    'strict_loads': {'text': STRICT_JSON},
+    'json_repr': {'text': PLAIN_JSON},
+    'json_dumps': {
+        'text': PLAIN_JSON,
+        'indent': INDENT,
+        'sort_keys': FLAG,
+        'ensure_ascii': FLAG,
+    },
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -617,6 +781,12 @@ UNPOOLED = frozenset({
     'decode_replace',
     'os_strerror',
     'os_error',
+    'format_words',
+    'float_repr',
+    'float_format_1f',
+    'strict_loads',
+    'json_repr',
+    'json_dumps',
 })  # fmt: skip
 
 
@@ -932,3 +1102,105 @@ def _changed(generator: random.Random, known: Sequence[Any], *, breaks: bool) ->
     if not breaks:
         value = value.replace(_NEWLINE, ' ')
     return value
+
+
+def _json(generator: random.Random, *, lone: bool) -> str:
+    """Draw a JSON text: a value with no fault, one or two.
+
+    Now and then the value is nested either side of the strict reader's
+    limit. ``lone`` puts strings with a lone surrogate among its strings.
+    """
+    value = _json_value(generator, 0, lone=lone)
+    if generator.random() < 0.1:
+        levels = generator.choice(_JSON_LEVELS)
+        opens = [generator.choice(('[', '{"a": ')) for _ in range(levels)]
+        closes = [']' if opened == '[' else '}' for opened in reversed(opens)]
+        value = ''.join(opens) + value + ''.join(closes)
+    for _ in range(generator.choice((0, 0, 1, 2))):
+        value = _json_fault(generator, value, lone=lone)
+    return generator.choice(_JSON_SPACES) + value + generator.choice(_JSON_SPACES)
+
+
+def _json_value(generator: random.Random, depth: int, *, lone: bool) -> str:
+    """Draw the text of one JSON value, whose arrays and objects nest at most so deep."""
+    space = generator.choice(_JSON_SPACES)
+    drawn = generator.random()
+    if (depth < _JSON_DEPTH) and (drawn < 0.25):
+        items = [
+            _json_value(generator, depth + 1, lone=lone)
+            for _ in range(generator.randint(0, _JSON_WIDTH))
+        ]
+        return '[' + space + f',{space}'.join(items) + ']'
+    if (depth < _JSON_DEPTH) and (drawn < 0.5):
+        pairs = []
+        for _ in range(generator.randint(0, _JSON_WIDTH)):
+            if generator.random() < 0.7:
+                key = generator.choice(_JSON_KEYS)
+            else:
+                key = _json_string(generator, lone=lone)
+            value = _json_value(generator, depth + 1, lone=lone)
+            pairs.append(f'{key}{space}:{space}{value}')
+        return '{' + space + f',{space}'.join(pairs) + '}'
+    if drawn < 0.6:
+        return generator.choice(_JSON_LITERALS)
+    if drawn < 0.75:
+        return _json_number(generator)
+    return _json_string(generator, lone=lone)
+
+
+def _json_number(generator: random.Random) -> str:
+    """Draw a JSON number: one of its forms, a double's ``repr``, or a long integer.
+
+    A long integer has about as many digits as a double's range or Python's
+    digit limit allows.
+    """
+    drawn = generator.random()
+    if drawn < 0.6:
+        return generator.choice(_JSON_NUMBERS)
+    if drawn < 0.95:
+        value = float.fromhex(double(generator, ()))
+        return repr(value) if math.isfinite(value) else '1e400'
+    digits = generator.choice((308, 309, 310, 4_299, 4_300, 4_301))
+    sign = generator.choice(('', '-'))
+    tail = ''.join(generator.choice('0123456789') for _ in range(digits - 1))
+    return f'{sign}{generator.randint(1, 9)}{tail}'
+
+
+def _json_string(generator: random.Random, *, lone: bool) -> str:
+    """Draw the text of a JSON string: the inside of one to three drawn strings."""
+    pieces = list(_JSON_STRINGS)
+    if lone:
+        pieces.extend(_JSON_LONE)
+    inside = ''.join(
+        generator.choice(pieces)[1:-1] for _ in range(generator.randint(1, 3))
+    )
+    return f'"{inside}"'
+
+
+def _json_fault(generator: random.Random, text: str, *, lone: bool) -> str:
+    """Put one fault into a JSON text.
+
+    The fault is a token out of place, a character cut, a run written twice,
+    a string with a lone surrogate, or an end cut off.
+    """
+    at = generator.randint(0, len(text))
+    drawn = generator.random()
+    if drawn < 0.45:
+        return text[:at] + generator.choice(_JSON_FAULTS) + text[at:]
+    if drawn < 0.65:
+        return text[:at] + text[at + 1 :]
+    if drawn < 0.75:
+        end = min(len(text), at + generator.randint(1, 8))
+        return text[:end] + text[at:end] + text[end:]
+    if lone and (drawn < 0.9):
+        return text[:at] + generator.choice(_JSON_LONE) + text[at:]
+    return text[:at]
+
+
+def _holds_lone(text: str) -> bool:
+    """Return whether ``json.loads`` reads ``text`` into a string with a lone surrogate."""
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return not held(value)

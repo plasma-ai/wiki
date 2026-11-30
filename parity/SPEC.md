@@ -2455,6 +2455,22 @@ turns on something its arguments do not hold shows as a difference.
   for a call that names `filename`. The message is the C library's of the host,
   so on each host the engine is held to the interpreter there, and a host of
   another C library has other messages.
+- **Floats.** A request gives a double as the text Python's `float.hex` writes
+  (`0x1.8000000000000p+1`, `-0x0.0p+0`, `inf`, `nan`), so every double reaches
+  both sides exactly, its NaN, infinities and negative zero among them.
+  `float_repr` returns the `repr` of `value`, and `float_format_1f` the text
+  `.1f` writes for it. v1's `format_words` takes `count`, a word count of 64
+  bits.
+- **JSON.** v1's `strict_loads` takes `text` and returns the value it reads, an
+  object as a marked mapping, or raises: a `ValueError` in v1's words for what
+  it refuses, or the `JSONDecodeError` of `json.loads` for a syntax error. Two
+  names stand for `json` itself: `json_repr` returns the `repr` of what
+  `json.loads` reads from `text`, and `json_dumps` the text `json.dumps` writes
+  for it under `indent`, a count or null, `sort_keys` and `ensure_ascii`. An
+  integer past 64 bits is spelled whole in an answer, as Python's `json` spells
+  it. A text for `json.loads` is drawn so that it reads into no string with a
+  lone surrogate, which Python holds and an engine's text does not; v1's strict
+  reader refuses one, and its texts draw them.
 - **Listing.** What an engine lists is held to what v1 has. A function of the
   format map must be at a path its row states (`home`). Something of v1 must
   stand behind every name: a function of the reference side or a character table
@@ -2525,6 +2541,13 @@ turns on something its arguments do not hold shows as a difference.
   reads (Registry, Classifiers), so any other such refusal is a difference. An
   engine that returned a value is a difference, and so is one that raised where
   the reference side returned.
+- **A JSON text `json` does not take.** Where a parameter of the function takes
+  a JSON text and both sides raised a `JSONDecodeError`, they agree, whatever
+  text each gives: the reference side's text is then the one plain `json.loads`
+  raises on the text, the library's words, which registry entry D1 excuses. Such
+  a case is counted as `excused`. Any other error is compared whole: v1's strict
+  reader words its refusals itself, so a refusal against a syntax error, or in
+  other words, is a difference.
 - **Findings.** Besides those above: a name listed twice (`listing`), a request
   a probe does not take (`invalid`), a run of the engine's probe that leaves no
   identity record (`identity`), a probe that fails after its last answer

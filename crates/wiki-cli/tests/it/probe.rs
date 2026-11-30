@@ -95,6 +95,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"decode_replace","rust":"alloc::string::String::from_utf8_lossy"}
     {"name":"os_strerror","rust":"wiki_pytext::codec::strerror"}
     {"name":"os_error","rust":"wiki_pytext::codec::OSError"}
+    {"name":"format_words","rust":"wiki_pytext::float::format_words"}
+    {"name":"float_repr","rust":"wiki_pytext::float::py_float_repr"}
+    {"name":"float_format_1f","rust":"wiki_pytext::float::format_one_decimal"}
+    {"name":"strict_loads","rust":"wiki_pytext::json::strict_loads"}
+    {"name":"json_repr","rust":"wiki_pytext::json::Value::py_repr"}
+    {"name":"json_dumps","rust":"wiki_pytext::json::write::dumps"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     "#);
     Ok(())
@@ -311,6 +317,70 @@ fn a_text_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `data` is not a list of bytes"}
     {"invalid":"the argument for `errno` is not an integer of 32 bits"}
     {"invalid":"the argument for `tabsize` is not a count"}
+    "#);
+    Ok(())
+}
+
+/// Checks the answers of Python's `json` and float text in the forms the
+/// spec states: a value v1's strict reader reads, with an integer past 64
+/// bits, as JSON text; each refusal in v1's order and words and a syntax
+/// error in the scanner's; the `repr` of what `json.loads` reads; the text
+/// `json.dumps` writes under two sets of options; a float given as
+/// `float.hex` writes it; and a refusal of each argument of the wrong type.
+#[test]
+fn a_json_or_float_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "strict_loads", "args": {"text": "{\"a\": [1, 2.5, -0, -0.0, 1e16, 123456789012345678901234567890]}"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[NaN]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "{\"a\": 1, \"a\": 2}"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[\"\\ud800\", 1e400]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[\"\\ud800\"]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[1,]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "\"é\\x\""}}"#,
+        r#"{"name": "json_repr", "args": {"text": "[NaN, -Infinity, 1e400, -0.0, {\"a\": 1, \"a\": true}, null]"}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\\u007f\"], \"a\": {}}", "indent": 2, "sort_keys": true, "ensure_ascii": true}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\"], \"a\": {}}", "indent": null, "sort_keys": false, "ensure_ascii": false}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x1.0000000000000p-17"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "-0x0.0p+0"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x0.0000000000001p-1022"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "-inf"}}"#,
+        r#"{"name": "float_format_1f", "args": {"value": "0x1.4000000000000p+0"}}"#,
+        r#"{"name": "float_format_1f", "args": {"value": "nan"}}"#,
+        r#"{"name": "format_words", "args": {"count": 1050}}"#,
+        r#"{"name": "format_words", "args": {"count": 999950}}"#,
+        r#"{"name": "format_words", "args": {"count": 18446744073709551615}}"#,
+        r#"{"name": "float_repr", "args": {"value": 1.5}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x1.8p+1"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x0.0000000000001p+0"}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "1", "indent": -1, "sort_keys": true, "ensure_ascii": true}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "1", "indent": null, "sort_keys": "yes", "ensure_ascii": true}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"~": "map", "items": [["a", [1, 2.5, 0, -0.0, 1e+16, 123456789012345678901234567890]]]}}
+    {"raised":"ValueError","text":"NaN is not a JSON number"}
+    {"raised":"ValueError","text":"duplicate key 'a'"}
+    {"raised":"ValueError","text":"number too large to represent"}
+    {"raised":"ValueError","text":"lone surrogate '\\ud800' in a string"}
+    {"raised":"JSONDecodeError","text":"Illegal trailing comma before end of array: line 1 column 3 (char 2)"}
+    {"raised":"JSONDecodeError","text":"Invalid \\escape: line 1 column 3 (char 2)"}
+    {"returned":"[nan, -inf, inf, -0.0, {'a': True}, None]"}
+    {"returned":"{\n  \"a\": {},\n  \"b\": [\n    1.5,\n    \"\\u00e9\\ud83d\\ude00\\u007f\"\n  ]\n}"}
+    {"returned":"{\"b\": [1.5, \"é😀\"], \"a\": {}}"}
+    {"returned":"7.62939453125e-06"}
+    {"returned":"-0.0"}
+    {"returned":"5e-324"}
+    {"returned":"-inf"}
+    {"returned":"1.2"}
+    {"returned":"nan"}
+    {"returned":"1.1k"}
+    {"returned":"1.0m"}
+    {"returned":"18446744.0t"}
+    {"invalid":"the argument for `value` is not a double as float.hex writes it"}
+    {"invalid":"the argument for `value` is not a double as float.hex writes it"}
+    {"invalid":"the argument for `value` is not a double as float.hex writes it"}
+    {"invalid":"the argument for `indent` is not a count or null"}
+    {"invalid":"the argument for `sort_keys` is not a boolean"}
     "#);
     Ok(())
 }

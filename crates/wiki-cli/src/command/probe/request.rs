@@ -118,6 +118,48 @@ impl<'a> Arguments<'a> {
             })
     }
 
+    /// Returns the argument of the parameter `name`, a count or `None`.
+    pub(super) fn optional_count(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Option<usize>, InvalidRequestError> {
+        match self.argument(name)? {
+            Value::Null => Ok(None),
+            value => value
+                .as_u64()
+                .and_then(|count| usize::try_from(count).ok())
+                .map(Some)
+                .ok_or(InvalidRequestError::WrongType {
+                    name,
+                    expected: "a count or null",
+                }),
+        }
+    }
+
+    /// Returns the argument of the parameter `name`, a boolean.
+    pub(super) fn boolean(&mut self, name: &'static str) -> Result<bool, InvalidRequestError> {
+        self.argument(name)?
+            .as_bool()
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a boolean",
+            })
+    }
+
+    /// Returns the argument of the parameter `name`, a double, which a
+    /// request gives as the text Python's `float.hex` writes, so that every
+    /// double travels exactly, its NaN, infinities and negative zero among
+    /// them.
+    pub(super) fn double(&mut self, name: &'static str) -> Result<f64, InvalidRequestError> {
+        self.argument(name)?
+            .as_str()
+            .and_then(from_hex)
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a double as float.hex writes it",
+            })
+    }
+
     /// Returns the argument of the parameter `name`, a list of texts.
     pub(super) fn texts(
         &mut self,
@@ -200,4 +242,39 @@ pub(super) enum InvalidRequestError {
         /// How many parameters the function has.
         read: usize,
     },
+}
+
+/// Returns the double that `text` spells as Python's `float.hex` writes it:
+/// `nan`, `inf` or `-inf`, or a sign, `0x1.` or `0x0.` and the 13 hex
+/// digits of the significand (`0x0.0` for a zero), and `p` with the binary
+/// exponent, -1022 for a subnormal.
+fn from_hex(text: &str) -> Option<f64> {
+    match text {
+        "nan" => return Some(f64::NAN),
+        "inf" => return Some(f64::INFINITY),
+        "-inf" => return Some(f64::NEG_INFINITY),
+        _ => {}
+    }
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (significand, exponent) = text.strip_prefix("0x")?.split_once('p')?;
+    let exponent: i64 = exponent.parse().ok()?;
+    let (lead, fraction) = significand.split_once('.')?;
+    let fraction = if fraction == "0" {
+        0
+    } else if fraction.len() == 13 {
+        u64::from_str_radix(fraction, 16).ok()?
+    } else {
+        return None;
+    };
+    let biased = match (lead, exponent) {
+        ("1", -1022..=1023) => u64::try_from(exponent + 1023).ok()?,
+        ("0", -1022) => 0,
+        ("0", 0) if fraction == 0 => 0,
+        _ => return None,
+    };
+    let sign = if negative { 1 << 63 } else { 0 };
+    Some(f64::from_bits(sign | (biased << 52) | fraction))
 }

@@ -345,9 +345,9 @@ probe = "find_heading"
 
 # the functions of wiki.util.str, in its order
 [function."wiki.util.str.format_words"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::float::format_words"
 probe = "format_words"
-note = "The crate's module of float text is not laid out, so the row names the crate."
+note = "It lives with Python's text of a float, since it is the division and the one-decimal form of a float."
 
 [function."wiki.util.str.split_lines"]
 rust = "wiki_pytext::text::split_lines"
@@ -355,28 +355,28 @@ probe = "split_lines"
 
 # the functions of wiki.util.json, in its order
 [function."wiki.util.json.strict_loads"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::strict_loads"
 probe = "strict_loads"
-note = "The crate's JSON module is not laid out, so the row names the crate. The reader refuses each value as it meets it, so the helpers that refuse a constant, a number, a key named twice and a lone surrogate are part of it."
+note = "The reader refuses each value as it meets it, so the helpers that refuse a constant, a number, a key named twice and a lone surrogate are part of it."
 
 [function."wiki.util.json._refuse_constant"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::strict_loads"
 note = "Merged into the strict reader of JSON text, which refuses a constant where it reads one."
 
 [function."wiki.util.json._parse_float"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::strict_loads"
 note = "Merged into the strict reader of JSON text, which refuses a number past the range of a double where it reads one."
 
 [function."wiki.util.json._parse_int"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::strict_loads"
 note = "Merged into the strict reader of JSON text, which refuses a number past the range of a double where it reads one."
 
 [function."wiki.util.json._parse_object"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::strict_loads"
 note = "Merged into the strict reader of JSON text, which refuses a key named twice where it reads an object."
 
 [function."wiki.util.json._strings"]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::strict_loads"
 note = "Merged into the strict reader of JSON text, which refuses a lone surrogate once the whole text is read."
 
 # the functions of wiki.util.re, in its order
@@ -980,7 +980,7 @@ sites = [
     "wiki.util.json._NESTING_TOKEN",
     "wiki.util.json.strict_loads",
 ]
-rust = "wiki_pytext"
+rust = "wiki_pytext::json::NESTING_TOKEN"
 probe = "JSON_NESTING_TOKEN"
 
 [[pattern]]
