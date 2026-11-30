@@ -74,14 +74,15 @@ _RUN_MEMO = contextvars.ContextVar('_RUN_MEMO', default=None)
 _MAX_NESTING = 100
 
 # what the nesting guard steps past before a node on a line: a `- `, `? ` or
-# `: ` indicator (group 1) or an `&anchor`/`!tag` property, with the
-# whitespace after it
-_NODE_PREFIX = re.compile(r'([-?:])(?:\s+|$)|[&!]\S*(?:\s+|$)')
+# `: ` indicator (group 1) or an `&anchor`/`!tag` property, with the spaces
+# and tabs after it -- YAML's separation, which no other Unicode space joins
+_NODE_PREFIX = re.compile(r'([-?:])(?:[ \t]+|$)|[&!][^ \t]*(?:[ \t]+|$)')
 # where a plain scalar ends on its line: the colon making it a key, or the
-# whitespace opening a comment
-_PLAIN_END = re.compile(r':(?=\s|$)|\s#')
-# the colon after a key, plain, quoted or flow, with the whitespace around it
-_KEY_SEPARATOR = re.compile(r'\s*:(?:\s+|$)')
+# space or tab opening a comment
+_PLAIN_END = re.compile(r':(?=[ \t]|$)|[ \t]#')
+# the colon after a key, plain, quoted or flow, with the spaces and tabs
+# around it
+_KEY_SEPARATOR = re.compile(r'[ \t]*:(?:[ \t]+|$)')
 
 # characters that open a YAML indicator (flow collection, comment, node
 # property, block scalar, quote, directive, reserved) when they lead a value
@@ -1891,10 +1892,17 @@ def _nested_too_deep(body: str) -> Optional[int]:
     quote = None
     body_indent = None  # the column an open block scalar's body is indented past
     value_indent = None  # the column a value's continuation lines are indented past
-    for lineno, line in enumerate(body.split('\n')):
+    # YAML also breaks a line at CR, NEL, LS and PS: each piece is a line of
+    # its own, reported as the `\n` line that holds it
+    lines = [
+        (lineno, line)
+        for lineno, row in enumerate(body.split('\n'))
+        for line in re.split(r'[\r\x85\u2028\u2029]', row)
+    ]
+    for lineno, line in lines:
         if not line.strip():
             continue
-        indent = len(line) - len(line.lstrip())
+        indent = len(line) - len(line.lstrip(' \t'))
         if (body_indent is not None) and (indent > body_indent):
             continue
         body_indent = None
