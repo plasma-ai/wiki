@@ -108,6 +108,7 @@ impl Frontmatter {
             reason = "only the writers of a block edit one, and each of them calls this"
         )
     )]
+    #[must_use = "an edit returns the edited block and leaves this one as it is"]
     pub(crate) fn splice(&self, range: Range<usize>, text: &str) -> Self {
         let block = self.as_str();
         if &block[range.clone()] == text {
