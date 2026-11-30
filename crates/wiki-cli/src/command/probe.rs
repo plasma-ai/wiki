@@ -5,6 +5,7 @@ use std::io;
 use std::io::BufRead as _;
 
 use clap::Args;
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use wiki_pytext::re::Flags;
@@ -23,6 +24,13 @@ mod format;
 mod pytext;
 mod request;
 mod yaml;
+
+/// The key that marks a value JSON has no form for, as the spec states: a
+/// tuple, a set or a mapping.
+const TAG: &str = "~";
+
+/// The mark of a tuple.
+const TUPLE: &str = "tuple";
 
 /// Answer for single functions of the engine, for a differential harness
 ///
@@ -97,7 +105,8 @@ enum PythonException {
     /// does not take.
     PatternError,
     /// `IndexError`, which `re` raises for a replacement that names no group
-    /// of the pattern.
+    /// of the pattern, and an index past the end of a text or a list
+    /// raises.
     IndexError,
     /// `UnicodeDecodeError`, which a read raises for bytes that do not
     /// decode.
@@ -181,6 +190,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
     format::ENTRIES
         .iter()
         .chain(format::scalar::ENTRIES)
+        .chain(format::grammar::ENTRIES)
         .chain(pytext::unicode::ENTRIES)
         .chain(pytext::re::ENTRIES)
         .chain(pytext::text::ENTRIES)
@@ -262,6 +272,15 @@ fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
         .map(|(name, group)| json!([name, spans[group]]))
         .collect();
     json!([spans, named])
+}
+
+/// Returns a tuple of `items` in the form the spec states.
+fn tuple(items: Vec<Value>) -> Value {
+    let marked = [
+        (TAG.to_owned(), Value::from(TUPLE)),
+        ("items".to_owned(), Value::Array(items)),
+    ];
+    Value::Object(Map::from_iter(marked))
 }
 
 /// Returns the message of `error` and of each of its causes, as one line.

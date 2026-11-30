@@ -670,13 +670,18 @@ full-text table, so a binary whose C code does not work leaves none.
   with its path as text and the operations of its row); an adapter that reads
   each parameter of v1's function under v1's name and returns the value as
   Python holds it, so a tuple, a set and a mapping take the marked forms of the
-  spec, a position is a count of code points, and a sentinel of v1's is that
-  sentinel; the function's line in the listing the CLI tests pin
-  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
-  which names a kind for each parameter, with a new kind where none draws what a
-  parameter takes. A parameter that takes a frontmatter block or the text of an
-  index gets a kind that names that pool, so the function is put to every one
-  the corpora hold; a function that takes neither is named in `UNPOOLED` beside
+  spec, a position is a count of code points, a sentinel of v1's is that
+  sentinel, and an exception v1 raises only on input that none of its callers
+  gives, such as an index past the end of a text, is answered as v1 raises it
+  without a call of the function, whose doc comment states the input it takes;
+  the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
+  and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
+  parameter, with a new kind where none draws what a parameter takes. A
+  parameter that takes a frontmatter block or the text of an index gets a kind
+  that names that pool, so the function is put to every one the corpora hold,
+  and one that takes a part of a block, such as a line, a field or the lines
+  below a key line, gets a kind that names the pool and cuts each block into
+  those parts; a function that takes none of them is named in `UNPOOLED` beside
   the rows, and a run on corpora fails for a function that is neither. The
   harness compares two answers by their JSON text, so an adapter writes a float
   with a float's spelling and an integer with an integer's. A function that

@@ -427,6 +427,53 @@ _FIELD_BELOW = (
 _NEIGHBOURS = ('\t', '\r', '\x0b', '\xa0', '\u3000')
 # the flag of `re` each letter of a pattern's flags names
 _FLAG_BITS = {'i': re.IGNORECASE, 'm': re.MULTILINE, 's': re.DOTALL, 'x': re.VERBOSE}
+# the pieces of a line of a block as the line grammar reads one: what opens
+# it, a key at column 0 among them, keys with their colons, quoted scalars with a quote or an escape inside
+# them or left open, flow brackets and separators, comments, anchors and
+# tags, plain words with an apostrophe, blanks and the headers of a block
+# scalar
+_LINE_OPENINGS = (
+    '', '', '', '', '  ', '\t', '- ', '  - ', '- - ', '? ', '#', '  # ', 'k: ',
+    'a.b:', '"k": ', "&a 'k':\t", '!t k-1: ', 'k :',
+)  # fmt: skip
+_LINE_PIECES = (
+    'k: ', 'key:', '"q k": ', "'k': ", 'a.b: ', '&a ', '!t ', '!!str ', '&a !t ',
+    '"a"', "'a'", '"a\\"b"', "'it''s'", "'Bob's #1 hit'", '"a # b"', "'a #b'",
+    '"open', "'open", '"\\\\"', '"a\\', "''", '""', '"\xe9"', "'中'",
+    '[', ']', '{', '}', '[a, b]', '{k: v}', ', ', ',', ': ', ':', '- ', '? ',
+    ' #', ' # c', '#', '\t# c', '#x', 'a', "rock 'n roll", 'null', '~', 'v',
+    '\xe9', '\U0001f600', ' ', '  ', '\t', '\xa0', '　', '|', '>-', '|2',
+    '>+',
+)  # fmt: skip
+# values a key line holds that read as no value, or as one only under a tag,
+# and anchors and tags with other blanks between them
+_KEY_VALUES = (
+    'null', 'null # c', 'Null', '~', '!!str null', '!t null', '&a null', '!!str',
+    '!!str ""', "&a ''", '!t  # c', '"" # c', '&a  !t v', '!t\t&a null',
+    '&a\u3000!!str x', '&a\xa0!t', '!t &a\t#c',
+)  # fmt: skip
+# how many pieces a drawn line of a block holds at most, and the indentation
+# of a line below a key line
+_LINE_LENGTH = 8
+_BODY_INDENTS = ('', '  ', '  ', '    ', ' \t')
+# the lines that may end a block above its closing fence: ends of a document,
+# with a comment after one or text a document end does not take, comments,
+# blank lines, a fence and a field
+_EPILOGUE = (
+    '...', '... # end', '...\t', '... x', '....', '# c', '  # c', '\t#', '#',
+    '', ' ', '---', 'a: b',
+)  # fmt: skip
+# v1's two tuples of the spellings of no value, in the marked form of a tuple
+_NULLS = (
+    {'~': 'tuple', 'items': ['', "''", '""']},
+    {'~': 'tuple', 'items': ['', 'null']},
+)
+# the depths a walk of flow text starts at, about the bound v1 gives among
+# them, and the bounds
+_DEPTHS = (0, 0, 0, 1, 2, 3, 99, 100, 101)
+_BOUNDS = (None, None, None, 0, 1, 2, 100)
+# the quote a line above leaves open, or none
+_QUOTES = (None, None, "'", '"')
 # how many lines a drawn field runs below its key line at most, and how many
 # rounds a walk of a pattern gives a repeat beyond the fewest it takes
 _FIELD_LINES = 4
@@ -661,6 +708,11 @@ class Kind:
             the sequence a changed copy is made from. The parameter is
             drawn first, and the draw is also handed its value. Empty for
             a parameter drawn by itself.
+        cut: Cuts a value of the pool into the parts the parameter takes,
+            such as the lines of a block or its fields; the parameter is
+            given every distinct part of the pool once, and the values it
+            is known to take are the parts of the sample. ``None`` for a
+            parameter given each value whole.
 
     """
 
@@ -670,6 +722,7 @@ class Kind:
     judged: str = ''
     worded: str = ''
     beside: str = ''
+    cut: Optional[Callable[[str], Sequence[Any]]] = None
 
 
 def line(generator: random.Random, known: Sequence[Any]) -> str:
@@ -955,6 +1008,200 @@ def reaching(pattern: str, flags: str = '') -> Kind:
         return drawn
 
     return Kind(name='passage', draw=draw)
+
+
+def block_line(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a line of a block: a changed one, or a run of the pieces of the line grammar.
+
+    The pieces put a quote where a value starts and inside a value, leave
+    a quoted scalar open, nest flow brackets, and follow text with a
+    comment, so one line meets them together.
+    """
+    if known and (generator.random() < 0.4):
+        return _changed(generator, known, breaks=False)
+    pieces = [generator.choice(_LINE_OPENINGS)]
+    for _ in range(generator.randint(1, _LINE_LENGTH)):
+        if generator.random() < 0.85:
+            pieces.append(generator.choice(_LINE_PIECES))
+        else:
+            pieces.append(_token(generator, breaks=False))
+    return ''.join(pieces)
+
+
+def quoted_value(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a value that a quote opens, most often: a changed one, or a quote and a line of a block.
+
+    Now and then the value opens with no quote, and seldom it is empty.
+    """
+    drawn = generator.random()
+    if drawn < 0.03:
+        return ''
+    if drawn < 0.15:
+        return block_line(generator, ())
+    if known and (drawn < 0.5):
+        return _changed(generator, known, breaks=False)
+    return generator.choice(('"', "'")) + block_line(generator, ())
+
+
+def quote_start(generator: random.Random, known: Sequence[Any], value: str) -> int:
+    """Draw where in ``value`` a quoted scalar opens: most often at a quote, now and then anywhere.
+
+    Seldom it is the end of ``value``, where v1 indexes past the text.
+    """
+    quotes = [index for index, char in enumerate(value) if char in '\'"']
+    drawn = generator.random()
+    if quotes and (drawn < 0.8):
+        return generator.choice(quotes)
+    if value and (drawn < 0.97):
+        return generator.randrange(len(value))
+    return len(value)
+
+
+def key_line(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the key line of a field: a changed one, or a key with its colon and a value.
+
+    The key is spelled as a block spells one, after node properties now and
+    then, and the value is one a field holds, one that reads as no value or
+    as one only under a tag, anchors and tags with other blanks between
+    them, or a line of a block. A few lines hold no colon, where v1 indexes
+    past the parts of the line.
+    """
+    if known and (generator.random() < 0.4):
+        return _changed(generator, known, breaks=False)
+    key = generator.choice(_KEYS)
+    opening = generator.choice(_FIELD_PROPERTIES) + generator.choice(_FIELD_SPELLINGS)
+    opening = opening.format(key=key) + generator.choice(_FIELD_COLONS)
+    drawn = generator.random()
+    if drawn < 0.3:
+        return opening + generator.choice(_FIELD_VALUES)
+    if drawn < 0.5:
+        return opening + generator.choice(_KEY_VALUES)
+    return opening + block_line(generator, ())
+
+
+def field_body(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the lines below a key line, each with its newline: a changed body, or lines of a field.
+
+    The lines continue a value, open items and comments, are blank, or are
+    indented lines of a block. Now and then the body ends with no newline,
+    as one at the end of a block does.
+    """
+    if known and (generator.random() < 0.4):
+        return _changed(generator, known, breaks=True)
+    lines = []
+    for _ in range(generator.randint(0, _FIELD_LINES)):
+        if generator.random() < 0.5:
+            lines.append(generator.choice(_FIELD_BELOW))
+        else:
+            indent = generator.choice(_BODY_INDENTS)
+            lines.append(indent + block_line(generator, ()) + _NEWLINE)
+    body = ''.join(lines)
+    if body and (generator.random() < 0.1):
+        body = body[:-1]
+    return body
+
+
+def field_text(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of a field: a changed one, or a key line and the lines below it."""
+    if known and (generator.random() < 0.4):
+        return _changed(generator, known, breaks=True)
+    return key_line(generator, ()) + _NEWLINE + field_body(generator, ())
+
+
+def block_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Draw the lines of a block, a text split at its newlines: a known one's, or fences around fields.
+
+    The lines before the closing fence end a document, with a comment or
+    not, or are comments and blank lines, and a known block takes some of
+    them too.
+    """
+    if known and (generator.random() < 0.4):
+        value = generator.choice(known)
+        lines = list(value) if isinstance(value, list) else ['']
+        at = generator.randint(0, len(lines))
+        count = generator.randint(0, _CHANGES)
+        lines[at:at] = [generator.choice(_EPILOGUE) for _ in range(count)]
+        return lines
+    lines = ['---']
+    lines.extend(key_line(generator, ()) for _ in range(generator.randint(0, 3)))
+    lines.extend(generator.choice(_EPILOGUE) for _ in range(generator.randint(0, 3)))
+    if generator.random() < 0.9:
+        lines.append('---')
+    return lines
+
+
+def depth(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw the depth of flow collections a walk starts at, either side of v1's bound among them."""
+    return generator.choice(_DEPTHS)
+
+
+def bound(generator: random.Random, known: Sequence[Any]) -> Optional[int]:
+    """Draw the depth a walk stops past, or most often none."""
+    return generator.choice(_BOUNDS)
+
+
+def quote(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw the quote of a scalar a line above leaves open, or none."""
+    return generator.choice(_QUOTES)
+
+
+def nulls(generator: random.Random, known: Sequence[Any]) -> dict[str, Any]:
+    """Draw one of v1's two tuples of the spellings of no value."""
+    return generator.choice(_NULLS)
+
+
+def fields(block: str) -> list[tuple[str, str]]:
+    """Return the fields of ``block`` as pairs of a key line and the lines below it.
+
+    A field opens at a line inside the fences that holds a colon and opens
+    with no blank, no ``#`` and no ``-``, and runs to the next one or the
+    closing fence. Each line below the key line keeps its newline.
+    """
+    found: list[tuple[str, list[str]]] = []
+    for drawn in block.split(_NEWLINE)[1:-1]:
+        if (drawn[:1] not in ('', ' ', '\t', '#', '-')) and (':' in drawn):
+            found.append((drawn, []))
+        elif found:
+            found[-1][1].append(drawn)
+    return [
+        (opening, ''.join(f'{below}\n' for below in lines)) for opening, lines in found
+    ]
+
+
+def cut_lines(block: str) -> list[str]:
+    """Return the lines of ``block``."""
+    return block.split(_NEWLINE)
+
+
+def cut_quoted(block: str) -> list[str]:
+    """Return the quoted values of ``block``: each line, and the value after a key's colon, that opens with a quote."""
+    found = []
+    for drawn in block.split(_NEWLINE):
+        _, colon, value = drawn.partition(': ')
+        for part in (drawn.strip(), value.strip() if colon else ''):
+            if part[:1] in ('"', "'"):
+                found.append(part)
+    return found
+
+
+def cut_key_lines(block: str) -> list[str]:
+    """Return the key lines of the fields of ``block``."""
+    return [opening for opening, _ in fields(block)]
+
+
+def cut_bodies(block: str) -> list[str]:
+    """Return the lines below the key line of each field of ``block``."""
+    return [body for _, body in fields(block)]
+
+
+def cut_fields(block: str) -> list[str]:
+    """Return the text of each field of ``block``: its key line, and the lines below it."""
+    return [f'{opening}\n{body}' for opening, body in fields(block)]
+
+
+def cut_block(block: str) -> list[list[str]]:
+    """Return the lines of ``block`` as the one value it gives."""
+    return [block.split(_NEWLINE)]
 
 
 def quoted(generator: random.Random, known: Sequence[Any]) -> str:
@@ -1461,6 +1708,24 @@ KEY = Kind(name='key', draw=key)
 #: a choice between two forms of a pattern
 KEY_OR_NONE = Kind(name='key or none', draw=key_or_none)
 BOOLEAN = Kind(name='boolean', draw=boolean)
+#: a line of a block, a value a quote opens and where in a value a quoted
+#: scalar opens; the key line of a field, the lines below it and the two
+#: together; and the lines of a block. Each also takes those of every block
+#: of a corpus, cut from it.
+BLOCK_LINE = Kind(name='block line', draw=block_line, pool=BLOCKS, cut=cut_lines)
+QUOTED_VALUE = Kind(name='quoted value', draw=quoted_value, pool=BLOCKS, cut=cut_quoted)
+QUOTE_START = Kind(name='quote start', draw=quote_start, beside='value')
+KEY_LINE = Kind(name='key line', draw=key_line, pool=BLOCKS, cut=cut_key_lines)
+FIELD_BODY = Kind(name='field body', draw=field_body, pool=BLOCKS, cut=cut_bodies)
+FIELD = Kind(name='field', draw=field_text, pool=BLOCKS, cut=cut_fields)
+BLOCK_LINES = Kind(name='block lines', draw=block_lines, pool=BLOCKS, cut=cut_block)
+#: the depth of flow collections a walk starts at, the depth it stops past,
+#: the quote a line above leaves open, and v1's tuples of the spellings of no
+#: value
+DEPTH = Kind(name='depth', draw=depth)
+BOUND = Kind(name='bound', draw=bound)
+QUOTE = Kind(name='quote', draw=quote)
+NULLS = Kind(name='nulls', draw=nulls)
 #: a text with what ``repr`` escapes, what a strip strips, a word for the
 #: case and the name rules, and lines with margins
 QUOTED = Kind(name='quoted', draw=quoted)
@@ -1533,6 +1798,20 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'key_value': {'text': BLOCK, 'key': KEY},
     'plain_body': {'text': BLOCK, 'key': KEY, 'items': BOOLEAN},
     'block_body': {'text': BLOCK, 'key': KEY},
+    'fold_lines': {'text': FIELD_BODY},
+    '_uncommented': {'text': BLOCK_LINE, 'quote': QUOTE},
+    '_properties': {'indicator': KEY_LINE},
+    '_flow_depth': {'text': BLOCK_LINE, 'depth': DEPTH, 'quote': QUOTE, 'bound': BOUND},
+    '_collection_text': {'text': FIELD},
+    '_line_value': {'line': BLOCK_LINE},
+    '_is_valueless': {'indicator': KEY_LINE, 'body': FIELD_BODY, 'nulls': NULLS},
+    '_comment_lines': {'body': FIELD_BODY, 'indented': BOOLEAN},
+    '_field_comments': {'indicator': KEY_LINE, 'body': FIELD_BODY},
+    '_end_line': {'lines': BLOCK_LINES},
+    '_key_of': {'line': BLOCK_LINE},
+    '_closing_quote': {'value': BLOCK_LINE, 'start': QUOTE_START},
+    '_flow_close': {'value': BLOCK_LINE, 'start': QUOTE_START},
+    '_quote_close': {'value': QUOTED_VALUE},
     'split_lines': {'text': TEXT},
     'str_strip': {'text': TEXT, 'chars': CHARS},
     'str_lstrip': {'text': TEXT, 'chars': CHARS},

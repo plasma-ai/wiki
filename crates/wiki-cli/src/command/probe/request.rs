@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::command::probe::TAG;
+use crate::command::probe::TUPLE;
+
 /// One request: a JSON object that holds `name`, the name of a function, and
 /// `args`, an object that gives each argument under the name of its
 /// parameter.
@@ -197,6 +200,29 @@ impl<'a> Arguments<'a> {
         texts.ok_or(InvalidRequestError::WrongType {
             name,
             expected: "a list of strings",
+        })
+    }
+
+    /// Returns the argument of the parameter `name`, a tuple of texts, which
+    /// a request gives in the marked form of a tuple.
+    pub(super) fn text_tuple(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Vec<&'a str>, InvalidRequestError> {
+        let texts = match self.argument(name)? {
+            Value::Object(tuple) if tuple.get(TAG).and_then(Value::as_str) == Some(TUPLE) => {
+                match tuple.get("items") {
+                    Some(Value::Array(items)) if tuple.len() == 2 => {
+                        items.iter().map(Value::as_str).collect()
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        texts.ok_or(InvalidRequestError::WrongType {
+            name,
+            expected: "a tuple of strings",
         })
     }
 

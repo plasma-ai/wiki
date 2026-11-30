@@ -1366,7 +1366,8 @@ def _seeds(
     """Return the values each parameter is known to take, for the draws to change.
 
     They are the distinct values the recorded calls give the parameter, in
-    their order, and a sample of the pool of the parameter's kind.
+    their order, and a sample of the pool of the parameter's kind, each
+    value cut into its parts where the kind cuts them.
     """
     known: dict[str, list[Any]] = {}
     for parameter, kind in kinds.items():
@@ -1378,7 +1379,8 @@ def _seeds(
         if pool:
             generator = random.Random(f'{seed}/{kind.pool}')
             sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
-            known[parameter].extend(pool[index][0] for index in sample)
+            for index in sample:
+                known[parameter].extend(_parts(kind, pool[index][0]))
     return known
 
 
@@ -1470,13 +1472,27 @@ def _pooled(
 ) -> Iterator[Case]:
     """Yield a case for every value of the pool of each parameter that has one.
 
-    The parameter takes the value, and every other parameter is drawn.
+    The parameter takes the value, and every other parameter is drawn. A
+    parameter whose kind cuts the values takes each distinct part once,
+    with the first value that holds it as the case's origin.
     """
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
     for taking, kind in kinds.items():
+        given: set[str] = set()
         for value, origin in held.get(kind.pool, ()):
-            args = _drawn(generator, kinds, known, {taking: value})
-            yield Case(name=name, args=args, source=CORPUS, origin=origin)
+            for part in _parts(kind, value):
+                if kind.cut is not None:
+                    spelled = json.dumps(part)
+                    if spelled in given:
+                        continue
+                    given.add(spelled)
+                args = _drawn(generator, kinds, known, {taking: part})
+                yield Case(name=name, args=args, source=CORPUS, origin=origin)
+
+
+def _parts(kind: Kind, value: str) -> Sequence[Any]:
+    """Return the parts a parameter of ``kind`` takes from ``value`` of its pool: the value whole where the kind cuts none."""
+    return (value,) if kind.cut is None else kind.cut(value)
 
 
 def _drawn(
