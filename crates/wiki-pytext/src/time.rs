@@ -16,11 +16,12 @@ mod zone;
 
 pub use crate::time::datetime::DateTime;
 pub use crate::time::datetime::OutOfRangeError;
+pub use crate::time::datetime::StrftimeError;
 pub use crate::time::datetime::StrptimeError;
 pub use crate::time::datetime::UtcOffset;
 pub use crate::time::format::Directive;
 pub use crate::time::format::Format;
-pub use crate::time::format::FormatError;
+pub use crate::time::format::InvalidFormatError;
 pub use crate::time::zone::TzInfo;
 pub use crate::time::zone::ZoneInfoError;
 pub use crate::time::zone::tzpath;

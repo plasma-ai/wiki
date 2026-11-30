@@ -2,8 +2,10 @@
 //! them.
 
 use std::mem;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
+use crate::re::CompileError;
 use crate::re::Flags;
 use crate::re::Pattern;
 use crate::repr::py_repr;
@@ -14,11 +16,10 @@ use crate::unicode::WHITESPACE;
 /// `%z` and `%%`.
 #[derive(Debug)]
 pub struct Format {
-    text: String,
     items: Vec<Item>,
     /// The pattern `_strptime` reads a text of the format by, compiled when a
-    /// text is first read.
-    compiled: OnceLock<Pattern>,
+    /// text is first read, or why the gateway does not compile it.
+    compiled: OnceLock<Result<Pattern, Arc<CompileError>>>,
 }
 
 impl Format {
@@ -26,9 +27,9 @@ impl Format {
     ///
     /// # Errors
     ///
-    /// Returns [`FormatError::Unsupported`] for a `%` that opens none of the
-    /// eight directives, a `%` that ends the text among them.
-    pub fn new(text: &str) -> Result<Self, FormatError> {
+    /// Returns [`InvalidFormatError::Unsupported`] for a `%` that opens none
+    /// of the eight directives, a `%` that ends the text among them.
+    pub fn new(text: &str) -> Result<Self, InvalidFormatError> {
         let mut items = Vec::new();
         let mut literal = String::new();
         let mut chars = text.chars();
@@ -48,7 +49,7 @@ impl Format {
                 Some('z') => Directive::Offset,
                 Some('%') => Directive::Percent,
                 _ => {
-                    return Err(FormatError::Unsupported {
+                    return Err(InvalidFormatError::Unsupported {
                         directive: next.map_or_else(|| "%".to_owned(), |next| format!("%{next}")),
                     });
                 }
@@ -62,15 +63,9 @@ impl Format {
             items.push(Item::Literal(literal));
         }
         Ok(Self {
-            text: text.to_owned(),
             items,
             compiled: OnceLock::new(),
         })
-    }
-
-    /// Returns the text of the format.
-    pub fn as_str(&self) -> &str {
-        &self.text
     }
 
     /// Returns the pattern `_strptime` reads a text of the format by, as
@@ -112,22 +107,26 @@ impl Format {
     /// Returns the pattern a text of the format is read by, compiled under
     /// `re.IGNORECASE` as `_strptime` compiles it.
     ///
-    /// # Panics
+    /// The pattern holds the format's literal text escaped and the fixed
+    /// group of each directive, so `re` compiles it where the format names no
+    /// directive twice, which the caller checks first ([`Format::repeated`]).
+    /// The gateway spells each run of white space and each letter out from
+    /// the character tables, so a format of some hundred thousand characters
+    /// is past its size limit, which Python's engine does not have.
     ///
-    /// Panics for a format that names a directive twice, whose pattern `re`
-    /// rejects: the caller checks [`Format::repeated`] first.
-    pub(crate) fn compiled(&self) -> &Pattern {
-        self.compiled.get_or_init(|| {
-            let flags = Flags {
-                ignore_case: true,
-                ..Flags::default()
-            };
-            // NOTE: The pattern holds the format's literal text escaped and
-            // the fixed group of each directive once, so the gateway compiles
-            // it, and to the automaton, since nothing in it looks around.
-            Pattern::new(&self.pattern(), flags)
-                .expect("the pattern of a format that names no directive twice should compile")
-        })
+    /// # Errors
+    ///
+    /// Returns the [`CompileError`] of a pattern the gateway does not
+    /// compile.
+    pub(crate) fn compiled(&self) -> Result<&Pattern, Arc<CompileError>> {
+        let flags = Flags {
+            ignore_case: true,
+            ..Flags::default()
+        };
+        self.compiled
+            .get_or_init(|| Pattern::new(&self.pattern(), flags).map_err(Arc::new))
+            .as_ref()
+            .map_err(Arc::clone)
     }
 }
 
@@ -181,7 +180,7 @@ impl Directive {
 
 /// The reason a text is not a timestamp format.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum FormatError {
+pub enum InvalidFormatError {
     /// A `%` opens none of the eight directives.
     #[error("unsupported directive {}", py_repr(.directive))]
     Unsupported {

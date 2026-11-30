@@ -4,7 +4,9 @@
 //! A failure is answered as `None`, as the reference side answers it, since
 //! v1 reads every error of these calls alike: a zone of no key, an instant
 //! outside the years Python holds, a text that does not read. A zone whose
-//! file no folder of the search path holds is a refusal.
+//! file no folder of the search path holds is a refusal, and so are a zone
+//! file `zoneinfo` reads otherwise than RFC 8536 and a format whose pattern
+//! the regex gateway does not compile.
 
 use std::any;
 
@@ -12,6 +14,7 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_pytext::time::DateTime;
 use wiki_pytext::time::Format;
+use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
 
@@ -49,15 +52,15 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     let tz = match zone.map(|key| TzInfo::zoneinfo(key, arguments.tzpath())) {
         None => TzInfo::UTC,
         Some(Ok(tz)) => tz,
-        Some(Err(error @ ZoneInfoError::NotFound { .. })) => {
+        Some(Err(error @ (ZoneInfoError::NotFound { .. } | ZoneInfoError::Unsupported { .. }))) => {
             return Ok(ProbeOutcome::Refused(chain(&error)));
         }
         Some(Err(_)) => return Ok(ProbeOutcome::Returned(Value::Null)),
     };
-    Ok(ProbeOutcome::Returned(
-        DateTime::fromtimestamp(instant, &tz)
-            .map_or(Value::Null, |moment| Value::from(moment.strftime(&format))),
-    ))
+    let stamp = DateTime::fromtimestamp(instant, &tz)
+        .ok()
+        .and_then(|moment| moment.strftime(&format).ok());
+    Ok(ProbeOutcome::Returned(Value::from(stamp)))
 }
 
 /// Answers what `data_string` reads as in `format`: the date and the time,
@@ -66,20 +69,26 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
 fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("data_string")?;
     let format = format(arguments)?;
-    Ok(ProbeOutcome::Returned(
-        DateTime::strptime(text, &format).map_or(Value::Null, |moment| {
-            let fields = [
-                i64::from(moment.year()),
-                i64::from(moment.month()),
-                i64::from(moment.day()),
-                i64::from(moment.hour()),
-                i64::from(moment.minute()),
-                i64::from(moment.second()),
-            ];
-            let offset = moment.offset().map(|offset| offset.microseconds());
-            json!([fields, offset, moment.strftime(&format)])
-        }),
-    ))
+    let moment = match DateTime::strptime(text, &format) {
+        Ok(moment) => moment,
+        Err(error @ StrptimeError::Uncompiled(_)) => {
+            return Ok(ProbeOutcome::Refused(chain(&error)));
+        }
+        Err(_) => return Ok(ProbeOutcome::Returned(Value::Null)),
+    };
+    let fields = [
+        i64::from(moment.year()),
+        i64::from(moment.month()),
+        i64::from(moment.day()),
+        i64::from(moment.hour()),
+        i64::from(moment.minute()),
+        i64::from(moment.second()),
+    ];
+    let offset = moment.offset().map(|offset| offset.microseconds());
+    // NOTE: A stamp `strptime` reads holds an offset of less than a day,
+    // which `strftime` writes.
+    let stamp = moment.strftime(&format).ok();
+    Ok(ProbeOutcome::Returned(json!([fields, offset, stamp])))
 }
 
 /// Answers the pattern a text in `format` is read by.

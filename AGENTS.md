@@ -837,14 +837,26 @@ full-text table, so a binary whose C code does not work leaves none.
   `wiki_pytext::time` holds a format of the eight directives v1 takes, writes a
   datetime in it as `strftime` does, and reads one as `strptime` does: by the
   pattern CPython's `_strptime` builds from the format, run through the regex
-  gateway, so the probe holds that pattern's text to CPython's as well. A named
-  zone is the TZif file of its key on the folders `PYTHONTZPATH` names, or on
-  the interpreter's own folders where it is not set, as `zoneinfo` finds it; the
-  configuration module reads the variable, and a key no folder holds a file of
-  is a refusal under registry entry D3. `jiff` builds the zone from the file's
-  bytes and gives its offsets, and is taken without its default features, so
-  neither its own lookup of a zone nor a database of zones is compiled;
-  `clippy.toml` disallows the calls that would look one up.
+  gateway, so the probe holds that pattern's text to CPython's as well. A format
+  of some hundred thousand characters is past the gateway's size limit, and
+  `strptime` refuses it. A named zone is the TZif file of its key on the folders
+  `PYTHONTZPATH` names, or on the interpreter's own folders where it is not set,
+  as `zoneinfo` finds it; the configuration module reads the variable, and a key
+  no folder holds a file of is a refusal under registry entry D3. `jiff` builds
+  the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
+  on every file of the IANA database. A file outside it can differ in three
+  ways. `zoneinfo` gives the last local time type, not the first, to a zone with
+  no transition and no rule, and the engine follows it. Where the first type is
+  daylight time and a later one that is not has another offset, `zoneinfo` reads
+  the time before the first transition in two ways at once, and the engine
+  refuses the file. And jiff refuses some files `zoneinfo` reads: a rule in the
+  footer that disagrees with the last transition, a name of fewer than three
+  letters in that rule, an offset of 26 hours or more, or no abbreviation.
+  `strftime` fails where `%z` meets an offset of a day or more, as `utcoffset()`
+  does. jiff is taken without its default features, so neither its own lookup of
+  a zone nor a database of zones is compiled; `clippy.toml` disallows the calls
+  that look a zone up by name or read the host's zone, and the engine parses no
+  text into jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

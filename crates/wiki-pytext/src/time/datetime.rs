@@ -3,11 +3,13 @@
 
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil;
 use jiff::tz::Offset;
 
+use crate::re::CompileError;
 use crate::time::format::Directive;
 use crate::time::format::Format;
 use crate::time::format::Item;
@@ -32,7 +34,11 @@ const CYCLE: i64 = 146_097 * 86_400;
 
 /// Python's `datetime` as v1 holds a timestamp: a date and a time of day to
 /// the second, and the offset from UTC of an aware one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// It has no equality: Python compares two aware datetimes by the instant
+/// each stands for and two naive ones by their fields, and a comparison of
+/// the fields alone answers otherwise for two aware ones.
+#[derive(Debug, Clone, Copy)]
 pub struct DateTime {
     /// The date and the time of day, in a year Python holds.
     civil: civil::DateTime,
@@ -90,13 +96,19 @@ impl DateTime {
     /// Returns a [`StrptimeError`] wherever Python raises: for a format that
     /// names a directive twice, a text the format does not read whole, an
     /// offset whose colons do not agree, and a date, a time or an offset that
-    /// Python's `datetime` does not hold.
+    /// Python's `datetime` does not hold. It also returns
+    /// [`StrptimeError::Uncompiled`] for a format whose pattern the regex
+    /// gateway does not compile, which Python reads by.
     pub fn strptime(text: &str, format: &Format) -> Result<Self, StrptimeError> {
         if let Some(directive) = format.repeated() {
             return Err(StrptimeError::Repeated(directive));
         }
+        // NOTE: Nothing in the pattern looks around, so it runs on the
+        // automaton, and a search of it never runs out of the backtracking
+        // engine's stack.
         let found = format
             .compiled()
+            .map_err(StrptimeError::Uncompiled)?
             .match_start(text)
             .ok_or(StrptimeError::Unmatched)?;
         if found.end() != text.len() {
@@ -126,7 +138,13 @@ impl DateTime {
     /// Writes the datetime in `format`, as `datetime.strftime(format)` does:
     /// the year in four digits and each other number in two, and the offset
     /// as [`UtcOffset`] writes it, or nothing for a naive datetime.
-    pub fn strftime(&self, format: &Format) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StrftimeError`] where the format names `%z` and the offset
+    /// is a day or more, which Python's `utcoffset()` rejects. Only a zone
+    /// gives such an offset; a stamp `strptime` reads holds none.
+    pub fn strftime(&self, format: &Format) -> Result<String, StrftimeError> {
         let mut text = String::new();
         for item in format.items() {
             match item {
@@ -151,13 +169,16 @@ impl DateTime {
                 }
                 Item::Directive(Directive::Offset) => {
                     if let Some(offset) = self.offset {
+                        if offset.0.abs() >= DAY {
+                            return Err(StrftimeError);
+                        }
                         text.push_str(&offset.to_string());
                     }
                 }
                 Item::Directive(Directive::Percent) => text.push('%'),
             }
         }
-        text
+        Ok(text)
     }
 
     /// Returns the year, from 1 to 9999.
@@ -197,7 +218,9 @@ impl DateTime {
 }
 
 /// The offset from UTC of an aware datetime, the `timedelta` its
-/// `utcoffset()` returns: less than a day either way, to the microsecond.
+/// `utcoffset()` returns, to the microsecond: less than a day either way for
+/// a stamp `strptime` reads, and less than 26 hours for an offset a zone
+/// gives, which `utcoffset()` rejects from a day on.
 ///
 /// It is written as `%z` writes it: a sign, the hours and the minutes, then
 /// the seconds where the offset holds seconds or microseconds, then a dot
@@ -232,8 +255,9 @@ impl fmt::Display for UtcOffset {
 }
 
 /// The reason a text does not read as a datetime in a format, wherever
-/// `datetime.strptime` raises.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// `datetime.strptime` raises, or where the regex gateway does not compile
+/// the pattern of the format.
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum StrptimeError {
     /// The format names the directive twice, so its pattern names a group
     /// twice, which `re` rejects.
@@ -256,7 +280,18 @@ pub enum StrptimeError {
     /// The offset is a day or more.
     #[error("the offset is a day or more")]
     OffsetOutOfRange,
+    /// The regex gateway does not compile the pattern of the format, which
+    /// Python compiles: the pattern is past the gateway's size limit, which
+    /// Python's engine does not have.
+    #[error("the pattern of the format does not compile")]
+    Uncompiled(#[source] Arc<CompileError>),
 }
+
+/// The reason a datetime does not write in a format: the format names `%z`,
+/// and the offset is a day or more, which Python's `utcoffset()` rejects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the offset is a day or more, which `%z` does not write")]
+pub struct StrftimeError;
 
 /// The reason an instant is no datetime: it falls outside the years Python's
 /// `datetime` holds.

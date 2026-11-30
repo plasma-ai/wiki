@@ -2553,7 +2553,11 @@ turns on something its arguments do not hold shows as a difference.
   `PYTHONTZPATH` names, or where it is not set on those the interpreter is built
   with, as `zoneinfo` does, so on one host both sides read one file; a key no
   folder holds a file of is a refusal, which the judge excuses where it finds no
-  such file either.
+  such file either. An engine may also refuse a zone file whose first local time
+  type is daylight time while a later type that is not has another offset, which
+  `zoneinfo` reads in two ways at once before its first transition, and a format
+  whose pattern is past its regex engine's size limit. The judge excuses
+  neither: no file of the IANA database and no drawn format is such.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a
