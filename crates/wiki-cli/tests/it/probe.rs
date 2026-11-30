@@ -201,6 +201,43 @@ fn a_hand_scanner_answers_the_spans_of_its_pattern() -> TestResult {
     Ok(())
 }
 
+/// Checks that a pattern of the gateway answers every operation with the
+/// spans Python's `re` gives, and that a pattern built for a key also
+/// answers the text it built: for a key and for none, and with the arm of a
+/// sequence item and without it. A pattern with `$` and no multiline flag
+/// finds no line that a later line follows.
+#[test]
+fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "LINK_ROW", "args": {"text": "[[\u00e9|b]]: c"}}"#,
+        r#"{"name": "HEADING", "args": {"text": " # a\n # b"}}"#,
+        r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
+        r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
+        r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
+        r#"{"name": "field_extent", "args": {"text": "tags:\n- a\nnext: b\n", "key": "tags"}}"#,
+        r#"{"name": "valued_extent", "args": {"text": "desc: a\n  b\nnext: c\n", "key": "desc"}}"#,
+        r#"{"name": "key_value", "args": {"text": "x: 1\nn\u00e9: v\n", "key": "n\u00e9"}}"#,
+        r#"{"name": "plain_body", "args": {"text": "tags:\n- a\n", "key": "tags", "items": true}}"#,
+        r#"{"name": "plain_body", "args": {"text": "tags:\n- a\n", "key": "tags", "items": false}}"#,
+        r#"{"name": "block_body", "args": {"text": "desc: |-\n  a\n", "key": "desc"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"finditer":[[[[0,10],[2,3],[4,5],[9,10]],[]]],"fullmatch":[[[0,10],[2,3],[4,5],[9,10]],[]],"match":[[[0,10],[2,3],[4,5],[9,10]],[]],"search":[[[0,10],[2,3],[4,5],[9,10]],[]]}}
+    {"returned":{"finditer":[],"fullmatch":null,"match":null,"search":null}}
+    {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
+    {"returned":{"finditer":[[[[0,8]],[]]],"fullmatch":null,"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,8]],[]]}}
+    {"returned":{"finditer":[[[[0,5]],[]]],"fullmatch":null,"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,5]],[]]}}
+    {"returned":{"finditer":[[[[0,10],[5,5]],[]]],"fullmatch":null,"match":[[[0,10],[5,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)(.*)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*","search":[[[0,10],[5,5]],[]]}}
+    {"returned":{"finditer":[[[[0,12]],[]]],"fullmatch":null,"match":[[[0,12]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?=[ \\t]|$).*\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*","search":[[[0,12]],[]]}}
+    {"returned":{"finditer":[[[[5,10],[9,10]],[]]],"fullmatch":null,"match":null,"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"né\"|\\'né\\'|né)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)$","search":[[[5,10],[9,10]],[]]}}
+    {"returned":{"finditer":[[[[0,10],[5,5],[6,10]],[]]],"fullmatch":[[[0,10],[5,5],[6,10]],[]],"match":[[[0,10],[5,5],[6,10]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n|-(?:[ \\t].*)?\\n)*)","search":[[[0,10],[5,5],[6,10]],[]]}}
+    {"returned":{"finditer":[[[[0,6],[5,5],[6,6]],[]]],"fullmatch":null,"match":[[[0,6],[5,5],[6,6]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
+    {"returned":{"finditer":[[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]],"fullmatch":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"match":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)","search":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]}}
+    "#);
+    Ok(())
+}
+
 /// Checks that the events of a YAML text are each listed as the oracle's
 /// loader lists them, with code-point indexes past a byte order mark, and
 /// that an error, or a tag or directive prefix that is no UTF-8, ends the

@@ -3,7 +3,8 @@
 //! The differential holds each pattern to Python's `re` on drawn texts, so
 //! these tests pin the rest: that no text makes a scan panic, that every
 //! span a scan returns cuts the text at character boundaries, and that a
-//! pattern built for a key is built once for every thread.
+//! pattern built for a key is built once for every thread, up to the bound
+//! of its store.
 
 use std::sync::Arc;
 use std::thread;
@@ -70,4 +71,18 @@ fn a_pattern_built_for_a_key_is_kept_for_every_thread() {
     }
     assert!(!Arc::ptr_eq(&kept, &patterns::field_extent("title")));
     assert!(!Arc::ptr_eq(&kept, &patterns::valued_extent("name")));
+}
+
+/// Checks both sides of the bound of a store: it keeps the patterns of 64
+/// keys, and the pattern of one more key empties it, so the first key's is
+/// built again.
+#[test]
+fn a_store_keeps_64_patterns_and_is_emptied_by_one_more() {
+    let first = patterns::key_value("k0");
+    for number in 1..64 {
+        patterns::key_value(&format!("k{number}"));
+    }
+    assert!(Arc::ptr_eq(&first, &patterns::key_value("k0")));
+    patterns::key_value("k64");
+    assert!(!Arc::ptr_eq(&first, &patterns::key_value("k0")));
 }
