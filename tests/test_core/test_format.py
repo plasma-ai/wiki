@@ -1685,6 +1685,9 @@ def test_title_reader_applies_the_null_idiom(field: str, expected: str) -> None:
 
 # ------ writer twin
 
+# a sexagesimal float whose leading digit weighs 60**174, past the largest double
+_SEXAGESIMAL_OVERFLOW = '1' + ':0' * 174 + '.'
+
 
 @pytest.mark.parametrize(
     argnames='value',
@@ -1723,6 +1726,7 @@ def test_title_reader_applies_the_null_idiom(field: str, expected: str) -> None:
         '0x_',
         '0b_',
         '-0x_',
+        _SEXAGESIMAL_OVERFLOW,
     ],
 )
 def test_quote_round_trips_through_yaml(value: str) -> None:

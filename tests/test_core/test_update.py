@@ -3220,6 +3220,10 @@ def test_quoted_colon_title_renders_unquoted_heading(
     assert wiki.update() == []
 
 
+# a sexagesimal float whose leading digit weighs 60**174, past the largest double
+_SEXAGESIMAL_OVERFLOW = '1' + ':0' * 174 + '.'
+
+
 @pytest.mark.parametrize(
     argnames=('body', 'seeded'),
     argvalues=[
@@ -3232,6 +3236,10 @@ def test_quoted_colon_title_renders_unquoted_heading(
         ('﻿Body prose only.\n', None),
         ('# TODO #123\n\nBody prose.\n', "title: 'TODO #123'"),
         ('# [Draft] X\n\nBody prose.\n', "title: '[Draft] X'"),
+        (
+            f'# {_SEXAGESIMAL_OVERFLOW}\n\nBody prose.\n',
+            f"title: '{_SEXAGESIMAL_OVERFLOW}'",
+        ),
     ],
     ids=[
         'h1',
@@ -3243,6 +3251,7 @@ def test_quoted_colon_title_renders_unquoted_heading(
         'bom-no-h1',
         'hash-h1',
         'indicator-h1',
+        'sexagesimal-overflow-h1',
     ],
 )
 def test_update_adopts_bare_page_seeding_title(
@@ -3257,8 +3266,9 @@ def test_update_adopts_bare_page_seeding_title(
     reading ``null`` is seeded quoted so it survives as text, and a
     heading wrapped in quote chars is seeded re-quoted so the read does
     not strip the authored quotes, and a heading a strict reader would
-    misread plain (a ``' #'`` comment start, a leading indicator) is
-    seeded quoted so it reads back whole -- while a page with no H1 gains
+    misread plain (a ``' #'`` comment start, a leading indicator) or
+    cannot read plain (a number past the largest double) is seeded
+    quoted so it reads back whole -- while a page with no H1 gains
     the path-joined heading, title-less. A UTF-8 BOM is dropped, so it
     neither hides the authored H1 nor lands mid-file under the fresh
     frontmatter.

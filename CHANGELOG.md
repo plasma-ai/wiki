@@ -286,6 +286,11 @@ may include breaking changes, each listed under a Breaking heading.
   stays 0. Before, they skipped the file in silence, so the files it would map
   kept merging as plain text. `configure_git_merge_driver` returns the lines,
   where it returned `None`.
+- A heading or `desc` that YAML reads as a sexagesimal number too large for a
+  float, such as `1` followed by 174 `:0` groups and a `.`, is written quoted,
+  as is any other value a strict YAML reader cannot read plain. Before,
+  `wiki update`, `wiki lint` and `wiki new` stopped on it with
+  `Error: int too large to convert to float`.
 
 ## [1.10.0] - 2026-11-27
 
