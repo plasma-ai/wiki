@@ -14,6 +14,7 @@ probe = "extract_frontmatter"
 [function."wiki.core.format.match_link_row"]
 rust = "wiki_format::index::match_link_row"
 probe = "match_link_row"
+note = "No flag repair: every caller of the Python tool repairs, none clears the flag, and the probe answers the cleared flag from the pattern."
 
 [function."wiki.core.format.parse_index"]
 rust = "wiki_format::index::parse_index"

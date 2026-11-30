@@ -8,6 +8,7 @@
 
 mod frontmatter;
 mod index;
+mod page;
 pub mod patterns;
 
 pub use wiki_yaml::ScalarStyle;
@@ -32,6 +33,7 @@ pub use crate::frontmatter::collection_text;
 pub use crate::frontmatter::comment_lines;
 pub use crate::frontmatter::continues_a_scalar;
 pub use crate::frontmatter::end_line;
+pub use crate::frontmatter::extract_frontmatter;
 pub use crate::frontmatter::field_comments;
 pub use crate::frontmatter::flow_close;
 pub use crate::frontmatter::flow_depth;
@@ -47,5 +49,14 @@ pub use crate::frontmatter::quote;
 pub use crate::frontmatter::quote_close;
 pub use crate::frontmatter::uncommented;
 pub use crate::frontmatter::unquote;
+pub use crate::index::Index;
 pub use crate::index::Link;
+pub use crate::index::escape_desc;
 pub use crate::index::format_link;
+pub use crate::index::match_link_row;
+pub use crate::index::parse_index;
+pub use crate::index::reclaim_link_run;
+pub use crate::index::render_index;
+pub use crate::page::body_words;
+pub use crate::page::parse_page;
+pub use crate::page::render_page;
