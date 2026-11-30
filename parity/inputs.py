@@ -1000,6 +1000,11 @@ _UNMASKED_SPANS = ('`x`', '`a b` ', '``c``')
 _MARKDOWN_LINES = 12
 _REGION_COUNTS = (0, 0, 0, 1, 1, 2)
 _REGION_NAMES = ('no-lint', 'no-lint', 'no-lint', 'a-b', 'x')
+# how often a drawn region is spoiled by a start nested in it and followed by
+# a well-formed region of its directive, and how often a page ends with a
+# start of a new directive and then one of a directive closed above it
+_REGION_SPOILED = 0.1
+_REGION_LEFT_OPEN = 0.1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1039,6 +1044,12 @@ class Kind:
             parameter takes the value of a pool: the one every caller of v1
             gives, so that each value of the pool is read as the tool reads
             it. ``None`` for a parameter drawn there as in any case.
+        copied: Whether the parameter takes, in a corpus case where the
+            parameter it is drawn beside takes the value of a pool, that
+            value unchanged, as v1's caller gives the two for a value that
+            holds nothing to change, such as the raw text of a page beside
+            the text masked from it. ``False`` for a parameter drawn there
+            as in any case.
 
     """
 
@@ -1050,6 +1061,7 @@ class Kind:
     beside: str = ''
     cut: Optional[Callable[[str], Sequence[Any]]] = None
     fixed: Any = None
+    copied: bool = False
 
 
 def line(generator: random.Random, known: Sequence[Any]) -> str:
@@ -2250,8 +2262,12 @@ def markdown(generator: random.Random, known: Sequence[Any]) -> str:
     hyphen ends or a blank one, each now and then with a code span, a comment
     or a control character put in it. Half the texts take the directives of
     a region or two around some of their lines, which may nest or overlap. A
-    few texts end each line with a carriage return too, and some end with a
-    line break.
+    region now and then holds a start of its directive that spoils it, and a
+    well-formed region of that directive follows it; a text with a region
+    now and then ends with a start of a directive no region takes and then
+    one of a directive a region closed, so that the starts it leaves open
+    come in another order than their lines. A few texts end each line with a
+    carriage return too, and some end with a line break.
     """
     if known and (generator.random() < 0.3):
         value = generator.choice(known)
@@ -2262,12 +2278,29 @@ def markdown(generator: random.Random, known: Sequence[Any]) -> str:
         return _NEWLINE.join(lines)
     count = generator.randint(0, _MARKDOWN_LINES)
     lines = [_markdown_line(generator) for _ in range(count)]
+    closed = []
     for _ in range(generator.choice(_REGION_COUNTS)):
         directive = generator.choice(_REGION_NAMES)
         start = generator.randint(0, len(lines))
         end = generator.randint(start, len(lines))
-        lines.insert(end, f'<!-- end: {directive} -->')
+        if generator.random() < _REGION_SPOILED:
+            lines.insert(end, f'<!-- start: {directive} -->')
+            lines[end + 1 : end + 1] = [
+                f'<!-- end: {directive} -->',
+                f'<!-- start: {directive} -->',
+                _markdown_line(generator),
+                f'<!-- end: {directive} -->',
+            ]
+        else:
+            lines.insert(end, f'<!-- end: {directive} -->')
         lines.insert(start, f'<!-- start: {directive} -->')
+        closed.append(directive)
+    if closed and (generator.random() < _REGION_LEFT_OPEN):
+        opened = generator.choice(
+            [name for name in _REGION_NAMES if name not in closed]
+        )
+        lines.append(f'<!-- start: {opened} -->')
+        lines.append(f'<!-- start: {generator.choice(closed)} -->')
     end = '\r\n' if generator.random() < 0.05 else _NEWLINE
     text = end.join(lines)
     return text + _NEWLINE if generator.random() < 0.3 else text
@@ -2400,9 +2433,9 @@ PAGE = Kind(name='page', draw=page, pool=INDEXES)
 FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
 #: the text of a page as the masks, the first heading and the scans of lint
 #: read it, an index of a corpus each, and the text a masked one was masked
-#: from
+#: from, the index itself in a corpus case
 MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES)
-UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked')
+UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked', copied=True)
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {

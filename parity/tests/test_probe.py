@@ -1672,6 +1672,25 @@ def test_corpus_case_gives_the_value_v1_callers_give(
     assert any(case.args[parameter] != value for case in drawn)
 
 
+def test_corpus_case_gives_the_raw_text_the_index_it_masks() -> None:
+    """A corpus case gives the raw text of ``wrapped_marker_lines`` the index its masked text takes, and a drawn case draws it.
+
+    So every index of a pool reaches the scan, and none is one line short.
+    """
+    kinds = inputs.PARAMETERS['wrapped_marker_lines']
+    pool = [
+        (f'# A\n\n- item {number}\n  more\n', f'small: {number}.md')
+        for number in range(40)
+    ]
+    held = {inputs.INDEXES: pool}
+    known = probe._seeds((), kinds, held, seed=0)
+    pooled = list(probe._pooled('wrapped_marker_lines', kinds, known, held, seed=0))
+    assert [case.args['masked'] for case in pooled] == [value for value, _ in pool]
+    assert all(case.args['text'] == case.args['masked'] for case in pooled)
+    drawn = probe._generated('wrapped_marker_lines', kinds, known, count=200, seed=0)
+    assert any(case.args['text'] != case.args['masked'] for case in drawn)
+
+
 @_needs_git
 def test_function_given_no_corpus_case_is_a_finding(
     tmp_path: pathlib.Path,

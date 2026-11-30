@@ -1283,7 +1283,9 @@ def test_markdown_meets_what_the_masks_and_the_scans_tell_apart() -> None:
     far indented, with text after it; a code span is of one to three
     backticks and runs across a line; a comment is closed, left open and
     runs across lines; a region is well formed and its directives are out of
-    form; a list item stands under prose and indented code under an item;
+    form, a nested start spoils a region and a well-formed one of its
+    directive follows, and a page leaves open a start of a directive after
+    a later start of another; a list item stands under prose and indented code under an item;
     a tab indents; a wikilink is escaped; a line ends in a hyphen; a control
     character stands in a line; and a heading stands in a fence and out of
     one. A known page takes drawn lines and keeps its own.
@@ -1306,6 +1308,8 @@ def test_markdown_meets_what_the_masks_and_the_scans_tell_apart() -> None:
         r'<!-- a\nb -->',
         r'^<!-- start: no-lint -->\n(?:.*\n)*?<!-- end: no-lint -->$',
         r'<!-- start:no-lint -->',
+        r'^<!-- start: (\S+) -->\n<!-- end: \1 -->\n<!-- start: \1 -->\n.*\n<!-- end: \1 -->$',
+        r'<!-- end: (\S+) -->(?:.*\n)*<!-- start: (?!\1 )\S+ -->\n<!-- start: \1 -->$',
         r'^[a-zA-Z].*\n- item$',
         r'^- item\n(?:\s*\n)?    \S',
         r'^\t',
@@ -1314,7 +1318,7 @@ def test_markdown_meets_what_the_masks_and_the_scans_tell_apart() -> None:
         r'-\n(?:and|or|nor) ',
         r'[\x00-\x08\x0b-\x1f\x7f]',
         r'^# Title$',
-        r'^```$\n# Title$',
+        r'^(?:```|~~~)$\n(?:(?!```|~~~).*\n)*?# \S',
     )
     for pattern in reached:
         assert any(re.search(pattern, value, re.MULTILINE) for value in drawn), pattern
