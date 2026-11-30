@@ -97,6 +97,14 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_key_at","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::key_at"}
     {"name":"_block_end","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::block_end"}
     {"name":"_field_span","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_span"}
+    {"name":"build_frontmatter","rust":"wiki_format::frontmatter::write::build_frontmatter"}
+    {"name":"build_frontmatter_checked","rust":"wiki_format::frontmatter::write::build_frontmatter"}
+    {"name":"restamp_updated","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp_updated"}
+    {"name":"restamp_updated_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp_updated"}
+    {"name":"restamp","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp"}
+    {"name":"restamp_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp"}
+    {"name":"_fill_stamp","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::fill_stamp"}
+    {"name":"_fill_stamp_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::fill_stamp"}
     {"name":"mask_code","rust":"wiki_format::markdown::mask_code"}
     {"name":"mask_comments","rust":"wiki_format::markdown::mask_comments"}
     {"name":"mask_indented_code","rust":"wiki_format::markdown::mask_indented_code"}
@@ -563,6 +571,72 @@ fn a_span_function_answers_as_python_does() -> TestResult {
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":"name: \"v\"\n"}
     {"returned":true}
+    "#);
+    Ok(())
+}
+
+/// Checks that a writer answers as v1 does: a new page's block whose name,
+/// stamps and description a plain scalar would misread, whose description
+/// is a literal block, one that states its indentation or a double-quoted
+/// scalar, and whose name a strict reader's constructor overflows on; a
+/// stamp written over a field of a CRLF block with node properties, a tail
+/// comment, a continued line and a comment line below it, with a backslash
+/// written as it stands; a stamp added to a block with none, before the
+/// field of the key v1 pairs it with or at the end; a field with no value
+/// filled in place and one with a value kept; v1's `IndexError` for a field
+/// on the last line of a block with no closing fence; and each writer
+/// checked, the check finding a block broken, and v1's `IndexError` from
+/// the writer and from the check. Each answer was checked against v1.
+#[test]
+fn a_writer_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let name = format!("1{}.5", ":30".repeat(180));
+    let overflow = format!(
+        r#"{{"name": "build_frontmatter", "args": {{"name": "{name}", "created": "c", "updated": "u", "desc": "d"}}}}"#
+    );
+    let requests = [
+        r#"{"name": "build_frontmatter", "args": {"name": "yes: no", "created": "2026-01-02T03:04:05Z", "updated": "2026\\01\\02", "desc": "..."}}"#,
+        r##"{"name": "build_frontmatter", "args": {"name": "café", "created": "1:30", "updated": "# x", "desc": "\n  first\t\nsecond "}}"##,
+        r#"{"name": "build_frontmatter", "args": {"name": "x", "created": "c", "updated": "u", "desc": "one\ntwo"}}"#,
+        r#"{"name": "build_frontmatter", "args": {"name": "x", "created": "c", "updated": "u", "desc": "one\ntwo\u0085"}}"#,
+        overflow.as_str(),
+        r#"{"name": "restamp_updated", "args": {"frontmatter": "---\r\nname: a\r\nupdated: &u !!str 2026 # kept\r\n  continued\r\n  # below\r\n---\r", "now": "2026\\n01"}}"#,
+        r#"{"name": "restamp_updated", "args": {"frontmatter": "---\nname: é\n---", "now": "it's"}}"#,
+        r#"{"name": "restamp", "args": {"frontmatter": "---\ncreated: \"a # b\" # c\nname: x\n---", "key": "created", "now": "null"}}"#,
+        r#"{"name": "restamp", "args": {"frontmatter": "---\nname: a\nupdated:", "key": "updated", "now": "x"}}"#,
+        r#"{"name": "restamp_updated", "args": {"frontmatter": "---\nname: a\nupdated:", "now": "x"}}"#,
+        r#"{"name": "_fill_stamp", "args": {"frontmatter": "---\nname: a\ncreated: &c '' # why\n# note\nupdated: u\n---", "key": "created", "now": "2026-01-02", "before": "updated"}}"#,
+        r#"{"name": "_fill_stamp", "args": {"frontmatter": "---\nname: a\nupdated: u\n---", "key": "created", "now": "2026-01-02", "before": "updated"}}"#,
+        r#"{"name": "_fill_stamp", "args": {"frontmatter": "---\nname: a\ncreated: v\n  w\n---", "key": "created", "now": "2026-01-02", "before": null}}"#,
+        r#"{"name": "_fill_stamp", "args": {"frontmatter": "---\r\nname: a\r\ncreated:\r\n---\r", "key": "created", "now": "2026-01-02", "before": null}}"#,
+        r#"{"name": "build_frontmatter_checked", "args": {"name": "x", "created": "c", "updated": "u", "desc": "..."}}"#,
+        r#"{"name": "restamp_updated_checked", "args": {"frontmatter": "---\nname: n\ndesc: d\ncreated: c\nupdated: \"u\n---", "now": "x"}}"#,
+        r#"{"name": "restamp_checked", "args": {"frontmatter": "---\nname: n\ndesc: d\ncreated: c\nupdated: u\n---", "key": "updated", "now": "x"}}"#,
+        r#"{"name": "_fill_stamp_checked", "args": {"frontmatter": "---\n  name: \"v\"\n---", "key": "created", "now": "x", "before": null}}"#,
+        r#"{"name": "_fill_stamp_checked", "args": {"frontmatter": "---\nname: a\ncreated:", "key": "created", "now": "x", "before": null}}"#,
+        r#"{"name": "restamp_checked", "args": {"frontmatter": "---\n? name\n: \"v\"\n---", "key": "updated", "now": "x"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":"---\nname: 'yes: no'\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026\\01\\02\n---"}
+    {"returned":"---\nname: café\ndesc: |2\n\n    first\n  second\ntags: []\nsources: []\ncreated: 1:30\nupdated: '# x'\n---"}
+    {"returned":"---\nname: x\ndesc: |\n  one\n  two\ntags: []\nsources: []\ncreated: c\nupdated: u\n---"}
+    {"returned":"---\nname: x\ndesc: \"one\\ntwo\\N\"\ntags: []\nsources: []\ncreated: c\nupdated: u\n---"}
+    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"returned":"---\r\nname: a\r\nupdated: &u !!str 2026\\n01 # kept\r\n  # below\r\n---\r"}
+    {"returned":"---\nname: é\nupdated: it's\n---"}
+    {"returned":"---\ncreated: null # c\nname: x\n---"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"---\nname: a\ncreated: &c 2026-01-02 # why\n# note\nupdated: u\n---"}
+    {"returned":"---\nname: a\ncreated: 2026-01-02\nupdated: u\n---"}
+    {"returned":"---\nname: a\ncreated: v\n  w\n---"}
+    {"returned":"---\r\nname: a\r\ncreated: 2026-01-02\n---\r"}
+    {"returned":["---\nname: x\ndesc: ...\ntags: []\nsources: []\ncreated: c\nupdated: u\n---",false]}
+    {"returned":["---\nname: n\ndesc: d\ncreated: c\nupdated: x\n---",false]}
+    {"returned":["---\nname: n\ndesc: d\ncreated: c\nupdated: x\n---",false]}
+    {"returned":["---\n  name: \"v\"\ncreated: x\n---",true]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
     "#);
     Ok(())
 }

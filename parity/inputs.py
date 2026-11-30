@@ -654,6 +654,38 @@ _STAMPS = (
     '2026-01-02T03:04:05Z', '2026-11-30T12:00:00+01:00', '2026-01-02', '2026-01-02 03:04',
 )  # fmt: skip
 _PROPERTIES = re.compile(r'^(?:[&!]\S*\s+)+')
+# the keys of the stamps; the values of a stamp's field a writer fills, keeps
+# or replaces, with no value, comments alone, node properties over nothing,
+# a stamp, a stamp behind properties or before a comment, a value a quote
+# leaves open, a block scalar and a collection; the lines below its key line,
+# the stamp continued among them; and how many lines below it at most
+_STAMP_KEYS = ('created', 'updated')
+_STAMP_FIELD_VALUES = (
+    '', '', '', "''", '""', '# c', '&a', '&a # c', '!t', '!!str', '&a !t',
+    'null', '~', '2026-01-02', '"2026-01-02T03:04:05Z"', "'x' # c", '"a # b"',
+    '2026-01-02 # c', '&a 2026-01-02', '!!str 2026-01-02 # c', '"open', '|',
+    '>- # c', '[a, b]', '{}',
+)  # fmt: skip
+_STAMP_FIELD_BELOW = (
+    '  03:04\n', '  # c\n', '# c\n', '\n', ' \t\n', '- x\n', '  - x\n', '#k: v\n',
+    '  more\n', 'x"\n',
+)  # fmt: skip
+_STAMP_FIELD_LINES = 3
+# what a timestamp format may hold with a backslash, which a writer writes
+# as it stands, and the offsets from UTC, in minutes, a rendered stamp takes
+_BACKSLASHED = ('\\', '\\n', '\\x41', 'C:\\t', '\\\\', '\\"', "\\'")
+_RENDER_OFFSETS = (0, 0, 0, 60, -300, 330, 345, -570, 840, -720)
+# what opens and ends a line of a description of several lines, what a line
+# holds, and the characters that leave one a double-quoted scalar; how many
+# lines such a description holds at most
+_DESC_MARGINS = ('', '', '', ' ', '  ', '\t', ' \t', '\u3000', '\xa0')
+_DESC_ENDS = ('', '', '', ' ', '\t', '  ', '\u3000', '\xa0')
+_DESC_PIECES = (
+    'a line', 'more text', '', '', '- item', '# c', '---', '...', 'key: v', '"q"',
+    "it's", '|', '\\x41', 'caf\xe9 \u540d\u524d', '[[a|b]]',
+)  # fmt: skip
+_DESC_CONTROLS = ('\x01', '\r', '\x85', '\u2028', '\x7f', '\x1c', '\ufffe')
+_DESC_LINES_DRAWN = 5
 # how many parts a drawn block holds at most, the depths a drawn nest
 # reaches, either side of the deepest v1 reads, and how many lines of a nest
 # by indentation a drawn block holds
@@ -2262,6 +2294,130 @@ def repair(
     return {'before': before, 'after': after}
 
 
+def now(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the stamp a writer is given: a clock's, one a timestamp format renders, or a value a plain scalar would misread.
+
+    A rendered stamp is what ``strftime`` writes of an instant in a format
+    drawn as a timestamp format is, at UTC or at an offset from it, and now
+    and then of a format that holds a backslash, which a writer writes as it
+    stands. A value a plain scalar would misread is drawn as a scalar is.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.1):
+        return _changed(generator, known, breaks=False)
+    if drawn < 0.3:
+        return generator.choice(_STAMPS)
+    if drawn < 0.7:
+        parts = _stamp_parts(stamp_format(generator, ()))
+        if generator.random() < 0.3:
+            parts.insert(
+                generator.randint(0, len(parts)), generator.choice(_BACKSLASHED)
+            )
+        offset = dt.timedelta(minutes=generator.choice(_RENDER_OFFSETS))
+        first, last = (_instant(year, 1, 1, 0, 0) for year in _CHANGING_YEARS)
+        moment = dt.datetime.fromtimestamp(
+            generator.randint(first, last), dt.timezone(offset)
+        )
+        return moment.strftime(''.join(parts))
+    return scalar(generator, ())
+
+
+def page_name(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the name of a new page: a known one changed, words of a page, or a value a plain scalar would misread."""
+    drawn = generator.random()
+    if known and (drawn < 0.2):
+        return _changed(generator, known, breaks=False)
+    if drawn < 0.6:
+        return name(generator, ())
+    return scalar(generator, ())
+
+
+def block_desc(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the description of a new page: the placeholder, one line, or lines a literal block scalar takes.
+
+    One line is a known description changed or a value a plain scalar would
+    misread. Lines are those of a description of an index, or lines with
+    white space before and after them, the first line of content after
+    blank ones now and then and opening with a space or a tab, and now and
+    then a character that leaves the description a double-quoted scalar.
+    """
+    drawn = generator.random()
+    if drawn < 0.1:
+        return '...'
+    if known and (drawn < 0.25):
+        return _changed(generator, known, breaks=True)
+    if drawn < 0.4:
+        return scalar(generator, ())
+    if drawn < 0.55:
+        return desc(generator, ())
+    lines = [
+        generator.choice(_DESC_MARGINS)
+        + generator.choice(_DESC_PIECES)
+        + generator.choice(_DESC_ENDS)
+        for _ in range(generator.randint(2, _DESC_LINES_DRAWN))
+    ]
+    if generator.random() < 0.1:
+        at = generator.randrange(len(lines))
+        lines[at] += generator.choice(_DESC_CONTROLS)
+    return _NEWLINE.join(lines)
+
+
+def stamped(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a block as a writer of a stamp meets it, with fields of the stamps most often.
+
+    The block is drawn as a block is. Most take a field of a stamp or two,
+    after node properties now and then, with no value, comments alone,
+    properties over nothing, a stamp, or a value that runs over lines, and
+    lines below it, comments, items and the stamp continued among them. One
+    in ten ends the key line of such a field with a carriage return, and one
+    in ten ends every line of the block with one. One in twenty has the key
+    line of such a field in place of its closing fence, a field v1 splits
+    past its end.
+    """
+    lines = block(generator, known).split(_NEWLINE)
+    for _ in range(generator.choice((0, 1, 1, 1, 2))):
+        key_line = _stamp_key_line(generator)
+        if generator.random() < 0.1:
+            key_line += '\r'
+        count = generator.randint(0, _STAMP_FIELD_LINES)
+        below = ''.join(generator.choice(_STAMP_FIELD_BELOW) for _ in range(count))
+        at = generator.randint(min(1, len(lines)), max(1, len(lines) - 1))
+        lines[at:at] = f'{key_line}{_NEWLINE}{below}'.removesuffix(_NEWLINE).split(
+            _NEWLINE
+        )
+    if (len(lines) > 1) and (generator.random() < 0.05):
+        lines[-1] = _stamp_key_line(generator)
+    if generator.random() < 0.1:
+        return '\r\n'.join(lines)
+    return _NEWLINE.join(lines)
+
+
+def stamp_key(generator: random.Random, known: Sequence[Any], frontmatter: str) -> str:
+    """Draw the key of the stamp a writer writes into ``frontmatter``: a stamp's most often, else a key of a field of the block."""
+    if generator.random() < 0.7:
+        return generator.choice(_STAMP_KEYS)
+    return block_key(generator, known, frontmatter)
+
+
+def stamp_before(
+    generator: random.Random, known: Sequence[Any], key: str
+) -> Optional[str]:
+    """Draw the key before whose field a missing stamp of ``key`` is added, or none for the end of the block.
+
+    Most often it is the one v1 pairs ``key`` with: ``updated`` for
+    ``created``, which goes before it, and none for any other. The rest are
+    none, a stamp's key, or a key of a block.
+    """
+    drawn = generator.random()
+    if drawn < 0.7:
+        return 'updated' if key == 'created' else None
+    if drawn < 0.8:
+        return None
+    if drawn < 0.9:
+        return generator.choice(_STAMP_KEYS)
+    return generator.choice(_BLOCK_KEYS)
+
+
 def index(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw the text of an index: a known one with lines put in, or one written from its parts.
 
@@ -2559,6 +2715,16 @@ BODY = Kind(name='body', draw=body, pool=BLOCKS, cut=cut_body)
 FIELDED = Kind(name='fielded block', draw=fielded, pool=BLOCKS)
 BLOCK_KEY = Kind(name='block key', draw=block_key, beside='frontmatter')
 WRITTEN = Kind(name='written block', draw=block)
+#: a block a writer of a stamp is given, which also takes every one a corpus
+#: holds; the key of the stamp written into it, the key a missing one goes
+#: before, and the stamp; the name and the description of a new page, which
+#: also takes every description of a row of a corpus's index
+STAMPED = Kind(name='stamped block', draw=stamped, pool=BLOCKS)
+STAMP_KEY = Kind(name='stamp key', draw=stamp_key, beside='frontmatter')
+STAMP_BEFORE = Kind(name='stamp before', draw=stamp_before, beside='key')
+NOW = Kind(name='now', draw=now)
+PAGE_NAME = Kind(name='page name', draw=page_name)
+BLOCK_DESC = Kind(name='block desc', draw=block_desc, pool=INDEXES, cut=cut_descs)
 #: the depth of flow collections a walk starts at, the depth it stops past,
 #: the quote a line above leaves open, and v1's tuples of the spellings of no
 #: value
@@ -2685,6 +2851,34 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     '_key_at': {'frontmatter': BLOCK},
     '_block_end': {'frontmatter': BLOCK},
     '_field_span': {'frontmatter': FIELDED, 'key': BLOCK_KEY},
+    'build_frontmatter': {
+        'name': PAGE_NAME,
+        'created': NOW,
+        'updated': NOW,
+        'desc': BLOCK_DESC,
+    },
+    'build_frontmatter_checked': {
+        'name': PAGE_NAME,
+        'created': NOW,
+        'updated': NOW,
+        'desc': BLOCK_DESC,
+    },
+    'restamp_updated': {'frontmatter': STAMPED, 'now': NOW},
+    'restamp_updated_checked': {'frontmatter': STAMPED, 'now': NOW},
+    'restamp': {'frontmatter': STAMPED, 'key': STAMP_KEY, 'now': NOW},
+    'restamp_checked': {'frontmatter': STAMPED, 'key': STAMP_KEY, 'now': NOW},
+    '_fill_stamp': {
+        'frontmatter': STAMPED,
+        'key': STAMP_KEY,
+        'now': NOW,
+        'before': STAMP_BEFORE,
+    },
+    '_fill_stamp_checked': {
+        'frontmatter': STAMPED,
+        'key': STAMP_KEY,
+        'now': NOW,
+        'before': STAMP_BEFORE,
+    },
     'split_lines': {'text': TEXT},
     'str_strip': {'text': TEXT, 'chars': CHARS},
     'str_lstrip': {'text': TEXT, 'chars': CHARS},
@@ -3040,6 +3234,16 @@ def _unplanned(generator: random.Random, text: str) -> str:
     if generator.random() < 0.5:
         return _NEWLINE.join([lines[0], *(f'  {drawn}' for drawn in body), lines[-1]])
     return _NEWLINE.join([lines[0], *body])
+
+
+def _stamp_key_line(generator: random.Random) -> str:
+    """Draw the key line of a field of a stamp, after node properties now and then."""
+    return (
+        generator.choice(_FIELD_PROPERTIES)
+        + generator.choice(_STAMP_KEYS)
+        + generator.choice(_BLOCK_COLONS)
+        + generator.choice(_STAMP_FIELD_VALUES)
+    )
 
 
 def _long_key(generator: random.Random) -> str:

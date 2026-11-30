@@ -159,10 +159,12 @@ class Finding:
         kind: ``listing`` (a probe names a function twice); ``counterpart``
             (an engine answers for a function that nothing of v1 stands
             behind); ``home`` (an engine's function is not where the format
-            map sends it); ``unported`` (a function the format map or the
-            routing table names is not answered, under ``every``);
-            ``routed`` (the routing table sends a test to a function the
-            engine does not answer for); ``parameters`` (the parameters
+            map sends it); ``unchecked`` (an engine answers for a writer of
+            a block, and not for its checked form); ``unported`` (a
+            function the format map or the routing table names is not
+            answered, under ``every``); ``routed`` (the routing table sends
+            a test to a function the engine does not answer for);
+            ``parameters`` (the parameters
             :data:`parity.inputs.PARAMETERS` states for a function are not
             those of v1's); ``ungenerated`` (an answered function has no
             such row, so no case is drawn for it); ``unbound`` (a recorded
@@ -617,9 +619,10 @@ def hold(
     map must be where their rows send them. A pattern is listed with the
     text and the flags its row states, or with the flags alone where the
     engine builds the text for a key, and with the operations its row
-    states. A name of the map that the engine does not answer for waits, and so
-    does a row of the routing table that sends its tests to the probe and
-    names no function.
+    states. A writer of a block the engine answers for is answered checked
+    too, and the checked form is held to the writer's row. A name of the map
+    that the engine does not answer for waits, and so does a row of the
+    routing table that sends its tests to the probe and names no function.
 
     Args:
         listed: What the engine's probe lists, from :meth:`Probe.listing`.
@@ -637,9 +640,10 @@ def hold(
     findings = []
     homes = {home.probe: home for home in named.functions.values() if home.probe}
     stated = patterns(named)
+    checked = {line['checks']: name for name, line in known.items() if 'checks' in line}
     for name, line in listed.items():
         if (name in known) or (name in _charts()):
-            home = homes.get(name)
+            home = homes.get(known.get(name, {}).get('checks', name))
         elif name in stated:
             home = stated[name].home
             findings.extend(_listed(name, line, stated[name]))
@@ -653,6 +657,10 @@ def hold(
                 f'at {line.get("rust")}, and the format map names {list(home.rust)}'
             )
             findings.append(Finding('home', name, detail))
+    for writer, name in checked.items():
+        if (writer in listed) and (name not in listed):
+            detail = f'the probe does not answer for {name}'
+            findings.append(Finding('unchecked', writer, detail))
     waiting = {
         'functions': sorted(set(homes) - set(listed)),
         'patterns': sorted(
@@ -884,11 +892,13 @@ def run(
         else:
             drawn[name] = parameters[name]
     # read the calls of the tests, the pools of the corpora and the tables
+    checked = {line['checks']: name for name, line in known.items() if 'checks' in line}
     recorded, found = _recorded(
         formats,
         named,
         expecting,
         chosen,
+        checked=checked,
         routed=frozenset(routed),
         text=engine is not None,
     )
@@ -1337,47 +1347,55 @@ def _recorded(
     reference: Probe,
     chosen: Sequence[str],
     *,
+    checked: Mapping[str, str],
     routed: frozenset[str],
     text: bool,
 ) -> tuple[dict[str, list[Case]], list[Finding]]:
     """Return the recorded calls of the chosen functions as cases, by function.
 
     A call is bound by v1's own signature, so a case names every parameter,
-    the ones the test left to their defaults among them. A call the
-    signature does not take, one with no JSON form and, where ``text`` says
-    the other side is an engine, one whose arguments hold a text the engine
-    cannot hold are findings unless every test that made the call is
-    routed.
+    the ones the test left to their defaults among them. A call of a writer
+    of a block is a case of its checked form too, the name ``checked`` gives
+    it. A call the signature does not take, one with no JSON form and,
+    where ``text`` says the other side is an engine, one whose arguments
+    hold a text the engine cannot hold are findings unless every test that
+    made the call is routed.
     """
     calls = []
     for entry in formats:
         home = named.functions.get(f'{_RECORDED}.{entry["function"]}')
-        if (home is None) or (home.probe not in chosen):
+        if home is None:
             continue
-        calls.append((home.probe, entry))
-    formed = [(name, entry) for name, entry in calls if not _unformed(entry)]
+        names = [
+            name for name in (home.probe, checked.get(home.probe)) if name in chosen
+        ]
+        if names:
+            calls.append((home.probe, names, entry))
+    formed = [call for call in calls if not _unformed(call[2])]
     requests = [
         {'name': name, 'args': entry['args'], 'kwargs': entry['kwargs']}
-        for name, entry in formed
+        for name, _, entry in formed
     ]
     recorded: dict[str, list[Case]] = {}
     findings = []
-    for name, entry in calls:
+    for _, names, entry in calls:
         if _unformed(entry) and not replay._all_routed(entry['tests'], routed):
-            findings.append(Finding('unformed', name, _unformed(entry)))
-    for (name, entry), bound in zip(
+            findings.append(Finding('unformed', names[0], _unformed(entry)))
+    for (_, names, entry), bound in zip(
         formed, reference.bind(requests) if requests else ()
     ):
         exempt = replay._all_routed(entry['tests'], routed)
         test = entry['tests'][0]
         if 'invalid' in bound:
             if not exempt:
-                findings.append(Finding('unbound', name, f'{test}: {bound["invalid"]}'))
+                detail = f'{test}: {bound["invalid"]}'
+                findings.append(Finding('unbound', names[0], detail))
             continue
         if text and not (exempt or inputs.held(bound['args'])):
-            findings.append(Finding('unheld', name, test))
-        case = Case(name=name, args=bound['args'], source=SUITE, origin=test)
-        recorded.setdefault(name, []).append(case)
+            findings.append(Finding('unheld', names[0], test))
+        for name in names:
+            case = Case(name=name, args=bound['args'], source=SUITE, origin=test)
+            recorded.setdefault(name, []).append(case)
     return recorded, findings
 
 
