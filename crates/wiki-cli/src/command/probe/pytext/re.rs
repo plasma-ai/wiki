@@ -23,6 +23,7 @@ use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
 use crate::command::probe::chain;
+use crate::command::probe::points;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -286,9 +287,4 @@ fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
         .map(|(name, group)| json!([name, spans[group]]))
         .collect();
     json!([spans, named])
-}
-
-/// Returns how many code points of `text` come before the byte offset `at`.
-fn points(text: &str, at: usize) -> usize {
-    text[..at].chars().count()
 }

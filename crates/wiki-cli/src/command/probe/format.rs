@@ -10,6 +10,8 @@ use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
+pub(super) mod patterns;
+
 /// The entries, in the order of the format map.
 pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {
     name: "format_link",

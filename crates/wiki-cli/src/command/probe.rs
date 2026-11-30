@@ -89,6 +89,16 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
             let line = json!({"name": entry.name, "rust": (entry.home)()});
             output.data(&line.to_string())?;
         }
+        for entry in format::patterns::ENTRIES {
+            let line = json!({
+                "name": entry.name,
+                "rust": entry.home,
+                "pattern": (entry.text)(),
+                "flags": entry.flags,
+                "operations": entry.operations,
+            });
+            output.data(&line.to_string())?;
+        }
         return Ok(CommandOutcome::Success);
     }
     let mut stdin = io::stdin().lock();
@@ -123,16 +133,30 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(yaml::ENTRIES)
 }
 
-/// Answers the request one line of stdin holds.
+/// Answers the request one line of stdin holds, for a function or for a
+/// pattern.
 fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
     let request = Request::parse(line)?;
-    let entry = entries()
+    let function = entries()
         .find(|entry| entry.name == request.name())
+        .map(|entry| entry.answer);
+    let pattern = format::patterns::ENTRIES
+        .iter()
+        .find(|entry| entry.name == request.name())
+        .map(|entry| entry.answer);
+    let answer = function
+        .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
     let mut arguments = request.arguments();
-    let outcome = (entry.answer)(&mut arguments)?;
+    let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)
+}
+
+/// Returns how many code points of `text` come before the byte offset `at`:
+/// the position Python gives where the engine gives `at`.
+fn points(text: &str, at: usize) -> usize {
+    text[..at].chars().count()
 }
 
 /// Returns the message of `error` and of each of its causes, as one line.

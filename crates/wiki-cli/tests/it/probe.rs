@@ -42,7 +42,8 @@ fn help_describes_the_probe() -> TestResult {
 }
 
 /// Checks that `--list` names every function the probe answers for, each
-/// with the Rust path of what it answers from, and reads no request.
+/// with the Rust path of what it answers from, and reads no request. A
+/// pattern is listed with its text, its flags and the operations it answers.
 #[test]
 fn list_names_every_function_with_its_rust_path() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -75,6 +76,9 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"re_escape","rust":"wiki_pytext::re::pattern::escape"}
     {"name":"regex_verdict","rust":"wiki_pytext::re::pattern::Pattern::new"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
+    {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
+    {"flags":"","name":"FENCE_OPEN","operations":["match"],"pattern":"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})","rust":"wiki_format::patterns::FENCE_OPEN"}
+    {"flags":"","name":"CODE_SPAN","operations":["finditer"],"pattern":"(?<!`)(`+)(?!`)(?:[^`\\n]|\\n(?![ \\t]*\\n)|(?!\\1(?!`))`+(?!`))+?\\1(?!`)","rust":"wiki_format::patterns::CODE_SPAN"}
     "#);
     Ok(())
 }
@@ -103,6 +107,27 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     {"returned":[[304,[105,775]]]}
     {"returned":"é"}
     {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["MappingStartEvent",[0,0,0],[0,0,0],null,null,true,false],["ScalarEvent",[0,0,0],[1,0,1],null,null,[true,false],"","a"],["UnicodeDecodeError",[192,128],0,1]]}
+    "#);
+    Ok(())
+}
+
+/// Checks that a hand scanner answers each operation it lists with the spans
+/// Python's `re` gives for its pattern: the whole match and each group, every
+/// position a count of code points.
+#[test]
+fn a_hand_scanner_answers_the_spans_of_its_pattern() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "ESCAPED_WIKILINK", "args": {"text": "\u00e9 [\\[[a]] \\[\\[b"}}"#,
+        r#"{"name": "FENCE_OPEN", "args": {"text": "  ~~~~ \u00e9"}}"#,
+        r#"{"name": "FENCE_OPEN", "args": {"text": "``` a\n`"}}"#,
+        r#"{"name": "CODE_SPAN", "args": {"text": "\u00e9 `a` ``b`c`` `d\n\ne`"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"search":[[[10,14]],[]]}}
+    {"returned":{"match":[[[0,6],[2,6]],[]]}}
+    {"returned":{"match":null}}
+    {"returned":{"finditer":[[[[2,5],[2,3]],[]],[[[6,13],[6,8]],[]]]}}
     "#);
     Ok(())
 }
