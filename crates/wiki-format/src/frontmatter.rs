@@ -48,6 +48,7 @@ pub use crate::frontmatter::resolve::ScalarTag;
 pub use crate::frontmatter::scalar::is_plain_safe;
 pub use crate::frontmatter::scalar::quote;
 pub use crate::frontmatter::scalar::unquote;
+pub use crate::frontmatter::write::build_frontmatter;
 pub use crate::frontmatter::write::folds_structure;
 pub use crate::frontmatter::write::repair_breaks_frontmatter;
 
@@ -106,13 +107,6 @@ impl Frontmatter {
     /// Every writer of a block edits through this. An edit that changes no
     /// byte returns a clone of the value, so what was composed from it is
     /// kept.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "only the writers of a block edit one, and each of them calls this"
-        )
-    )]
     #[must_use = "an edit returns the edited block and leaves this one as it is"]
     pub(crate) fn splice(&self, range: Range<usize>, text: &str) -> Self {
         let block = self.as_str();
@@ -163,13 +157,16 @@ pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
 mod tests {
     use super::Block;
     use super::Frontmatter;
+    use crate::frontmatter::resolve::ConstructError;
 
     /// Checks that a chain of clones, and of edits that change no byte,
-    /// composes its text once, and that an edit that changes one composes
-    /// the text it makes once more. The count is the process's own, so this
-    /// is the one test of its binary that composes a block.
+    /// composes its text once, that an edit that changes one composes the
+    /// text it makes once more, and that a restamp composes the block it
+    /// writes once, and a restamp to the stamp the block holds nothing. The
+    /// count is the process's own, so this is the one test of its binary
+    /// that composes a block.
     #[test]
-    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() {
+    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() -> Result<(), ConstructError> {
         let before = Block::compose_count();
         let read = Frontmatter::new("---\nname: page\n---");
         let kept = read.clone();
@@ -188,5 +185,17 @@ mod tests {
             assert!(!block.is_unaddressable());
         }
         assert_eq!(Block::compose_count() - before, 2);
+
+        let restamped = edited.restamp_updated("2026-01-02")?;
+        let restamped_again = restamped.restamp_updated("2026-01-02")?;
+        assert_eq!(
+            restamped_again.as_str(),
+            "---\nname: note\nupdated: 2026-01-02\n---"
+        );
+        for block in [&restamped, &restamped_again, &restamped.clone(), &edited] {
+            assert!(block.issues().is_empty());
+        }
+        assert_eq!(Block::compose_count() - before, 3);
+        Ok(())
     }
 }
