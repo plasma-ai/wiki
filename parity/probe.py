@@ -27,6 +27,7 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import string
 import subprocess
@@ -101,6 +102,9 @@ _LETTERS = {'IGNORECASE': 'i', 'MULTILINE': 'm', 'DOTALL': 's', 'VERBOSE': 'x'}
 #: the answers of a probe that are findings and no outcome of a call
 FINDINGS = frozenset({'unformed', 'invalid'})
 
+# how an engine spells the path of a method whose `impl` is written outside
+# the module of its type: the module, then the type, then the method
+_METHOD = re.compile(r'(?:\w+::)+<impl ((?:\w+::)+\w+)>::(\w+)')
 # how many cases are asked in one run of a probe
 _BATCH = 20_000
 # how many differences of one function a result holds whole
@@ -637,7 +641,7 @@ def hold(
             findings.append(
                 Finding('counterpart', name, 'nothing of v1 stands behind it')
             )
-        if (home is not None) and (line.get('rust') not in home.rust):
+        if (home is not None) and (_typed(line.get('rust')) not in home.rust):
             detail = (
                 f'at {line.get("rust")}, and the format map names {list(home.rust)}'
             )
@@ -1003,6 +1007,19 @@ def run(
 def _charts() -> frozenset[str]:
     """Return the names of the character tables an engine holds."""
     return frozenset(table.name for table in tables.TABLES if table.engine)
+
+
+def _typed(path: Any) -> Any:
+    """Return the path a listed function is held to its row by: a method under its type.
+
+    An engine lists a method whose ``impl`` stands in another module than
+    its type as that module, ``<impl`` and the type's path ``>``, and the
+    method. The format map names a method by its type alone, whichever
+    module holds the ``impl``, so such a path is read as the type's path
+    and the method. Any other path is read as it is.
+    """
+    found = _METHOD.fullmatch(path) if isinstance(path, str) else None
+    return path if found is None else f'{found[1]}::{found[2]}'
 
 
 def _listed(name: str, line: Mapping[str, Any], stated: Stated) -> list[Finding]:

@@ -63,6 +63,9 @@ __all__ = [
     'test_lines_of_a_block_end_a_document_before_the_fence',
     'test_block_is_cut_into_its_lines_values_and_fields',
     'test_scalars_meet_each_limit_of_the_loader',
+    'test_blocks_meet_what_a_strict_reader_finds_in_one',
+    'test_bodies_nest_either_side_of_the_deepest_v1_reads',
+    'test_most_bodies_of_parts_hold_none_a_strict_reader_rejects',
     'test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator',
     'test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart',
     'test_index_is_cut_into_its_lines_body_descriptions_and_rows',
@@ -125,6 +128,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.FIELD_BODY,
         inputs.FIELD,
         inputs.BLOCK_LINES,
+        inputs.BODY,
         inputs.DEPTH,
         inputs.BOUND,
         inputs.QUOTE,
@@ -1038,6 +1042,110 @@ def test_scalars_meet_each_limit_of_the_loader() -> None:
     assert any(re.fullmatch(r'"[^"]*\\U[0-9A-F]{8}[^"]*"', value) for value in drawn)
     assert any(value.startswith("'") and ("''" in value[1:-1]) for value in drawn)
     assert any(value != value.strip() for value in drawn)
+
+
+def test_blocks_meet_what_a_strict_reader_finds_in_one() -> None:
+    """Drawn blocks hold what a strict reader composes and finds, between fences of every form.
+
+    A block names a key twice at column 0, takes an alias for a key, opens
+    a key with a collection, merges a mapping, states an anchor twice,
+    holds a second document, a tag that does not decode and a character a
+    reader refuses, and puts two keys on one line of the file. Its fences
+    are plain most often, and some blocks have none, one after a byte
+    order mark, or a body that a second mark opens. A known block is
+    changed, and takes a part of the grammar now and then.
+    """
+    generator = random.Random('0/_compose_block')
+    drawn = [inputs.block(generator, ()) for _ in range(5 * _DRAWS)]
+    reached = (
+        r'(?m)^(\w+): .*\n(?:.*\n)*?\1: ',
+        r'(?m)^&(a\d+) .*\n(?:.*\n)*?\*\1 ?:',
+        r'(?m)^\[\w+\]: ',
+        r'(?m)^<<: \*a\d+$',
+        r'(?m)&(a\d+) (?:.*\n)+?.*&\1 ',
+        r'(?m)^\.\.\.\n\w+: ',
+        '%C0%80',
+        '\x01',
+        r'(?m)^\w+: v\x85\w+: w$',
+        r'\A---\n(?:.*\n)*---\Z',
+        r'\A\ufeff---\n',
+        r'\A---\n\ufeff\ufeff\w',
+        r'\A(?!\ufeff*---)',
+        r'(?m)^\w+: \|\n  lit\n',
+        r'(?m)^\? \w+\n: ',
+    )
+    for pattern in reached:
+        assert any(re.search(pattern, value) for value in drawn), pattern
+    fenced = sum(1 for value in drawn if re.fullmatch(r'---\n(?s:.*)---', value))
+    assert fenced > len(drawn) // 4
+    known = ['---\nname: zzz\n---']
+    changed = [inputs.block(generator, known) for _ in range(_DRAWS)]
+    kept = sum(1 for value in changed if 'zz' in value)
+    assert _DRAWS // 5 < kept < _DRAWS // 2
+    assert any(('zz' in value) and (value.count('\n') > 4) for value in changed)
+
+
+def test_bodies_nest_either_side_of_the_deepest_v1_reads() -> None:
+    """Drawn bodies nest to the deepest level v1 reads and one past it, in each form that nests.
+
+    The nest is of brackets on one line and across two, of the indicators
+    of items and of explicit keys, and inside a quoted scalar, a block
+    scalar and a comment, which v1 does not count. A body ends with a
+    newline, as the one v1 hands its reader does, but for a few.
+    """
+    generator = random.Random('0/_nested_too_deep')
+    drawn = [inputs.body(generator, ()) for _ in range(5 * _DRAWS)]
+    for opened in ('[', '{a: ', '- ', '? '):
+        runs = {
+            len(run) // len(opened)
+            for value in drawn
+            for run in re.findall(f'(?:{re.escape(opened)})+', value)
+        }
+        assert {100, 101} <= runs, opened
+    reached = (
+        r'(?m)^k: \[+\n  \[+x',
+        r'(?m)^k: "\[{99,}"$',
+        r'(?m)^k: \|\n  \[{99,}$',
+        r'(?m)^# \[{99,}$',
+        r'(?m)^ {29}a\d:\n {30}- \[{99,}',
+    )
+    for pattern in reached:
+        assert any(re.search(pattern, value) for value in drawn), pattern
+    ended = sum(1 for value in drawn if value.endswith('\n'))
+    assert len(drawn) * 9 // 10 < ended < len(drawn)
+    block = '---\na: b\n  c\n\n---'
+    assert inputs.cut_body(block) == ['a: b\n  c\n\n']
+    assert inputs.cut_body('---') == ['']
+
+
+def test_most_bodies_of_parts_hold_none_a_strict_reader_rejects() -> None:
+    """A part a strict reader composes is none of those it rejects, and anchors are stated once.
+
+    A part a reader rejects ends the reading of its block, so a body is
+    composed whole, and its findings are those of its keys, only where it
+    holds none: each kind of part is drawn from the ones a reader composes
+    or from the ones it rejects, and no part is of both. A part states an
+    anchor no part before it states, and an alias names one of those where
+    there is one.
+    """
+    kinds = (
+        (inputs._BLOCK_SOUND, inputs._BLOCK_FAULTY),
+        (inputs._BLOCK_SPELLINGS, inputs._BLOCK_MISSPELLINGS),
+        (inputs._BLOCK_GROUPS, inputs._BLOCK_CLASHES),
+        (inputs._BLOCK_BETWEEN, inputs._BLOCK_BREAKS),
+    )
+    for composed, rejected in kinds:
+        assert not set(composed) & set(rejected)
+    generator = random.Random('0/parts')
+    drawn = [inputs._block_parts(generator, 6) for _ in range(_DRAWS)]
+    assert all(value.count('\n') >= 6 for value in drawn)
+    for value in drawn:
+        stated = dict.fromkeys(re.findall(r'&a(\d+)\b', value))
+        assert list(stated) == [f'{number}' for number in range(len(stated))], value
+    aliased = [value for value in drawn if re.search(r'\*a\d+', value)]
+    assert len(aliased) > _DRAWS // 4
+    unnamed = sum(1 for value in drawn if '*none' in value)
+    assert 0 < unnamed < _DRAWS // 4
 
 
 def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:

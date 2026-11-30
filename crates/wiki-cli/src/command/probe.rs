@@ -193,6 +193,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(format::index::ENTRIES)
         .chain(format::grammar::ENTRIES)
         .chain(format::scalar::ENTRIES)
+        .chain(format::block::ENTRIES)
         .chain(pytext::unicode::ENTRIES)
         .chain(pytext::re::ENTRIES)
         .chain(pytext::text::ENTRIES)

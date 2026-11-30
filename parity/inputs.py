@@ -479,6 +479,172 @@ _QUOTES = (None, None, "'", '"')
 # rounds a walk of a pattern gives a repeat beyond the fewest it takes
 _FIELD_LINES = 4
 _ROUNDS = 3
+# the parts of a frontmatter block as a strict reader composes one. The keys
+# are few, so a drawn block names one twice now and then, and some of them a
+# resolver reads as no string. `KEY` stands where the key goes in a spelling
+# that is not the plain one, `NEW` for an anchor no part before states and
+# `OLD` for one a part before states. A key a reader composes is quoted,
+# under an anchor or a tag, an alias, a collection, or after a byte order
+# mark or a space that is none to YAML. One it rejects is indented, after a
+# second byte order mark or a character the parser alone breaks a line at,
+# left open, under an anchor stated twice or under a tag that does not
+# decode.
+_BLOCK_KEYS = (
+    'name', 'name', 'title', 'desc', 'category', 'tags', 'sources', 'created',
+    'updated', 'a', 'k1', 'a.b', 'note', '\xe9t\xe9', '\u540d\u524d', '<<', '=',
+    '~', 'null', 'true', '1', '2026-01-02',
+)  # fmt: skip
+_BLOCK_SPELLINGS = (
+    '"KEY"', "'KEY'", '&NEW KEY', '!!str KEY', '!t KEY', '&NEW !t KEY', '! KEY',
+    '!!merge KEY', '*OLD', '*OLD', '\ufeffKEY', '\xa0KEY', '"KEY\\n"', '""',
+    '[KEY]', '{KEY: v}',
+)  # fmt: skip
+_BLOCK_MISSPELLINGS = (
+    ' KEY', '  KEY', '\tKEY', '\ufeff\ufeffKEY', '- KEY', 'x\x85KEY',
+    'x\u2028KEY', 'x\u2029KEY', '"\\x4KEY"', '"KEY', '!<%C0%80> KEY',
+    '&NEW &NEW KEY', '&OLD KEY', '',
+)  # fmt: skip
+_BLOCK_COLONS = (':', ' : ', ':\t', ':  ', ' :', ': \t')
+# the values of a field that leave a block one a strict reader composes:
+# plain scalars a resolver gives each tag, quoted ones with their escapes,
+# block scalars, values that run over lines, flow and block collections with
+# a key named twice inside them, in two mappings of one line among them,
+# anchors with aliases that name them, tags
+# that state a type or resolve one, and the characters the parser alone
+# breaks a line at
+_BLOCK_SOUND = (
+    'v', 'v', 'a value', 'a value', 'true', 'null', '~', '', '', '', '1e3',
+    '0x1F', '2026-01-02', '2026-01-02T03:04:05Z', '<<', '=', "it's", 'a #b',
+    'v # c', '# c', 'k:v', 'caf\xe9 \u540d\u524d \U0001f600',
+    '"q"', '"a\\"b"', '"\\x41\\u00e9"', '"two\n  lines"', '"a\n\n  b"', "'s'",
+    "'it''s'", "'two\n  lines'", '"a # b"',
+    '|\n  lit\n  eral', '>\n  fold\n  ed', '|-\n  x\n', '>+\n  x\n\n', '|2\n   x',
+    '| # c\n  x', 'plain\n  continued', 'plain\n\n  far',
+    '[a, b]', '[a, [b, c]]', '{a: 1, b: 2}', '{a: 1, a: 2}', '[{a: 1, a: 2}]',
+    '{a: {b: 1, b: 2}}', '[a,\n  b]', '{a: 1,\n  b: 2}', '[\n  a\n ]',
+    '{[a]: b}', '{? a : b, ? a : c}', '{a: 1, a: 2, a: 3}',
+    '{{a: 1, a: 2}: {b: 1, b: 2}}', '{x: {a: 1, a: 2}, y: {b: 1, b: 2}}',
+    '[{a: 1, a: 2}, {b: 1, b: 2}, [{c: 1, c: 2}]]',
+    '\n- a\n- b', '\n  - a\n  - b', '\n- a: 1\n  a: 2', '\n  x: 1\n  y: 2',
+    '\n  x: 1\n  x: 2', '\n  x:\n    y: 1\n    y: 2', '\n  ? [a]\n  : b',
+    '\n  [a]: b', '\n  x: 1\n  "x": 2\n  y: {z: 1, z: 2}',
+    '&NEW v', '&NEW v', '&NEW [x, y]', '&NEW {x: 1}', '&NEW\n  x: 1', '*OLD',
+    '*OLD', '[*OLD, *OLD]', '&NEW [*NEW]', '{*OLD : x}', '[&NEW x, *NEW]',
+    '&NEW', '&NEW {x: *NEW}',
+    '!!str v', '! v', '! "v"', '! "!"', '!t v', '!!int x', '!<tag:a,2000:b> v',
+    '!!map {a: 1}', '!!merge v', '!<!> 1', '!', '!!null', '! |\n  12',
+    '!<%E4%B8%AD> v', '!<a%00b> v',
+    'a\x85b: c', 'a\u2028b: c', 'a\u2029b: c', 'x\ufeffy', 'x\ty', '\ta',
+    '[\n a\n]',
+)  # fmt: skip
+# the values that leave a block one a strict reader rejects: a colon or an
+# indicator where none can stand, escapes that do not decode, quotes and
+# brackets left open, text after a closed one, lines indented too little or
+# by a tab, an alias with no anchor and an anchor stated twice, a tag that
+# does not decode or whose handle no directive states, and the characters a
+# reader refuses
+_BLOCK_FAULTY = (
+    'Text with: a colon', '- x', '? x', ': x', '@x', '`x', '%x', '"\\q"',
+    '"\\x4"', '"\\uD800"', '"\\U00110000"', '"\\xZZ"', '"\\u12"', '"open',
+    "'open", '"a" b', '"a": b', '|\n\ttab', '>\nx', '|0\n x', '|x',
+    'plain\n  continued\n  more: text', 'plain\nnot indented', '[a, b', '{a: 1',
+    '[a, b]]', '[a, b] x', '\n  x: 1\n y: 2', '\n  - a\n - b', '\n\tx: 1',
+    '*nope', '&NEW *NEW', '[&NEW x, &NEW y]', '&OLD v', '&', '* a',
+    '!<%C0%80> v', '!<%C0%80> {b: *nope}', '!<%F4%90%80%80> [a]', '!<%C3> v',
+    '!e!x v', 'x\x01y', 'x\x7fy', 'x\ufffey', 'a\x0bb', 'a\u2028b',
+)  # fmt: skip
+# parts of two fields or more that a reader composes and finds something in:
+# a key named twice, in two spellings or on one line, an alias for a key, a
+# key that is no scalar, a merge key, a node reached twice, and several
+# findings on the lines of one part
+_BLOCK_GROUPS = (
+    'KEY: v\nKEY: w\n', 'KEY: v\n"KEY": w\n', 'KEY: v\nother: x\nKEY: w\n',
+    'KEY: v\x85KEY: w\n', 'KEY: v\u2028j: w\nKEY: x\n', '&NEW KEY: v\n*NEW : w\n',
+    'x: &NEW KEY\n*NEW : w\n', '&NEW [KEY]: v\n*NEW : w\n',
+    'x: &NEW\n  y: 1\n*NEW : w\n', '&NEW KEY: v\nother:\n  - x\n\n*NEW : w\n',
+    'KEY: &NEW {x: 1}\n<<: *NEW\n', '<<: {x: 1}\nKEY: v\n', '<<: v\n<<: w\n',
+    'KEY: &NEW [x]\nother: *NEW\n', 'KEY: &NEW v\nKEY: *NEW\n', '[KEY]: v\n',
+    '{KEY: v}: w\n', '? [KEY]\n: v\n', '? KEY\n? KEY\n',
+    'KEY:\n  x: 1\n  x: 2\n  y: {z: 1, z: 2}\nKEY: w\n',
+    'KEY: {a: 1, a: 2}\nj: [{b: 1, b: 2}]\nj: {c: 1, c: 2}\n',
+    'j:\n  text\nKEY: v\n more\n', '[KEY]: v\n{KEY: w}: x\nKEY: y\nKEY: z\n',
+    'KEY: {a: 1, a: 2}\x85j: {b: 1, b: 2}\n', '? {a: 1, a: 2}\n: {b: 1, b: 2}\n',
+    '{a: 1, a: 2}: {b: 1, b: 2}\nKEY: v\nKEY: {c: 1, c: 2}\n',
+)  # fmt: skip
+# parts a reader rejects by what one line is to another: an anchor stated
+# twice, on a node whose tag does not decode among them, a second document,
+# a bracket or a quote left open above a field, and text above a field
+_BLOCK_CLASHES = (
+    'KEY: &NEW x\nj: &NEW y\n', 'KEY: v\n...\nKEY: w\n', 'KEY: v\n---\nj: w\n',
+    'KEY: &NEW x\nj: &NEW !<%C0%80> y\n', 'KEY: &NEW x\nj: !<%C0%80> &NEW [y]\n',
+    'KEY: &NEW x\n&NEW !<%ED%A0%80> j: y\n', 'KEY: !<%C0%80> [*none, &NEW x, &NEW y]\n',
+    'KEY: [a\nj: b\n', 'KEY: "a\nj: b\n', 'text\nKEY: v\n', 'KEY:v\nj: w\n',
+    'text\n\nmore\nKEY: v\n', '# c\ntext\n  more\nKEY: v\n', '- item\ntext\nKEY: v\n',
+    'j: w\ntext\nKEY: v\n', 'j: w\n\ntext\n\n\nmore\n  yet\nKEY: v\n',
+)  # fmt: skip
+# the lines between two fields a reader reads past, comments and blank lines
+# with a byte order mark before some, and the ones it does not: the ends and
+# starts of a document, a directive, and lines no key opens
+_BLOCK_BETWEEN = (
+    '# c\n', '# c\n', '\n', '\n', '  \n', '  # c\n', '#\n', '\ufeff\n',
+    '\ufeff# c\n', '\r\n', '  - x\n', '\ufeff\ufeff\n',
+)  # fmt: skip
+_BLOCK_BREAKS = (
+    '...\n', '---\n', '--- # c\n', '- item\n', 'text\n', 'more text\n', '\x0c\n',
+    '%YAML 1.1\n', ' text: x\n', '\t\n',
+)  # fmt: skip
+# bodies that are no block mapping of plain keys: flow collections, scalars,
+# sequences, nothing, more than one document, directives, mappings indented
+# as a whole or opened by an explicit key, a merge key or a node property,
+# text no document opens with, and a bracket left open above lines of white
+# space alone, where a finding names the last line that holds content
+_BLOCK_ROOTS = (
+    '{name: a, desc: b}', '{name: a,\n desc: b}', '{name: a, name: b}',
+    '{name: a}\ndesc: b', '[a, b]', '- a\n- b', '- name: a\n  name: b',
+    'just a sentence', 'a sentence\nof two lines', 'a sentence\nname: a',
+    'a sentence\n\nand more\nname: a\ndesc: b', '# c\ntext\nname: a',
+    'name: a\ntext\ndesc: b', 'name: a\n- item\ntext\ndesc: b',
+    'name: a\n\n\ntext\n\nmore\ndesc:b\nk: v', 'name:a\ndesc: b',
+    '"quoted"', "'quoted'\nname: a", '|\n text', '', '# only a comment',
+    '\n\n', '   ', '~', '*a', '&a x', '!!str', '...', '... x', '--- \nname: a',
+    '--- name: a', '---\nname: a\n---\nname: b', 'name: a\n...\nname: b',
+    'name: a\n...\n', 'name: a\n--- |\n  x', '%YAML 1.1\n---\nname: a',
+    '%YAML 1.1\nname: a', '%TAG !e! tag:%C0%80\n--- # doc\nname: a',
+    'name: a\n...\n%TAG !e! tag:%C0%80\n--- # d\nb: 2', '%FOO\n---\nname: a',
+    '  name: a\n  desc: b', '\tname: a', 'name: a\n desc: b', ' name: a\ndesc: b',
+    '? a\n: b\n? c\n: d', '? a\n? b', '<<: {a: 1}\nname: x', '<<: *a\nname: x',
+    '&r\nname: a', '!!map\nname: a', '!!set\n? a\n? b', '&r\n*r : x',
+    '{', '}', ']', '[', ':', '- ', '? ', '@a', '`a', '%', '! ', 'key', 'a: b: c',
+    'name: a\x01\ndesc: b', '\x01', 'name: a\n\x7f', 'a: 1\nb: \ufffe\nc: 2',
+    'name: [a,\ndesc: b', 'name: {a: 1\ndesc: b\n', 'name: "a\ndesc: b',
+    'name: a\n  \t', 'name: a\n\t', 'name: [a\n   \n \n',
+    '\ufeff\ufeffname: a\nname: b', '\ufeff\ufeffname: a\ndesc: [a\n',
+    '\ufeff\ufeff# c\nname: &a b\n*a : c\nd:\n  e: 1\n  e: 2',
+    '\ufeff\ufeffname: a\ntext\n\nmore\ndesc: b', '\ufeff\ufeffname: &a b\ndesc: &a c',
+    'name: [\n   \n \n', 'k: {a: [\n \t\n', '[a,\n  \n\n \n', '%YAML 1.2\n  \n \n',
+    'name: a\nj: {\n\xa0\n\n', 'name: a\nj: [[\n \n\t\n \n',
+)  # fmt: skip
+# the lines that open and close a block: the fence most often, one after a
+# byte order mark or two, one with white space around it, none, and lines
+# that are none
+_BLOCK_OPENINGS = (
+    '---', '---', '---', '---', '---', '---', '---', '---', '---', '---',
+    '\ufeff---', '--- ', '---\t', ' ---', '\ufeff\ufeff---', '\ufeff ---', '',
+    '----', '--- x', '...', '-- -',
+)  # fmt: skip
+_BLOCK_CLOSINGS = (
+    '---', '---', '---', '---', '---', '---', '---', '---', '---', '---',
+    '--- ', '---\t\r', '', '...', ' ---', '----', '\ufeff---',
+)  # fmt: skip
+# lines of white space alone that end a body, where a finding past the end of
+# the content names the last line that holds any
+_BLOCK_TAILS = ('  \n', '\t\n', ' \t', '   \n \n', '\n\n\n', ' \n\t', '\xa0\n', '\x0c')
+# how many parts a drawn block holds at most, the depths a drawn nest
+# reaches, either side of the deepest v1 reads, and how many lines of a nest
+# by indentation a drawn block holds
+_BLOCK_PARTS = 8
+_BLOCK_DEPTHS = (99, 100, 100, 101, 101, 102, 130)
+_BLOCK_INDENTED = (3, 30, 120)
 # the characters a walk of a pattern draws where the pattern takes any of a
 # class: ones of each class `re` names, and the ones a page is marked up with
 _WALKED = (
@@ -1282,6 +1448,59 @@ def cut_block(block: str) -> list[list[str]]:
     return [block.split(_NEWLINE)]
 
 
+def block(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a frontmatter block: a changed one, or fences around a body of the grammar of a block.
+
+    A changed block takes a part of the grammar now and then. A body is a
+    YAML text, a nest of collections about as deep as v1 reads, a root that
+    is no block mapping of plain keys, or most often a run of fields with
+    lines between them.
+    """
+    if known and (generator.random() < 0.3):
+        value = _changed(generator, known, breaks=True)
+        if generator.random() < 0.5:
+            at = generator.randint(0, len(value))
+            value = value[:at] + _block_parts(generator, 1) + value[at:]
+        return value
+    opening = generator.choice(_BLOCK_OPENINGS)
+    closing = generator.choice(_BLOCK_CLOSINGS)
+    lines = [opening] if opening else []
+    lines.append(body(generator, ()))
+    return _NEWLINE.join(lines) + closing
+
+
+def body(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the body of a block, the lines between its fences: a changed one, or one of the grammar.
+
+    A body of the grammar is a run of parts most often, and else a YAML
+    text, a nest of collections about as deep as v1 reads, or a root that
+    is no block mapping of plain keys. It ends with a newline, as the body
+    v1 hands its reader does, but for a few, and a few end with lines of
+    white space alone.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.2):
+        return _changed(generator, known, breaks=True)
+    if drawn < 0.28:
+        written = yaml(generator, ())
+    elif drawn < 0.4:
+        written = _block_nest(generator)
+    elif drawn < 0.5:
+        written = generator.choice(_BLOCK_ROOTS)
+    else:
+        written = _block_parts(generator, generator.randint(0, _BLOCK_PARTS))
+    if not (written.endswith(_NEWLINE) or (generator.random() < 0.05)):
+        written += _NEWLINE
+    if generator.random() < 0.06:
+        written += generator.choice(_BLOCK_TAILS)
+    return written
+
+
+def cut_body(block: str) -> list[str]:
+    """Return the body of ``block`` as the one value it gives: the lines between its fences, each with its newline."""
+    return [''.join(f'{line}\n' for line in block.split(_NEWLINE)[1:-1])]
+
+
 def quoted(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw a text with quotes, backslashes and characters ``repr`` escapes put in."""
     value = text(generator, known)
@@ -1944,7 +2163,7 @@ TEXT = Kind(name='text', draw=text)
 MARKS = Kind(name='marks', draw=marks)
 #: a frontmatter block, the text of an index, and a YAML text: each also
 #: takes every one a corpus holds
-BLOCK = Kind(name='block', draw=text, pool=BLOCKS)
+BLOCK = Kind(name='block', draw=block, pool=BLOCKS)
 INDEX = Kind(name='index', draw=index, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 #: a pattern, which an engine may refuse where the judge calls it outside
@@ -1976,6 +2195,7 @@ KEY_LINE = Kind(name='key line', draw=key_line, pool=BLOCKS, cut=cut_key_lines)
 FIELD_BODY = Kind(name='field body', draw=field_body, pool=BLOCKS, cut=cut_bodies)
 FIELD = Kind(name='field', draw=field_text, pool=BLOCKS, cut=cut_fields)
 BLOCK_LINES = Kind(name='block lines', draw=block_lines, pool=BLOCKS, cut=cut_block)
+BODY = Kind(name='body', draw=body, pool=BLOCKS, cut=cut_body)
 #: the depth of flow collections a walk starts at, the depth it stops past,
 #: the quote a line above leaves open, and v1's tuples of the spellings of no
 #: value
@@ -2083,6 +2303,12 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     '_closing_quote': {'value': BLOCK_LINE, 'start': QUOTE_START},
     '_flow_close': {'value': BLOCK_LINE, 'start': QUOTE_START},
     '_quote_close': {'value': QUOTED_VALUE},
+    'is_nonmapping_frontmatter': {'frontmatter': BLOCK},
+    'is_unaddressable_frontmatter': {'frontmatter': BLOCK},
+    'frontmatter_issues': {'frontmatter': BLOCK},
+    '_nested_too_deep': {'body': BODY},
+    '_compose_block': {'frontmatter': BLOCK},
+    '_continues_a_scalar': {'line': BLOCK_LINE},
     'split_lines': {'text': TEXT},
     'str_strip': {'text': TEXT, 'chars': CHARS},
     'str_lstrip': {'text': TEXT, 'chars': CHARS},
@@ -2278,6 +2504,99 @@ def _piece(generator: random.Random) -> str:
     if drawn < 0.76:
         return generator.choice(_YAML_CHARACTERS)
     return _token(generator, breaks=True)
+
+
+def _block_parts(generator: random.Random, count: int) -> str:
+    """Draw ``count`` parts of the body of a block, each a field, a group of fields or a line between two.
+
+    A field is a key, a colon and a value. Three bodies in five hold only
+    parts a strict reader composes, so that a body of several parts is
+    composed whole and its findings are those of its keys; in the others
+    one part in three is one it rejects. Most keys are plain and most
+    colons have one space after them. Now and then the colon has no blank
+    after it, which a reader takes for text, or the key is an explicit
+    one, on a line of its own. An anchor a part states is one no part
+    before it states, and an alias names an anchor of a part before it, or
+    none where there is none yet.
+    """
+    parts = []
+    anchors = 0
+    composed = generator.random() < 0.6
+    for _ in range(count):
+        drawn = generator.random()
+        sound = composed or (generator.random() < 0.67)
+        if drawn < 0.12:
+            part = generator.choice(_BLOCK_BETWEEN if sound else _BLOCK_BREAKS)
+        elif drawn < 0.27:
+            part = generator.choice(_BLOCK_GROUPS if sound else _BLOCK_CLASHES)
+        else:
+            spelled = 'KEY'
+            if generator.random() < 0.25:
+                spellings = _BLOCK_SPELLINGS if sound else _BLOCK_MISSPELLINGS
+                spelled = generator.choice(spellings)
+            colon = (
+                ': ' if generator.random() < 0.8 else generator.choice(_BLOCK_COLONS)
+            )
+            value = generator.choice(_BLOCK_SOUND if sound else _BLOCK_FAULTY)
+            form = generator.random()
+            if (form < 0.1) and not sound:
+                part = f'{spelled}:{value.lstrip()}\n'
+            elif form < 0.15:
+                part = f'? {spelled}\n: {value}\n'
+            else:
+                part = f'{spelled}{colon}{value}\n'
+        key = generator.choice(_BLOCK_KEYS)
+        old = f'a{generator.randrange(anchors)}' if anchors else 'none'
+        parts.append(
+            part.replace('KEY', key).replace('NEW', f'a{anchors}').replace('OLD', old)
+        )
+        anchors += 'NEW' in part
+    return ''.join(parts)
+
+
+def _block_nest(generator: random.Random) -> str:
+    """Draw a body whose collections nest about as deep as v1 reads, among other fields.
+
+    The nest is of flow brackets on one line or across lines, of the
+    indicators of items or of explicit keys, or of both, where v1 counts
+    it; or it is inside a quoted scalar, a block scalar, a continued plain
+    value or a comment, or made by indentation alone, where v1 does not.
+    """
+    depth = generator.choice(_BLOCK_DEPTHS)
+    half = generator.randint(0, depth)
+    opened, closed = generator.choice((('[', ']'), ('{a: ', '}'), ('[', ''), ('{', '')))
+    nests = (
+        f'k: {opened * depth}x{closed * depth}',
+        f'{opened * depth}x{closed * depth}',
+        f'k: {opened * half}\n  {opened * (depth - half)}x{closed * depth}',
+        f'k: {opened * half}"{closed}" # ]\n  {opened * (depth - half)}x',
+        f'k: [{opened * half}\n\n  # {opened * depth}\n  {opened * (depth - half - 1)}',
+        f'k: !!seq &a {opened * depth}x{closed * depth}',
+        f'- {opened * (depth - 1)}x{closed * (depth - 1)}',
+        '- ' * depth + 'x',
+        '? ' * depth + 'x',
+        '-\t' * depth + 'x',
+        '- ' * half + '? ' * (depth - half) + 'x',
+        '  ' + '-   ' * depth,
+        'k:\n' + '- ' * depth + 'x',
+        f'k: "{opened * depth}"',
+        f"k: '{opened * half}\n  {opened * (depth - half)}'",
+        f'k: |\n  {opened * depth}\n  {"- " * depth}',
+        f'k: >-\n  {opened * depth}\nj: {opened * half}',
+        f'k: v\n  {opened * depth}\n  {"- " * depth}',
+        f'# {opened * depth}\nk: {opened * 3}x{closed * 3}',
+        f'k: v # {opened * depth}',
+        f'k: x{opened * depth}',
+        ''.join(' ' * level + '? -\n' for level in range(depth)),
+    )
+    nest = generator.choice(nests)
+    if generator.random() < 0.15:
+        lines = generator.choice(_BLOCK_INDENTED)
+        nest = ''.join(f'{" " * level}a{level % 3}:\n' for level in range(lines))
+        nest += f'{" " * lines}- {"[" * depth}'
+    before = _block_parts(generator, generator.randint(0, 2))
+    after = _block_parts(generator, generator.randint(0, 1))
+    return f'{before}{nest}\n{after}'
 
 
 def _long_key(generator: random.Random) -> str:

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 thiserror.workspace = true
 wiki-pytext.workspace = true
+wiki-yaml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

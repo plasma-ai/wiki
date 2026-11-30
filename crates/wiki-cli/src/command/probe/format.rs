@@ -10,6 +10,7 @@ use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
+pub(super) mod block;
 pub(super) mod grammar;
 pub(super) mod index;
 pub(super) mod page;

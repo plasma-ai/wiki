@@ -78,6 +78,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_is_plain_safe","rust":"wiki_format::frontmatter::scalar::is_plain_safe"}
     {"name":"yaml_resolve","rust":"wiki_format::frontmatter::resolve::ScalarTag::resolve"}
     {"name":"yaml_constructs","rust":"wiki_format::frontmatter::resolve::ScalarTag::construct"}
+    {"name":"is_nonmapping_frontmatter","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_nonmapping"}
+    {"name":"is_unaddressable_frontmatter","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_unaddressable"}
+    {"name":"frontmatter_issues","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues"}
+    {"name":"_nested_too_deep","rust":"wiki_format::frontmatter::block::nested_too_deep"}
+    {"name":"_compose_block","rust":"wiki_format::frontmatter::block::Block::compose"}
+    {"name":"_continues_a_scalar","rust":"wiki_format::frontmatter::block::continues_a_scalar"}
     {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
     {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
     {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
@@ -203,6 +209,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"IMPLICIT_VALUE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:=)$","rust":"wiki_format::patterns::IMPLICIT_VALUE"}
     {"flags":"","name":"IMPLICIT_YAML","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:!|&|\\*)$","rust":"wiki_format::patterns::IMPLICIT_YAML"}
     {"flags":"x","name":"TIMESTAMP_REGEXP","operations":["search","match","fullmatch","finditer"],"pattern":"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$","rust":"wiki_format::patterns::TIMESTAMP_REGEXP"}
+    {"flags":"","name":"NON_PRINTABLE","operations":["search","match","fullmatch","finditer"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["search","match","fullmatch","finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     "#);
     Ok(())
@@ -426,6 +433,58 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `nulls` is not a tuple of strings"}
     {"invalid":"the argument for `nulls` is not a tuple of strings"}
     "##);
+    Ok(())
+}
+
+/// Checks the answers for a composed block in the forms the spec states:
+/// v1's tuple of the kind, the fields as a mapping of each key to its text,
+/// style and tag or to null for a collection, the findings with their
+/// causes, the key lines with the empty text for a key that is no scalar,
+/// and whether a node is aliased; the findings alone as a list; the body
+/// line that nests too deep, or null; and the three verdicts.
+#[test]
+fn a_block_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let deep = format!(
+        r#"{{"name": "_nested_too_deep", "args": {{"body": "k: v\nj: {}\n"}}}}"#,
+        "[".repeat(101)
+    );
+    let requests = [
+        r#"{"name": "_compose_block", "args": {"frontmatter": "---\nname: page\ntitle: 'Q'\ndesc: \"d\\u00e9\"\nnote: |\n  lit\nfold: >\n  ed\ntags: [a, b]\nwhen: !!str 2026-01-02\n[x]: y\n---"}}"#,
+        r#"{"name": "_compose_block", "args": {"frontmatter": "---\nname: a\nname: b\nk:\n  x: 1\n  x: 2\nl: &n [*n]\n---"}}"#,
+        r#"{"name": "_compose_block", "args": {"frontmatter": "---\nname: \"\\x4\"\n---"}}"#,
+        r#"{"name": "_compose_block", "args": {"frontmatter": "---\n- a\n---"}}"#,
+        r#"{"name": "_compose_block", "args": {"frontmatter": "---\n---"}}"#,
+        r#"{"name": "frontmatter_issues", "args": {"frontmatter": "---\n&k name: a\n*k : b\ndesc: [\n---"}}"#,
+        r#"{"name": "frontmatter_issues", "args": {"frontmatter": "---\n&k name: a\n*k : b\n---"}}"#,
+        r#"{"name": "is_nonmapping_frontmatter", "args": {"frontmatter": "---\njust text\n---"}}"#,
+        r#"{"name": "is_nonmapping_frontmatter", "args": {"frontmatter": "---\nname: a\n---"}}"#,
+        r#"{"name": "is_unaddressable_frontmatter", "args": {"frontmatter": "---\n{name: a}\n---"}}"#,
+        r#"{"name": "is_unaddressable_frontmatter", "args": {"frontmatter": "---\nname: a\n---"}}"#,
+        deep.as_str(),
+        r#"{"name": "_nested_too_deep", "args": {"body": "k: [[v]]\n"}}"#,
+        r#"{"name": "_continues_a_scalar", "args": {"line": "  more text"}}"#,
+        r#"{"name": "_continues_a_scalar", "args": {"line": "key: value"}}"#,
+        r#"{"name": "_continues_a_scalar", "args": {"line": "- item"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"items":["invalid",{"items":[["name",{"items":["page",null,"tag:yaml.org,2002:str"],"~":"tuple"}],["title",{"items":["Q","'","tag:yaml.org,2002:str"],"~":"tuple"}],["desc",{"items":["dé","\"","tag:yaml.org,2002:str"],"~":"tuple"}],["note",{"items":["lit\n","|","tag:yaml.org,2002:str"],"~":"tuple"}],["fold",{"items":["ed\n",">","tag:yaml.org,2002:str"],"~":"tuple"}],["tags",null],["when",{"items":["2026-01-02",null,"tag:yaml.org,2002:str"],"~":"tuple"}]],"~":"map"},{"items":[{"items":[11,"a key is not a scalar","nonscalar_key"],"~":"tuple"}],"~":"tuple"},{"items":[{"items":["name",1],"~":"tuple"},{"items":["title",2],"~":"tuple"},{"items":["desc",3],"~":"tuple"},{"items":["note",4],"~":"tuple"},{"items":["fold",6],"~":"tuple"},{"items":["tags",8],"~":"tuple"},{"items":["when",9],"~":"tuple"},{"items":["",10],"~":"tuple"}],"~":"tuple"},false],"~":"tuple"}}
+    {"returned":{"items":["mapping",{"items":[["name",{"items":["a",null,"tag:yaml.org,2002:str"],"~":"tuple"}],["k",null],["l",null]],"~":"map"},{"items":[{"items":[3,"duplicate key 'name' (first at line 2)","duplicate_key"],"~":"tuple"},{"items":[6,"duplicate key 'x' in a nested mapping","duplicate_key"],"~":"tuple"}],"~":"tuple"},{"items":[{"items":["name",1],"~":"tuple"},{"items":["name",2],"~":"tuple"},{"items":["k",3],"~":"tuple"},{"items":["l",6],"~":"tuple"}],"~":"tuple"},true],"~":"tuple"}}
+    {"returned":{"items":["invalid",{"items":[],"~":"map"},{"items":[{"items":[2,"did not find expected hexadecimal number","escape"],"~":"tuple"}],"~":"tuple"},{"items":[],"~":"tuple"},false],"~":"tuple"}}
+    {"returned":{"items":["nonmapping",{"items":[],"~":"map"},{"items":[{"items":[1,"frontmatter is not a mapping","nonmapping"],"~":"tuple"}],"~":"tuple"},{"items":[],"~":"tuple"},false],"~":"tuple"}}
+    {"returned":{"items":["empty",{"items":[],"~":"map"},{"items":[],"~":"tuple"},{"items":[],"~":"tuple"},false],"~":"tuple"}}
+    {"returned":[{"items":[4,"did not find expected node content","parse"],"~":"tuple"}]}
+    {"returned":[{"items":[3,"key 'name' is an alias of the node at line 2","duplicate_key"],"~":"tuple"}]}
+    {"returned":true}
+    {"returned":false}
+    {"returned":true}
+    {"returned":false}
+    {"returned":1}
+    {"returned":null}
+    {"returned":true}
+    {"returned":false}
+    {"returned":false}
+    "#);
     Ok(())
 }
 
