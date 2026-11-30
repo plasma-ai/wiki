@@ -65,6 +65,14 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"RE_UPPER","rust":"wiki_pytext::unicode::RE_UPPER"}
     {"name":"RE_CASES","rust":"wiki_pytext::unicode::RE_CASES"}
     {"name":"nfc","rust":"wiki_pytext::unicode::nfc"}
+    {"name":"re_search","rust":"wiki_pytext::re::pattern::Pattern::search"}
+    {"name":"re_match","rust":"wiki_pytext::re::pattern::Pattern::match_start"}
+    {"name":"re_fullmatch","rust":"wiki_pytext::re::pattern::Pattern::fullmatch"}
+    {"name":"re_finditer","rust":"wiki_pytext::re::pattern::Pattern::finditer"}
+    {"name":"re_findall","rust":"wiki_pytext::re::pattern::Pattern::findall"}
+    {"name":"re_split","rust":"wiki_pytext::re::pattern::Pattern::split"}
+    {"name":"re_sub","rust":"wiki_pytext::re::pattern::Pattern::sub"}
+    {"name":"re_escape","rust":"wiki_pytext::re::pattern::escape"}
     "#);
     Ok(())
 }
@@ -91,6 +99,45 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     {"returned":[[105,[305]],[115,[383]],[181,[956]]]}
     {"returned":[[304,[105,775]]]}
     {"returned":"é"}
+    "#);
+    Ok(())
+}
+
+/// Checks the answers of the pattern functions, in the forms the spec
+/// states: a match as the spans of its groups in code points with its named
+/// groups, Python's lists, a tuple for each match of a pattern with two
+/// groups, Python's error where Python raises, and a refusal of a construct
+/// outside the supported set.
+#[test]
+fn a_pattern_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "re_search", "args": {"pattern": "(?P<w>\\w+)(x)?", "flags": "", "text": "é n²"}}"#,
+        r#"{"name": "re_match", "args": {"pattern": "b", "flags": "i", "text": "Ba"}}"#,
+        r#"{"name": "re_fullmatch", "args": {"pattern": "a|ab", "flags": "", "text": "ab"}}"#,
+        r#"{"name": "re_finditer", "args": {"pattern": "\\b", "flags": "", "text": "a b"}}"#,
+        r#"{"name": "re_findall", "args": {"pattern": "(a)(b)?", "flags": "", "text": "aab"}}"#,
+        r#"{"name": "re_split", "args": {"pattern": "(-)|x", "flags": "", "text": "a-bxc"}}"#,
+        r#"{"name": "re_sub", "args": {"pattern": "x*", "flags": "", "text": "abxd", "repl": "-"}}"#,
+        r#"{"name": "re_sub", "args": {"pattern": "a", "flags": "", "text": "a", "repl": "\\g<nope>"}}"#,
+        r#"{"name": "re_escape", "args": {"text": "a.b c"}}"#,
+        r#"{"name": "re_search", "args": {"pattern": "a**", "flags": "", "text": "a"}}"#,
+        r#"{"name": "re_search", "args": {"pattern": "a*+", "flags": "", "text": "a"}}"#,
+        r#"{"name": "re_search", "args": {"pattern": "a", "flags": "u", "text": "a"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[[[0,1],[0,1],null],[["w",[0,1]]]]}
+    {"returned":[[[0,1]],[]]}
+    {"returned":[[[0,2]],[]]}
+    {"returned":[[[[0,0]],[]],[[[1,1]],[]],[[[2,2]],[]],[[[3,3]],[]]]}
+    {"returned":[{"items":["a",""],"~":"tuple"},{"items":["a","b"],"~":"tuple"}]}
+    {"returned":["a","-","b",null,"c"]}
+    {"returned":"-a-b--d-"}
+    {"raised":"IndexError","text":"unknown group name 'nope'"}
+    {"returned":"a\\.b\\ c"}
+    {"raised":"PatternError","text":"multiple repeat at position 2"}
+    {"refused":"unsupported construct: possessive quantifier"}
+    {"invalid":"the argument for `flags` is not letters of i, m, s and x"}
     "#);
     Ok(())
 }

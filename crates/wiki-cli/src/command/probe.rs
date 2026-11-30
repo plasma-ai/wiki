@@ -47,6 +47,38 @@ enum Outcome {
     /// The function returned the value, in the form Python's own value has
     /// as JSON.
     Returned(Value),
+    /// The function raised where Python raises: the exception Python raises
+    /// there, with the text the engine gives it.
+    Raised {
+        /// The exception.
+        exception: Exception,
+        /// Its text.
+        text: String,
+    },
+    /// The engine does not run the input, for the reason its message
+    /// gives.
+    Refused(String),
+}
+
+/// An exception of Python's that an answer names.
+#[derive(Clone, Copy)]
+enum Exception {
+    /// `re.PatternError`, the error of `re` for a pattern or a replacement it
+    /// does not take.
+    PatternError,
+    /// `IndexError`, which `re` raises for a replacement that names no group
+    /// of the pattern.
+    IndexError,
+}
+
+impl Exception {
+    /// Returns the name of the exception's type, as Python spells it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::PatternError => "PatternError",
+            Self::IndexError => "IndexError",
+        }
+    }
 }
 
 /// Runs the `_probe` command.
@@ -67,6 +99,10 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
         }
         let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line)) {
             Ok(Outcome::Returned(value)) => json!({"returned": value}),
+            Ok(Outcome::Raised { exception, text }) => {
+                json!({"raised": exception.name(), "text": text})
+            }
+            Ok(Outcome::Refused(message)) => json!({"refused": message}),
             Err(error) => json!({"invalid": chain(&error)}),
         };
         output.data(&answer.to_string())?;
@@ -79,7 +115,10 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
 /// Returns every function the probe answers for, in the order `--list` prints
 /// them.
 fn entries() -> impl Iterator<Item = &'static Entry> {
-    format::ENTRIES.iter().chain(pytext::ENTRIES)
+    format::ENTRIES
+        .iter()
+        .chain(pytext::unicode::ENTRIES)
+        .chain(pytext::re::ENTRIES)
 }
 
 /// Answers the request one line of stdin holds.
