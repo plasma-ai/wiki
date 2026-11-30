@@ -69,6 +69,7 @@ pub(super) fn translate(tree: &Tree, boundary: Boundary, dollar: Dollar) -> Stri
         text: String::new(),
         boundary,
         dollar,
+        look_behinds: 0,
     };
     writer.node(&tree.root);
     writer.text
@@ -78,6 +79,8 @@ struct Writer {
     text: String,
     boundary: Boundary,
     dollar: Dollar,
+    /// How many look-behinds hold the node being written.
+    look_behinds: usize,
 }
 
 impl Writer {
@@ -136,7 +139,13 @@ impl Writer {
                     (true, false) => "(?<=",
                     (true, true) => "(?<!",
                 });
-                self.node(node);
+                if *behind {
+                    self.look_behinds += 1;
+                    self.node(node);
+                    self.look_behinds -= 1;
+                } else {
+                    self.node(node);
+                }
                 self.text.push(')');
             }
             Node::Backreference(group) => {
@@ -149,10 +158,20 @@ impl Writer {
     /// Writes a repeat. One of at most one round is written as the choice
     /// it is, between the item and nothing: the native engines take no
     /// quantifier on an item of no width, such as a lookaround, and a choice
-    /// tries the same things in the same order.
+    /// tries the same things in the same order. Inside a look-behind, one of
+    /// no round is written as a negative lookahead of what never matches: a
+    /// look-behind needs one width, and Python gives a repeat of no round the
+    /// width 0.
     fn repeat(&mut self, min: u32, max: Option<u32>, lazy: bool, node: &Node) {
         match (min, max) {
             (1, Some(1)) => self.node(node),
+            (_, Some(0)) if self.look_behinds > 0 => {
+                // The item is never tried, and its groups still count.
+                self.text.push_str("(?!");
+                self.text.push_str(NOTHING);
+                self.node(node);
+                self.text.push(')');
+            }
             (_, Some(max @ (0 | 1))) => {
                 self.text.push_str("(?:");
                 if max == 0 {

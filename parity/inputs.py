@@ -169,6 +169,12 @@ _INLINE = ('i', 'm', 's', 'x', 'im', '-i', 'i-s', '-m', 's-i', 'a')
 _OUTSIDE = (
     '(?>a|ab)', 'a*+', 'a++', 'a{2}+', '(a)(?(1)b|c)', '(?a:\\w)', '(a*)*', '(a|)+',
 )  # fmt: skip
+# the pieces of a look-behind's body, each of one width, a repeat of no
+# round among them
+_BEHIND = (
+    'a', r'\w', r'\d', '.', '(?:a|b)', 'ab|cd', r'\b', '$', 'a{0}', '(?:ab){0}', r'\w{2}',
+    'a{,0}',
+)  # fmt: skip
 # pieces that break a pattern: an error of `re` is held as an error
 _BROKEN = (
     '(?', '(', ')', '[', '\\', '\\q', '{', '{1,', '{2,1}', 'a{4294967295}', '(?P<1>a)',
@@ -600,12 +606,16 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
         look = generator.choice(('=', '!', '<=', '<!'))
         if look.startswith('<'):
             # a look-behind takes a body of one width
-            body = ''.join(
-                generator.choice(
-                    ('a', r'\w', r'\d', '.', '(?:a|b)', 'ab|cd', r'\b', '$')
-                )
-                for _ in range(generator.randint(0, 3))
-            )
+            pieces = []
+            for _ in range(generator.randint(0, 3)):
+                if generator.random() < 0.1:
+                    # a group of no round still takes its number
+                    groups.count += 1
+                    groups.closed.append(groups.count)
+                    pieces.append('(a){0}')
+                else:
+                    pieces.append(generator.choice(_BEHIND))
+            body = ''.join(pieces)
         else:
             body = _alternation(generator, depth - 1, groups)
         return f'(?{look}{body})'

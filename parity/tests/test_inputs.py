@@ -26,8 +26,11 @@ __all__ = [
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
 
-# how many values a test draws
+# how many values a test draws, and how many patterns one that looks for each
+# construct outside the set draws: each of those is drawn about once in a
+# thousand patterns
 _DRAWS = 2_000
+_PATTERNS = 10_000
 # the parser of `re` and the node names of its parse tree
 _constants: Any = importlib.import_module('re._constants')
 _parser: Any = importlib.import_module('re._parser')
@@ -143,7 +146,7 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     an engine reads from a table of names it may not hold.
     """
     generator = random.Random('0/f')
-    drawn = [inputs.pattern(generator, ()) for _ in range(_DRAWS)]
+    drawn = [inputs.pattern(generator, ()) for _ in range(_PATTERNS)]
     nodes: set[str] = set()
     rejected = 0
     for value in drawn:
@@ -159,7 +162,7 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     }  # fmt: skip
     outside = {'POSSESSIVE_REPEAT', 'ATOMIC_GROUP', 'GROUPREF_EXISTS'}
     assert (inside | outside) <= nodes
-    assert _DRAWS * 0.05 < rejected < _DRAWS * 0.5
+    assert _PATTERNS * 0.05 < rejected < _PATTERNS * 0.5
     literals = set(inputs._literals())
     assert sum(
         any(value in literal for literal in literals) for value in drawn if value
