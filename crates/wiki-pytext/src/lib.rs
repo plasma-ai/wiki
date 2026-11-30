@@ -3,4 +3,5 @@
 
 #![forbid(unsafe_code)]
 
+pub mod re;
 pub mod unicode;

@@ -9,6 +9,7 @@ differently, and reads how the run reports it.
 
 from __future__ import annotations
 
+import itertools
 import json
 import pathlib
 from collections.abc import Mapping, Sequence
@@ -211,6 +212,14 @@ def _engine(
         name='standin',
         argv=(reference.argv[0], f'{script}', f'{path}'),
         identity=identity or {},
+    )
+
+
+def _turns(name: str, values: Sequence[Any], *, judged: str = '') -> inputs.Kind:
+    """Return a kind that gives ``values`` in turn, whatever the seed."""
+    turn = itertools.cycle(values)
+    return inputs.Kind(
+        name=name, draw=lambda generator, known: next(turn), judged=judged
     )
 
 
@@ -517,6 +526,69 @@ def test_refusal_is_excused_only_outside_the_supported_set(
     assert item.case.args == {'value': 'x+'}
     assert item.got == {'refused': 'not supported'}
     assert result.report['functions']['quote']['excused'] == 1
+    assert result.findings == ()
+
+
+@_needs_git
+def test_error_of_re_is_held_without_its_words(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A pattern ``re`` rejects is one an engine rejects too, in words of its own.
+
+    ``re`` raises an error of its own on the first four patterns. The
+    engine raises on two of them, once in other words and once under
+    another type: both agree with the reference side and are counted. It
+    refuses the third, which the judge calls inside the set since ``re``
+    rejects it, and returns a value for the fourth: both show. ``re`` runs
+    the fifth, so an engine that raises on it shows too. The engine refuses
+    the last pattern twice: under the flag ``i`` the judge calls it outside
+    the set, for a backreference compared without case, and under no flag
+    it shows.
+    """
+    words = {'raised': 'PatternError', 'text': 'words of its own'}
+    drawn = [
+        ('(', '', words),
+        ('a{4294967295}', '', words),
+        (')', '', {'refused': 'not supported'}),
+        ('[z-a]', '', {'returned': None}),
+        ('x+', '', words),
+        ('(a)\\1', 'i', {'refused': 'not supported'}),
+        ('(a)\\1', '', {'refused': 'not supported'}),
+    ]
+    edits = [
+        (
+            {
+                'name': 're_search',
+                'args': {'pattern': pattern, 'flags': flags, 'text': 'x'},
+            },
+            answer,
+        )
+        for pattern, flags, answer in drawn
+    ]
+    second = _engine(tmp_path, engine, named, listed=['re_search'], edits=edits)
+    row = {
+        'pattern': _turns('pattern', [case[0] for case in drawn], judged='regex'),
+        'flags': _turns('flags', [case[1] for case in drawn], judged='flags'),
+        'text': _turns('text', ['x']),
+    }
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters={'re_search': row},
+        cases=len(drawn),
+        work=tmp_path / 'work',
+    )
+    shown = [
+        (item.case.args['pattern'], item.case.args['flags'])
+        for item in result.differences
+    ]
+    assert shown == [(')', ''), ('[z-a]', ''), ('x+', ''), ('(a)\\1', '')]
+    assert result.differences[0].expected['raised'] == 'PatternError'
+    assert result.report['functions']['re_search']['excused'] == 3
     assert result.findings == ()
 
 

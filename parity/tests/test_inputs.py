@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import random
 import re
 import unicodedata
+import warnings
+from typing import Any
 
 import pytest
 
@@ -16,17 +19,32 @@ __all__ = [
     'test_text_meets_what_the_page_format_compares_with',
     'test_known_values_are_drawn_changed',
     'test_marks_are_text_a_normal_form_changes',
+    'test_patterns_reach_the_set_and_what_lies_outside_it',
     'test_yaml_meets_the_limits_of_libyaml',
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
 
 # how many values a test draws
 _DRAWS = 2_000
+# the parser of `re` and the node names of its parse tree
+_constants: Any = importlib.import_module('re._constants')
+_parser: Any = importlib.import_module('re._parser')
 
 
 @pytest.mark.parametrize(
     'kind',
-    [inputs.LINE, inputs.TEXT, inputs.MARKS, inputs.BLOCK, inputs.INDEX, inputs.YAML],
+    [
+        inputs.LINE,
+        inputs.TEXT,
+        inputs.MARKS,
+        inputs.BLOCK,
+        inputs.INDEX,
+        inputs.YAML,
+        inputs.PATTERN,
+        inputs.FLAGS,
+        inputs.SUBJECT,
+        inputs.REPLACEMENT,
+    ],
     ids=lambda kind: kind.name,
 )
 def test_one_seed_draws_one_sequence(kind: inputs.Kind) -> None:
@@ -113,6 +131,39 @@ def test_marks_are_text_a_normal_form_changes() -> None:
     assert reordered
 
 
+def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
+    """Drawn patterns hold every kind of node, and some do not compile.
+
+    Each node the supported set names is drawn, so is a construct outside
+    it, and so is a pattern ``re`` rejects, whose error an engine must give
+    too. Some are v1's own patterns, changed. None names a character, which
+    an engine reads from a table of names it may not hold.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.pattern(generator, ()) for _ in range(_DRAWS)]
+    nodes: set[str] = set()
+    rejected = 0
+    for value in drawn:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', FutureWarning)
+                nodes |= _nodes(_parser.parse(value))
+        except (re.error, OverflowError):
+            rejected += 1
+    inside = {
+        'LITERAL', 'NOT_LITERAL', 'ANY', 'IN', 'AT', 'BRANCH', 'SUBPATTERN',
+        'MAX_REPEAT', 'MIN_REPEAT', 'ASSERT', 'ASSERT_NOT', 'GROUPREF',
+    }  # fmt: skip
+    outside = {'POSSESSIVE_REPEAT', 'ATOMIC_GROUP', 'GROUPREF_EXISTS'}
+    assert (inside | outside) <= nodes
+    assert _DRAWS * 0.05 < rejected < _DRAWS * 0.5
+    literals = set(inputs._literals())
+    assert sum(
+        any(value in literal for literal in literals) for value in drawn if value
+    )
+    assert not any('\\N{' in value for value in drawn)
+
+
 def test_yaml_meets_the_limits_of_libyaml() -> None:
     """Drawn YAML texts hold keys on both sides of the limit of a simple key.
 
@@ -149,3 +200,25 @@ def test_held_names_the_text_an_engine_cannot_hold() -> None:
     assert not inputs.held({'lines': ['a', f'b{lone}']})
     assert not inputs.held({'~': 'map', 'items': [[lone, 1]]})
     assert not inputs.held({lone: 1})
+
+
+# ------ helper functions
+
+
+def _nodes(parsed: Any) -> set[str]:
+    """Return the names of the nodes of a parse tree, and of every tree inside it."""
+    names = set()
+    for op, value in parsed:
+        names.add(f'{op}')
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for item in values:
+            if isinstance(item, _parser.SubPattern):
+                names |= _nodes(item)
+            elif isinstance(item, list):
+                names |= {
+                    name
+                    for branch in item
+                    if isinstance(branch, _parser.SubPattern)
+                    for name in _nodes(branch)
+                }
+    return names

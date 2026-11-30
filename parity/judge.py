@@ -189,7 +189,8 @@ def _constructs(parsed: Any, *, ignorecase: bool) -> list[str]:
     word and space classes with their negations, the anchors, capturing,
     non-capturing and named groups, alternation, greedy and lazy
     quantifiers, lookahead, lookbehind and backreferences. A backreference
-    that is compared without case is outside it.
+    that is compared without case is outside it, and so is a repeat of two
+    rounds or more of what can match the empty text.
     """
     result: list[str] = []
     for op, value in parsed:
@@ -212,6 +213,10 @@ def _constructs(parsed: Any, *, ignorecase: bool) -> list[str]:
             )
             result.extend(_constructs(inner, ignorecase=folded))
         elif op in (_constants.MAX_REPEAT, _constants.MIN_REPEAT):
+            # NOTE: `re` ends a repeat after a round that matched nothing and
+            #   keeps that round's groups, and no other engine does
+            if (value[1] >= 2) and (value[2].getwidth()[0] == 0):
+                result.append('repeat of what can match the empty text')
             result.extend(_constructs(value[2], ignorecase=ignorecase))
         elif op is _constants.POSSESSIVE_REPEAT:
             result.append('possessive quantifier')

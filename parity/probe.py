@@ -74,6 +74,10 @@ _TAIL = 2_000
 _TIMEOUT = 3_600
 # the last code point
 _LAST = 0x10FFFF
+# the errors `re` itself raises on a pattern or a replacement it does not
+# take, by the names an answer gives them: `re.error` is named
+# `PatternError` from Python 3.13 on
+_UNCOMPILED = frozenset({'PatternError', 'error', 'OverflowError', 'RecursionError'})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -759,6 +763,10 @@ def _compare(
                     found.setdefault(kind, Finding(kind, case.name, detail))
             if unanswered or _same(got, expected):
                 continue
+            # the words of a library's own error are no engine's to repeat
+            if ('raised' in got) and _uncompiled(expected, kinds):
+                tally['excused'] += 1
+                continue
             if ('refused' in got) and _outside(case, kinds, judge):
                 tally['excused'] += 1
                 continue
@@ -953,19 +961,38 @@ def _first(entries: Mapping[int, Sequence[int]], got: Mapping[str, Any]) -> str:
     return f'U+{differing[0]:04X}, the first of {len(differing)} code points'
 
 
+def _uncompiled(expected: Mapping[str, Any], kinds: Mapping[str, Kind]) -> bool:
+    """Return whether the reference side raised an error of ``re``'s own on a pattern.
+
+    Only a function with a parameter that takes a pattern counts. An engine
+    that raises on such a case agrees with the reference side, whatever
+    type and text it gives the error: the registry's entry for a library's
+    text excuses both.
+    """
+    if expected.get('raised') not in _UNCOMPILED:
+        return False
+    return any(kind.judged == 'regex' for kind in kinds.values())
+
+
 def _outside(case: Case, kinds: Mapping[str, Kind], judge: Optional[Judge]) -> bool:
     """Return whether an engine may refuse the case: an input is outside the set.
 
     Only a parameter whose kind the registry's refusal entry is about counts,
     and only where the judge of the reference side calls its argument
-    outside the supported set.
+    outside the supported set. A pattern is judged under the flags the case
+    gives the parameters whose kind is ``flags``.
     """
     if judge is None:
         return False
+    letters = ''.join(
+        case.args[parameter]
+        for parameter, kind in kinds.items()
+        if kind.judged == 'flags'
+    )
     for parameter, kind in kinds.items():
         value = case.args[parameter]
         if kind.judged == 'regex':
-            verdict = judge.ask(kind='regex', pattern=value, flags='')
+            verdict = judge.ask(kind='regex', pattern=value, flags=letters)
         elif kind.judged == 'zone':
             verdict = judge.ask(kind='zone', key=value)
         else:

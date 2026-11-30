@@ -15,9 +15,12 @@ sequence of cases wherever those calls and those corpora are the same.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import random
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
+
+from . import formatmap
 
 __all__ = []
 
@@ -135,11 +138,57 @@ _KEY_FORMS = (
 )  # fmt: skip
 # libyaml's limit of a simple key, in code points
 _KEY_LIMIT = 1024
-# how many tokens a drawn text may hold, how many changes a changed one, and
-# how many pieces a YAML text
+# the characters of a pattern's literals and of the text it runs over: ASCII
+# letters, the markup of a page, and letters whose case or class Python reads
+# otherwise than a native engine does (the long s, the Kelvin sign, the dotted
+# and dotless i, the final sigma, the micro sign, a superscript digit, an
+# Arabic digit, the sharp s, a ligature and a character past the BMP)
+_SUBJECT = (
+    'a', 'a', 'b', 'b', 'c', 'x', 'A', 'B', 'K', 'S', '1', '0', '9', '_', '-',
+    ' ', ' ', '\t', '\n', '\n', '.', ',', ':', '#', '|', '[', ']', '[[', ']]',
+    '*', '`', '<!--', '-->', '\xe9', '\xb2', '\xdf', '\u017f', '\u212a', '\u0130',
+    '\u0131', '\u03c3', '\u03c2', '\u03a3', '\xb5', '\u03bc', '\u0663', '\ufb01',
+    '\u1e9e', '\U0001f600', '\xa0', '\u2028', '\r', '\x0b',
+)  # fmt: skip
+# the escapes of a pattern: the classes, the anchors, and the characters
+# named by number or escaped, in a class or outside one
+_ESCAPES = (
+    r'\d', r'\D', r'\w', r'\W', r'\s', r'\S', r'\b', r'\B', r'\A', r'\Z', r'\z',
+    r'\n', r'\t', r'\x41', r'\u00e9', r'\U0001F600', r'\101', r'\0', r'\\', r'\.',
+    r'\[', r'\-', r'\ ', r'\u212a', r'\a', r'\f', r'\v', r'\#',
+)  # fmt: skip
+_CLASS_MEMBERS = (
+    r'\d', r'\D', r'\w', r'\W', r'\s', r'\S', r'\n', r'\b', r'\x41', r'\u00e9',
+    r'\\', r'\]', r'\-', 'a-c', 'A-Z', '0-9', 'x-\xe9', 'a-\u017f', r'\U00010400-\U0001044f',
+    r'\ud800-\udfff', '--', '&&', '~~', '||', '[', '-', '^',
+)  # fmt: skip
+# what a group of flags may name, inside the set and outside it, and the
+# constructs outside the set
+_INLINE = ('i', 'm', 's', 'x', 'im', '-i', 'i-s', '-m', 's-i', 'a')
+_OUTSIDE = (
+    '(?>a|ab)', 'a*+', 'a++', 'a{2}+', '(a)(?(1)b|c)', '(?a:\\w)', '(a*)*', '(a|)+',
+)  # fmt: skip
+# pieces that break a pattern: an error of `re` is held as an error
+_BROKEN = (
+    '(?', '(', ')', '[', '\\', '\\q', '{', '{1,', '{2,1}', 'a{4294967295}', '(?P<1>a)',
+    '(?<=a+)', '\\8', '*', '(?i', '(?-', '(?i-)', '(?-:a)', '(?P', '(?P>', '\\x4', '\\u12',
+    '\\U0011FFFF', '\\400', '[a', '[z-a]', '[\\d-a]', '(?L)', '(?P=zz)', 'a(?i)',
+)  # fmt: skip
+# the pieces of a replacement: text, references to a group by number and by
+# name, the escapes `re` reads in one, and references it rejects
+_REFERENCES = (
+    'x', '-', ' ', '\xe9', '\\1', '\\2', '\\g<0>', '\\g<1>', '\\g<2>', '\\g<n1>', '\\g<n2>',
+    '\\n', '\\t', '\\\\', '\\g<nope>', '\\9', '\\g<1', '\\g<>', '\\q', '\\', '\\01', '\\x41',
+)  # fmt: skip
+# how many tokens a drawn text may hold, how many changes a changed one, how
+# many pieces a YAML text, how deep the groups of a drawn pattern nest and how
+# many characters a text a pattern runs over may hold: a pattern runs as Python
+# runs it, by backtracking, so a drawn one stays small enough to end at once
 _TOKENS = 12
 _CHANGES = 3
 _PIECES = 16
+_DEPTH = 2
+_SUBJECT_LENGTH = 12
 
 
 @dataclasses.dataclass(frozen=True)
@@ -157,8 +206,10 @@ class Kind:
             none.
         judged: The input of the registry's refusal entry the parameter is,
             as the judge names it (``regex`` or ``zone``): an engine may
-            refuse a value the judge calls outside the supported set. Empty
-            for a parameter no engine may refuse.
+            refuse a value the judge calls outside the supported set.
+            ``flags`` for a parameter that gives the flag letters a pattern
+            of the same call is judged under. Empty for any other
+            parameter, which no engine may refuse.
 
     """
 
@@ -219,6 +270,42 @@ def yaml(generator: random.Random, known: Sequence[Any]) -> str:
     return opening + ''.join(_piece(generator) for _ in range(count))
 
 
+def pattern(generator: random.Random, known: Sequence[Any]) -> str:
+    r"""Draw a Python pattern: one of v1's changed, or one from a grammar.
+
+    The grammar reaches every construct of the supported set, a few outside
+    it and pieces that break a pattern. A pattern of v1 is one of the texts
+    the format map states, changed in a few places. No pattern names a
+    character (``\N{...}``), which ``re`` reads from its own table of names,
+    and none names the flag ``u``, which ``re`` refuses beside ``a`` with an
+    error that is not its own. A drawn pattern is held text.
+    """
+    while True:
+        if generator.random() < 0.3:
+            drawn = _changed_pattern(generator, (*known, *_literals()))
+        else:
+            drawn = _alternation(generator, _DEPTH, _Groups())
+        if _drawable(drawn):
+            return drawn
+
+
+def flags(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the letters of the flags a pattern is compiled under, none most often."""
+    return ''.join(letter for letter in 'imsx' if generator.random() < 0.15)
+
+
+def subject(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a short text for a pattern to run over, of the characters of its literals."""
+    count = generator.randint(0, _SUBJECT_LENGTH)
+    return ''.join(generator.choice(_SUBJECT) for _ in range(count))
+
+
+def replacement(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a replacement for ``sub``, of text and references to groups."""
+    count = generator.randint(0, 4)
+    return ''.join(generator.choice(_REFERENCES) for _ in range(count))
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -228,6 +315,13 @@ MARKS = Kind(name='marks', draw=marks)
 BLOCK = Kind(name='block', draw=text, pool=BLOCKS)
 INDEX = Kind(name='index', draw=text, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
+#: a pattern, which an engine may refuse where the judge calls it outside
+#: the supported set; the flags it is judged and compiled under; a text it
+#: runs over; and a replacement of its matches
+PATTERN = Kind(name='pattern', draw=pattern, judged='regex')
+FLAGS = Kind(name='flags', draw=flags, judged='flags')
+SUBJECT = Kind(name='subject', draw=subject)
+REPLACEMENT = Kind(name='replacement', draw=replacement)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -235,12 +329,36 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'format_link': {'target': LINE, 'label': LINE, 'description': TEXT},
     'nfc': {'text': MARKS},
     'yaml_events': {'text': YAML},
+    're_search': {'pattern': PATTERN, 'flags': FLAGS, 'text': SUBJECT},
+    're_match': {'pattern': PATTERN, 'flags': FLAGS, 'text': SUBJECT},
+    're_fullmatch': {'pattern': PATTERN, 'flags': FLAGS, 'text': SUBJECT},
+    're_finditer': {'pattern': PATTERN, 'flags': FLAGS, 'text': SUBJECT},
+    're_findall': {'pattern': PATTERN, 'flags': FLAGS, 'text': SUBJECT},
+    're_split': {'pattern': PATTERN, 'flags': FLAGS, 'text': SUBJECT},
+    're_sub': {
+        'pattern': PATTERN,
+        'flags': FLAGS,
+        'text': SUBJECT,
+        'repl': REPLACEMENT,
+    },
+    're_escape': {'text': TEXT},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
 #: of a pool, through the kind of the parameter that takes it, and a run on
 #: corpora fails where it is given none.
-UNPOOLED = frozenset({'format_link', 'nfc'})
+UNPOOLED = frozenset({
+    'format_link',
+    'nfc',
+    're_search',
+    're_match',
+    're_fullmatch',
+    're_finditer',
+    're_findall',
+    're_split',
+    're_sub',
+    're_escape',
+})  # fmt: skip
 
 
 def held(value: Any) -> bool:
@@ -319,6 +437,177 @@ def _long_key(generator: random.Random) -> str:
     widths = generator.sample(_KEY_CHARACTERS, generator.randint(1, 4))
     key = ''.join(generator.choice(widths) for _ in range(length))
     return generator.choice(_KEY_FORMS).replace('KEY', key)
+
+
+@dataclasses.dataclass
+class _Groups:
+    """The groups a drawn pattern has opened, for the references to them."""
+
+    count: int = 0
+    closed: list[int] = dataclasses.field(default_factory=list)
+    names: list[str] = dataclasses.field(default_factory=list)
+
+
+@functools.cache
+def _literals() -> tuple[str, ...]:
+    """Return every pattern text v1 hands to ``re`` whole, as the format map states it."""
+    return tuple(
+        pattern.text
+        for pattern, _ in formatmap.load().patterns
+        if pattern.form == 'literal'
+    )
+
+
+def _drawable(pattern: str) -> bool:
+    """Return whether a drawn pattern is one to put to an engine.
+
+    It holds no half of a surrogate pair, which a pattern of v1 that names
+    the surrogates by escapes holds, and it names no character and no flag
+    ``u``.
+    """
+    if not held(pattern):
+        return False
+    escaped = False
+    for char in pattern:
+        if escaped and (char == 'N'):
+            return False
+        escaped = (not escaped) and (char == '\\')
+    return '(?u' not in pattern
+
+
+def _alternation(generator: random.Random, depth: int, groups: _Groups) -> str:
+    """Draw a choice of one to three sequences."""
+    count = 1 if (generator.random() < 0.75) else generator.randint(2, 3)
+    return '|'.join(_sequence(generator, depth, groups) for _ in range(count))
+
+
+def _sequence(generator: random.Random, depth: int, groups: _Groups) -> str:
+    """Draw a run of up to four items, each repeated now and then."""
+    items = []
+    for _ in range(generator.randint(0, 4)):
+        item = _item(generator, depth, groups)
+        if generator.random() < 0.3:
+            item += _quantifier(generator)
+        items.append(item)
+    return ''.join(items)
+
+
+def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
+    """Draw one item of a pattern: a literal, a class, an escape, an anchor or a group."""
+    drawn = generator.random()
+    if drawn < 0.34:
+        return _literal(generator)
+    if drawn < 0.40:
+        return '.'
+    if drawn < 0.52:
+        return _class(generator)
+    if drawn < 0.66:
+        return generator.choice(_ESCAPES)
+    if drawn < 0.70:
+        return generator.choice(('^', '$'))
+    # a construct outside the set, or a piece that breaks the pattern
+    if drawn > 0.99:
+        pieces = _OUTSIDE if (generator.random() < 0.5) else _BROKEN
+        return generator.choice(pieces)
+    if depth == 0:
+        return _literal(generator)
+    if drawn < 0.80:
+        groups.count += 1
+        number = groups.count
+        name = ''
+        if generator.random() < 0.25:
+            name = f'n{number}'
+            groups.names.append(name)
+        body = _alternation(generator, depth - 1, groups)
+        groups.closed.append(number)
+        return f'(?P<{name}>{body})' if name else f'({body})'
+    if drawn < 0.85:
+        return f'(?:{_alternation(generator, depth - 1, groups)})'
+    if drawn < 0.90:
+        look = generator.choice(('=', '!', '<=', '<!'))
+        if look.startswith('<'):
+            # a look-behind takes a body of one width
+            body = ''.join(
+                generator.choice(
+                    ('a', r'\w', r'\d', '.', '(?:a|b)', 'ab|cd', r'\b', '$')
+                )
+                for _ in range(generator.randint(0, 3))
+            )
+        else:
+            body = _alternation(generator, depth - 1, groups)
+        return f'(?{look}{body})'
+    if drawn < 0.94:
+        if groups.closed and (generator.random() < 0.8):
+            if groups.names and (generator.random() < 0.3):
+                return f'(?P={generator.choice(groups.names)})'
+            return f'\\{generator.choice(groups.closed)}'
+        return generator.choice((r'\1', r'\2', '(?P=n1)'))
+    if drawn < 0.975:
+        letters = generator.choice(_INLINE)
+        return f'(?{letters}:{_alternation(generator, depth - 1, groups)})'
+    return generator.choice(('(?#c)', '(?#a)b)'))
+
+
+def _literal(generator: random.Random) -> str:
+    """Draw one character of a pattern, escaped where the pattern would read it otherwise."""
+    char = generator.choice(_SUBJECT)
+    if char in '.^$*+?{}[]\\|()':
+        return f'\\{char}'
+    if (char == '\n') or ((char in ' #\t') and (generator.random() < 0.3)):
+        return '\\n' if (char == '\n') else f'\\{char}'
+    return char
+
+
+def _class(generator: random.Random) -> str:
+    """Draw a character class of one to four members, negated now and then."""
+    members = []
+    for _ in range(generator.randint(1, 4)):
+        if generator.random() < 0.4:
+            char = generator.choice(_SUBJECT)
+            members.append(f'\\{char}' if char in '\\]^-[' else char)
+        else:
+            members.append(generator.choice(_CLASS_MEMBERS))
+    negated = '^' if (generator.random() < 0.25) else ''
+    return f'[{negated}{"".join(members)}]'
+
+
+def _quantifier(generator: random.Random) -> str:
+    """Draw a quantifier, greedy or lazy."""
+    drawn = generator.random()
+    if drawn < 0.25:
+        quantifier = '*'
+    elif drawn < 0.5:
+        quantifier = '+'
+    elif drawn < 0.7:
+        quantifier = '?'
+    else:
+        low = generator.randint(0, 3)
+        high = low + generator.randint(0, 2)
+        quantifier = generator.choice(
+            (f'{{{low}}}', f'{{{low},}}', f'{{{low},{high}}}', f'{{,{high}}}')
+        )
+    return quantifier + ('?' if (generator.random() < 0.25) else '')
+
+
+def _changed_pattern(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a pattern of ``known`` and change it in a few places.
+
+    A change cuts a run, writes one twice, or puts an item of the grammar
+    in a place.
+    """
+    drawn = generator.choice(known)
+    value = drawn if isinstance(drawn, str) else ''
+    for _ in range(generator.randint(0, _CHANGES)):
+        start = generator.randint(0, len(value))
+        end = min(len(value), start + generator.randint(0, 6))
+        change = generator.randrange(3)
+        if change == 0:
+            value = value[:start] + value[end:]
+        elif change == 1:
+            value = value[:end] + value[start:end] + value[end:]
+        else:
+            value = value[:start] + _item(generator, 0, _Groups()) + value[end:]
+    return value
 
 
 def _char(generator: random.Random) -> str:
