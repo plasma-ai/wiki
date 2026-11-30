@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from parity import inputs
+from parity import inputs, judge
 
 __all__ = [
     'test_one_seed_draws_one_sequence',
@@ -20,6 +20,8 @@ __all__ = [
     'test_known_values_are_drawn_changed',
     'test_marks_are_text_a_normal_form_changes',
     'test_patterns_reach_the_set_and_what_lies_outside_it',
+    'test_deep_patterns_nest_either_side_of_each_limit',
+    'test_texts_are_lines_and_page_names',
     'test_yaml_meets_the_limits_of_libyaml',
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
@@ -44,6 +46,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.FLAGS,
         inputs.SUBJECT,
         inputs.REPLACEMENT,
+        inputs.TEXTS,
     ],
     ids=lambda kind: kind.name,
 )
@@ -162,6 +165,31 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
         any(value in literal for literal in literals) for value in drawn if value
     )
     assert not any('\\N{' in value for value in drawn)
+
+
+def test_deep_patterns_nest_either_side_of_each_limit() -> None:
+    """Patterns drawn deep nest at and one level past each nesting limit.
+
+    The limits are those the judge holds: the deepest a second engine
+    compiles and the deepest its parser reads, so the differential meets
+    both sides of each line the judge draws.
+    """
+    generator = random.Random('0/f')
+    depths = {judge._depth(inputs._deep(generator), 0) for _ in range(_DRAWS // 10)}
+    for limit in (judge.NESTING_LIMIT, judge.PARSE_LIMIT):
+        assert {limit, limit + 1} <= depths
+
+
+def test_texts_are_lines_and_page_names() -> None:
+    """The texts of a verdict hold lines of a page and page names, and no newline.
+
+    ``wiki match`` asks a pattern about one line at a time, and a page name
+    holds none either.
+    """
+    generator = random.Random('0/f')
+    drawn = [text for _ in range(_DRAWS) for text in inputs.texts(generator, ())]
+    assert not any('\n' in text for text in drawn)
+    assert {'page', 'Lemma'} <= {word for text in drawn for word in text.split()}
 
 
 def test_yaml_meets_the_limits_of_libyaml() -> None:

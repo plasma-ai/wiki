@@ -2410,6 +2410,18 @@ turns on something its arguments do not hold shows as a difference.
   `re_finditer` a list of matches. `re_findall` and `re_split` return Python's
   lists as they are, so `re_findall` holds a tuple for each match of a pattern
   with two groups or more.
+- **A pattern a user wrote.** `regex_verdict` takes `pattern`, `flags` and
+  `texts`, a list of texts, and stands for the three places v1 takes such a
+  pattern: `match`, which compiles it under `i` where `--ignore-case` asks and
+  asks `search` of each line; `naming.pattern`, which compiles it under no flag
+  and asks `fullmatch` of each page name; and the hint lines `match` prints,
+  which v1 reads from the warnings of a compile under no flag. It returns a list
+  of two: the hint lines, and for each text whether the pattern finds it and
+  whether it matches all of it, or null where `re` does not compile the pattern.
+  So the hints of a pattern `re` rejects are compared too, as far as its parse
+  reached, and its error is not: the words are the library's. A pattern nested
+  past the interpreter's own stack raises that `RecursionError`, which no
+  engine's hints can follow, so it is judged as a refusal is (below).
 - **Listing.** What an engine lists is held to what v1 has. A function of the
   format map must be at a path its row states (`home`). Something of v1 must
   stand behind every name: a function of the reference side or a character table

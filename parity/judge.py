@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+import warnings
 import zoneinfo
 from collections.abc import Callable
 from typing import Any
@@ -287,7 +288,10 @@ def _depth(pattern: str, bits: int) -> int:
     for name in _LEVELS:
         setattr(_parser, name, counted(name))
     try:
-        _parser.parse(pattern, bits)
+        # the warnings are the compile's, which the parse repeats
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', FutureWarning)
+            _parser.parse(pattern, bits)
     except (re.error, ValueError, RecursionError, OverflowError):
         pass
     finally:

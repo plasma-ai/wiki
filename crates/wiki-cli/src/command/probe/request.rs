@@ -63,6 +63,21 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    /// Returns the argument of the parameter `name`, a list of texts.
+    pub(super) fn texts(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Vec<&'a str>, InvalidRequestError> {
+        let texts = match self.argument(name)? {
+            Value::Array(items) => items.iter().map(Value::as_str).collect(),
+            _ => None,
+        };
+        texts.ok_or(InvalidRequestError::WrongType {
+            name,
+            expected: "a list of strings",
+        })
+    }
+
     /// Returns the argument of the parameter `name`, a code point: a
     /// surrogate is one, though no character has it.
     pub(super) fn code_point(&mut self, name: &'static str) -> Result<u32, InvalidRequestError> {

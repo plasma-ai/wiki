@@ -20,7 +20,7 @@ import random
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from . import formatmap
+from . import formatmap, judge
 
 __all__ = []
 
@@ -180,6 +180,11 @@ _REFERENCES = (
     'x', '-', ' ', '\xe9', '\\1', '\\2', '\\g<0>', '\\g<1>', '\\g<2>', '\\g<n1>', '\\g<n2>',
     '\\n', '\\t', '\\\\', '\\g<nope>', '\\9', '\\g<1', '\\g<>', '\\q', '\\', '\\01', '\\x41',
 )  # fmt: skip
+# the separators of the words of a page name
+_SEPARATORS = ('', '', '-', '_', ' ', '.')
+# what groups nested around one of a second engine's nesting limits open
+# with, the levels of the deepest translation among them
+_OPENERS = ('(', '(?:', '(?=', '(?!', '(?i:', '(?P<d{level}>')
 # how many tokens a drawn text may hold, how many changes a changed one, how
 # many pieces a YAML text, how deep the groups of a drawn pattern nest and how
 # many characters a text a pattern runs over may hold: a pattern runs as Python
@@ -189,6 +194,10 @@ _CHANGES = 3
 _PIECES = 16
 _DEPTH = 2
 _SUBJECT_LENGTH = 12
+# how many texts a pattern's verdicts are asked for, and how many words a
+# page name holds
+_TEXTS = 4
+_NAME_WORDS = 3
 
 
 @dataclasses.dataclass(frozen=True)
@@ -278,10 +287,14 @@ def pattern(generator: random.Random, known: Sequence[Any]) -> str:
     the format map states, changed in a few places. No pattern names a
     character (``\N{...}``), which ``re`` reads from its own table of names,
     and none names the flag ``u``, which ``re`` refuses beside ``a`` with an
-    error that is not its own. A drawn pattern is held text.
+    error that is not its own. A drawn pattern is held text. Now and then
+    its groups nest around one of a second engine's nesting limits.
     """
     while True:
-        if generator.random() < 0.3:
+        chance = generator.random()
+        if chance < 0.01:
+            drawn = _deep(generator)
+        elif chance < 0.3:
             drawn = _changed_pattern(generator, (*known, *_literals()))
         else:
             drawn = _alternation(generator, _DEPTH, _Groups())
@@ -298,6 +311,30 @@ def subject(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw a short text for a pattern to run over, of the characters of its literals."""
     count = generator.randint(0, _SUBJECT_LENGTH)
     return ''.join(generator.choice(_SUBJECT) for _ in range(count))
+
+
+def name(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a page name: words of a page and characters of a pattern's literals."""
+    words = []
+    for _ in range(generator.randint(1, _NAME_WORDS)):
+        if generator.random() < 0.5:
+            words.append(generator.choice(_WORDS))
+        else:
+            words.append(generator.choice(_SUBJECT))
+    return generator.choice(_SEPARATORS).join(words)
+
+
+def texts(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Draw the texts a pattern a user wrote is put to: lines of a page and page names.
+
+    A line is one of a page, or one of the characters of a pattern's
+    literals; neither holds a newline, since ``match`` reads a page by its
+    lines. Each is cut to the length of a text a pattern runs over.
+    """
+    kinds = (line, name, subject)
+    count = generator.randint(0, _TEXTS)
+    drawn = (generator.choice(kinds)(generator, known) for _ in range(count))
+    return [text.replace(_NEWLINE, '')[:_SUBJECT_LENGTH] for text in drawn]
 
 
 def replacement(generator: random.Random, known: Sequence[Any]) -> str:
@@ -317,11 +354,13 @@ INDEX = Kind(name='index', draw=text, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 #: a pattern, which an engine may refuse where the judge calls it outside
 #: the supported set; the flags it is judged and compiled under; a text it
-#: runs over; and a replacement of its matches
+#: runs over; a replacement of its matches; and the lines and page names a
+#: pattern a user wrote is put to
 PATTERN = Kind(name='pattern', draw=pattern, judged='regex')
 FLAGS = Kind(name='flags', draw=flags, judged='flags')
 SUBJECT = Kind(name='subject', draw=subject)
 REPLACEMENT = Kind(name='replacement', draw=replacement)
+TEXTS = Kind(name='texts', draw=texts)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -342,6 +381,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'repl': REPLACEMENT,
     },
     're_escape': {'text': TEXT},
+    'regex_verdict': {'pattern': PATTERN, 'flags': FLAGS, 'texts': TEXTS},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -358,6 +398,7 @@ UNPOOLED = frozenset({
     're_split',
     're_sub',
     're_escape',
+    'regex_verdict',
 })  # fmt: skip
 
 
@@ -473,6 +514,27 @@ def _drawable(pattern: str) -> bool:
             return False
         escaped = (not escaped) and (char == '\\')
     return '(?u' not in pattern
+
+
+def _deep(generator: random.Random) -> str:
+    """Draw groups nested a level either side of one of a second engine's nesting limits.
+
+    The limits are the deepest a second engine compiles and the deepest
+    its parser reads. Each level is a group of a kind the grammar draws,
+    now and then of an alternation and left out, as the deepest translation
+    is; the innermost holds a short run of items, and an item may follow
+    the groups, so an error or a warning of Python's may lie past them.
+    """
+    limit = generator.choice((judge.NESTING_LIMIT, judge.PARSE_LIMIT))
+    drawn = _sequence(generator, 0, _Groups())
+    for level in range(limit + generator.randint(-1, 2)):
+        opener = generator.choice(_OPENERS).format(level=level)
+        branch = '|y' if (generator.random() < 0.3) else ''
+        left = '?' if (generator.random() < 0.3) else ''
+        drawn = f'{opener}{drawn}{branch}){left}'
+    if generator.random() < 0.5:
+        drawn += _item(generator, 0, _Groups())
+    return drawn
 
 
 def _alternation(generator: random.Random, depth: int, groups: _Groups) -> str:
