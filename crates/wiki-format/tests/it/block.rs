@@ -6,7 +6,9 @@
 //! no text panics and every line a block names is a line of its text, both
 //! sides of the bound on nesting, what a line is counted from and which line
 //! a key names, that a text nests as deep as it likes where the bound counts
-//! no level, and that the clones of a value share what is composed.
+//! no level, and that the clones of a value share what is composed. Two
+//! tables reach each form of a finding and each line the bound reads past,
+//! with v1's answers, so the suite meets every path the differential holds.
 
 use std::ptr;
 use std::thread;
@@ -172,6 +174,137 @@ fn nesting_is_read_to_the_bound_and_refused_one_level_past_it() {
                 || refused.issues != refusal
         })
         .map(|nesting| nesting.name)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// A block with the one finding a strict reader raises on it.
+struct Finding {
+    name: &'static str,
+    text: String,
+    issue: BlockIssue,
+}
+
+impl Finding {
+    fn new(name: &'static str, text: &str, line: usize, reason: &str, cause: IssueCause) -> Self {
+        Self {
+            name,
+            text: text.to_owned(),
+            issue: BlockIssue {
+                line,
+                reason: reason.to_owned(),
+                cause,
+            },
+        }
+    }
+}
+
+/// Checks each error of the composer, each turn of the line a misplaced
+/// colon is named on, and a body that a byte order mark opens, against the
+/// finding v1 raises.
+#[test]
+fn each_form_of_a_finding_is_raised_as_v1_raises_it() {
+    let parse = IssueCause::Parse;
+    let mapping_values = "mapping values are not allowed in this context";
+    let rows = [
+        Finding::new(
+            "undefined alias",
+            "---\nname: *a\n---",
+            2,
+            "found undefined alias",
+            parse,
+        ),
+        Finding::new(
+            "duplicate anchor",
+            "---\na: &x 1\nb: &x 2\n---",
+            3,
+            "found duplicate anchor (first at line 2)",
+            parse,
+        ),
+        Finding::new(
+            "second document",
+            "---\na: 1\n---\nb: 2\n---",
+            3,
+            "expected a single document in the stream, but found another document",
+            parse,
+        ),
+        Finding::new(
+            "colon in the value under a key",
+            "---\nk: a\n  b: c\n---",
+            3,
+            mapping_values,
+            parse,
+        ),
+        Finding::new(
+            "colon after a key on its line",
+            "---\na: b: c\n---",
+            2,
+            mapping_values,
+            parse,
+        ),
+        Finding::new(
+            "colon in a scalar under a comment",
+            "---\n# c\nslip\n  b: c\n---",
+            3,
+            mapping_values,
+            parse,
+        ),
+        Finding::new(
+            "body a byte order mark opens",
+            "---\n\u{feff}\u{feff}name: a\nname: b\n---",
+            2,
+            "duplicate key 'name' (first at line 2)",
+            IssueCause::DuplicateKey,
+        ),
+    ];
+    let wrong: Vec<&str> = rows
+        .iter()
+        .filter(|row| Block::compose(&row.text).issues != [row.issue.clone()])
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// A body with the line where v1 finds its collections nested too deep.
+struct Depth {
+    name: &'static str,
+    body: String,
+    deep: Option<usize>,
+}
+
+/// Checks the lines the bound reads past, the body of a block scalar and a
+/// value that continues below its key, and a flow collection open across
+/// lines, against the line v1 answers.
+#[test]
+fn nesting_is_counted_across_the_lines_v1_counts_it_on() {
+    let opened = "[".repeat(MAX_NESTING);
+    let closed = "]".repeat(MAX_NESTING);
+    let rows = [
+        Depth {
+            name: "body of a block scalar",
+            body: format!("k: |\n  {opened}[\n"),
+            deep: None,
+        },
+        Depth {
+            name: "value continued below its key",
+            body: format!("k: v\n  {opened}[\n"),
+            deep: None,
+        },
+        Depth {
+            name: "flow collection open across lines",
+            body: format!("k: [\n  a,\n  {opened}x{closed}]\n"),
+            deep: Some(2),
+        },
+        Depth {
+            name: "flow collection closed above the bound",
+            body: format!("k: [\n  a]\nj: {opened}x{closed}\n"),
+            deep: None,
+        },
+    ];
+    let wrong: Vec<&str> = rows
+        .iter()
+        .filter(|row| wiki_format::nested_too_deep(&row.body) != row.deep)
+        .map(|row| row.name)
         .collect();
     assert_eq!(wrong, Vec::<&str>::new());
 }
