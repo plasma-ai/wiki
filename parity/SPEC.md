@@ -2544,12 +2544,13 @@ turns on something its arguments do not hold shows as a difference.
   rows out of form, and lines that go on with a description, with blank lines
   between them. A delimiter, what a formatter leaves in its place or none ends
   the rows, and user content follows. A drawn page is an index, or a block and a
-  text that may hold a line that only looks like a fence. A part of a corpus is
-  cut from each index: its lines, all of them as the lines of a file, the lines
-  below its block and its heading, the description of each row with the lines
-  that go on with it, and its rows as a writer is given them. The delimiter a
-  reader or a writer is given is most often v1's `***`, and now and then
-  another, which a port that holds none of its own reads alike; v1's flag
+  text that may hold a line that only looks like a fence, and a page of a corpus
+  is an index of the pool, which holds no other page whole. A part of a corpus
+  is cut from each index: its lines, all of them as the lines of a file, the
+  lines below its block and its heading, the description of each row with the
+  lines that go on with it, and its rows as a writer is given them. The
+  delimiter a reader or a writer is given is most often v1's `***`, and now and
+  then another, which a port that holds none of its own reads alike; v1's flag
   `repair` is drawn either way.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip

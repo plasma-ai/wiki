@@ -434,8 +434,8 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
 /// one, v1's empty block and line 0 for none, a row escaped by a formatter
 /// and padded with a unit separator, read and not read exactly, a heading,
 /// prose and blank lines inside a description, an index whose delimiter a
-/// thematic break stands for, a row the reader leaves alone, and a row given
-/// as no tuple of three. Each answer was checked against v1.
+/// thematic break stands for, a row the reader leaves alone, and rows given
+/// as no list of tuples of three. Each answer was checked against v1.
 #[test]
 fn an_index_or_page_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -457,6 +457,8 @@ fn an_index_or_page_function_answers_as_python_does() -> TestResult {
         r##"{"name": "body_words", "args": {"text": "---\na: b\n---\nOne two　three\u001ffour"}}"##,
         r##"{"name": "render_page", "args": {"frontmatter": "---\n---", "content": ""}}"##,
         r##"{"name": "render_index", "args": {"heading": "A", "frontmatter": "", "links": [{"~": "tuple", "items": ["a", "b"]}], "user_content": "", "delimiter": "***"}}"##,
+        r##"{"name": "render_index", "args": {"heading": "A", "frontmatter": "", "links": ["a"], "user_content": "", "delimiter": "***"}}"##,
+        r##"{"name": "render_index", "args": {"heading": "A", "frontmatter": "", "links": "a", "user_content": "", "delimiter": "***"}}"##,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r##"
     {"returned":{"items":["---\na: b\n  ---\n--- ",4],"~":"tuple"}}
@@ -476,6 +478,8 @@ fn an_index_or_page_function_answers_as_python_does() -> TestResult {
     {"returned":4}
     {"returned":"---\n---\n"}
     {"invalid":"the argument for `links` is not a list of tuples of a target, a label and a description"}
+    {"invalid":"the argument for `links` is not a list of tuples of strings"}
+    {"invalid":"the argument for `links` is not a list of tuples of strings"}
     "##);
     Ok(())
 }
