@@ -10,6 +10,7 @@ mod grammar;
 mod read;
 mod resolve;
 mod scalar;
+mod write;
 
 pub use crate::frontmatter::block::Block;
 pub use crate::frontmatter::block::BlockIssue;
@@ -45,6 +46,8 @@ pub use crate::frontmatter::resolve::ScalarTag;
 pub use crate::frontmatter::scalar::is_plain_safe;
 pub use crate::frontmatter::scalar::quote;
 pub use crate::frontmatter::scalar::unquote;
+pub use crate::frontmatter::write::folds_structure;
+pub use crate::frontmatter::write::repair_breaks_frontmatter;
 
 /// A frontmatter block: the text a file holds from its opening fence through
 /// its closing one.
