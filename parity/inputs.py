@@ -640,9 +640,16 @@ _BLOCK_CLOSINGS = (
 # the content names the last line that holds any
 _BLOCK_TAILS = ('  \n', '\t\n', ' \t', '   \n \n', '\n\n\n', ' \n\t', '\xa0\n', '\x0c')
 # the keys whose values the tool owns, which a repair rewrites whole; the
-# stamps a drawn repair writes, in the forms a clock and a timestamp format
-# give; and the node properties that open what a line holds before its colon
+# lines a quote folds in right below its key line, the comment shaped as a
+# key below the line it closes on, and the node properties before it; the
+# fields a repair removes, with no value; the stamps a drawn repair writes,
+# in the forms a clock and a timestamp format give; and the node properties
+# that open what a line holds before its colon
 _OWNED = ('name', 'created', 'updated')
+_FOLDED = ('- item', '-', '- k: v', '#k: v', 'k:', 'k: v')
+_COMMENT_KEY = '#k: v'
+_QUOTE_PROPERTIES = ('', '', '', '!t ', '&q ', '!!str &q ')
+_UNSET = ('title:', 'title: null', 'category:', 'category: null', 'title: ""')
 _STAMPS = (
     '2026-01-02T03:04:05Z', '2026-11-30T12:00:00+01:00', '2026-01-02', '2026-01-02 03:04',
 )  # fmt: skip
@@ -2021,8 +2028,9 @@ def repair(
 
     ``before`` is given, or drawn as a block is, and then one in five has
     the value of a key the tool owns open a quote that folds the lines
-    below it in, key lines among them, closed some lines down or never. One
-    in twenty is then a block no planner repairs, which ends in a quoted
+    below it in, key lines among them, closed some lines down or never, and
+    some take a title or a category with no value, which a repair removes.
+    One in twenty is then a block no planner repairs, which ends in a quoted
     value of a key the tool owns that v1 may read as no text at all: its
     body indented as a whole, or its closing fence cut.
     ``after`` is most often what v1's repair writes of ``before``, under the
@@ -2039,6 +2047,11 @@ def repair(
         before = block(generator, known['before'])
         if generator.random() < 0.2:
             before = _swallowed(generator, before, _OWNED)
+        if generator.random() < 0.15:
+            lines = before.split(_NEWLINE)
+            at = generator.randint(min(1, len(lines)), max(1, len(lines) - 1))
+            lines.insert(at, generator.choice(_UNSET))
+            before = _NEWLINE.join(lines)
         if generator.random() < 0.05:
             before = _unplanned(generator, before)
     drawn = generator.random()
@@ -2506,7 +2519,11 @@ def _swallowed(generator: random.Random, text: str, keys: Sequence[str]) -> str:
     ``keys`` is empty; ``text`` is returned as it is where no line is one.
     To a strict reader the lines below are the quoted scalar's up to the
     line the quote closes on, key lines among them, and a quote that never
-    closes leaves the block one it rejects.
+    closes leaves the block one it rejects. Now and then node properties
+    stand before the quote, a line shaped as a key, an item or a comment at
+    column 0 goes right below the key line, the quote closing on it or
+    later, and a comment shaped as a key right below the line the quote
+    closes on.
     """
     lines = text.split(_NEWLINE)
     keyed = [
@@ -2519,9 +2536,19 @@ def _swallowed(generator: random.Random, text: str, keys: Sequence[str]) -> str:
     at = generator.choice(keyed)
     quote = generator.choice(('"', "'"))
     opening, _, value = lines[at].partition(':')
-    lines[at] = f'{opening}: {quote}{value.strip()}'
+    properties = generator.choice(_QUOTE_PROPERTIES)
+    lines[at] = f'{opening}: {properties}{quote}{value.strip()}'
+    if generator.random() < 0.3:
+        folded = generator.choice(_FOLDED)
+        if generator.random() < 0.5:
+            lines.insert(at + 1, folded + quote)
+            return _NEWLINE.join(lines)
+        lines.insert(at + 1, folded)
     if (at + 1 < len(lines) - 1) and (generator.random() < 0.7):
-        lines[generator.randint(at + 1, len(lines) - 2)] += quote
+        close = generator.randint(at + 1, len(lines) - 2)
+        lines[close] += quote
+        if generator.random() < 0.3:
+            lines.insert(close + 1, _COMMENT_KEY)
     return _NEWLINE.join(lines)
 
 

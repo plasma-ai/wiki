@@ -1228,8 +1228,9 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
     v1 is asked for the repair under the options a planner gives most often
     and others now and then, and for the stamp after it; where v1 raises on
     the repair, the written block is the one read. Some blocks as read fold
-    the lines below a value of a key the tool owns into a quote, and some
-    are blocks no planner repairs, which end in such a value.
+    the lines below a value of a key the tool owns into a quote, some hold a
+    title or a category with no value, and some are blocks no planner
+    repairs, which end in such a value.
     """
     known = {'before': ['---\nname: a\n---'], 'after': ['---\nb: c\n---']}
     generator = random.Random('0/f')
@@ -1267,9 +1268,11 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
             r'\n  (?:name|created|updated): ([\'"])v\1\n', before
         ) or re.search(r'\n(?:name|created|updated): ([\'"])v\1$', before):
             forms['unplanned'] += 1
+        if re.search(r'^(?:title|category):(?: null)?$', before, re.MULTILINE):
+            forms['unset'] += 1
     assert set(forms) == {
         'planned', 'other options', 'as read', 'another', 'restamped', 'repaired',
-        'changed', 'folded', 'unplanned',
+        'changed', 'folded', 'unplanned', 'unset',
     }  # fmt: skip
     assert forms['planned'] > forms['other options']
     raised = {'raised': 'OverflowError', 'text': 'int too large to convert to float'}
@@ -1282,14 +1285,21 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
 def test_swallowed_quote_opens_where_a_value_starts() -> None:
     """A swallowing quote opens the value of a key line and closes at the end of a later line, or never.
 
-    Where keys are named, the key line is one of theirs; a text with no
-    such line is kept as it is.
+    Now and then node properties stand before the quote, an item, a key line
+    or a comment goes right below the key line, the quote closing on it or
+    later, and a comment shaped as a key right below the line the quote
+    closes on. Where keys are named, the key line is one of theirs; a text with
+    no such line is kept as it is.
     """
     generator = random.Random('0/f')
     text = '---\nname: a\ndesc: b\nnote: c\n---'
     drawn = [inputs._swallowed(generator, text, ('name',)) for _ in range(_DRAWS)]
     opened = {value.split('\n')[1] for value in drawn}
-    assert opened == {'name: "a', "name: 'a"}
+    assert {'name: "a', "name: 'a", 'name: !t "a', "name: !!str &q 'a"} <= opened
+    assert all(re.fullmatch(r'name: (?:[&!]\S* )*["\']a', line) for line in opened)
     assert any(value.split('\n')[3].endswith(('"', "'")) for value in drawn)
+    assert any(value.split('\n')[2] in ('- item', '#k: v') for value in drawn)
+    assert any(value.split('\n')[2] in ('- item"', "- item'") for value in drawn)
+    assert any(re.search('["\']\n#k: v\n', value) for value in drawn)
     assert any(value.count('"') + value.count("'") == 1 for value in drawn)
     assert inputs._swallowed(generator, text, ('created',)) == text

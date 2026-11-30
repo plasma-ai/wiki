@@ -2578,12 +2578,14 @@ turns on something its arguments do not hold shows as a difference.
   value and swallows the key lines below it, closed some lines down or never, or
   in a few characters, and the rest are `before` itself or an unrelated block.
   One drawn `before` in five folds the lines below a quoted value of a key the
-  tool owns into it, and one in twenty is one no planner repairs, in which v1
-  may split the key line of such a field past its end and raise `IndexError`,
-  which an engine answers as v1 raises it. A search of the line grammar runs out
-  of a backtracking engine's stack on a line of some hundred thousand node
-  properties, where Python's does not: an engine refuses such a block, and the
-  refusal is a difference.
+  tool owns into it, behind node properties now and then, an item, a key line or
+  a comment at column 0 among them, and a comment shaped as a key after it; some
+  hold a title or a category with no value, which a repair removes; and one in
+  twenty is one no planner repairs, in which v1 may split the key line of such a
+  field past its end and raise `IndexError`, which an engine answers as v1
+  raises it. A search of the line grammar runs out of a backtracking engine's
+  stack on a line of some hundred thousand node properties, where Python's does
+  not: an engine refuses such a block, and the refusal is a difference.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
