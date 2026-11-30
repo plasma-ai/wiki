@@ -915,6 +915,91 @@ _DESC_LINES = 3
 # the shape of a link row, as an index lists one: what a cut reads its rows by
 _ROW = re.compile(r'^\[\[(.+?)\|(.+?)\]\](?::\s*(.*))?$')
 _INDEX_DELIMITER = '***'
+# the lines of a page the masks, the first heading and the scans of lint read:
+# fences of backticks and of tildes, of several lengths, with text after them,
+# indented and too far indented, and lines that close a fence or only look as
+# if they do; headings and what only looks like one; code spans of one to three
+# backticks, closed, left open and across lines; comments, closed, left open
+# and across lines; directives of a region, well and badly formed; list items,
+# bulleted and numbered, nested and out of form; prose and the lines a bullet
+# may stand under; code indented by spaces and tabs; escaped wikilinks; lines
+# a hyphen ends and the words of a suspended one; control characters; and
+# blank lines
+_MARKDOWN_FENCES = (
+    '```', '```', '~~~', '~~~', '````', '~~~~~', '```python', '~~~ a ~~~',
+    '``` a`b', '   ```', '    ```', '``', '~~', '```  ', '``````', ' ~~~\t',
+    '``` x', '~~~`', '\t```',
+)  # fmt: skip
+_MARKDOWN_HEADINGS = (
+    '# Title', '# Title', '#Title', '   # Title', '    # Title', '## Sub', '# ',
+    '#', '# `code`', '# a\r', '#\tTitle', '\ufeff# Title', '#  two  ',
+)  # fmt: skip
+_MARKDOWN_SPANS = (
+    '`a`', 'a `b` c', '``a ` b``', '```x```', '` `', '`open', 'a `b` c `d` e',
+    '`a``b`', '\\`a`', '``', '`\xe9\U0001f600`', '`a\nb`', '`a\n\nb`',
+    '``a\n  \nb``', '`a\n- b`',
+)  # fmt: skip
+_MARKDOWN_COMMENTS = (
+    '<!-- c -->', '<!-- open', '-->', '<!--', 'a <!-- b --> c', '<!---->',
+    '<!-- [[x]] -->', 'x <!-- y', '<!-- a\nb -->', '<!-- a\n\n- b -->',
+)  # fmt: skip
+_MARKDOWN_DIRECTIVES = (
+    '<!-- start: no-lint -->', '<!-- end: no-lint -->', '<!-- start: no-lint -->',
+    '<!-- end: no-lint -->', '<!-- start: a-b c d-e -->', '<!-- end: a-b -->',
+    '  <!-- start: x -->  ', '<!-- end: x -->', '<!-- start:no-lint -->',
+    '<!--start: no-lint-->', '<!-- start: No-Lint -->', '<!-- start: a- -->',
+    '<!-- end: no-lint --> x', '\t<!-- end: no-lint -->\x1f',
+    '<!--  start:\tno-lint  -->', '<!-- start: no-lint\n-->',
+)  # fmt: skip
+_MARKDOWN_ITEMS = (
+    '- item', '- item', '* item', '+ item', '1. one', '12) x', '1234567890. x',
+    '-item', '  - nested', '    - deep', '\t- tab', '- ', '-', '\u0661. one',
+    '* * *', '- [[a|b]]', '> - quoted', '\u3000- wide',
+)  # fmt: skip
+_MARKDOWN_PROSE = (
+    'Prose text.', 'a line of a paragraph', 'See [[a|b]] here.',
+    '\xe9 \u4e2d \U0001f600', '| a | b |', '> quote', '***', '---', '___',
+    'desc: |', 'key: >-', 'and more', 'or this', 'nor that', 'class', 'x',
+    '<b>tag</b>', '#hashtag', '\u0661 digit',
+)  # fmt: skip
+_MARKDOWN_INDENTED = (
+    '    code', '    code [[x]]', '\tcode', '  \tcode', '     x', '        deeper',
+    '   three', '\t\t- x', '    1. one', ' \t \tx',
+)  # fmt: skip
+_MARKDOWN_ESCAPES = (
+    '\\[\\[a|b]]', '\\[[a]]', '[\\[a]]', 'x \\[[y', '\\[a]', '[\\[\\[a]]',
+)  # fmt: skip
+_MARKDOWN_DANGLES = (
+    'twenty-', 'twenty- ', 'a -', 'x-\t', '\xe9-', '\xb2-', '--', 'a-b-', '-',
+    'end-\u3000',
+)  # fmt: skip
+_MARKDOWN_CONTROLS = (
+    '\x0c', '\x01', '\x7f', '\x1b', '\r', '\x0b', '\x1f', '\x85', '\x00',
+)  # fmt: skip
+_MARKDOWN_BLANKS = ('', '', '', ' ', '\t', '\u3000', '\x1c', '    ')
+# the groups a line of a page is drawn from, each with its weight
+_MARKDOWN_GROUPS = (
+    (_MARKDOWN_FENCES, 1),
+    (_MARKDOWN_HEADINGS, 1),
+    (_MARKDOWN_SPANS, 2),
+    (_MARKDOWN_COMMENTS, 1),
+    (_MARKDOWN_DIRECTIVES, 2),
+    (_MARKDOWN_ITEMS, 3),
+    (_MARKDOWN_PROSE, 4),
+    (_MARKDOWN_INDENTED, 2),
+    (_MARKDOWN_ESCAPES, 1),
+    (_MARKDOWN_DANGLES, 2),
+    (_MARKDOWN_BLANKS, 3),
+)
+# what stands in the raw text of a page where its masked text holds a blank
+# line, and the code spans a masked line may have lost from its start
+_UNMASKED_BLANKS = ('```', '~~~', '`path/to/a`', '``a``', '- item', 'prose')
+_UNMASKED_SPANS = ('`x`', '`a b` ', '``c``')
+# how many lines a drawn page holds at most; how many well-formed regions
+# are put around its lines, which may nest or overlap, and their directives
+_MARKDOWN_LINES = 12
+_REGION_COUNTS = (0, 0, 0, 1, 1, 2)
+_REGION_NAMES = ('no-lint', 'no-lint', 'no-lint', 'a-b', 'x')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2157,6 +2242,57 @@ def cut_links(index: str) -> list[list[dict[str, Any]]]:
     return [[_tuple(row) for row in _index_rows(index)]]
 
 
+def markdown(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of a page as the masks, the first heading and the scans of lint read it: a known one with lines put in, or one written from lines.
+
+    A line is a fence, a heading, a code span, a comment, a directive of a
+    region, a list item, prose, indented code, an escaped wikilink, a line a
+    hyphen ends or a blank one, each now and then with a code span, a comment
+    or a control character put in it. Half the texts take the directives of
+    a region or two around some of their lines, which may nest or overlap. A
+    few texts end each line with a carriage return too, and some end with a
+    line break.
+    """
+    if known and (generator.random() < 0.3):
+        value = generator.choice(known)
+        lines = value.split(_NEWLINE) if isinstance(value, str) else ['']
+        for _ in range(generator.randint(1, _CHANGES)):
+            at = generator.randint(0, len(lines))
+            lines[at:at] = [_markdown_line(generator)]
+        return _NEWLINE.join(lines)
+    count = generator.randint(0, _MARKDOWN_LINES)
+    lines = [_markdown_line(generator) for _ in range(count)]
+    for _ in range(generator.choice(_REGION_COUNTS)):
+        directive = generator.choice(_REGION_NAMES)
+        start = generator.randint(0, len(lines))
+        end = generator.randint(start, len(lines))
+        lines.insert(end, f'<!-- end: {directive} -->')
+        lines.insert(start, f'<!-- start: {directive} -->')
+    end = '\r\n' if generator.random() < 0.05 else _NEWLINE
+    text = end.join(lines)
+    return text + _NEWLINE if generator.random() < 0.3 else text
+
+
+def unmasked(generator: random.Random, known: Sequence[Any], masked: str) -> str:
+    """Draw the text a masked text was masked from: its lines, now and then one fewer.
+
+    A line now and then takes a code span before it, which a mask removed,
+    and a blank line stands for a fence, a span or a line a fence blanked. A
+    text one line short has a line its masked text has, which v1 reads past
+    the end of.
+    """
+    lines = masked.split(_NEWLINE)
+    for at, line in enumerate(lines):
+        drawn = generator.random()
+        if drawn < 0.1:
+            lines[at] = generator.choice(_UNMASKED_SPANS) + line
+        elif (drawn < 0.3) and not line.strip():
+            lines[at] = generator.choice(_UNMASKED_BLANKS)
+    if generator.random() < 0.03:
+        lines.pop()
+    return _NEWLINE.join(lines)
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -2262,6 +2398,11 @@ DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
 REPAIR = Kind(name='repair', draw=boolean, fixed=True)
 PAGE = Kind(name='page', draw=page, pool=INDEXES)
 FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
+#: the text of a page as the masks, the first heading and the scans of lint
+#: read it, an index of a corpus each, and the text a masked one was masked
+#: from
+MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES)
+UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked')
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
@@ -2373,6 +2514,17 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     },
     'render_page': {'frontmatter': BLOCK, 'content': TEXT},
     'escape_desc': {'desc': DESC, 'delimiter': DELIMITER},
+    'replace_heading': {'content': MARKDOWN, 'name': LINE},
+    'parse_regions': {'masked': MARKDOWN},
+    'no_lint_lines': {'masked': MARKDOWN},
+    'escaped_wikilink_lines': {'masked': MARKDOWN},
+    'hyphen_dangle_lines': {'masked': MARKDOWN},
+    'wrapped_marker_lines': {'masked': MARKDOWN, 'text': UNMASKED},
+    'control_characters': {'text': MARKDOWN},
+    'mask_code': {'text': MARKDOWN},
+    'mask_comments': {'text': MARKDOWN},
+    'mask_indented_code': {'text': MARKDOWN},
+    'find_heading': {'text': MARKDOWN},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3481,6 +3633,20 @@ def _touched(generator: random.Random, value: str) -> str:
     if drawn < 0.9:
         return value[:at] + value[at + 1 :]
     return value[:at] + odd + value[at + 1 :]
+
+
+def _markdown_line(generator: random.Random) -> str:
+    """Draw one line of a page, by the weight of its group, now and then with a code span, a comment or a control character put in it."""
+    groups = [group for group, _ in _MARKDOWN_GROUPS]
+    weights = [weight for _, weight in _MARKDOWN_GROUPS]
+    line = generator.choice(generator.choices(groups, weights)[0])
+    if generator.random() < 0.15:
+        piece = generator.choice(
+            (*_MARKDOWN_SPANS, *_MARKDOWN_COMMENTS, *_MARKDOWN_CONTROLS)
+        )
+        at = generator.randint(0, len(line))
+        line = line[:at] + piece + line[at:]
+    return line
 
 
 def _fenced(generator: random.Random) -> list[str]:

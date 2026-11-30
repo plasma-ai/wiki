@@ -13,9 +13,11 @@ use crate::command::probe::request::InvalidRequestError;
 pub(super) mod block;
 pub(super) mod grammar;
 pub(super) mod index;
+pub(super) mod markdown;
 pub(super) mod page;
 pub(super) mod patterns;
 pub(super) mod scalar;
+pub(super) mod scan;
 
 /// The entries, in the order of the format map.
 pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {

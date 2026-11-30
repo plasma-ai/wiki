@@ -267,16 +267,38 @@ reason = "The test calls the function that turns an exclude pattern into a regex
 [[route]]
 tests = [
     "tests/test_util/test_markdown.py::test_find_heading_returns_the_first_h1_outside_fences",
-    "tests/test_util/test_markdown.py::test_mask_code_blanks_fences_and_spans_keeping_line_structure",
-    "tests/test_util/test_markdown.py::test_mask_comments_blanks_comment_bodies_keeping_line_structure",
-    "tests/test_util/test_markdown.py::test_mask_indented_code_blanks_indented_blocks_but_spares_list_bodies",
     "wiki/util/markdown.py::wiki.util.markdown.find_heading",
+]
+to = "probe"
+target = "find_heading"
+reason = "The test calls the function that finds the first heading of a Markdown text outside its fenced code."
+
+[[route]]
+tests = [
+    "tests/test_util/test_markdown.py::test_mask_code_blanks_fences_and_spans_keeping_line_structure",
     "wiki/util/markdown.py::wiki.util.markdown.mask_code",
+]
+to = "probe"
+target = "mask_code"
+reason = "The test calls the function that blanks the fenced code and the code spans of a Markdown text."
+
+[[route]]
+tests = [
+    "tests/test_util/test_markdown.py::test_mask_comments_blanks_comment_bodies_keeping_line_structure",
     "wiki/util/markdown.py::wiki.util.markdown.mask_comments",
+]
+to = "probe"
+target = "mask_comments"
+reason = "The test calls the function that blanks the comments of a Markdown text."
+
+[[route]]
+tests = [
+    "tests/test_util/test_markdown.py::test_mask_indented_code_blanks_indented_blocks_but_spares_list_bodies",
     "wiki/util/markdown.py::wiki.util.markdown.mask_indented_code",
 ]
 to = "probe"
-reason = "The test calls a function that masks a part of a Markdown text, or that finds its heading."
+target = "mask_indented_code"
+reason = "The test calls the function that blanks the indented code of a Markdown text."
 
 [[route]]
 tests = [
