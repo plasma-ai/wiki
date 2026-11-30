@@ -1282,15 +1282,21 @@ harness did not choose: D1, D2 and D3.
 
 The supported set, as the judge decides it:
 
-| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, and any other parse node. |
-| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                            |
+| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, a repeat of two rounds or more of what can match the empty text, and any other parse node. |
+| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                                                                                             |
 
 - **Regex walk.** The judge walks the tree `re._parser.parse` returns. A flag
   counts where it is in force: an inline group that sets `i` puts the
   backreferences inside it outside the set, and one that clears it does the
   reverse. The flag `u` changes nothing in a text pattern and is inside the set.
+- **An empty round.** A repeat whose upper count is two or more (`*`, `+`,
+  `{2}`, lazy or greedy) of an item whose least width is zero, such as `(a*)*`,
+  `(a|)+` or `(x?){2}`, is outside the set: `re` ends the repeat after a round
+  that matched nothing and keeps the groups of that round, which no other engine
+  does. The judge reads the width as `getwidth` gives it. `(a+)*` and `(a*)?`
+  are inside the set.
 - **Spellings the walk cannot see.** The judge decides from the parse tree, so a
   spelling the parser folds into a supported node is inside the set: a comment
   group `(?#...)`, which leaves no node; a named character `\N{...}`, which is a

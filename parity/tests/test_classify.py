@@ -34,6 +34,8 @@ _INSIDE = (
     r'^\A\b\B\d\D\w\W\s\S.[a-z\d^]|(?:x)(?P<n>y)(?P=n)(z)\2'
     r'(?=a)(?!b)(?<=c)(?<!d)a*?b+?c??d{1,2}\Z$'
 )
+# the reason the judge gives a repeat of what can match the empty text
+_EMPTY_REPEAT = 'repeat of what can match the empty text'
 # the prefixes a library's text follows: in a malformed settings file, behind
 # an invalid query, and behind an invalid pattern
 _MALFORMED = b'Error: Malformed JSON in .wiki/settings.json: '
@@ -96,6 +98,12 @@ def _settings(text: str) -> dict[str, Any]:
         ),
         ({'kind': 'regex', 'pattern': r'(?i:(a)\1)'}, ['backreference under flag i']),
         ({'kind': 'regex', 'pattern': r'(?-i:(a)\1)', 'flags': 'i'}, []),
+        # a repeat of what can match the empty text, and one of what cannot
+        ({'kind': 'regex', 'pattern': '(a*)*'}, [_EMPTY_REPEAT]),
+        ({'kind': 'regex', 'pattern': '(?:a|)+?'}, [_EMPTY_REPEAT]),
+        ({'kind': 'regex', 'pattern': '(x?){2}'}, [_EMPTY_REPEAT]),
+        ({'kind': 'regex', 'pattern': '(a*)?'}, []),
+        ({'kind': 'regex', 'pattern': '(a+)*'}, []),
         # zones, by the files on the search path
         ({'kind': 'zone', 'key': 'Parity/Zone'}, []),
         ({'kind': 'zone', 'key': 'Parity/Other'}, ['no zone file on the search path']),
@@ -130,6 +138,11 @@ def _settings(text: str) -> dict[str, Any]:
         'backreference under i',
         'backreference in an i group',
         'backreference in a group without i',
+        'repeat of an empty match',
+        'lazy repeat of an empty match',
+        'counted repeat of an empty match',
+        'one round of an empty match',
+        'repeat of a match that is not empty',
         'zone with a file',
         'zone without a file',
         'fields outside the set',
