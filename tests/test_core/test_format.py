@@ -1184,6 +1184,7 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         ("'a''b': " + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
         ('{a: b}:\n  ' + '[' * _DEEP + 'x' + ']' * _DEEP, 4),
         ('{a: b}:\n' + '  {a: \n' * _DEEP + '  x' + '}' * _DEEP, 104),
+        ('{"a}": b}: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
         ('desc:\n  {a: x,\n    b: ' + _AT_BOUND + '}', 5),
         ('desc:\n  {a: [\n    ' + '[' * (_BOUND - 1) + 'x' + ']' * _BOUND + '}', 5),
         ('desc:\n  ' + '[' * _BOUND + '\n  x' + ']' * _BOUND + '\nmore: [x]', None),
@@ -1199,7 +1200,9 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         ('tags:\n  [k]: |\n' + '\n'.join('    [ x' for _ in range(_DEEP)), None),
         ('tags:\n- &a k: plain\n   ' + '[' * _DEEP, None),
         ('desc: "a\n  ' + '[' * _DEEP + '"', None),
+        ('desc: {"x}: ' + '[' * _DEEP + '\n  "}', None),
         ('tags: # see: ' + '[' * _DEEP, None),
+        ('desc: {a: b # }: ' + '[' * _DEEP + '\n  }', None),
     ],
     ids=[
         'flow-sequence',
@@ -1230,6 +1233,7 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         'flow-sequence-under-a-single-quoted-key',
         'flow-sequence-under-a-flow-key',
         'flow-mapping-opened-on-each-line-under-a-flow-key',
+        'flow-sequence-under-a-flow-key-holding-a-quoted-bracket',
         'flow-mapping-continued-past-the-bound-after-a-plain-value',
         'flow-mapping-continued-past-the-bound-after-a-bracket',
         'flow-sequence-left-open-at-the-bound',
@@ -1242,7 +1246,9 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         'brackets-in-block-body-under-a-flow-key',
         'brackets-in-continuation-of-an-anchored-key',
         'brackets-in-quoted-continuation',
+        'brackets-in-quote-left-open-in-a-flow-mapping',
         'brackets-in-comment',
+        'brackets-in-comment-in-a-flow-mapping',
     ],
 )
 @pytest.mark.usefixtures('_vary_loader')
