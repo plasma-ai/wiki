@@ -6,6 +6,7 @@
 //! what it shows.
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use wiki_pytext::text;
@@ -24,7 +25,7 @@ pub struct Regions<'t> {
     /// The directives out of their place: each nested start and each end
     /// with no start, in the order they come, and then each start that the
     /// page leaves open, in the order its directive first opens a region.
-    pub errors: Vec<RegionError<'t>>,
+    pub errors: Vec<RegionError>,
 }
 
 /// A region of a page: the lines from a start directive to the end of the
@@ -41,12 +42,12 @@ pub struct Region<'t> {
 
 /// A directive out of its place.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RegionError<'t> {
+pub enum RegionError {
     /// A start inside an open region of its directive.
     #[error("Nested '<!-- start: {directive} -->' (line {line})")]
     NestedStart {
         /// The directive.
-        directive: &'t str,
+        directive: String,
         /// The line of the start, from 1.
         line: usize,
     },
@@ -54,7 +55,7 @@ pub enum RegionError<'t> {
     #[error("Dangling '<!-- end: {directive} -->' (line {line})")]
     DanglingEnd {
         /// The directive.
-        directive: &'t str,
+        directive: String,
         /// The line of the end, from 1.
         line: usize,
     },
@@ -62,7 +63,7 @@ pub enum RegionError<'t> {
     #[error("Dangling '<!-- start: {directive} -->' (line {line})")]
     DanglingStart {
         /// The directive.
-        directive: &'t str,
+        directive: String,
         /// The line of the start, from 1.
         line: usize,
     },
@@ -102,8 +103,10 @@ struct Open<'t> {
 pub fn parse_regions(masked: &str) -> Regions<'_> {
     let mut regions = Vec::new();
     let mut errors = Vec::new();
-    // Each directive met in a start, in the order of its first start.
+    // Each directive met in a start, in the order of its first start, which
+    // is the order of the starts left open at the end, and where each is.
     let mut opens: Vec<Open<'_>> = Vec::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
     // A directive is an HTML comment, so a text that holds none holds no
     // directive.
     if !masked.contains("<!--") {
@@ -119,24 +122,26 @@ pub fn parse_regions(masked: &str) -> Regions<'_> {
         let directive = matched
             .get(2)
             .expect("the name of a directive should take part in every match");
-        let at = opens.iter().position(|open| open.directive == directive);
-        let open = at.map(|at| &mut opens[at]);
+        let open = places.get(directive).map(|&at| &mut opens[at]);
         let start = open.as_ref().and_then(|open| open.start);
         if kind == "start" {
             match (open, start) {
                 (Some(open), Some(_)) => {
                     errors.push(RegionError::NestedStart {
-                        directive,
+                        directive: directive.to_owned(),
                         line: line_number,
                     });
                     open.poisoned = true;
                 }
                 (Some(open), None) => open.start = Some(line_number),
-                (None, _) => opens.push(Open {
-                    directive,
-                    start: Some(line_number),
-                    poisoned: false,
-                }),
+                (None, _) => {
+                    places.insert(directive, opens.len());
+                    opens.push(Open {
+                        directive,
+                        start: Some(line_number),
+                        poisoned: false,
+                    });
+                }
             }
         } else if let (Some(open), Some(start)) = (open, start) {
             if !open.poisoned {
@@ -149,7 +154,7 @@ pub fn parse_regions(masked: &str) -> Regions<'_> {
             open.start = None;
         } else {
             errors.push(RegionError::DanglingEnd {
-                directive,
+                directive: directive.to_owned(),
                 line: line_number,
             });
         }
@@ -157,7 +162,7 @@ pub fn parse_regions(masked: &str) -> Regions<'_> {
     errors.extend(opens.iter().filter_map(|open| {
         let line = open.start?;
         Some(RegionError::DanglingStart {
-            directive: open.directive,
+            directive: open.directive.to_owned(),
             line,
         })
     }));
