@@ -11,6 +11,8 @@ use proptest::prelude::*;
 use wiki_format::ConstructError;
 use wiki_format::Frontmatter;
 
+use crate::support::TestResult;
+
 /// Returns the pieces a drawn block is made of: fences, the keys of the
 /// stamps and their colons, values a writer fills, keeps or replaces,
 /// comments, node properties, quotes, carriage returns, and characters of
@@ -106,7 +108,7 @@ proptest! {
 /// closing fence, which spans no line and which v1 splits past its end, is
 /// left as it is by both writers of a stamp.
 #[test]
-fn a_field_on_the_last_line_of_an_open_block_is_left_as_it_is() -> Result<(), ConstructError> {
+fn a_field_on_the_last_line_of_an_open_block_is_left_as_it_is() -> TestResult {
     let block = Frontmatter::new("---\nname: a\nupdated:");
     assert_eq!(block.field_span("updated"), Some(12..12));
     assert_eq!(block.restamp_updated("2026-01-02")?, block);
