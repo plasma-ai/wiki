@@ -17,6 +17,7 @@ use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Construct;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::InvalidReplacementError;
+use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::ParseWarningKind;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
@@ -762,6 +763,44 @@ fn a_shared_pattern_answers_on_every_thread() -> TestResult {
     Ok(())
 }
 
+/// Checks what the line filter changes in the search of a line: none of the
+/// answers, but where the backtracking engine runs out of its stack. A line
+/// the filter passes over is answered without the engine; a line it hits is
+/// searched with the pattern itself, which may run out; and a pattern with a
+/// backreference, or whose filter is past the size limit, is searched
+/// without one. `None` stands for a `SearchError`.
+#[test_case(r"(?:(?=a)a)*b", "a", "", None, Some(false); "a line the filter passes over")]
+#[test_case(r"(?:(?=a)a)*b", "a", "b", None, None; "a line the filter hits")]
+#[test_case(r"(?:(a)\1)*b", "aa", "", None, None; "a backreference")]
+#[test_case(r"(?:\w{1,255}(?=a)){1,50}", "a", "", Some(true), Some(true); "a filter past the size limit")]
+fn the_line_filter_answers_where_the_pattern_alone_runs_out(
+    pattern: &str,
+    round: &str,
+    end: &str,
+    alone: Option<bool>,
+    filtered: Option<bool>,
+) -> TestResult {
+    let search = LineSearch::new(Pattern::new(pattern, Flags::default())?);
+    let line = round.repeat(1_000_000) + end;
+    assert_eq!(search.pattern().try_is_match(&line).ok(), alone);
+    assert_eq!(search.try_is_match(&line).ok(), filtered);
+    Ok(())
+}
+
+/// Checks that the search of a line reads a `$` outside the multiline flag
+/// as Python does, before a newline that ends the line as well as at its
+/// end. The line filter reads that `$` as the end of the text alone, so a
+/// line that ends in a newline is searched without it.
+#[test_case("proof.", true; "a line with no newline")]
+#[test_case("x proof.\n", true; "a line that ends in a newline")]
+#[test_case("proof.\nx", false; "a newline inside the line")]
+#[test_case("proof.\n\n", false; "two newlines at the end")]
+fn the_search_of_a_line_reads_a_dollar_as_python_does(line: &str, found: bool) -> TestResult {
+    let search = LineSearch::new(Pattern::new(r"\bproof\.$", Flags::default())?);
+    assert_eq!(search.try_is_match(line)?, found);
+    Ok(())
+}
+
 /// The pieces a drawn pattern is made of: Python's syntax, constructs
 /// outside the set, and pieces that break a pattern.
 const SYNTAX: &[&str] = &[
@@ -853,7 +892,8 @@ proptest! {
     }
 
     /// Checks that the operations of a pattern agree with each other: a
-    /// search finds a match where `is_match` says there is one, a match
+    /// search finds a match where `is_match` says there is one, and so does
+    /// the search of a line through its filter; a match
     /// gives its groups by name as by number, `findall` lists each group of
     /// each match, a replacement by the whole match gives the text back,
     /// and the pieces `split` cuts the text into, with the matches between
@@ -873,6 +913,8 @@ proptest! {
         };
         prop_assert_eq!(pattern.flags(), flags);
         prop_assert_eq!(pattern.is_match(&text), pattern.search(&text).is_some());
+        let search = LineSearch::new(Pattern::new(pattern.as_str(), flags).map_err(|error| TestCaseError::fail(error.to_string()))?);
+        prop_assert_eq!(search.try_is_match(&text).ok(), Some(pattern.is_match(&text)));
         for matched in pattern.finditer(&text) {
             prop_assert_eq!(matched.range(), matched.start()..matched.end());
             for (name, group) in pattern.group_names() {

@@ -107,6 +107,8 @@ pub(super) struct Tree {
 pub(super) struct Uses {
     /// A lookahead, a look-behind or a backreference.
     pub(super) backtracking: bool,
+    /// A backreference.
+    pub(super) backreference: bool,
     /// `\b` or `\B`.
     pub(super) boundary: bool,
     /// A `$` outside the multiline flag.
@@ -856,6 +858,7 @@ impl Parser<'_> {
             self.refuse(Construct::IgnoreCaseBackreference);
         }
         self.uses.backtracking = true;
+        self.uses.backreference = true;
         Item {
             node: Node::Backreference(group),
             width,

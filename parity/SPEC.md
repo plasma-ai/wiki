@@ -2452,13 +2452,18 @@ turns on something its arguments do not hold shows as a difference.
   pattern: `match`, which compiles it under `i` where `--ignore-case` asks and
   asks `search` of each line; `naming.pattern`, which compiles it under no flag
   and asks `fullmatch` of each page name; and the hint lines `match` prints,
-  which v1 reads from the warnings of a compile under no flag. It returns a list
-  of two: the hint lines, and for each text whether the pattern finds it and
-  whether it matches all of it, or null where `re` does not compile the pattern.
-  So the hints of a pattern `re` rejects are compared too, as far as its parse
-  reached, and its error is not: the words are the library's. A pattern nested
-  past the interpreter's own stack raises that `RecursionError`, which no
-  engine's hints can follow, so it is judged as a refusal is (below).
+  which v1 reads from the warnings of a compile under no flag. Its flags are
+  drawn as `i` or none, the two v1 passes, since the hint lines are read under
+  no flag. It returns a list of two: the hint lines, and for each text a list of
+  three, or null where `re` does not compile the pattern. The three are whether
+  the pattern finds the text, whether it finds it through the line filter an
+  engine's `match` searches a line with, and whether it matches all of it. v1
+  has no filter, so the reference side's second item is its first, and an engine
+  whose filter changes a verdict, or whose two finds differ, shows. So the hints
+  of a pattern `re` rejects are compared too, as far as its parse reached, and
+  its error is not: the words are the library's. A pattern nested past the
+  interpreter's own stack raises that `RecursionError`, which no engine's hints
+  can follow, so it is judged as a refusal is (below).
 - **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
   under the name the format map gives the text as `probe`. No function of v1
   stands behind such a name: the text does. The reference side runs it under
@@ -2673,8 +2678,8 @@ turns on something its arguments do not hold shows as a difference.
   input of registry entry D3 (its kind says which: a pattern or a zone) and the
   judge of the reference side calls the argument outside the supported set
   (Registry, Classifiers). Such a case is counted as `excused`. A pattern is
-  judged under the flags of the case, which a parameter whose kind is `flags`
-  gives as letters.
+  judged under the flags of the case, which a parameter whose kind is judged as
+  `flags` gives as letters.
 - **A pattern `re` does not take.** Where a parameter of the function takes a
   pattern and the reference side raised an error of `re`'s own (`re.error`,
   `OverflowError` or `RecursionError`; from Python 3.13 on an answer names the
