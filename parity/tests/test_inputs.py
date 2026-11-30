@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import collections
+import difflib
 import fractions
 import importlib
 import json
@@ -41,6 +43,7 @@ __all__ = [
     'test_counts_end_in_50_at_every_scale_and_meet_each_tiers_edges',
     'test_json_texts_meet_each_refusal_and_each_syntax_error',
     'test_plain_json_texts_read_into_no_lone_surrogate',
+    'test_line_sequences_meet_popular_lines_and_changed_copies',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -85,6 +88,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.PLAIN_JSON,
         inputs.INDENT,
         inputs.FLAG,
+        inputs.LINES,
     ],
     ids=lambda kind: kind.name,
 )
@@ -582,3 +586,39 @@ def _depth(text: str) -> int:
         elif token in (']', '}'):
             depth -= 1
     return deepest
+
+
+def test_line_sequences_meet_popular_lines_and_changed_copies() -> None:
+    """Drawn pairs of sequences meet each case a diff reads otherwise.
+
+    Each side is empty in some pair; the second is the first unchanged, the
+    first with a line given other white space alone, and a sequence of its
+    own; it is 199 and 200 lines long, and long enough that a line repeats
+    more than one percent of the time and is left out of the matcher's
+    index; and a diff of a pair holds several hunks.
+    """
+    kinds = inputs.PARAMETERS['unified_diff']
+    known: dict[str, list[Any]] = {'a': [], 'b': []}
+    pairs = [
+        (case.args['a'], case.args['b'])
+        for case in probe._generated('unified_diff', kinds, known, count=_DRAWS, seed=0)
+    ]
+    assert any(not a for a, _ in pairs)
+    assert any(not b for _, b in pairs)
+    assert any(a and (a == b) for a, b in pairs)
+    assert any(
+        (len(a) == len(b))
+        and (sum(x != y for x, y in zip(a, b)) == 1)
+        and any((x != y) and (x.split() == y.split()) for x, y in zip(a, b))
+        for a, b in pairs
+    )
+    assert any(not set(a) & set(b) for a, b in pairs if a and b)
+    assert {199, 200} <= {len(b) for _, b in pairs}
+    assert any(
+        (len(b) >= 200) and (max(collections.Counter(b).values()) > len(b) // 100 + 1)
+        for _, b in pairs
+    )
+    assert any(
+        sum(line.startswith('@@') for line in difflib.unified_diff(a, b)) > 1
+        for a, b in pairs
+    )

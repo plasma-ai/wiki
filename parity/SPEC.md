@@ -2537,6 +2537,12 @@ turns on something its arguments do not hold shows as a difference.
   it. A text for `json.loads` is drawn so that it reads into no string with a
   lone surrogate, which Python holds and an engine's text does not; v1's strict
   reader refuses one, and its texts draw them.
+- **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
+  and `b`, two lists of lines, and returns the lines
+  `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
+  drops among them. The lines repeat, so that a sequence of 200 lines or more
+  leaves its popular lines out of the matcher's index, and the second sequence
+  is most often a changed copy of the first.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a
@@ -2562,7 +2568,10 @@ turns on something its arguments do not hold shows as a difference.
   seed, zero by default, and `--fresh` draws one. A draw turns on the seed, on
   the recorded calls and, with `--corpora`, on a sample of each pool that the
   seed chooses. So one seed gives the same cases again wherever the recorded
-  calls and the corpora are the same.
+  calls and the corpora are the same. A kind may be drawn beside another
+  parameter of the case, which it names: it is drawn after the others and handed
+  that parameter's value, as the second sequence of a diff is a changed copy of
+  the first. The case still names its parameters in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

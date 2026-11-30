@@ -177,6 +177,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::codec::ENTRIES)
         .chain(pytext::float::ENTRIES)
         .chain(pytext::json::ENTRIES)
+        .chain(pytext::difflib::ENTRIES)
         .chain(yaml::ENTRIES)
 }
 

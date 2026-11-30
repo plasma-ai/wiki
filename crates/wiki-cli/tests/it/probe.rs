@@ -103,6 +103,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"strict_loads","rust":"wiki_pytext::json::strict_loads"}
     {"name":"json_repr","rust":"wiki_pytext::json::Value::py_repr"}
     {"name":"json_dumps","rust":"wiki_pytext::json::write::dumps"}
+    {"name":"unified_diff","rust":"wiki_pytext::difflib::unified_diff"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     {"flags":"","name":"LINK_ROW","operations":["search","match","fullmatch","finditer"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["search","match","fullmatch","finditer"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
@@ -515,6 +516,30 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `value` is not a double as float.hex writes it"}
     {"invalid":"the argument for `indent` is not a count or null"}
     {"invalid":"the argument for `sort_keys` is not a boolean"}
+    "#);
+    Ok(())
+}
+
+/// Checks that the diff function answers as CPython 3.14 does: a diff of two
+/// hunks with the header lines, one of lines that differ in white space
+/// alone, one from an empty sequence, none for equal sequences, and a
+/// refusal of a sequence that is not a list.
+#[test]
+fn a_diff_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "unified_diff", "args": {"a": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"], "b": ["1", "two", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "16", "17", "18", "19", "20"]}}"#,
+        r#"{"name": "unified_diff", "args": {"a": ["x", " x", "x\t", ""], "b": ["x", "x ", "", "x\t"]}}"#,
+        r#"{"name": "unified_diff", "args": {"a": [], "b": ["one"]}}"#,
+        r#"{"name": "unified_diff", "args": {"a": ["same", "same"], "b": ["same", "same"]}}"#,
+        r#"{"name": "unified_diff", "args": {"a": [], "b": "one"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":["--- ","+++ ","@@ -1,5 +1,5 @@"," 1","-2","+two"," 3"," 4"," 5","@@ -12,7 +12,6 @@"," 12"," 13"," 14","-15"," 16"," 17"," 18"]}
+    {"returned":["--- ","+++ ","@@ -1,4 +1,4 @@"," x","- x","+x ","+"," x\t","-"]}
+    {"returned":["--- ","+++ ","@@ -0,0 +1 @@","+one"]}
+    {"returned":[]}
+    {"invalid":"the argument for `b` is not a list of strings"}
     "#);
     Ok(())
 }

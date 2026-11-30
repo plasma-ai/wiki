@@ -1380,10 +1380,7 @@ def _generated(
         return
     generator = random.Random(f'{seed}/{name}')
     for number in range(count):
-        args = {
-            parameter: kind.draw(generator, known[parameter])
-            for parameter, kind in kinds.items()
-        }
+        args = _drawn(generator, kinds, known, {})
         yield Case(name=name, args=args, source=GENERATED, origin=f'draw {number}')
 
 
@@ -1402,15 +1399,30 @@ def _pooled(
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
     for taking, kind in kinds.items():
         for value, origin in held.get(kind.pool, ()):
-            args = {
-                parameter: (
-                    value
-                    if parameter == taking
-                    else other.draw(generator, known[parameter])
-                )
-                for parameter, other in kinds.items()
-            }
+            args = _drawn(generator, kinds, known, {taking: value})
             yield Case(name=name, args=args, source=CORPUS, origin=origin)
+
+
+def _drawn(
+    generator: random.Random,
+    kinds: Mapping[str, Kind],
+    known: Mapping[str, Sequence[Any]],
+    given: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return the arguments of a case: those ``given``, and each other one drawn.
+
+    A parameter is drawn in the order of the row, but one whose kind is
+    drawn beside another parameter comes after the rest and is handed that
+    parameter's value.
+    """
+    args = dict(given)
+    for parameter, kind in kinds.items():
+        if (parameter not in args) and not kind.beside:
+            args[parameter] = kind.draw(generator, known[parameter])
+    for parameter, kind in kinds.items():
+        if parameter not in args:
+            args[parameter] = kind.draw(generator, known[parameter], args[kind.beside])
+    return {parameter: args[parameter] for parameter in kinds}
 
 
 def _chart(

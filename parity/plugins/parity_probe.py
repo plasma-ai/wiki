@@ -34,6 +34,7 @@ form.
 
 from __future__ import annotations
 
+import difflib
 import functools
 import importlib
 import inspect
@@ -296,6 +297,15 @@ def json_dumps(
     )
 
 
+def unified_diff(a: list[str], b: list[str]) -> list[str]:
+    """Return the lines of the unified diff of ``a`` and ``b``, as v1 writes one.
+
+    v1 writes it with ``lineterm=''``, as lines with no end, and drops the
+    two header lines; the function keeps them, so it is Python's whole.
+    """
+    return list(difflib.unified_diff(a, b, lineterm=''))
+
+
 def yaml_events(text: str) -> list[list[Any]]:
     """Return the events the C parser v1 loads with reads from ``text``.
 
@@ -363,6 +373,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'float_format_1f': float_format_1f,
     'json_repr': json_repr,
     'json_dumps': json_dumps,
+    'unified_diff': unified_diff,
     'yaml_events': yaml_events,
 }
 
