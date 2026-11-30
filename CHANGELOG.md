@@ -301,6 +301,11 @@ may include breaking changes, each listed under a Breaking heading.
   Before, these collections were not counted: the YAML reader read the block
   down to its own limit, which differs by Python and PyYAML build, and on some
   builds the process crashed.
+- A quoted frontmatter value is text up to its closing quote, whatever the
+  indentation of the lines it wraps onto, as YAML reads it. Before, a wrapped
+  line at column 0 was read as frontmatter structure, so `wiki lint` reported
+  `collections nested deeper than 100 levels` on one holding more than 100 `[`
+  or `- `.
 
 ## [1.10.0] - 2026-11-27
 

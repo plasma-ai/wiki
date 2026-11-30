@@ -1873,9 +1873,10 @@ def _nested_too_deep(body: str) -> Optional[int]:
     collection closed on the line. Flow brackets nest from a node opening
     with one, across the lines that continue it (quoted spans and
     comments skipped); a run of ``- ``/``? `` indicators nests within the
-    line. A block scalar's body and the continuation lines of a plain or
-    quoted value -- the lines indented past the indicator or key the
-    value hangs from -- are text, whatever they hold.
+    line. A block scalar's body and the continuation lines of a plain
+    value -- the lines indented past the indicator or key the value hangs
+    from -- are text, whatever they hold, as is a quoted scalar up to its
+    close, whatever the indentation of the lines it wraps over.
 
     Todo:
         Block mappings nested by indentation alone are not counted; the
@@ -1905,6 +1906,12 @@ def _nested_too_deep(body: str) -> Optional[int]:
             depth, quote = _flow_depth(line, depth, quote, bound=_MAX_NESTING)
             if depth > _MAX_NESTING:
                 return lineno
+            continue
+        # a quoted scalar left open above runs to its close, whatever the
+        # indentation of the lines it wraps over
+        if quote is not None:
+            if _closing_quote(quote + line) != -1:
+                quote = None
             continue
         # walk the nodes the line opens: a value hangs from the indicator or
         # key before it, so a sibling key at that key's column (`  l:` below
@@ -1948,7 +1955,7 @@ def _nested_too_deep(body: str) -> Optional[int]:
                 # a quoted scalar: closed, it can be a key; open, it continues below
                 end = _closing_quote(line, position)
                 if end == -1:
-                    value_indent = owner
+                    quote = line[position]
                     break
                 end += 1
             elif re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', line[position:].rstrip()):
