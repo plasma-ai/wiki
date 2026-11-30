@@ -22,9 +22,12 @@ use crate::frontmatter::grammar;
 use crate::frontmatter::grammar::FlowDepth;
 use crate::patterns;
 
-/// The deepest nesting of collections a block is read with. The loader the
-/// Python tool reads with composes a collection by a call for each level, so
-/// the tool refuses a block that nests deeper before any loader reads it.
+/// The deepest nesting a block is read with, as [`nested_too_deep`] counts
+/// it: flow brackets from a value that opens with one, and chains of `-` and
+/// `?` indicators. The loader the Python tool reads with composes a
+/// collection by a call for each level, so the tool refuses a block that
+/// nests deeper before any loader reads it. Nesting the count leaves out,
+/// such as indentation, reaches the loader at any depth.
 const MAX_NESTING: usize = 100;
 
 /// The characters one of which opens every level of nesting: a flow bracket,
@@ -83,9 +86,11 @@ pub struct Block {
     pub fields: Vec<Field>,
     /// The findings a strict reader raises on the block, in line order.
     pub issues: Vec<BlockIssue>,
-    /// The key lines a byte-level writer can address, in document order. The
+    /// The key lines a byte-level writer can address, in the order of the
+    /// pairs, which is line order in a block that composes a mapping. The
     /// list is empty unless the root is a block mapping whose keys each open
-    /// a line of their own at column 0.
+    /// a line of their own at column 0; a key that is an alias of the root
+    /// names the root's line.
     pub keys: Vec<KeyLine>,
     /// Whether the block reaches a node twice, through an alias. An alias
     /// follows its anchor, so the lines of such a block keep their order.

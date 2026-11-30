@@ -4,15 +4,16 @@
 //! The differential holds every part of a composed block to v1 on drawn
 //! blocks and on every block of the corpora. These tests pin the rest: that
 //! no text panics and every line a block names is a line of its text, both
-//! sides of the bound on nesting, what a line is counted from, that a text
-//! nests as deep by indentation as it likes, and that the clones of a value
-//! share what is composed.
+//! sides of the bound on nesting, what a line is counted from and which line
+//! a key names, that a text nests as deep as it likes where the bound counts
+//! no level, and that the clones of a value share what is composed.
 
 use std::ptr;
 use std::thread;
 
 use proptest::prelude::*;
 use wiki_format::Block;
+use wiki_format::BlockIssue;
 use wiki_format::BlockKind;
 use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
@@ -84,9 +85,10 @@ fn block() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    /// Checks that any text composes, that every finding and every key line
-    /// names a line of the text, in order, and that a value composes what
-    /// its text does.
+    /// Checks that any text composes, that every finding names a line of the
+    /// text in order, that every key line names a line of the text, in order
+    /// where the block composes a mapping, and that a value composes what its
+    /// text does.
     #[test]
     fn no_text_panics_and_every_line_is_a_line_of_the_text(text in block()) {
         let composed = Block::compose(&text);
@@ -98,7 +100,9 @@ proptest! {
         for key in &composed.keys {
             prop_assert!(key.line < lines, "{key:?} in {text:?}");
         }
-        prop_assert!(composed.keys.is_sorted_by(|above, below| above.line < below.line));
+        if composed.kind == BlockKind::Mapping {
+            prop_assert!(composed.keys.is_sorted_by(|above, below| above.line < below.line));
+        }
         let value = Frontmatter::new(&text);
         prop_assert_eq!(value.block(), &composed);
         for line in text.split('\n') {
@@ -110,13 +114,40 @@ proptest! {
     }
 }
 
+/// A form that nests collections: the text that opens a level, and the text
+/// that closes it.
+struct Nesting {
+    name: &'static str,
+    opened: &'static str,
+    closed: &'static str,
+}
+
+/// The forms of nesting the bound counts.
+const NESTINGS: [Nesting; 3] = [
+    Nesting {
+        name: "flow sequence",
+        opened: "[",
+        closed: "]",
+    },
+    Nesting {
+        name: "sequence items",
+        opened: "- ",
+        closed: "",
+    },
+    Nesting {
+        name: "explicit keys",
+        opened: "? ",
+        closed: "",
+    },
+];
+
 /// Returns a block whose collections nest to `depth` on its last line, in
-/// one of the forms that nest: `opened` and `closed` around a value.
-fn nest(opened: &str, closed: &str, depth: usize) -> String {
+/// one of the forms that nest.
+fn nest(nesting: &Nesting, depth: usize) -> String {
     format!(
         "---\nname: page\nk:\n  {}x{}\n---",
-        opened.repeat(depth),
-        closed.repeat(depth)
+        nesting.opened.repeat(depth),
+        nesting.closed.repeat(depth)
     )
 }
 
@@ -124,24 +155,25 @@ fn nest(opened: &str, closed: &str, depth: usize) -> String {
 /// more is refused on the line that holds it, before any reader meets it.
 #[test]
 fn nesting_is_read_to_the_bound_and_refused_one_level_past_it() {
-    for (opened, closed) in [("[", "]"), ("- ", ""), ("? ", "")] {
-        let read = Block::compose(&nest(opened, closed, MAX_NESTING));
-        assert!(read.issues.is_empty(), "{opened:?}: {:?}", read.issues);
-        assert_eq!(read.kind, BlockKind::Mapping, "{opened:?}");
-
-        let refused = Block::compose(&nest(opened, closed, MAX_NESTING + 1));
-        assert_eq!(refused.kind, BlockKind::Invalid, "{opened:?}");
-        assert!(refused.fields.is_empty(), "{opened:?}");
-        let [issue] = refused.issues.as_slice() else {
-            panic!("{opened:?} should give one finding: {:?}", refused.issues);
-        };
-        assert_eq!(issue.line, 4, "{opened:?}");
-        assert_eq!(issue.cause, IssueCause::Parse, "{opened:?}");
-        assert_eq!(
-            issue.reason, "collections nested deeper than 100 levels",
-            "{opened:?}"
-        );
-    }
+    let refusal = vec![BlockIssue {
+        line: 4,
+        reason: "collections nested deeper than 100 levels".to_owned(),
+        cause: IssueCause::Parse,
+    }];
+    let wrong: Vec<&str> = NESTINGS
+        .iter()
+        .filter(|nesting| {
+            let read = Block::compose(&nest(nesting, MAX_NESTING));
+            let refused = Block::compose(&nest(nesting, MAX_NESTING + 1));
+            !read.issues.is_empty()
+                || read.kind != BlockKind::Mapping
+                || refused.kind != BlockKind::Invalid
+                || !refused.fields.is_empty()
+                || refused.issues != refusal
+        })
+        .map(|nesting| nesting.name)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
 }
 
 /// Checks what a line is counted from: a key line from 0 at the first fence
@@ -176,6 +208,21 @@ fn key_line_counts_from_zero_at_the_fence_and_a_finding_from_one() {
     assert_eq!(unfenced.issues.first().map(|issue| issue.line), Some(2));
 }
 
+/// Checks that a key that is an alias of the root names the root's line,
+/// above the keys before it, as v1 lists it: the root is not yet reached when
+/// the walk of the keys meets the alias.
+#[test]
+fn alias_of_the_root_as_a_key_names_the_root_line() {
+    let block = Block::compose("---\n&r\na: 1\n*r : 2\n---");
+    assert_eq!(block.kind, BlockKind::Invalid);
+    let lines: Vec<(Option<&str>, usize)> = block
+        .keys
+        .iter()
+        .map(|KeyLine { key, line }| (key.as_deref(), *line))
+        .collect();
+    assert_eq!(lines, [(Some("a"), 2), (None, 1)]);
+}
+
 /// Checks that a mapping nested by indentation alone composes however deep
 /// it goes: the composer holds the collections that are open in a list of
 /// its own, and a composed block drops no node inside another.
@@ -193,6 +240,22 @@ fn mapping_nested_by_indentation_composes_at_any_depth() {
     assert_eq!(block.kind, BlockKind::Mapping);
     assert!(block.issues.is_empty(), "{:?}", block.issues);
     assert_eq!(block.keys.len(), 1);
+}
+
+/// Checks that a flow mapping opened on each line behind a key the line
+/// grammar reads, `{a: ` on a line of its own, composes at a depth no
+/// interpreter's stack refuses. This states what the engine does for nesting
+/// the bound does not count, so it is the test that changes if the bound
+/// comes to count it.
+#[test]
+fn flow_mapping_opened_behind_a_key_on_each_line_passes_the_bound() {
+    let depth = 3_000;
+    let text = format!("---\n{}x{}\n---", "{a: \n".repeat(depth), "}".repeat(depth));
+    let block = Block::compose(&text);
+    assert_eq!(block.kind, BlockKind::Mapping);
+    assert!(block.issues.is_empty(), "{:?}", block.issues);
+    assert_eq!(block.fields.len(), 1);
+    assert!(block.keys.is_empty());
 }
 
 /// Checks that the clones of a value share the one block composed from

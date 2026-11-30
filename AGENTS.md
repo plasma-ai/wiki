@@ -644,10 +644,14 @@ full-text table, so a binary whose C code does not work leaves none.
   and v1 reads the count as a place in the whole body, so in a body such a mark
   opens, every mark is read one character early, as v1 reads it (`place` in
   `frontmatter/block.rs`). What only the pure Python loader reaches is not
-  ported: its recursion limit, the bare `ValueError` of an escape past U+10FFFF,
-  a lone surrogate in a value, and its wording of a bad escape. libyaml's memory
-  error, which a text meets only past 2 GiB and which v1 does not catch, is a
-  finding on the block.
+  ported: the bare `ValueError` of an escape past U+10FFFF, a lone surrogate in
+  a value, and its wording of a bad escape. Nor is the recursion limit: v1
+  reaches it only where the interpreter's stack runs out, which no fixed depth
+  names. The bound on nesting (`nested_too_deep`) counts brackets from a value
+  and chains of indicators, so a flow collection opened one per line behind a
+  key the line grammar reads (`{a: ` on a line of its own) passes it, and the
+  composer reads such a block at any depth. libyaml's memory error, which a text
+  meets only past 2 GiB and which v1 does not catch, is a finding on the block.
 - **A position is a byte offset, and a width is a count of code points.** A
   position that slices a text is a byte offset on a character boundary. A width
   that is compared or added, such as an indentation, a column or the length of a
