@@ -6,6 +6,7 @@
 pub mod codec;
 pub mod float;
 pub mod json;
+pub mod path;
 pub mod re;
 pub mod repr;
 pub mod text;

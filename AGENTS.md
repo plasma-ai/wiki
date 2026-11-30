@@ -829,6 +829,20 @@ full-text table, so a binary whose C code does not work leaves none.
   past `LOADS_DEPTH_LIMIT`. Each is a limit of the engine, not an error of
   Python's, so `LoadError` names them apart and the probe answers them as
   refusals.
+- **A path is spelled and resolved as Python does.** `wiki_pytext::path` holds
+  `normpath` and `relpath` over text, `realpath` over the file system, and
+  `PurePath`, a path as `pathlib` parses it, with the parts of `pathlib` v1
+  calls. Rust's own paths read a text otherwise: `Path` keeps a `.` that opens a
+  path, reads `//` as `/`, writes back the separators it was given, and splits a
+  name that opens with dots at another dot, so `clippy.toml` disallows
+  `Path::extension` and `Path::file_stem`. `canonicalize` fails where a part is
+  missing and gives a name the case it has on the disk, where `realpath` keeps
+  what it cannot read and the case it is typed in. `Path.resolve` is `realpath`
+  in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
+  takes absolute paths only, as v1 gives it, and panics on a relative one, which
+  Python reads from the working folder. `realpath` reads bytes, so a link whose
+  target is not UTF-8 resolves as in Python; a caller that needs text decides at
+  its boundary.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
