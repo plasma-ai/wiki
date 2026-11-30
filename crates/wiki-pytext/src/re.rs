@@ -18,18 +18,20 @@ mod parse;
 mod pattern;
 mod translate;
 
-pub use parse::ParseWarning;
-pub use parse::ParseWarningKind;
-pub use pattern::CompileError;
-pub use pattern::Construct;
-pub use pattern::Flags;
-pub use pattern::InvalidReplacementError;
-pub use pattern::Match;
-pub use pattern::Matches;
-pub use pattern::Pattern;
-pub use pattern::Replacement;
-pub use pattern::SearchError;
-pub use pattern::escape;
+pub use crate::re::parse::ParseWarning;
+pub use crate::re::parse::ParseWarningKind;
+pub use crate::re::pattern::CompileError;
+pub use crate::re::pattern::Construct;
+pub use crate::re::pattern::Flags;
+pub use crate::re::pattern::InvalidReplacementError;
+pub use crate::re::pattern::LineColumn;
+pub use crate::re::pattern::Match;
+pub use crate::re::pattern::Matches;
+pub use crate::re::pattern::Pattern;
+pub use crate::re::pattern::Replacement;
+pub use crate::re::pattern::SearchError;
+pub use crate::re::pattern::TryMatches;
+pub use crate::re::pattern::escape;
 
 /// A construct of a pattern that Python's parser warns may come to mean
 /// something else: what one or more of its warnings say, as a reader of the

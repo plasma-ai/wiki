@@ -13,6 +13,7 @@ use crate::re::CompileError;
 use crate::re::Construct;
 use crate::re::Flags;
 use crate::re::InvalidReplacementError;
+use crate::re::LineColumn;
 use crate::unicode;
 
 /// Python's `MAXREPEAT`, which no stated count may reach.
@@ -272,6 +273,7 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
 pub(super) struct SyntaxError {
     pub(super) message: String,
     pub(super) position: Option<usize>,
+    pub(super) line_column: Option<LineColumn>,
 }
 
 impl From<SyntaxError> for CompileError {
@@ -279,6 +281,7 @@ impl From<SyntaxError> for CompileError {
         Self::Invalid {
             message: error.message,
             position: error.position,
+            line_column: error.line_column,
         }
     }
 }
@@ -371,6 +374,7 @@ impl<'a> Tokenizer<'a> {
             return Err(SyntaxError {
                 message: String::from("bad escape (end of pattern)"),
                 position: Some(self.count),
+                line_column: line_column(self.text, self.count),
             });
         };
         self.index += 1 + escaped.len_utf8();
@@ -462,9 +466,11 @@ impl<'a> Tokenizer<'a> {
 
     /// Builds Python's error, `offset` code points before the next token.
     fn error(&self, message: impl Into<String>, offset: usize) -> SyntaxError {
+        let position = self.tell().saturating_sub(offset);
         SyntaxError {
             message: message.into(),
-            position: Some(self.tell().saturating_sub(offset)),
+            position: Some(position),
+            line_column: line_column(self.text, position),
         }
     }
 
@@ -606,6 +612,7 @@ impl Parser<'_> {
             return Err(CompileError::Invalid {
                 message: String::from("ASCII and UNICODE flags are incompatible"),
                 position: None,
+                line_column: None,
             });
         }
         if self.source.next.is_some() {
@@ -617,6 +624,7 @@ impl Parser<'_> {
                 return Err(CompileError::Invalid {
                     message: format!("invalid group reference {group}"),
                     position: Some(position),
+                    line_column: line_column(self.source.text, position),
                 });
             }
         }
@@ -991,10 +999,10 @@ impl Parser<'_> {
                 }
             };
             match (first, second) {
-                // NOTE: a named character is refused and stands for no code
-                //   point here, so its range is not checked, and a valid one
-                //   is never called invalid. The member keeps a `]` after it
-                //   the end of the class.
+                // NOTE: A named character is refused and stands for no code
+                // point here, so its range is not checked, and a valid one is
+                // never called invalid. The member keeps a `]` after it the end
+                // of the class.
                 (Member::Literal(lo), Member::Literal(hi))
                     if this == Token::Escape('N') || that == Token::Escape('N') =>
                 {
@@ -1097,7 +1105,7 @@ impl Parser<'_> {
             self.refuse(Construct::PossessiveQuantifier);
         }
         // NOTE: Python stops a repeat after a round that matched the empty
-        //   text, and no native engine does as it does.
+        // text, and no native engine does as it does.
         if max.is_none_or(|max| max >= 2) && item.width.lo == 0 {
             self.refuse(Construct::EmptyRepeat);
         }
@@ -1333,11 +1341,13 @@ impl Parser<'_> {
                 self.uncompiled = Some(CompileError::Invalid {
                     message: String::from("looks too much behind"),
                     position: None,
+                    line_column: None,
                 });
             } else if sub.width.lo != sub.width.hi {
                 self.uncompiled = Some(CompileError::Invalid {
                     message: String::from("look-behind requires fixed-width pattern"),
                     position: None,
+                    line_column: None,
                 });
             }
         }
@@ -1500,6 +1510,7 @@ impl From<SyntaxError> for InvalidReplacementError {
         Self::Invalid {
             message: error.message,
             position: error.position,
+            line_column: error.line_column,
         }
     }
 }
@@ -1695,8 +1706,29 @@ fn count(digits: &str) -> Result<u32, CompileError> {
         _ => Err(CompileError::Invalid {
             message: String::from("the repetition number is too large"),
             position: None,
+            line_column: None,
         }),
     }
+}
+
+/// Returns the line and the column Python names for the place `position`, a
+/// count of code points, in `text`: only where the text holds a newline.
+fn line_column(text: &str, position: usize) -> Option<LineColumn> {
+    if !text.contains('\n') {
+        return None;
+    }
+    let mut place = LineColumn { line: 1, column: 1 };
+    for c in text.chars().take(position) {
+        if c == '\n' {
+            place = LineColumn {
+                line: place.line + 1,
+                column: 1,
+            };
+        } else {
+            place.column += 1;
+        }
+    }
+    Some(place)
 }
 
 /// Words Python's error for a token that is no flag where one is read.
