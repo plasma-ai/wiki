@@ -106,9 +106,6 @@ enum PythonException {
     /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
     /// error.
     JSONDecodeError,
-    /// `RecursionError`, which Python's reader of JSON raises for a text
-    /// nested deeper than its stack.
-    RecursionError,
 }
 
 impl PythonException {
@@ -120,7 +117,6 @@ impl PythonException {
             Self::UnicodeDecodeError => "UnicodeDecodeError",
             Self::ValueError => "ValueError",
             Self::JSONDecodeError => "JSONDecodeError",
-            Self::RecursionError => "RecursionError",
         }
     }
 }

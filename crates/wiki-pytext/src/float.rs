@@ -12,18 +12,14 @@ const TIERS: [(&str, u64); 4] = [
     ("k", 1_000),
 ];
 
-/// The bits of a double's significand, with the one a normal double leaves
-/// implicit.
-const SIGNIFICAND_BITS: u32 = 53;
-
 /// Returns the text Python's `repr` writes for `value`.
 ///
 /// The digits are the fewest that read back as `value`, and of those the
-/// closest to it, the even one of two as close. The text is positional where the decimal point falls
-/// after at most 16 digits and before at most 4 zeros after the point, with
-/// `.0` after a whole number; elsewhere it is `d.ddde+XX`, with a sign and
-/// at least two digits in the exponent. An infinity is `inf` or `-inf`, a
-/// NaN `nan`, and a negative zero `-0.0`.
+/// closest to it, the even one of two as close. The text is positional where
+/// the decimal point falls after at most 16 digits and before at most 4 zeros
+/// after the point, with `.0` after a whole number; elsewhere it is
+/// `d.ddde+XX`, with a sign and at least two digits in the exponent. An
+/// infinity is `inf` or `-inf`, a NaN `nan`, and a negative zero `-0.0`.
 pub fn py_float_repr(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_owned();
@@ -144,49 +140,16 @@ fn round_one_decimal(value: f64) -> f64 {
         .expect("the one-decimal text of a finite double should read back")
 }
 
-/// Returns the double nearest `numerator / denominator`, ties to even, as
-/// Python's `/` gives it for two integers.
+/// Returns `numerator / denominator` as Python's `/` gives it for two
+/// integers, wherever [`format_words`] writes the quotient.
 ///
-/// The denominator is a tier's size or 10, so it is exact as a double. A
-/// numerator below 2**53 is too, and then one division rounds once. A
-/// numerator past that is divided as an integer, and the quotient is rounded
-/// to the bits of a double from what the division leaves.
+/// A numerator below 2**53 and a tier's size are exact as doubles, so one
+/// division rounds once. A count of 2**53 or more is only compared with
+/// 1,000, which no rounding of a quotient above 9,007 changes.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the numerator is exact or the quotient only compared, as the doc says"
+)]
 fn quotient(numerator: u64, denominator: u64) -> f64 {
-    debug_assert!(
-        (1..=TIERS[0].1).contains(&denominator),
-        "the denominator should be a tier's size or 10"
-    );
-    if numerator < (1 << SIGNIFICAND_BITS) {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "both operands are below 2**53, so each is exact as a double"
-        )]
-        return numerator as f64 / denominator as f64;
-    }
-    // Scaled by 2**64, the quotient of a numerator of 2**53 or more by a
-    // denominator below 2**40 holds more than 53 bits.
-    let scaled = u128::from(numerator) << 64;
-    let whole = scaled / u128::from(denominator);
-    let exact = scaled % u128::from(denominator) == 0;
-    let shift = u128::BITS - whole.leading_zeros() - SIGNIFICAND_BITS;
-    let mut significand = whole >> shift;
-    let rest = whole & ((1 << shift) - 1);
-    let half = 1 << (shift - 1);
-    if rest > half || (rest == half && (!exact || significand & 1 == 1)) {
-        significand += 1;
-    }
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a significand of at most 2**53 is exact as a double"
-    )]
-    let significand = significand as f64;
-    let exponent = i32::try_from(shift).expect("a shift of a 128-bit quotient fits 32 bits") - 64;
-    significand * power_of_two(exponent)
-}
-
-/// Returns 2 to the power `exponent`, for an exponent of a normal double.
-fn power_of_two(exponent: i32) -> f64 {
-    let biased =
-        u64::try_from(exponent + 1023).expect("the exponent should be one of a normal double");
-    f64::from_bits(biased << 52)
+    numerator as f64 / denominator as f64
 }

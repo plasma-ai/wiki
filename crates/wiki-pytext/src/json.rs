@@ -28,6 +28,17 @@ pub use crate::json::write::dumps;
 /// so a text v1 accepts is one such a reader accepts too.
 pub const NESTING_LIMIT: u8 = 128;
 
+/// The most digits Python's `int` reads from a text by default
+/// (`sys.int_info.default_max_str_digits`).
+pub const INT_MAX_STR_DIGITS: usize = 4_300;
+
+/// How many arrays and objects [`loads`] reads open at once: as many as a
+/// thread of 2 MiB holds for the read, the writer, the `repr` and the drop
+/// of the value, with room to spare. Python's reader reads as deep as the
+/// interpreter's stack allows, which is far deeper, and then raises a
+/// `RecursionError`.
+pub const LOADS_DEPTH_LIMIT: usize = 512;
+
 /// What the nesting count of [`strict_loads`] steps over: a string, closed
 /// or running to the end of the text, whose brackets open nothing, or one
 /// bracket.
@@ -140,14 +151,10 @@ impl fmt::Display for Int {
     }
 }
 
-/// Why a JSON text is not read: the error Python raises, with its text.
-///
-/// [`LoadError::Syntax`] is the `json.JSONDecodeError` of Python's scanner.
-/// The others are `ValueError`s: [`strict_loads`] raises all but the last
-/// two in v1's words, and [`loads`] raises the last two where Python's
-/// reader gives up.
+/// Why [`strict_loads`] refuses a text: a `ValueError`, with v1's text, or
+/// the `json.JSONDecodeError` of Python's scanner, which is one too.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum LoadError {
+pub enum StrictLoadError {
     /// The text breaks the grammar of JSON, as Python's scanner reads it.
     #[error(transparent)]
     Syntax(#[from] JSONDecodeError),
@@ -167,29 +174,34 @@ pub enum LoadError {
     /// text.
     #[error("lone surrogate {} in a string", repr::py_repr_code_points([u32::from(*.0)].into_iter()))]
     LoneSurrogate(u16),
+}
+
+/// Why [`loads`] does not read a text: an error Python raises, or a limit
+/// of the engine where Python reads the text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LoadError {
+    /// The text breaks the grammar of JSON: the `json.JSONDecodeError` of
+    /// Python's scanner.
+    #[error(transparent)]
+    Syntax(#[from] JSONDecodeError),
     /// An integer literal holds more digits than Python's `int` reads from a
-    /// text by default: how many it holds.
+    /// text by default, the `ValueError` Python raises: how many it holds.
     #[error(
         "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: value has {0} digits; use sys.set_int_max_str_digits() to increase the limit"
     )]
     Digits(usize),
+    /// A string holds a surrogate that no escape pairs, which Python reads
+    /// and a Rust string cannot hold: the first one of the text.
+    #[error(
+        "lone surrogate {} in a string, which the engine does not hold",
+        repr::py_repr_code_points([u32::from(*.0)].into_iter())
+    )]
+    UnheldSurrogate(u16),
     /// The text holds more than [`LOADS_DEPTH_LIMIT`] arrays and objects
-    /// open at once, where Python's reader runs out of its stack at a depth
-    /// its stack sets.
-    #[error("nested more than {LOADS_DEPTH_LIMIT} levels deep")]
-    Depth,
+    /// open at once, which Python reads as deep as its stack allows.
+    #[error("nested more than {LOADS_DEPTH_LIMIT} levels deep, past the engine's limit")]
+    TooDeep,
 }
-
-/// The most digits Python's `int` reads from a text by default
-/// (`sys.int_info.default_max_str_digits`).
-pub const INT_MAX_STR_DIGITS: usize = 4_300;
-
-/// How many arrays and objects [`loads`] reads open at once: as many as a
-/// thread of 2 MiB holds for the read, the writer, the `repr` and the drop
-/// of the value, with room to spare. Python's reader reads as deep as the
-/// interpreter's stack allows, which is far deeper, and then raises a
-/// `RecursionError`.
-pub const LOADS_DEPTH_LIMIT: usize = 512;
 
 /// A constant Python's reader takes as a number and JSON does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,9 +333,14 @@ impl fmt::Display for SyntaxProblem {
 ///
 /// # Errors
 ///
-/// Returns [`LoadError::Syntax`] for a syntax error, and the variant of the
-/// refusal otherwise.
-pub fn strict_loads(text: &str) -> Result<Value, LoadError> {
+/// Returns [`StrictLoadError::Nesting`] for a text nested to
+/// [`NESTING_LIMIT`], [`StrictLoadError::Syntax`] for a syntax error,
+/// [`StrictLoadError::Constant`] for `NaN`, `Infinity` or `-Infinity`,
+/// [`StrictLoadError::TooLarge`] for a number past the range of a double,
+/// [`StrictLoadError::DuplicateKey`] for an object that names a key twice,
+/// and [`StrictLoadError::LoneSurrogate`] for a string with a lone
+/// surrogate.
+pub fn strict_loads(text: &str) -> Result<Value, StrictLoadError> {
     // A close before its open counts below zero, as v1's count does, so the
     // opens after it have that much more room.
     let mut depth = 0_i64;
@@ -332,14 +349,14 @@ pub fn strict_loads(text: &str) -> Result<Value, LoadError> {
             "[" | "{" => {
                 depth += 1;
                 if depth >= i64::from(NESTING_LIMIT) {
-                    return Err(LoadError::Nesting);
+                    return Err(StrictLoadError::Nesting);
                 }
             }
             "]" | "}" => depth -= 1,
             _ => {}
         }
     }
-    read::read(text, read::Mode::Strict)
+    read::strict(text)
 }
 
 /// Reads `text` as Python's `json.loads` does.
@@ -352,9 +369,9 @@ pub fn strict_loads(text: &str) -> Result<Value, LoadError> {
 ///
 /// Returns [`LoadError::Syntax`] for a syntax error,
 /// [`LoadError::Digits`] for an integer literal of more digits than Python
-/// reads, [`LoadError::Depth`] for a text nested past
-/// [`LOADS_DEPTH_LIMIT`], and [`LoadError::LoneSurrogate`] for a string
+/// reads, [`LoadError::TooDeep`] for a text nested past
+/// [`LOADS_DEPTH_LIMIT`], and [`LoadError::UnheldSurrogate`] for a string
 /// with a lone surrogate, which Python reads and a Rust string cannot hold.
 pub fn loads(text: &str) -> Result<Value, LoadError> {
-    read::read(text, read::Mode::Plain)
+    read::plain(text)
 }

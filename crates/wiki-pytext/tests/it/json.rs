@@ -1,10 +1,11 @@
 //! Tests for Python's `json`: what the function differential cannot show.
 //!
 //! The differential holds the strict reader, the plain reader with the
-//! `repr` of what it reads, and the writer to Python's on drawn texts, so
-//! these tests pin the rest: both sides of each limit of nesting, that a
-//! value nested to the plain reader's limit is read, written and dropped on
-//! a thread's stack, and that no text panics.
+//! `repr` of what it reads, and the writer to Python's on drawn texts, but
+//! it takes any syntax error's text where Python raises one, so these tests
+//! pin the rest: the text of each syntax error, both sides of each limit of
+//! nesting, that a value nested to the plain reader's limit is read, written
+//! and dropped on a thread's stack, and that no text panics.
 
 use std::thread;
 
@@ -15,6 +16,7 @@ use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::LOADS_DEPTH_LIMIT;
 use wiki_pytext::json::LoadError;
 use wiki_pytext::json::NESTING_LIMIT;
+use wiki_pytext::json::StrictLoadError;
 
 use crate::support::TestResult;
 
@@ -57,6 +59,123 @@ const PIECES: &[&str] = &[
     "\u{1F600}",
 ];
 
+/// A JSON text Python's scanner rejects, with the message CPython 3.14
+/// gives: the problem, then the line, column and code point where it is.
+struct Unparsed {
+    text: &'static str,
+    message: &'static str,
+}
+
+/// Texts Python's scanner rejects: one or more for each problem it names,
+/// then places past a character of two and of four bytes, on a later line
+/// and after a carriage return.
+const UNPARSED: &[Unparsed] = &[
+    Unparsed {
+        text: "",
+        message: "Expecting value: line 1 column 1 (char 0)",
+    },
+    Unparsed {
+        text: "[-]",
+        message: "Expecting value: line 1 column 2 (char 1)",
+    },
+    Unparsed {
+        text: "{1: 2}",
+        message: "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+    },
+    Unparsed {
+        text: r#"{"a" 1}"#,
+        message: "Expecting ':' delimiter: line 1 column 6 (char 5)",
+    },
+    Unparsed {
+        text: "[1 2]",
+        message: "Expecting ',' delimiter: line 1 column 4 (char 3)",
+    },
+    Unparsed {
+        text: r#"{"a": 1 "b": 2}"#,
+        message: "Expecting ',' delimiter: line 1 column 9 (char 8)",
+    },
+    Unparsed {
+        text: r#"{"a": 1, }"#,
+        message: "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
+    },
+    Unparsed {
+        text: "[1, ]",
+        message: "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: r#""abc"#,
+        message: "Unterminated string starting at: line 1 column 1 (char 0)",
+    },
+    Unparsed {
+        text: r#""abc\"#,
+        message: "Unterminated string starting at: line 1 column 1 (char 0)",
+    },
+    Unparsed {
+        text: "\"a\tb\"",
+        message: "Invalid control character at: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: r#""\x""#,
+        message: r"Invalid \escape: line 1 column 2 (char 1)",
+    },
+    Unparsed {
+        text: r#""\u12""#,
+        message: r"Invalid \uXXXX escape: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: r#""\u1234"#,
+        message: r"Invalid \uXXXX escape: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: r#""\u12g4""#,
+        message: r"Invalid \uXXXX escape: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: r#""\ud800\u12g4""#,
+        message: r"Invalid \uXXXX escape: line 1 column 9 (char 8)",
+    },
+    Unparsed {
+        text: "1 2",
+        message: "Extra data: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: "\u{FEFF}[]",
+        message: "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)",
+    },
+    Unparsed {
+        text: r#""é" x"#,
+        message: "Extra data: line 1 column 5 (char 4)",
+    },
+    Unparsed {
+        text: r#"["😀" 1]"#,
+        message: "Expecting ',' delimiter: line 1 column 6 (char 5)",
+    },
+    Unparsed {
+        text: r#""é\q""#,
+        message: r"Invalid \escape: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: r#"["é", "😀\u00"]"#,
+        message: r"Invalid \uXXXX escape: line 1 column 10 (char 9)",
+    },
+    Unparsed {
+        text: "[\n1\n2]",
+        message: "Expecting ',' delimiter: line 3 column 1 (char 4)",
+    },
+    Unparsed {
+        text: "[1,\r\n x]",
+        message: "Expecting value: line 2 column 2 (char 6)",
+    },
+    Unparsed {
+        text: "{\"a\":\n  \"é\n\"}",
+        message: "Invalid control character at: line 2 column 5 (char 10)",
+    },
+    Unparsed {
+        text: "{\"a\": [1, 2,\n  ",
+        message: "Expecting value: line 2 column 3 (char 15)",
+    },
+];
+
 /// Returns `levels` arrays and objects nested in turn, around a number.
 fn nested(levels: usize) -> String {
     let opens: String = (0..levels)
@@ -67,6 +186,23 @@ fn nested(levels: usize) -> String {
         .map(|level| if level % 2 == 0 { "]" } else { "}" })
         .collect();
     format!("{opens}1{closes}")
+}
+
+/// Checks that both readers reject each text with Python's message, which
+/// the differential does not compare.
+#[test]
+fn a_text_python_rejects_is_a_syntax_error_where_python_says() {
+    let wrong: Vec<String> = UNPARSED
+        .iter()
+        .filter_map(|unparsed| {
+            let strict = json::strict_loads(unparsed.text);
+            let plain = json::loads(unparsed.text);
+            let said = matches!(&strict, Err(StrictLoadError::Syntax(error)) if error.to_string() == unparsed.message)
+                && matches!(&plain, Err(LoadError::Syntax(error)) if error.to_string() == unparsed.message);
+            (!said).then(|| format!("{:?}: {strict:?}, {plain:?}", unparsed.text))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Checks that the strict reader reads 127 levels of nesting and refuses
@@ -110,7 +246,7 @@ fn an_unterminated_string_is_a_syntax_error_whatever_brackets_it_holds() {
     let text = format!("{{\"x\": \"{}", "[".repeat(200));
     let read = json::strict_loads(&text);
     assert!(
-        matches!(&read, Err(LoadError::Syntax(error)) if error.to_string().starts_with("Unterminated string")),
+        matches!(&read, Err(StrictLoadError::Syntax(error)) if error.to_string().starts_with("Unterminated string")),
         "{read:?}"
     );
 }
@@ -134,7 +270,7 @@ fn the_plain_reader_reads_to_its_limit_on_a_threads_stack() -> TestResult {
         .join()
         .map_err(|_panic| anyhow::anyhow!("the read panicked"))??;
     assert!(deepest.0 > 0 && deepest.1 > 0);
-    assert_eq!(deepest.2, Err(LoadError::Depth));
+    assert_eq!(deepest.2, Err(LoadError::TooDeep));
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use serde_json::Value;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::LoadError;
+use wiki_pytext::json::StrictLoadError;
 
 use crate::command::probe::PatternEntry;
 use crate::command::probe::ProbeEntry;
@@ -57,7 +58,17 @@ fn strict_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     let text = arguments.text("text")?;
     Ok(match json::strict_loads(text) {
         Ok(value) => ProbeOutcome::Written(json::dumps(&answered(value), DumpOptions::default())),
-        Err(error) => raised(&error),
+        Err(error) => ProbeOutcome::Raised {
+            exception: match error {
+                StrictLoadError::Syntax(_) => PythonException::JSONDecodeError,
+                StrictLoadError::Nesting
+                | StrictLoadError::Constant(_)
+                | StrictLoadError::TooLarge
+                | StrictLoadError::DuplicateKey(_)
+                | StrictLoadError::LoneSurrogate(_) => PythonException::ValueError,
+            },
+            text: error.to_string(),
+        },
     })
 }
 
@@ -66,7 +77,7 @@ fn json_repr(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
     let text = arguments.text("text")?;
     Ok(match json::loads(text) {
         Ok(value) => ProbeOutcome::Returned(Value::String(value.py_repr())),
-        Err(error) => raised(&error),
+        Err(error) => not_loaded(&error),
     })
 }
 
@@ -81,7 +92,7 @@ fn json_dumps(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     };
     Ok(match json::loads(text) {
         Ok(value) => ProbeOutcome::Returned(Value::String(json::dumps(&value, options))),
-        Err(error) => raised(&error),
+        Err(error) => not_loaded(&error),
     })
 }
 
@@ -104,18 +115,16 @@ fn answered(value: json::Value) -> json::Value {
     }
 }
 
-/// Returns the answer of a read that raised `error`, under the class Python
-/// raises it as.
-fn raised(error: &LoadError) -> ProbeOutcome {
+/// Returns the answer of a plain read that failed with `error`: the
+/// exception Python raises, or a refusal where the engine's limit stops a
+/// text Python reads.
+fn not_loaded(error: &LoadError) -> ProbeOutcome {
     let exception = match error {
         LoadError::Syntax(_) => PythonException::JSONDecodeError,
-        LoadError::Depth => PythonException::RecursionError,
-        LoadError::Nesting
-        | LoadError::Constant(_)
-        | LoadError::TooLarge
-        | LoadError::DuplicateKey(_)
-        | LoadError::LoneSurrogate(_)
-        | LoadError::Digits(_) => PythonException::ValueError,
+        LoadError::Digits(_) => PythonException::ValueError,
+        LoadError::UnheldSurrogate(_) | LoadError::TooDeep => {
+            return ProbeOutcome::Refused(error.to_string());
+        }
     };
     ProbeOutcome::Raised {
         exception,

@@ -816,16 +816,19 @@ full-text table, so a binary whose C code does not work leaves none.
   over a page is timed on the text it is really given.
 - **JSON is read by a port of Python's scanner.** `wiki_pytext::json` reads a
   text as the C scanner of the oracle's interpreter does, step for step, so a
-  syntax error names Python's place in Python's words, and `strict_loads`, v1's
-  reader of a settings file, refuses in v1's order: the nesting counted on the
-  text first, then a constant, a number past the range of a double and a key
-  named twice where the scanner meets them, and a lone surrogate once the whole
-  text is read. `serde_json` stops at a constant or a lone surrogate before an
-  error later in the text, so it reads the probe's requests and nothing of a
-  wiki; a request gives a float as the text `float.hex` writes, so the probe
-  needs none of its optional features. `loads`, Python's plain `json.loads`,
-  refuses two texts v1 reads: a lone surrogate, which a Rust string cannot hold,
-  and nesting past `LOADS_DEPTH_LIMIT`.
+  syntax error names Python's place in Python's words (the differential excuses
+  that text, so the crate's tests pin it), and `strict_loads`, v1's reader of a
+  settings file, refuses in v1's order: the nesting counted on the text first,
+  then a constant, a number past the range of a double and a key named twice
+  where the scanner meets them, and a lone surrogate once the whole text is
+  read. `serde_json` stops at a constant or a lone surrogate before an error
+  later in the text, so it reads the probe's requests and nothing of a wiki; a
+  request gives a float as the text `float.hex` writes, so the probe needs none
+  of its optional features. `loads`, Python's plain `json.loads`, refuses two
+  texts v1 reads: a lone surrogate, which a Rust string cannot hold, and nesting
+  past `LOADS_DEPTH_LIMIT`. Each is a limit of the engine, not an error of
+  Python's, so `LoadError` names them apart and the probe answers them as
+  refusals.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature

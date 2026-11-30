@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
+use std::marker::PhantomData;
 
 use crate::json::Constant;
 use crate::json::INT_MAX_STR_DIGITS;
@@ -18,46 +19,162 @@ use crate::json::Int;
 use crate::json::JSONDecodeError;
 use crate::json::LOADS_DEPTH_LIMIT;
 use crate::json::LoadError;
+use crate::json::StrictLoadError;
 use crate::json::SyntaxProblem;
 use crate::json::Value;
 use crate::repr;
 
-/// Which reader reads the text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    /// v1's `strict_loads`: `json.loads` with the hooks that refuse a
-    /// constant, a number past the range of a double and a key named twice.
-    Strict,
-    /// `json.loads` alone.
-    Plain,
+/// Reads `text` as v1's `strict_loads` reads it once its nesting is
+/// counted: `json.loads` with the hooks that refuse a constant, a number past
+/// the range of a double and a key named twice.
+pub(super) fn strict(text: &str) -> Result<Value, StrictLoadError> {
+    read::<Strict>(text)
+}
+
+/// Reads `text` as `json.loads` alone reads it.
+pub(super) fn plain(text: &str) -> Result<Value, LoadError> {
+    read::<Plain>(text)
+}
+
+/// What a reader does where `json.loads` takes a hook, and the error it
+/// refuses a text with.
+trait Hooks {
+    /// Why the reader refuses a text.
+    type Error: From<JSONDecodeError>;
+
+    /// Opens an array or an object, with `depth` of them open already.
+    fn enter(depth: usize) -> Result<(), Self::Error>;
+
+    /// Returns the value of a constant: `parse_constant`.
+    fn constant(constant: Constant) -> Result<Value, Self::Error>;
+
+    /// Returns the value of a number literal, with a point or an exponent
+    /// where `is_float`: `parse_float` and `parse_int`.
+    fn number(literal: &str, is_float: bool) -> Result<Value, Self::Error>;
+
+    /// Returns the pairs of an object as its `dict` keeps them:
+    /// `object_pairs_hook`.
+    fn object(pairs: Vec<(PyText, Scanned)>) -> Result<Vec<(PyText, Scanned)>, Self::Error>;
+
+    /// Returns the refusal of a value that holds `surrogate` unpaired.
+    fn lone_surrogate(surrogate: u16) -> Self::Error;
+}
+
+/// v1's `strict_loads`: `json.loads` with v1's hooks.
+enum Strict {}
+
+impl Hooks for Strict {
+    type Error = StrictLoadError;
+
+    fn enter(_depth: usize) -> Result<(), Self::Error> {
+        // `strict_loads` counts the nesting on the text before the read, and
+        // the read stops at the first close without its open, so it never
+        // holds more than 127 open.
+        Ok(())
+    }
+
+    fn constant(constant: Constant) -> Result<Value, Self::Error> {
+        Err(StrictLoadError::Constant(constant))
+    }
+
+    fn number(literal: &str, is_float: bool) -> Result<Value, Self::Error> {
+        // v1 checks an integer's range first: past the interpreter's digit
+        // limit `int` raises an error of its own.
+        let double = double(literal);
+        if double.is_infinite() {
+            Err(StrictLoadError::TooLarge)
+        } else if is_float {
+            Ok(Value::Float(double))
+        } else {
+            Ok(Value::Int(Int::from_literal(literal)))
+        }
+    }
+
+    fn object(pairs: Vec<(PyText, Scanned)>) -> Result<Vec<(PyText, Scanned)>, Self::Error> {
+        let mut seen = HashSet::with_capacity(pairs.len());
+        if let Some((key, _)) = pairs.iter().find(|(key, _)| !seen.insert(&key.0)) {
+            return Err(StrictLoadError::DuplicateKey(repr::py_repr_code_points(
+                key.code_points(),
+            )));
+        }
+        Ok(pairs)
+    }
+
+    fn lone_surrogate(surrogate: u16) -> Self::Error {
+        StrictLoadError::LoneSurrogate(surrogate)
+    }
+}
+
+/// `json.loads` alone, with the engine's limits where Python reads on.
+enum Plain {}
+
+impl Hooks for Plain {
+    type Error = LoadError;
+
+    fn enter(depth: usize) -> Result<(), Self::Error> {
+        if depth >= LOADS_DEPTH_LIMIT {
+            return Err(LoadError::TooDeep);
+        }
+        Ok(())
+    }
+
+    fn constant(constant: Constant) -> Result<Value, Self::Error> {
+        Ok(Value::Float(constant.value()))
+    }
+
+    fn number(literal: &str, is_float: bool) -> Result<Value, Self::Error> {
+        if is_float {
+            return Ok(Value::Float(double(literal)));
+        }
+        let digits = literal.strip_prefix('-').unwrap_or(literal).len();
+        if digits > INT_MAX_STR_DIGITS {
+            return Err(LoadError::Digits(digits));
+        }
+        Ok(Value::Int(Int::from_literal(literal)))
+    }
+
+    fn object(pairs: Vec<(PyText, Scanned)>) -> Result<Vec<(PyText, Scanned)>, Self::Error> {
+        // A key named again takes the later value at its first place, as
+        // Python's `dict` keeps it.
+        let mut places: HashMap<Vec<u8>, usize> = HashMap::with_capacity(pairs.len());
+        let mut kept: Vec<(PyText, Scanned)> = Vec::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            match places.entry(key.0.clone()) {
+                Entry::Occupied(place) => kept[*place.get()].1 = value,
+                Entry::Vacant(place) => {
+                    place.insert(kept.len());
+                    kept.push((key, value));
+                }
+            }
+        }
+        Ok(kept)
+    }
+
+    fn lone_surrogate(surrogate: u16) -> Self::Error {
+        LoadError::UnheldSurrogate(surrogate)
+    }
 }
 
 /// Why the scanner stopped.
-enum Stop {
+enum Stop<E> {
     /// It found no value at the byte offset, as the C scanner raises
     /// `StopIteration` there; the caller words it as a syntax error.
     NoValue(usize),
     /// It raised.
-    Raised(LoadError),
+    Raised(E),
 }
 
-impl From<LoadError> for Stop {
-    fn from(error: LoadError) -> Self {
-        Self::Raised(error)
-    }
-}
-
-/// Reads `text` under `mode`, as `json.loads` decodes a text: the value
-/// after any white space, and then nothing but white space.
-pub(super) fn read(text: &str, mode: Mode) -> Result<Value, LoadError> {
+/// Reads `text` under the hooks `H`, as `json.loads` decodes a text: the
+/// value after any white space, and then nothing but white space.
+fn read<H: Hooks>(text: &str) -> Result<Value, H::Error> {
     if text.starts_with('\u{FEFF}') {
         return Err(syntax(SyntaxProblem::ByteOrderMark, text, 0).into());
     }
-    let mut reader = Reader {
+    let mut reader = Reader::<H> {
         text,
         bytes: text.as_bytes(),
-        mode,
         depth: 0,
+        hooks: PhantomData,
     };
     let start = reader.skip_whitespace(0);
     let scanned = match reader.scan_once(start) {
@@ -72,7 +189,7 @@ pub(super) fn read(text: &str, mode: Mode) -> Result<Value, LoadError> {
         return Err(syntax(SyntaxProblem::ExtraData, text, end).into());
     }
     match scanned.lone {
-        Some(surrogate) => Err(LoadError::LoneSurrogate(surrogate)),
+        Some(surrogate) => Err(H::lone_surrogate(surrogate)),
         None => Ok(scanned.value),
     }
 }
@@ -99,18 +216,18 @@ impl Scanned {
     }
 }
 
-/// The state of one read.
-struct Reader<'t> {
+/// The state of one read under the hooks `H`.
+struct Reader<'t, H> {
     text: &'t str,
     bytes: &'t [u8],
-    mode: Mode,
     /// How many arrays and objects are open.
     depth: usize,
+    hooks: PhantomData<H>,
 }
 
-impl Reader<'_> {
+impl<H: Hooks> Reader<'_, H> {
     /// Reads one value at the byte offset `at`: `scan_once_unicode`.
-    fn scan_once(&mut self, at: usize) -> Result<Scanned, Stop> {
+    fn scan_once(&mut self, at: usize) -> Result<Scanned, Stop<H::Error>> {
         let Some(&first) = self.bytes.get(at) else {
             return Err(Stop::NoValue(at));
         };
@@ -150,17 +267,15 @@ impl Reader<'_> {
 
     /// Opens an array or an object, which `json.loads` does as deep as the
     /// interpreter's stack allows.
-    fn enter(&mut self) -> Result<(), Stop> {
-        if self.depth >= LOADS_DEPTH_LIMIT {
-            return Err(LoadError::Depth.into());
-        }
+    fn enter(&mut self) -> Result<(), Stop<H::Error>> {
+        H::enter(self.depth).map_err(Stop::Raised)?;
         self.depth += 1;
         Ok(())
     }
 
     /// Reads the members of an object from the byte offset `at`, just past
     /// its `{`: `_parse_object_unicode`, with v1's hook at its close.
-    fn parse_object(&mut self, at: usize) -> Result<Scanned, Stop> {
+    fn parse_object(&mut self, at: usize) -> Result<Scanned, Stop<H::Error>> {
         let mut pairs: Vec<(PyText, Scanned)> = Vec::new();
         let mut at = self.skip_whitespace(at);
         if self.bytes.get(at) != Some(&b'}') {
@@ -190,43 +305,17 @@ impl Reader<'_> {
                 }
             }
         }
-        Ok(self.build_object(pairs, at + 1)?)
+        self.build_object(pairs, at + 1)
     }
 
-    /// Builds an object from its pairs: under [`Mode::Strict`], v1's hook,
-    /// which refuses a key named twice; under [`Mode::Plain`], Python's
-    /// `dict`, where a key named again takes the later value at its first
-    /// place. The object ends before the byte offset `end`.
+    /// Builds an object from its pairs under the hook, ending before the
+    /// byte offset `end`.
     fn build_object(
         &self,
         pairs: Vec<(PyText, Scanned)>,
         end: usize,
-    ) -> Result<Scanned, LoadError> {
-        let kept = match self.mode {
-            Mode::Strict => {
-                let mut seen = HashSet::with_capacity(pairs.len());
-                if let Some((key, _)) = pairs.iter().find(|(key, _)| !seen.insert(&key.0)) {
-                    return Err(LoadError::DuplicateKey(repr::py_repr_code_points(
-                        key.code_points(),
-                    )));
-                }
-                pairs
-            }
-            Mode::Plain => {
-                let mut places: HashMap<Vec<u8>, usize> = HashMap::with_capacity(pairs.len());
-                let mut kept: Vec<(PyText, Scanned)> = Vec::with_capacity(pairs.len());
-                for (key, value) in pairs {
-                    match places.entry(key.0.clone()) {
-                        Entry::Occupied(place) => kept[*place.get()].1 = value,
-                        Entry::Vacant(place) => {
-                            place.insert(kept.len());
-                            kept.push((key, value));
-                        }
-                    }
-                }
-                kept
-            }
-        };
+    ) -> Result<Scanned, Stop<H::Error>> {
+        let kept = H::object(pairs).map_err(Stop::Raised)?;
         let lone = kept
             .iter()
             .find_map(|(key, value)| key.first_surrogate().or(value.lone));
@@ -243,7 +332,7 @@ impl Reader<'_> {
 
     /// Reads the items of an array from the byte offset `at`, just past its
     /// `[`: `_parse_array_unicode`.
-    fn parse_array(&mut self, at: usize) -> Result<Scanned, Stop> {
+    fn parse_array(&mut self, at: usize) -> Result<Scanned, Stop<H::Error>> {
         let mut items = Vec::new();
         let mut lone = None;
         let mut at = self.skip_whitespace(at);
@@ -273,32 +362,27 @@ impl Reader<'_> {
         })
     }
 
-    /// Reads a constant at the byte offset `at`: `_parse_constant`, with v1's
-    /// hook, which refuses it, under [`Mode::Strict`].
-    fn parse_constant(&self, constant: Constant, at: usize) -> Result<Scanned, Stop> {
-        match self.mode {
-            Mode::Strict => Err(LoadError::Constant(constant).into()),
-            Mode::Plain => Ok(Scanned::bare(
-                Value::Float(constant.value()),
-                at + constant.as_str().len(),
-            )),
-        }
+    /// Reads a constant at the byte offset `at`: `_parse_constant`, with
+    /// the hook.
+    fn parse_constant(&self, constant: Constant, at: usize) -> Result<Scanned, Stop<H::Error>> {
+        let value = H::constant(constant).map_err(Stop::Raised)?;
+        Ok(Scanned::bare(value, at + constant.as_str().len()))
     }
 
     /// Reads a number at the byte offset `start`: `_match_number_unicode`,
-    /// with v1's hooks under [`Mode::Strict`].
-    fn match_number(&self, start: usize) -> Result<Scanned, Stop> {
+    /// with the hooks.
+    fn match_number(&self, start: usize) -> Result<Scanned, Stop<H::Error>> {
         let bytes = self.bytes;
         let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
         let mut at = start;
-        // a sign, which a digit must follow
+        // A sign, which a digit must follow.
         if bytes[at] == b'-' {
             at += 1;
             if at >= bytes.len() {
                 return Err(Stop::NoValue(start));
             }
         }
-        // the integer digits: one 0, or digits that do not start with one
+        // The integer digits: one 0, or digits that do not start with one.
         match bytes[at] {
             b'1'..=b'9' => {
                 at += 1;
@@ -310,7 +394,7 @@ impl Reader<'_> {
             _ => return Err(Stop::NoValue(start)),
         }
         let mut is_float = false;
-        // a fraction: a point and a digit
+        // A fraction: a point and a digit.
         if at + 1 < bytes.len() && bytes[at] == b'.' && digit(at + 1) {
             is_float = true;
             at += 2;
@@ -318,7 +402,7 @@ impl Reader<'_> {
                 at += 1;
             }
         }
-        // an exponent, given back where no digit follows its sign
+        // An exponent, given back where no digit follows its sign.
         if at + 1 < bytes.len() && matches!(bytes[at], b'e' | b'E') {
             let exponent = at;
             at += 1;
@@ -335,40 +419,19 @@ impl Reader<'_> {
             }
         }
         let literal = &self.text[start..at];
-        Ok(Scanned::bare(self.number(literal, is_float)?, at))
-    }
-
-    /// Returns the value of a number literal, as Python's `float` and `int`
-    /// read it and as v1's hooks refuse one past the range of a double.
-    fn number(&self, literal: &str, is_float: bool) -> Result<Value, LoadError> {
-        let double: f64 = literal
-            .parse()
-            .expect("a literal of the JSON grammar should read as a double");
-        match (self.mode, is_float) {
-            // v1 checks an integer's range first: past the interpreter's
-            // digit limit `int` raises an error of its own.
-            (Mode::Strict, _) if double.is_infinite() => Err(LoadError::TooLarge),
-            (_, true) => Ok(Value::Float(double)),
-            (Mode::Plain, false) => {
-                let digits = literal.strip_prefix('-').unwrap_or(literal).len();
-                if digits > INT_MAX_STR_DIGITS {
-                    return Err(LoadError::Digits(digits));
-                }
-                Ok(Value::Int(Int::from_literal(literal)))
-            }
-            (Mode::Strict, false) => Ok(Value::Int(Int::from_literal(literal))),
-        }
+        let value = H::number(literal, is_float).map_err(Stop::Raised)?;
+        Ok(Scanned::bare(value, at))
     }
 
     /// Reads a string from the byte offset `end`, just past its opening
     /// quote, and returns it with the byte offset past its closing quote:
     /// `scanstring_unicode`, which is strict about control characters.
-    fn scan_string(&self, mut end: usize) -> Result<(PyText, usize), Stop> {
+    fn scan_string(&self, mut end: usize) -> Result<(PyText, usize), Stop<H::Error>> {
         let bytes = self.bytes;
         let begin = end - 1;
         let mut string = PyText::default();
         loop {
-            // the end of the string or the next escape
+            // The end of the string or the next escape.
             let mut next = end;
             while let Some(&c) = bytes.get(next) {
                 if c == b'"' || c == b'\\' {
@@ -407,7 +470,7 @@ impl Reader<'_> {
                 string.push_point(u32::from(unescaped));
                 continue;
             }
-            // four hex digits, which a fifth character must follow
+            // Four hex digits, which a fifth character must follow.
             next += 1;
             if !self.holds_code_points(next, 5) {
                 return Err(self.error(SyntaxProblem::InvalidUnicodeEscape, next - 1));
@@ -416,7 +479,7 @@ impl Reader<'_> {
                 return Err(self.error(SyntaxProblem::InvalidUnicodeEscape, next - 1));
             };
             end = next + 4;
-            // a low surrogate's escape after a high one's, which pairs them
+            // A low surrogate's escape after a high one's, which pairs them.
             if (0xD800..=0xDBFF).contains(&point)
                 && self.holds_code_points(end, 7)
                 && bytes[end] == b'\\'
@@ -458,7 +521,7 @@ impl Reader<'_> {
     }
 
     /// Returns the syntax error of `problem` at the byte offset `at`.
-    fn error(&self, problem: SyntaxProblem, at: usize) -> Stop {
+    fn error(&self, problem: SyntaxProblem, at: usize) -> Stop<H::Error> {
         Stop::Raised(syntax(problem, self.text, at).into())
     }
 }
@@ -466,6 +529,14 @@ impl Reader<'_> {
 /// Returns the syntax error of `problem` at the byte offset `at` of `text`.
 fn syntax(problem: SyntaxProblem, text: &str, at: usize) -> JSONDecodeError {
     JSONDecodeError::new(problem, text, at)
+}
+
+/// Returns the double a number literal of the JSON grammar reads as, an
+/// infinity past the range of a double, as Python's `float` reads it.
+fn double(literal: &str) -> f64 {
+    literal
+        .parse()
+        .expect("a literal of the JSON grammar should read as a double")
 }
 
 /// Returns the code point four hex digits spell, in either case.

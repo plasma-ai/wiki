@@ -436,11 +436,22 @@ fn a_text_function_answers_as_python_does() -> TestResult {
 /// spec states: a value v1's strict reader reads, with an integer past 64
 /// bits, as JSON text; each refusal in v1's order and words and a syntax
 /// error in the scanner's; the `repr` of what `json.loads` reads; the text
-/// `json.dumps` writes under two sets of options; a float given as
-/// `float.hex` writes it; and a refusal of each argument of the wrong type.
+/// `json.dumps` writes under two sets of options; the error of an integer
+/// past Python's digit limit, and a refusal of each text the plain reader
+/// does not hold; a float given as `float.hex` writes it; and a refusal of
+/// each argument of the wrong type.
 #[test]
 fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
+    let digits = format!(
+        r#"{{"name": "json_repr", "args": {{"text": "{}"}}}}"#,
+        "1".repeat(4_301)
+    );
+    let deep = format!(
+        r#"{{"name": "json_dumps", "args": {{"text": "{}{}", "indent": null, "sort_keys": false, "ensure_ascii": true}}}}"#,
+        "[".repeat(513),
+        "]".repeat(513)
+    );
     let requests = [
         r#"{"name": "strict_loads", "args": {"text": "{\"a\": [1, 2.5, -0, -0.0, 1e16, 123456789012345678901234567890]}"}}"#,
         r#"{"name": "strict_loads", "args": {"text": "[NaN]"}}"#,
@@ -452,6 +463,9 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
         r#"{"name": "json_repr", "args": {"text": "[NaN, -Infinity, 1e400, -0.0, {\"a\": 1, \"a\": true}, null]"}}"#,
         r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\\u007f\"], \"a\": {}}", "indent": 2, "sort_keys": true, "ensure_ascii": true}}"#,
         r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\"], \"a\": {}}", "indent": null, "sort_keys": false, "ensure_ascii": false}}"#,
+        &digits,
+        r#"{"name": "json_repr", "args": {"text": "[\"\\ud800\"]"}}"#,
+        &deep,
         r#"{"name": "float_repr", "args": {"value": "0x1.0000000000000p-17"}}"#,
         r#"{"name": "float_repr", "args": {"value": "-0x0.0p+0"}}"#,
         r#"{"name": "float_repr", "args": {"value": "0x0.0000000000001p-1022"}}"#,
@@ -478,6 +492,9 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     {"returned":"[nan, -inf, inf, -0.0, {'a': True}, None]"}
     {"returned":"{\n  \"a\": {},\n  \"b\": [\n    1.5,\n    \"\\u00e9\\ud83d\\ude00\\u007f\"\n  ]\n}"}
     {"returned":"{\"b\": [1.5, \"é😀\"], \"a\": {}}"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
+    {"refused":"lone surrogate '\\ud800' in a string, which the engine does not hold"}
+    {"refused":"nested more than 512 levels deep, past the engine's limit"}
     {"returned":"7.62939453125e-06"}
     {"returned":"-0.0"}
     {"returned":"5e-324"}
