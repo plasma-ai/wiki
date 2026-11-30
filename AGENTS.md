@@ -523,15 +523,18 @@ of entries after the template's in `clippy.toml`; its hooks and the top-level
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `needs` line of the `publish` job in `build.yaml`, which names
 `contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the
-`unsafe_code` level of the lint table in the root manifest; and the stylesheet
-and icon-link settings of `docs/conf.py`. In `tests.yaml` each of the added jobs
-that runs on a pull request carries a guard that keeps it off the schedule and a
-dispatch, and the `nightly`, `differential` and `fuzz` jobs carry the opposite
-guard; no added job carries a YAML comment. The three other crates are the
-repository's own files. A seed file takes a change only where no file of the
-repository's own can hold it, such as a `mod` line, an `#[expect]` or a field of
-the configuration. `cruft update` and `cruft diff` render the template, whose
-hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
+`unsafe_code` level of the lint table in the root manifest; the place of
+`thiserror` in the `[dependencies]` table of `crates/wiki-cli/Cargo.toml`, which
+the seed renders after the core crate's line, so a table of more crates is
+sorted by name; and the stylesheet and icon-link settings of `docs/conf.py`. In
+`tests.yaml` each of the added jobs that runs on a pull request carries a guard
+that keeps it off the schedule and a dispatch, and the `nightly`, `differential`
+and `fuzz` jobs carry the opposite guard; no added job carries a YAML comment.
+The three other crates are the repository's own files. A seed file takes a
+change only where no file of the repository's own can hold it, such as a `mod`
+line, an `#[expect]` or a field of the configuration. `cruft update` and
+`cruft diff` render the template, whose hooks call `cargo fmt`, so they need
+`cargo` on `PATH`; `cruft check` does not.
 
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
 It reads git's files and never runs git, which refuses a checkout that another
@@ -574,6 +577,12 @@ full-text table, so a binary whose C code does not work leaves none.
   A function ported from v1 keeps the order of v1's steps, so the two read side
   by side; where it is long and does not split well, a short sentence labels
   each logical block, the one case in which a Rust comment labels a block.
+  libyaml's problem and context are its own words, which a finding prints, so
+  `wiki_yaml::ReadError` keeps them as text; `wiki-format` decides by them as v1
+  does, by the words, through named constants of the one module that ports v1's
+  reading of a parser error. A type that mirrors a Python class keeps the
+  class's name (`re::Pattern`, `re::Match`), and a module that uses two such
+  names of different crates names each by its module.
 - **The format map names every home.** `parity/format_map.toml` gives each
   function of v1's `wiki.core.format` and `wiki.util.markdown`, and each pattern
   text v1 hands to `re`, its Rust path and the name the probe answers under, or
@@ -611,7 +620,10 @@ full-text table, so a binary whose C code does not work leaves none.
   description, is a count of code points, as Python counts it. A file line
   counts from 1. A block line counts from 0 at the first fence of its block, and
   the doc comment of a field or a parameter that holds one calls it a block
-  line.
+  line. Each is a bare `usize`, as in v1: v1 turns one into another by adding
+  the line of the fence, and the differential compares every line and width a
+  ported function returns with v1's, so a unit mixed up shows on the first case
+  that reaches it.
 - **A pattern of the page format is a static under v1's text.** Every pattern
   that v1 hands to `re` whole is a static of the `patterns` module of
   `wiki-format`, compiled through the regex gateway from the text its row of the
@@ -646,11 +658,11 @@ full-text table, so a binary whose C code does not work leaves none.
   their JSON text, so an adapter writes a float with a float's spelling and an
   integer with an integer's. A function that ports Python's own behavior, with
   no function of v1 behind it, also gets its function in `OWN` of
-  `parity/plugins/parity_probe.py`. `Outcome` holds the three answers of the
-  spec: a value returned, an exception raised where Python raises, named by a
-  variant of `Exception` that the first function to raise it adds, and a refusal
-  of input outside the supported set with the engine's message. No code outside
-  the probe keeps a Python shape for it.
+  `parity/plugins/parity_probe.py`. `ProbeOutcome` holds the three answers of
+  the spec: a value returned, an exception raised where Python raises, named by
+  a variant of `PythonException` that the first function to raise it adds, and a
+  refusal of input outside the supported set with the engine's message. No code
+  outside the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -704,6 +716,11 @@ full-text table, so a binary whose C code does not work leaves none.
   seeds. A change to the copy changes only the lines it must, each under a
   `NOTE` that gives its reason. The reader's own corrections stay in the reader:
   `src/reader.rs` gives the problem of a bad hex escape in libyaml's spelling.
+  No advisory check reads a path crate, so whoever runs
+  `cargo deny --locked check advisories` (at a lock refresh, a phase exit or a
+  release) also reads the RustSec entries for `unsafe-libyaml` and
+  `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
+  fix that applies into the copy.
 - **The fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` is a
   `cargo fuzz` crate with its own `[workspace]` table and `Cargo.lock`, built on
   the nightly `RUST_NIGHTLY` names; the sdist does not ship it. Its one target,
@@ -723,7 +740,11 @@ full-text table, so a binary whose C code does not work leaves none.
   differential already compares is not repeated as a Rust test. A property test
   drives the entry point a fuzz target calls, and a fuzz find becomes a fixture
   under `tests/fixtures/fuzzed/`, with a test that replays every fixture there.
-  A helper shared by the test binaries of two crates is written in each of them,
+  A test that calls fallible code returns the `TestResult` of its binary's
+  `tests/it/support.rs` and uses `?`; a table of cases is `#[test_case]`
+  attributes, or a slice of a named struct whose test collects every wrong row
+  before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the file to copy. A
+  helper shared by the test binaries of two crates is written in each of them,
   such as `oracle_side`, which reads `parity/oracle.toml`; a third user moves it
   into a crate of test helpers, which the sdist must then ship as the path
   dependency of a crate it holds.
@@ -749,13 +770,14 @@ full-text table, so a binary whose C code does not work leaves none.
   has no such limit: a greedy repeat it runs keeps one for each round and one
   for each choice a round leaves untried, so `(?:(?=a)a)*` runs out at 1,000,000
   rounds and `(?:(?=a)a|b)*` at 500,000. The operations that return no error
-  panic there, so they are for a pattern and a text that bound the rounds; the
-  `try_` forms return `SearchError`, and a user's pattern, or a pattern run over
-  a whole page or block, takes them. The proof is by call site, not by pattern:
-  a static that holds a lookaround, a backreference, `\b` or a `$` outside the
-  multiline flag states at its site what text it is given (one line, or a whole
-  block or page), and a site that gives unbounded text of several lines takes
-  the fallible form or a hand scanner.
+  panic there, so they are for a pattern and a text that bound the rounds; each
+  has a `try_` form that returns `SearchError` (`try_finditer` yields it and
+  ends), and a user's pattern, or a pattern run over a whole page or block,
+  takes them. The proof is by call site, not by pattern: a static that holds a
+  lookaround, a backreference, `\b` or a `$` outside the multiline flag states
+  at its site what text it is given (one line, or a whole block or page), and a
+  site that gives unbounded text of several lines takes the fallible form or a
+  hand scanner.
 - **A pattern a user wrote enters at three places, through one gateway.**
   `wiki match` compiles its pattern with `Pattern::new`, under `i` where
   `--ignore-case` asks, and asks `try_is_match` of each line; `naming.pattern`
