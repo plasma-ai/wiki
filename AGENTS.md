@@ -40,7 +40,10 @@ about wikis, and each of the three others depends only on crates listed before
 it, so no crate depends on `wiki-cli`.
 
 - `wiki-yaml` reads YAML as libyaml 0.2.5 does, the parser under v1's
-  frontmatter loader. It is the one crate that may hold `unsafe`.
+  frontmatter loader. It is the one crate that may hold `unsafe`, and it keeps
+  the translation of libyaml it wraps beside it, in
+  `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its own that is no
+  member of the workspace.
 - `wiki-pytext` is Python's text behavior as the oracle's interpreter has it:
   the character tables, the rules of `str` and `re`, `repr`, JSON and float
   text, `difflib`, paths and timestamps.
@@ -76,7 +79,7 @@ integration.
 rustup toolchain install
 
 # install the cargo tools, at the versions the workflows' tool: lines name
-cargo install --locked cargo-nextest@<version> cargo-deny@<version> cargo-shear@<version>
+cargo install --locked cargo-nextest@<version> cargo-deny@<version> cargo-shear@<version> cargo-fuzz@<version>
 
 # install the snapshot review tool (local only: no workflow uses it)
 cargo install --locked cargo-insta
@@ -99,6 +102,11 @@ cargo test --doc
 rustup toolchain install <RUST_NIGHTLY> --component miri,rust-src
 cargo +<RUST_NIGHTLY> miri nextest run -p wiki-yaml --locked
 
+# fuzz the YAML reader under AddressSanitizer, from the committed seeds
+mkdir -p crates/wiki-yaml/fuzz/corpus/reader
+cargo +<RUST_NIGHTLY> fuzz run --fuzz-dir crates/wiki-yaml/fuzz reader \
+  crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader -- -max_len=16384
+
 # build the oracle checkout (v1 at the commit parity/oracle.toml names), and
 # check that the file is level with v1
 git fetch origin
@@ -114,6 +122,9 @@ uv run --no-sync python -m parity tables
 # put each function the binary's probe answers for to the same cases as v1's
 cargo build --release --locked
 uv run --no-sync python -m parity probe --engine rust --work <dir> --out <dir>
+
+# put the requests of a file to both sides too (a JSON Lines file of requests)
+uv run --no-sync python -m parity probe --engine rust --requests <file> --work <dir> --out <dir>
 
 # run the parity harness's tests (they run v1 from the oracle checkout)
 uv run --no-sync pytest parity
@@ -505,18 +516,19 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `perturbation`,
-`suite`, `miri`, `nightly`, `differential` and `issue` in `tests.yaml`;
+`suite`, `miri`, `nightly`, `differential`, `fuzz` and `issue` in `tests.yaml`;
 `contracts` and the build-id step of the `wheels` job in `build.yaml`; one block
-of entries after the template's in `clippy.toml`; its hooks in
-`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+of entries after the template's in `clippy.toml`; its hooks and the top-level
+`exclude` in `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `needs` line of the `publish` job in `build.yaml`, which names
-`contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; and the
-stylesheet and icon-link settings of `docs/conf.py`. In `tests.yaml` each of the
-added jobs that runs on a pull request carries a guard that keeps it off the
-schedule and a dispatch, and the `nightly` and `differential` jobs carry the
-opposite guard; no added job carries a YAML comment. The three other crates are
-the repository's own files. A seed file takes a change only where no file of the
+`contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the
+`unsafe_code` level of the lint table in the root manifest; and the stylesheet
+and icon-link settings of `docs/conf.py`. In `tests.yaml` each of the added jobs
+that runs on a pull request carries a guard that keeps it off the schedule and a
+dispatch, and the `nightly`, `differential` and `fuzz` jobs carry the opposite
+guard; no added job carries a YAML comment. The three other crates are the
+repository's own files. A seed file takes a change only where no file of the
 repository's own can hold it, such as a `mod` line, an `#[expect]` or a field of
 the configuration. `cruft update` and `cruft diff` render the template, whose
 hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
@@ -617,23 +629,23 @@ full-text table, so a binary whose C code does not work leaves none.
   `python -m parity probe --engine rust` puts every function the probe lists to
   the same cases as v1's and fails on a difference, in the `suite` job of every
   pull request. So the change that writes a function also writes, in order: its
-  entry in `probe/format.rs` or a family module of `probe/pytext/`, under the
-  name its row of the format map states as `probe`, with `home` as
-  `any::type_name_of_val` of the function, which is the path the harness holds
-  to the row; an adapter that reads each parameter of v1's function under v1's
-  name and returns the value as Python holds it, so a tuple, a set and a mapping
-  take the marked forms of the spec, a position is a count of code points, and a
-  sentinel of v1's is that sentinel; the function's line in the listing the CLI
-  tests pin (`tests/it/probe.rs`); and its row in `PARAMETERS` of
-  `parity/inputs.py`, which names a kind for each parameter, with a new kind
-  where none draws what a parameter takes. A parameter that takes a frontmatter
-  block or the text of an index gets a kind that names that pool, so the
-  function is put to every one the corpora hold; a function that takes neither
-  is named in `UNPOOLED` beside the rows, and a run on corpora fails for a
-  function that is neither. The harness compares two answers by their JSON text,
-  so an adapter writes a float with a float's spelling and an integer with an
-  integer's. A function that ports Python's own behavior, with no function of v1
-  behind it, also gets its function in `OWN` of
+  entry in `probe/format.rs`, `probe/yaml.rs` or a family module of
+  `probe/pytext/`, under the name its row of the format map states as `probe`,
+  with `home` as `any::type_name_of_val` of the function, which is the path the
+  harness holds to the row; an adapter that reads each parameter of v1's
+  function under v1's name and returns the value as Python holds it, so a tuple,
+  a set and a mapping take the marked forms of the spec, a position is a count
+  of code points, and a sentinel of v1's is that sentinel; the function's line
+  in the listing the CLI tests pin (`tests/it/probe.rs`); and its row in
+  `PARAMETERS` of `parity/inputs.py`, which names a kind for each parameter,
+  with a new kind where none draws what a parameter takes. A parameter that
+  takes a frontmatter block or the text of an index gets a kind that names that
+  pool, so the function is put to every one the corpora hold; a function that
+  takes neither is named in `UNPOOLED` beside the rows, and a run on corpora
+  fails for a function that is neither. The harness compares two answers by
+  their JSON text, so an adapter writes a float with a float's spelling and an
+  integer with an integer's. A function that ports Python's own behavior, with
+  no function of v1 behind it, also gets its function in `OWN` of
   `parity/plugins/parity_probe.py`. `Outcome` holds the three answers of the
   spec: a value returned, an exception raised where Python raises, named by a
   variant of `Exception` that the first function to raise it adds, and a refusal
@@ -665,7 +677,56 @@ full-text table, so a binary whose C code does not work leaves none.
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
   `RUST_NIGHTLY` names in `tests.yaml` with `miri` and `rust-src`, which the
-  minimal profile lacks.
+  minimal profile lacks. It also builds the fuzz target on that nightly, so a
+  change that breaks the target fails its pull request, and the `fuzz` job runs
+  the target for an hour on the schedule and on a dispatch.
+- **One crate holds `unsafe`.** The template's lint table forbids `unsafe_code`,
+  and a crate cannot relax `forbid`, so the root manifest lowers it to `deny`:
+  `wiki-yaml` wraps libyaml's translation, whose interface is C's. Every crate
+  root of the four other crates declares `#![forbid(unsafe_code)]` (each
+  library, the binary, each test binary and each build script), and so do the
+  test binary of `wiki-yaml` and the fuzz target, so none of them can take an
+  exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item, each under
+  `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block holds one
+  operation under a `// SAFETY:` comment.
+- **libyaml's translation is kept in the repository, with one line changed.**
+  `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
+  crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does
+  in all but one rule: it counts the index of a mark in bytes, where libyaml
+  counts code points, and it limits a simple key by that index, so it refuses a
+  key of more than 1,024 bytes that libyaml reads. The one changed line, under a
+  `NOTE` in `src/scanner.rs`, measures the limit by the column instead. The
+  crate is excluded from the workspace, so no lint or test of the workspace
+  reads it; its manifest allows `unused_assignments`, the one warning the
+  compiler gives on it; its `rustfmt.toml` turns formatting off, since
+  `cargo fmt --all` formats a path dependency too; and the top-level `exclude`
+  of `.pre-commit-config.yaml` keeps the other hooks off it and off the fuzz
+  seeds. A change to the copy changes only the lines it must, each under a
+  `NOTE` that gives its reason. The reader's own corrections stay in the reader:
+  `src/reader.rs` gives the problem of a bad hex escape in libyaml's spelling.
+- **The fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` is a
+  `cargo fuzz` crate with its own `[workspace]` table and `Cargo.lock`, built on
+  the nightly `RUST_NIGHTLY` names; the sdist does not ship it. Its one target,
+  `reader`, reads a text of at most 16 KiB with `Reader::new` and nothing more.
+  Its seeds in `seeds/reader/` are drawn from the `YAML` kind of
+  `parity/inputs.py` and never hold text of a wiki; libFuzzer writes what it
+  finds into `corpus/`, which git ignores. The jobs name the target,
+  `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs in CI is a
+  musl build, whose own target links libc statically, which AddressSanitizer
+  refuses.
+- **The differential is the proof of a ported crate, and its tests pin the
+  rest.** `python -m parity probe` holds a function of `wiki-yaml`,
+  `wiki-pytext` or `wiki-format` to v1 on every case it draws, so the crate's
+  own tests pin only what the oracle cannot show: that no text panics, that a
+  value frees what it holds wherever it is dropped, the boundaries of a limit,
+  the units of a position, and an invariant the Rust shape adds. A case the
+  differential already compares is not repeated as a Rust test. A property test
+  drives the entry point a fuzz target calls, and a fuzz find becomes a fixture
+  under `tests/fixtures/fuzzed/`, with a test that replays every fixture there.
+  A helper shared by the test binaries of two crates is written in each of them,
+  such as `oracle_side`, which reads `parity/oracle.toml`; a third user moves it
+  into a crate of test helpers, which the sdist must then ship as the path
+  dependency of a crate it holds.
 - **Every pattern runs through the regex gateway.** `wiki_pytext::re::Pattern`
   reads a pattern as Python's parser of the oracle's interpreter reads it, all
   of Python's syntax with its errors and its two warnings, and writes it out as

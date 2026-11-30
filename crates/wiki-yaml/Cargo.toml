@@ -8,3 +8,11 @@ rust-version.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+thiserror.workspace = true
+unsafe-libyaml-norway.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+test-case.workspace = true

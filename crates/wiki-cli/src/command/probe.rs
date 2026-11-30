@@ -18,6 +18,7 @@ use crate::output::Output;
 mod format;
 mod pytext;
 mod request;
+mod yaml;
 
 /// Answer for single functions of the engine, for a differential harness
 ///
@@ -119,6 +120,7 @@ fn entries() -> impl Iterator<Item = &'static Entry> {
         .iter()
         .chain(pytext::unicode::ENTRIES)
         .chain(pytext::re::ENTRIES)
+        .chain(yaml::ENTRIES)
 }
 
 /// Answers the request one line of stdin holds.

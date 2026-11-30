@@ -20,6 +20,7 @@ __all__ = [
     'test_known_values_are_drawn_changed',
     'test_marks_are_text_a_normal_form_changes',
     'test_patterns_reach_the_set_and_what_lies_outside_it',
+    'test_yaml_meets_the_limits_of_libyaml',
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
 
@@ -38,6 +39,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.MARKS,
         inputs.BLOCK,
         inputs.INDEX,
+        inputs.YAML,
         inputs.PATTERN,
         inputs.FLAGS,
         inputs.SUBJECT,
@@ -160,6 +162,28 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
         any(value in literal for literal in literals) for value in drawn if value
     )
     assert not any('\\N{' in value for value in drawn)
+
+
+def test_yaml_meets_the_limits_of_libyaml() -> None:
+    """Drawn YAML texts hold keys on both sides of the limit of a simple key.
+
+    The limit is 1,024 code points of any width in UTF-8, so the long keys
+    are drawn with characters past ASCII, both just within the limit and
+    just past it. Tags and directive prefixes are drawn with escapes that
+    spell no UTF-8, and a directive opens some texts, where it is read.
+    """
+    generator = random.Random('0/yaml_events')
+    drawn = [inputs.yaml(generator, ()) for _ in range(_DRAWS)]
+    keys = [
+        len(key)
+        for value in drawn
+        for key in re.findall('[a\xe9\u4e2d\U0001f600]{250,}', value)
+        if not key.isascii()
+    ]
+    assert any(1_016 <= length <= 1_024 for length in keys)
+    assert any(1_024 < length <= 1_032 for length in keys)
+    assert any('%C0%80' in value for value in drawn)
+    assert any(value.startswith('%TAG') for value in drawn)
 
 
 def test_held_names_the_text_an_engine_cannot_hold() -> None:
