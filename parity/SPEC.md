@@ -2581,6 +2581,32 @@ turns on something its arguments do not hold shows as a difference.
   port that holds none of its own reads alike; v1's flag `repair` is drawn
   either way. A corpus case gives each the value v1's callers give, `***` and
   `repair` set, so every part of the pool is read as the tool reads it.
+- **Markdown.** v1's masks and first heading (the four functions of
+  `wiki.util.markdown`), its `replace_heading` and the scans `lint` runs over
+  the lines of a page (`parse_regions` to `control_characters` in the format
+  map) are put to the text of a page. A drawn page is a known one with lines put
+  in, or lines of Markdown: fences of backticks and of tildes, of several
+  lengths, indented, too far indented, with text after them, and lines that
+  close one or only look as if they do; headings, inside a fence and out; code
+  spans of one to three backticks, closed, left open and across lines; comments,
+  closed, left open and across lines; directives of a region, well and badly
+  formed, and well-formed regions put around some lines, which may nest or
+  overlap, a start nested in one followed by a well-formed region of its
+  directive, and starts left open after a later start of another directive; list
+  items, nested and out of form; indented code, by spaces and by tabs, after a
+  list item and after prose; escaped wikilinks; lines a hyphen ends, with the
+  words of a suspended hyphen after some; and control characters. A page of a
+  corpus is an index of the pool. `wrapped_marker_lines` also takes the raw text
+  a page was masked from, drawn beside it: its lines, some with a code span
+  before them or in place of a blank line, and now and then one line short,
+  where v1 reads past the end of the raw lines and raises `IndexError`. A corpus
+  case gives it the index itself, so every index reaches the scan. A corpus case
+  gives the scans, `mask_comments` and `mask_indented_code` the raw index too,
+  which is the text `lint` gives them only where `mask_code` leaves the index as
+  it is. A set of lines is answered in its marked form, its members in the order
+  of their JSON text, and the regions as v1's mapping of each directive, in the
+  order its first region closes, to the tuples of the first and the last line of
+  its regions.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,

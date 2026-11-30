@@ -29,6 +29,17 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: parse_page,
     },
     ProbeEntry {
+        name: "replace_heading",
+        home: || any::type_name_of_val(&wiki_format::replace_heading),
+        answer: |arguments| {
+            let content = arguments.text("content")?;
+            let name = arguments.text("name")?;
+            Ok(ProbeOutcome::Returned(Value::from(
+                wiki_format::replace_heading(content, name).as_ref(),
+            )))
+        },
+    },
+    ProbeEntry {
         name: "body_words",
         home: || any::type_name_of_val(&wiki_format::body_words),
         answer: |arguments| {

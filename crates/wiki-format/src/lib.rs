@@ -8,8 +8,10 @@
 
 mod frontmatter;
 mod index;
+mod markdown;
 mod page;
 pub mod patterns;
+mod scan;
 
 pub use wiki_yaml::ScalarStyle;
 
@@ -57,6 +59,22 @@ pub use crate::index::match_link_row;
 pub use crate::index::parse_index;
 pub use crate::index::reclaim_link_run;
 pub use crate::index::render_index;
+pub use crate::markdown::Heading;
+pub use crate::markdown::find_heading;
+pub use crate::markdown::mask_code;
+pub use crate::markdown::mask_comments;
+pub use crate::markdown::mask_indented_code;
 pub use crate::page::body_words;
 pub use crate::page::parse_page;
 pub use crate::page::render_page;
+pub use crate::page::replace_heading;
+pub use crate::scan::ControlCharacter;
+pub use crate::scan::Region;
+pub use crate::scan::RegionError;
+pub use crate::scan::Regions;
+pub use crate::scan::control_characters;
+pub use crate::scan::escaped_wikilink_lines;
+pub use crate::scan::hyphen_dangle_lines;
+pub use crate::scan::no_lint_lines;
+pub use crate::scan::parse_regions;
+pub use crate::scan::wrapped_marker_lines;
