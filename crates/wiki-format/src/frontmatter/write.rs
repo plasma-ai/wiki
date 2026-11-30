@@ -194,13 +194,15 @@ impl Frontmatter {
     /// properties and comments; a block with none gains one after the name.
     /// `created` and `updated` are filled where they hold no value, or added
     /// with the stamp `now`, `created` before `updated`
-    /// ([`Self::fill_stamp`]). Then, as `options` asks, each `category` and
-    /// each `title` that opens the block's run of that key with no value
-    /// ([`Nulls::Null`]) goes, its comments left at column 0, until one
-    /// holds a value; a `null` that is quoted, or the text of a block
-    /// scalar, is a value. Last, as `options` asks, the fields are put in
-    /// the order of the schema ([`Self::order`]), and a blank line an open
-    /// quote kept, which the move may leave a stray, goes.
+    /// ([`Self::fill_stamp`]). Then, as `options` asks, the first `category`
+    /// field and the first `title` field go where they hold no value
+    /// ([`Nulls::Null`]), their comments left at column 0, and so does each
+    /// field of the key after them, up to the first that holds a value,
+    /// since a reader reads the first field of a key; a `null` that is
+    /// quoted, or the text of a block scalar, is a value. Last, as `options`
+    /// asks, the fields are put in the order of the schema
+    /// ([`Self::order`]), and a blank line an open quote kept, which the move
+    /// may leave a stray, goes.
     ///
     /// `self` is a block that closes with its fence, as a page's block does.
     ///
