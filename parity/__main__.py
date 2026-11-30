@@ -161,12 +161,13 @@ over every code point, and each request of the file ``--requests`` names,
 one JSON object of a ``name`` and its ``args`` on each line. With no
 ``--engine`` the second side is v1 under another hash seed; with one it is
 that side's own probe, whose list of functions is also held to the format
-map. It exits 0 when no case is answered differently and the run has no
-finding, and 1 otherwise; ``--every`` makes a finding of each function that
-still waits for the engine. It exits 2 as ``suite`` does, on a function
-``--name`` gives that the second side does not answer for, on a request of
-the file that is none or that names a function the run does not compare,
-and on ``--every`` with no engine.
+map, and each pattern of v1 that probe answers for is held to what ``re``
+finds with the pattern's text. It exits 0 when no case is answered
+differently and the run has no finding, and 1 otherwise; ``--every`` makes a
+finding of each function that still waits for the engine. It exits 2 as
+``suite`` does, on a function ``--name`` gives that the second side does not
+answer for, on a request of the file that is none or that names a function
+the run does not compare, and on ``--every`` with no engine.
 
 ``container`` runs a command in the Linux container: a clone of the
 repository at ``HEAD``, or at the commit ``--commit`` names, on a file system
@@ -2140,6 +2141,12 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         f'{_PROBE}: {answering}: {len(functions)} functions, {total:,} cases: {by_source}'
     )
     print(f'{_PROBE}: seed {seed}, {options.cases:,} cases drawn for each function')
+    spanned = [tally['matched'] for tally in functions.values() if 'matched' in tally]
+    if spanned:
+        print(
+            f'{_PROBE}: {len(spanned)} patterns among them, {sum(spanned):,} of whose'
+            ' cases hold a match'
+        )
     waiting = result.report['waiting']
     if waiting:
         print(

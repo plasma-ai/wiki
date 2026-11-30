@@ -8,6 +8,7 @@
 
 mod frontmatter;
 mod index;
+pub mod patterns;
 
 pub use crate::frontmatter::Block;
 pub use crate::frontmatter::BlockIssue;

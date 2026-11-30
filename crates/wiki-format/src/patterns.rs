@@ -1,0 +1,384 @@
+//! The patterns of the page format.
+//!
+//! Each item stands for one pattern text the Python tool hands to `re`, under
+//! the name `parity/format_map.toml` gives the text, and finds what `re` finds
+//! with it. A pattern v1 holds whole is a static, compiled through the regex
+//! gateway from v1's text when it is first used; three that look around the
+//! text they match are hand scanners. A pattern v1 builds for a key is built
+//! by a function, which keeps what it builds. A piece, a text v1 runs only
+//! inside other patterns, is a `const` text or a function that builds one for
+//! a key.
+//!
+//! A pattern that holds a lookaround or a `$` outside the multiline flag
+//! states which text v1 runs it on: the gateway runs it on the backtracking
+//! engine where the text has more than one line.
+
+use std::sync::Arc;
+use std::sync::LazyLock;
+
+use wiki_pytext::re;
+use wiki_pytext::re::Flags;
+use wiki_pytext::re::Pattern;
+
+use crate::patterns::store::Store;
+
+mod scanner;
+mod store;
+
+pub use crate::patterns::scanner::CODE_SPAN;
+pub use crate::patterns::scanner::CodeSpan;
+pub use crate::patterns::scanner::CodeSpans;
+pub use crate::patterns::scanner::ESCAPED_WIKILINK;
+pub use crate::patterns::scanner::EscapedWikilink;
+pub use crate::patterns::scanner::FENCE_OPEN;
+pub use crate::patterns::scanner::FenceOpen;
+
+/// The flags of the patterns that v1 runs over a whole block, line by line.
+const MULTILINE: Flags = Flags {
+    ignore_case: false,
+    multiline: true,
+    dot_all: false,
+    verbose: false,
+};
+
+/// A link row of an index: its target, its label and its description. v1
+/// runs it on one line.
+pub static LINK_ROW: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^\[\[(.+?)\|(.+?)\]\](?::\s*(.*))?$", Flags::default()));
+
+/// The comment that opens or closes a region of an index: the word, the
+/// region's name, and the names after it.
+pub static REGION_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"<!--\s+(start|end):\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\s+-->",
+        Flags::default(),
+    )
+});
+
+/// A word character and the hyphen that ends a line after it. v1 runs it on
+/// one line.
+pub static HYPHEN_DANGLE: LazyLock<Pattern> = LazyLock::new(|| compiled(r"\w-$", Flags::default()));
+
+/// A word character.
+pub static WORD_START: LazyLock<Pattern> = LazyLock::new(|| compiled(r"\w", Flags::default()));
+
+/// `and`, `or` or `nor` and a space: the words after a hyphen that leaves
+/// its word to a later one.
+pub static SUSPENDED_HYPHEN: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"(?:and|n?or) ", Flags::default()));
+
+/// The marker of a list item, a bullet or a number, and the space after it.
+pub static LIST_MARKER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"(?:[-+*]|\d+[.)]) ", Flags::default()));
+
+/// The bullet of a list item and the space after it.
+pub static BULLET: LazyLock<Pattern> = LazyLock::new(|| compiled(r"[-+*] ", Flags::default()));
+
+/// A thematic break: a run of three or more `*`, `-` or `_`.
+pub static THEMATIC_BREAK: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\*{3,}|-{3,}|_{3,}", Flags::default()));
+
+/// A key whose value is a block scalar: the key, its colon and the header.
+pub static SCALAR_HEADER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\w+:\s*[|>][-+0-9]*", Flags::default()));
+
+/// A character a value is written double-quoted for, with an escape: the
+/// controls but the tab, the line separators and the noncharacters U+FFFE
+/// and U+FFFF. Its range of surrogates matches nothing in a Rust string.
+pub static ESCAPED_CHARS: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]",
+        Flags::default(),
+    )
+});
+
+/// A character a double-quoted field holds only as damage: the C0 controls,
+/// the DEL, and the line breaks NEL, LS and PS.
+pub static FIELD_CONTROLS: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[\x00-\x1f\x7f\x85\u2028\u2029]", Flags::default()));
+
+/// A character authored content holds only as damage: the C0 controls but
+/// the tab and the line break, and the DEL.
+pub static CONTENT_CONTROLS: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[\x00-\x08\x0b-\x1f\x7f]", Flags::default()));
+
+/// The key line of a field under the line grammar: a key at column 0, quoted
+/// or bare, after node properties, and its colon. v1 runs it on one line.
+pub static KEY_LINE: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r#"^(?:[&!]\S*[ \t]+)*(?:"([\w.-]+)"|\'([\w.-]+)\'|([\w.-]+))[ \t]*:(?:[ \t]|$)"#,
+        Flags::default(),
+    )
+});
+
+/// The lines a field runs on below its key line under the line grammar:
+/// indented lines, blank lines, sequence items at column 0 and comments.
+pub const FIELD_EXTENT: &str = r"(?:[ \t]+.*\n|[ \t]*\n|-(?:[ \t].*)?\n|#.*\n)*";
+
+/// The lines a field with a value on its key line runs on below it: those of
+/// [`FIELD_EXTENT`] but the sequence items.
+pub const VALUED_EXTENT: &str = r"(?:[ \t]+.*\n|[ \t]*\n|#.*\n)*";
+
+/// A bracket or an underscore that a formatter escaped with a backslash.
+pub static FORMATTER_ESCAPE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\\([\[\]_])", Flags::default()));
+
+/// A heading of the first level.
+pub static H1_LINE: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^#\s", Flags::default()));
+
+/// The node properties that open a value, each with the white space after
+/// it.
+pub static PROPERTIES_THEN_SPACE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:[&!]\S*\s+)+", Flags::default()));
+
+/// The header of a block scalar, with a comment after it: its indicators,
+/// and the indentation digit among them.
+pub static BLOCK_HEADER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"([|>][-+]?([0-9])?[-+]?)(?:[ \t]+#.*)?", Flags::default()));
+
+/// A byte order mark at the start of a line.
+pub static LINE_BOM: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^\ufeff", MULTILINE));
+
+/// A key as the line grammar spells it bare.
+pub static GRAMMAR_KEY: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[\w.-]+", Flags::default()));
+
+/// The node properties that open a value, each with the white space or the
+/// end after it. v1 runs it on one line, or a part of one.
+pub static PROPERTIES_THEN_SPACE_OR_END: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:[&!]\S*(?:\s+|$))+", Flags::default()));
+
+/// A line a key opens: text up to a colon, and a blank or the end after it.
+/// v1 runs it on one line.
+pub static KEYED_LINE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:\S.*?)?:(?:[ \t]|$)", Flags::default()));
+
+/// A line a sequence item opens. v1 runs it on one line.
+pub static ITEM_LINE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"-(?:[ \t]|$)", Flags::default()));
+
+/// A comment after text.
+pub static COMMENT_AFTER_TEXT: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\S[ \t]+#", Flags::default()));
+
+/// How any key is spelled where a line opens one: double-quoted,
+/// single-quoted or bare.
+pub const KEY_OPENER: &str = r#"(?:"[^"]*"|\'[^\']*\'|[\w.-]+)"#;
+
+/// Returns how `key` is spelled where a line is known to open it: as itself,
+/// quoted or bare, or as any quoted text, however its quotes decode.
+pub fn key_opener(key: &str) -> String {
+    let spelled = re::escape(key);
+    format!(r#"(?:"{spelled}"|\'{spelled}\'|{spelled}|"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\')"#)
+}
+
+/// Returns the pattern of a line that opens the key `key`, or any key where
+/// `key` is `None`, up to the blanks after its colon. v1 runs it on one
+/// line.
+pub fn keyed_value(key: Option<&str>) -> Arc<Pattern> {
+    static ANY: LazyLock<Arc<Pattern>> = LazyLock::new(|| Arc::new(keyed(KEY_OPENER)));
+    static KEYS: Store = Store::new();
+    match key {
+        None => Arc::clone(&ANY),
+        Some(key) => KEYS.get(key, || keyed(&key_opener(key))),
+    }
+}
+
+/// Compiles the pattern [`keyed_value`] builds around a key's `opener`.
+fn keyed(opener: &str) -> Pattern {
+    compiled(
+        &format!(r"^(?:[&!]\S*[ \t]+)*{opener}[ \t]*:(?:[^\S\n]+|$)"),
+        Flags::default(),
+    )
+}
+
+/// The node properties that open a value, each with the blanks after it.
+pub static PROPERTIES_THEN_BLANK: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:[&!]\S*[ \t]+)+", Flags::default()));
+
+/// An escape of a double-quoted scalar: of eight hex digits, of four, of
+/// two, or of one character.
+pub static DOUBLE_QUOTED_ESCAPE: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))",
+        Flags::default(),
+    )
+});
+
+/// The node properties after a key's colon, with the white space around
+/// them.
+pub static PROPERTIES_RUN: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\s*((?:[&!]\S*\s*)+)", Flags::default()));
+
+/// The sequence and mapping indicators that open a line.
+pub static INDICATOR_CHAIN: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\s*((?:[-?]\s+)*)", Flags::default()));
+
+/// The header of a block scalar, with a comment after it.
+pub static COMMENTED_BLOCK_HEADER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[|>][-+0-9]*(?:[ \t]+#.*)?", Flags::default()));
+
+/// The markers of the sequence items that open a line.
+pub static ITEM_MARKERS: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:-[ \t]+)+", Flags::default()));
+
+/// The key that opens a line, up to the blanks after its colon, as a value
+/// is read after it. v1 runs it on one line.
+pub static KEY_PREFIX: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r#"^(?:"[^"]*"|\'[^\']*\'|[^\s#"\'][^:]*)[ \t]*:(?:[ \t]+|$)"#,
+        Flags::default(),
+    )
+});
+
+/// The header of a block scalar alone.
+pub static BARE_BLOCK_HEADER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[|>][-+0-9]*", Flags::default()));
+
+/// The comment that ends a value, from a `#` at its start or after white
+/// space. v1 runs it on a part of one line.
+pub static COMMENT_TAIL: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"(?:^|\s)(#.*)$", Flags::default()));
+
+/// A comment after blanks.
+pub static COMMENT_LINE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[ \t]*#", Flags::default()));
+
+/// The marker that ends a document, with a comment or blanks after it.
+pub static DOCUMENT_END: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"\.\.\.(?:[ \t]+#.*)?[ \t]*", Flags::default()));
+
+/// Returns the pattern of the field of `key` under the line grammar: its key
+/// line, with the value on it as group 1, and the lines of [`FIELD_EXTENT`].
+/// v1 runs it on a whole block.
+pub fn field_extent(key: &str) -> Arc<Pattern> {
+    static KEYS: Store = Store::new();
+    KEYS.get(key, || {
+        compiled(
+            &format!(r"{}(.*)\n{FIELD_EXTENT}", key_pattern(key)),
+            MULTILINE,
+        )
+    })
+}
+
+/// Returns the pattern of the field of `key` that holds a value on its key
+/// line: the key line and the lines of [`VALUED_EXTENT`]. v1 runs it on a
+/// whole block.
+pub fn valued_extent(key: &str) -> Arc<Pattern> {
+    static KEYS: Store = Store::new();
+    KEYS.get(key, || {
+        compiled(
+            &format!(r"{}.*\n{VALUED_EXTENT}", key_pattern(key)),
+            MULTILINE,
+        )
+    })
+}
+
+/// Returns the pattern of the line grammar for the key line of `key`, quoted
+/// or bare, after node properties, up to its colon, with a blank or the end
+/// of the line after it.
+pub fn key_pattern(key: &str) -> String {
+    let spelled = re::escape(key);
+    format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)"#)
+}
+
+/// Returns the pattern of the key line of `key`, with the rest of the line
+/// after the blanks as group 1. v1 runs it on a whole block.
+pub fn key_value(key: &str) -> Arc<Pattern> {
+    static KEYS: Store = Store::new();
+    KEYS.get(key, || {
+        compiled(&format!(r"{}[^\S\n]*(.*)$", key_pattern(key)), MULTILINE)
+    })
+}
+
+/// The node properties that open a value, each with the blanks or the end
+/// after it. v1 runs it on one line.
+pub static PROPERTIES_THEN_BLANK_OR_END: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:[&!]\S*(?:[ \t]+|$))+", Flags::default()));
+
+/// The arm of [`plain_body`] that takes a sequence item at column 0.
+pub const ITEM_ARM: &str = r"|-(?:[ \t].*)?\n";
+
+/// Returns the pattern of the field of `key` whose value is plain: its key
+/// line, with the rest of it after the blanks as group 1, and as group 2 the
+/// lines below that continue it, sequence items at column 0 among them where
+/// `items` is true. v1 runs it on a whole block.
+pub fn plain_body(key: &str, items: bool) -> Arc<Pattern> {
+    static KEYS: Store = Store::new();
+    static ITEMS: Store = Store::new();
+    let (store, arm) = if items {
+        (&ITEMS, ITEM_ARM)
+    } else {
+        (&KEYS, "")
+    };
+    store.get(key, || {
+        compiled(
+            &format!(
+                r"{}[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n|#.*\n{arm})*)",
+                key_pattern(key)
+            ),
+            MULTILINE,
+        )
+    })
+}
+
+/// Returns the pattern of the field of `key` whose value is a block scalar:
+/// its key line, with the indicator, the indicators after it and the rest of
+/// the line as groups 1 to 3, and its body as group 4. v1 runs it on a whole
+/// block.
+pub fn block_body(key: &str) -> Arc<Pattern> {
+    static KEYS: Store = Store::new();
+    KEYS.get(key, || {
+        compiled(
+            &format!(
+                r"{}[^\S\n]*(?:[&!]\S*[ \t]+)*([|>])([-+0-9]*)[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n)*)",
+                key_pattern(key)
+            ),
+            MULTILINE,
+        )
+    })
+}
+
+/// A digit: the indentation indicator of a block scalar's header.
+pub static INDENT_DIGIT: LazyLock<Pattern> = LazyLock::new(|| compiled(r"[0-9]", Flags::default()));
+
+/// What may follow a closing quote on its line: blanks, and a comment.
+pub static QUOTE_TAIL: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"[ \t]*(?:#.*)?", Flags::default()));
+
+/// The fence that closes a code block, after at most three spaces. v1 runs
+/// it on one line.
+pub static FENCE_CLOSE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^ {0,3}(`+|~+)[ \t]*$", Flags::default()));
+
+/// The marker that opens a list item, after at most three spaces. v1 runs it
+/// on one line.
+pub static LIST_MARKER_LINE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r" {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)", Flags::default()));
+
+/// A heading of the first level, after at most three spaces, with its text
+/// as group 1. v1 runs it on one line.
+pub static HEADING: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^ {0,3}# (.+)$", Flags::default()));
+
+/// An HTML comment, across lines.
+pub static HTML_COMMENT: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"<!--.*?-->",
+        Flags {
+            dot_all: true,
+            ..Flags::default()
+        },
+    )
+});
+
+/// Compiles a pattern of the page format.
+///
+/// # Panics
+///
+/// Panics where the gateway does not compile `text`. A static's text is v1's,
+/// which the function differential holds the gateway to, and a key enters a
+/// pattern only through [`re::escape`], as literal text.
+fn compiled(text: &str, flags: Flags) -> Pattern {
+    Pattern::new(text, flags).expect("the gateway should compile a pattern of the page format")
+}

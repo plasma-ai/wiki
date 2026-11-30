@@ -117,6 +117,21 @@ def re_escape(text: str) -> str:
     return re.escape(text)
 
 
+def pattern_spans(pattern: str, flags: str, text: str) -> list[Any]:
+    """Return what ``re`` finds in ``text`` with ``pattern``, by each operation of a pattern.
+
+    The list holds what ``search``, ``match`` and ``fullmatch`` find, each a
+    match or ``None``, and then every match ``finditer`` gives, in that
+    order. It stands behind every pattern of v1 a second engine answers
+    for: the engine's own name for the pattern is the driver's to turn
+    into the pattern's text.
+    """
+    compiled = _compile(pattern, flags)
+    found = [compiled.search(text), compiled.match(text), compiled.fullmatch(text)]
+    single = [None if item is None else _match(item) for item in found]
+    return [*single, [_match(item) for item in compiled.finditer(text)]]
+
+
 def regex_verdict(pattern: str, flags: str, texts: list[str]) -> list[Any]:
     """Return what v1 makes of a pattern a user wrote: its hint lines and its verdicts.
 
@@ -322,6 +337,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     're_split': re_split,
     're_sub': re_sub,
     're_escape': re_escape,
+    'pattern_spans': pattern_spans,
     'regex_verdict': regex_verdict,
     'str_strip': str_strip,
     'str_lstrip': str_lstrip,
