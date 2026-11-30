@@ -284,12 +284,19 @@ reason = "The test calls a function that masks a part of a Markdown text, or tha
 [[route]]
 tests = [
     "tests/test_util/test_str.py::test_format_words_abbreviates_by_tier_and_promotes_on_round_up",
-    "tests/test_util/test_str.py::test_split_lines_breaks_on_newline_alone",
     "wiki/util/str.py::wiki.util.str.format_words",
+]
+to = "probe"
+reason = "The test calls the function that abbreviates a word count."
+
+[[route]]
+tests = [
+    "tests/test_util/test_str.py::test_split_lines_breaks_on_newline_alone",
     "wiki/util/str.py::wiki.util.str.split_lines",
 ]
 to = "probe"
-reason = "The test calls the function that abbreviates a word count, or the one that splits a text into lines at a newline alone."
+target = "split_lines"
+reason = "The test calls the function that splits a text into lines at a newline alone."
 
 # a test calls a setup method, which the recorder has no command line for yet
 [[route]]

@@ -17,7 +17,16 @@ from typing import Any, Optional
 
 import pytest
 
-from parity import __main__ as cli, formatmap, inputs, probe, runner, side, suite
+from parity import (
+    __main__ as cli,
+    formatmap,
+    inputs,
+    probe,
+    routing,
+    runner,
+    side,
+    suite,
+)
 from parity.routing import Route
 
 from .conftest import _needs_git
@@ -1199,10 +1208,13 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     The calls v1's format tests make of the function hold stamps v1 wrote
     during the tests, and a draw changes the values of those calls. Each
     run records the tests under one fixed clock, so the second run, a
-    moment later, records the same calls and draws the same cases.
+    moment later, records the same calls and draws the same cases. The
+    routing table sends no test to the probe, since the engine answers for
+    one function alone.
     """
     rows = {'restamp_updated': {'frontmatter': inputs.BLOCK, 'now': inputs.LINE}}
     monkeypatch.setattr(inputs, 'PARAMETERS', rows)
+    monkeypatch.setattr(routing, 'load', lambda **_: {})
     asked = []
     for number in (1, 2):
         folder = tmp_path / f'run {number}'

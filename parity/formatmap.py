@@ -25,9 +25,16 @@ __all__ = []
 
 #: the committed file that holds the format map
 PATH = pathlib.Path(__file__).parent / 'format_map.toml'
-#: the modules of v1 whose functions the map lists: the ones the format
-#: crate ports
-MODULES = ('wiki.core.format', 'wiki.util.markdown')
+#: the modules of v1 whose functions the map lists: the two the format crate
+#: ports, and the helpers of ``wiki.util`` that the other crates port
+MODULES = (
+    'wiki.core.format',
+    'wiki.util.markdown',
+    'wiki.util.str',
+    'wiki.util.json',
+    'wiki.util.re',
+    'wiki.util.glob',
+)
 #: the crates a Rust path may open with, as Rust spells them
 CRATES = ('wiki_yaml', 'wiki_pytext', 'wiki_format', 'wiki_core', 'wiki_cli')
 #: the two forms of a pattern text: one v1 spells whole, and one it builds

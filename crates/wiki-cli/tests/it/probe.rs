@@ -74,6 +74,27 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"re_sub","rust":"wiki_pytext::re::pattern::Pattern::sub"}
     {"name":"re_escape","rust":"wiki_pytext::re::pattern::escape"}
     {"name":"regex_verdict","rust":"wiki_pytext::re::pattern::Pattern::new"}
+    {"name":"split_lines","rust":"wiki_pytext::text::split_lines"}
+    {"name":"str_strip","rust":"wiki_pytext::text::strip"}
+    {"name":"str_lstrip","rust":"wiki_pytext::text::lstrip"}
+    {"name":"str_rstrip","rust":"wiki_pytext::text::rstrip"}
+    {"name":"str_split","rust":"wiki_pytext::text::split"}
+    {"name":"str_splitlines","rust":"wiki_pytext::text::splitlines"}
+    {"name":"str_expandtabs","rust":"wiki_pytext::text::expandtabs"}
+    {"name":"str_lower","rust":"wiki_pytext::text::lower"}
+    {"name":"str_casefold","rust":"wiki_pytext::text::casefold"}
+    {"name":"str_isalpha","rust":"wiki_pytext::text::isalpha"}
+    {"name":"str_isalnum","rust":"wiki_pytext::text::isalnum"}
+    {"name":"str_isidentifier","rust":"wiki_pytext::text::isidentifier"}
+    {"name":"str_isprintable","rust":"wiki_pytext::text::isprintable"}
+    {"name":"textwrap_dedent","rust":"wiki_pytext::text::dedent"}
+    {"name":"str_len","rust":"wiki_pytext::text::len"}
+    {"name":"str_slice","rust":"wiki_pytext::text::offset"}
+    {"name":"py_repr","rust":"wiki_pytext::repr::py_repr"}
+    {"name":"read_text","rust":"wiki_pytext::codec::decode_utf8"}
+    {"name":"decode_replace","rust":"alloc::string::String::from_utf8_lossy"}
+    {"name":"os_strerror","rust":"wiki_pytext::codec::strerror"}
+    {"name":"os_error","rust":"wiki_pytext::codec::OSError"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     "#);
     Ok(())
