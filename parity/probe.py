@@ -10,6 +10,11 @@ make, cases drawn from a seed, the blocks and the indexes of the corpora,
 every code point for the character tables, and the requests of a file a run
 is given.
 
+An engine also answers for each pattern v1 hands to ``re``, under the name
+the format map gives the pattern's text. Behind such a name stands the text
+itself: the reference side runs it under ``re`` on the text of each case,
+and the spans and the groups the engine finds are held to what ``re`` finds.
+
 :class:`Probe` asks one side, :func:`hold` holds what an engine's probe
 lists to the format map, and :func:`run` makes the whole comparison.
 """
@@ -22,12 +27,14 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
+import string
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import inputs, replay, side, snapshot, tables
+from . import formatmap, inputs, replay, side, snapshot, tables
 from .classify import Judge
 from .formatmap import Map
 from .inputs import Kind
@@ -44,6 +51,9 @@ CORPUS = 'corpus'
 TABLES = 'tables'
 GIVEN = 'given'
 SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN)
+#: the operations of ``re`` a pattern is put to, in the order the reference
+#: side answers them
+OPERATIONS = ('search', 'match', 'fullmatch', 'finditer')
 
 # the hash seeds the reference side answers under: the first gives what is
 # expected, and with no second engine the second is compared with it
@@ -55,6 +65,18 @@ _SCRIPT = pathlib.Path(__file__).parent / 'plugins' / 'parity_probe.py'
 _RECORDED = 'wiki.core.format'
 # the function that cuts the frontmatter block from a file
 _EXTRACT = 'extract_frontmatter'
+# the function of the reference side that runs a pattern text under `re`
+_SPANS = 'pattern_spans'
+# the parameters every pattern built for a key has: the text it runs over,
+# which is the one parameter of any other pattern, and the key
+_TEXT = 'text'
+_KEY = 'key'
+# what an answer for a pattern built for a key holds besides its operations:
+# the text the engine built
+_BUILT = 'pattern'
+# the letter of each flag a row of the format map may state for a pattern the
+# reference side runs, in the order an engine lists them
+_LETTERS = {'IGNORECASE': 'i', 'MULTILINE': 'm', 'DOTALL': 's', 'VERBOSE': 'x'}
 #: the answers of a probe that are findings and no outcome of a call
 FINDINGS = frozenset({'unformed', 'invalid'})
 
@@ -68,6 +90,8 @@ _SHOWN = 20
 _DEATHS = 20
 # how many values of a pool the draws of a parameter may change
 _SAMPLE = 256
+# how many texts of the recorded calls the draws of a pattern's text may change
+_TEXTS = 1_024
 # how many bytes of a dead probe's stderr a difference quotes
 _TAIL = 2_000
 # seconds one run of a probe may take -- a run this long has hung
@@ -123,9 +147,15 @@ class Finding:
             left no record of the engine it is); ``exit`` (a probe that
             answered every request ended with a failure); ``unasked`` (an
             engine's probe died so often on the cases of a function that
-            the rest were not asked); or ``unpooled`` (a function was given
+            the rest were not asked); ``unpooled`` (a function was given
             no block and no index of the corpora, and
-            :data:`parity.inputs.UNPOOLED` does not name it).
+            :data:`parity.inputs.UNPOOLED` does not name it); ``literal``
+            (the text or the flags an engine lists for a pattern are not
+            those of its row of the format map); ``operations`` (an engine
+            lists no operation of :data:`OPERATIONS` for a pattern, or an
+            answer does not hold the ones it lists); ``template`` (a text
+            an engine built for a key is not of the form its row states);
+            or ``unmatched`` (no drawn case of a pattern held a match).
         subject: The function.
         detail: What was found.
 
@@ -172,6 +202,41 @@ class Result:
     findings: tuple[Finding, ...]
     differences: tuple[Difference, ...]
     report: Mapping[str, Any]
+
+
+@dataclasses.dataclass(frozen=True)
+class Stated:
+    """One pattern of v1 that an engine answers for, as the format map states it.
+
+    Attributes:
+        pattern: The pattern text and where v1 names it.
+        home: Where the format map sends it.
+        flags: The letters of the flags the text is compiled under, in the
+            order ``i``, ``m``, ``s``, ``x``.
+
+    """
+
+    pattern: formatmap.Pattern
+    home: formatmap.Home
+    flags: str
+
+    @property
+    def built(self: Stated) -> bool:
+        """Whether the engine builds the text for a key, so each answer states it."""
+        return self.pattern.form == 'template'
+
+    def shaped(self: Stated, text: str) -> bool:
+        """Return whether ``text`` is of the form of the template: its own parts, in order.
+
+        What v1 has only at run time, which the template states in braces,
+        may be any text.
+        """
+        parts = []
+        for literal, field, _, _ in string.Formatter().parse(self.pattern.text):
+            parts.append(re.escape(literal))
+            if field is not None:
+                parts.append('.*')
+        return re.fullmatch(''.join(parts), text, re.DOTALL) is not None
 
 
 class Probe:
@@ -382,6 +447,25 @@ def counterparts(named: Map) -> dict[str, str]:
     return behind
 
 
+def patterns(named: Map) -> dict[str, Stated]:
+    """Return the pattern of v1 behind each probe name of the format map.
+
+    A name stands for a pattern where its row states a text, or a template
+    of one, under flags the reference side runs a text under. A name that
+    the reference side lists as a function is that function first: a
+    pattern a user wrote is held as a function of its own.
+    """
+    behind = {}
+    for pattern, home in named.patterns:
+        names = pattern.flags.split('|') if pattern.flags else []
+        if home.probe and all(name in _LETTERS for name in names):
+            letters = ''.join(
+                letter for name, letter in _LETTERS.items() if name in names
+            )
+            behind[home.probe] = Stated(pattern=pattern, home=home, flags=letters)
+    return behind
+
+
 def hold(
     listed: Mapping[str, Mapping[str, Any]],
     known: Mapping[str, Mapping[str, Any]],
@@ -393,10 +477,14 @@ def hold(
     """Hold what an engine's probe lists to the format map and the routing table.
 
     Every function the engine answers for needs something of v1 behind it:
-    a function of the reference side's probe, or a character table. A
-    function of the format map must be where its row sends it. A name of the
-    map that the engine does not answer for waits, and so does a row of the
-    routing table that sends its tests to the probe and names no function.
+    a function of the reference side's probe, a character table, or a
+    pattern text of the format map. A function and a pattern of the format
+    map must be where their rows send them. A pattern is listed with the
+    text and the flags its row states, or with the flags alone where the
+    engine builds the text for a key, and with the operations it answers.
+    A name of the map that the engine does not answer for waits, and so
+    does a row of the routing table that sends its tests to the probe and
+    names no function.
 
     Args:
         listed: What the engine's probe lists, from :meth:`Probe.listing`.
@@ -413,18 +501,28 @@ def hold(
     """
     findings = []
     homes = {home.probe: home for home in named.functions.values() if home.probe}
-    patterns = {home.probe for _, home in named.patterns if home.probe}
+    stated = patterns(named)
     for name, line in listed.items():
-        if (name not in known) and (name not in _charts()):
+        if (name in known) or (name in _charts()):
+            home = homes.get(name)
+        elif name in stated:
+            home = stated[name].home
+            findings.extend(_listed(name, line, stated[name]))
+        else:
+            home = None
             findings.append(
                 Finding('counterpart', name, 'nothing of v1 stands behind it')
             )
-        if (name in homes) and (line.get('rust') not in homes[name].rust):
-            detail = f'at {line.get("rust")}, and the format map names {list(homes[name].rust)}'
+        if (home is not None) and (line.get('rust') not in home.rust):
+            detail = (
+                f'at {line.get("rust")}, and the format map names {list(home.rust)}'
+            )
             findings.append(Finding('home', name, detail))
     waiting = {
         'functions': sorted(set(homes) - set(listed)),
-        'patterns': sorted(patterns - set(listed)),
+        'patterns': sorted(
+            {home.probe for _, home in named.patterns if home.probe} - set(listed)
+        ),
         'routed': [],
     }
     for test, route in sorted(routes.items()):
@@ -533,6 +631,12 @@ def run(
     whose answer turns on something its arguments do not hold shows as a
     difference.
 
+    A pattern an engine answers for is put to drawn texts, half of which
+    hold a text the pattern takes, and to the cases a run is given. Its row
+    of ``parameters``, if it has one, states what it is put to instead: a
+    pattern built for a key needs one, which names the text, the key and
+    whatever else the engine builds the pattern from.
+
     Args:
         reference: The v1 side.
         engine: The second engine, or ``None``.
@@ -571,6 +675,7 @@ def run(
     parameters = inputs.PARAMETERS if parameters is None else parameters
     unpooled = frozenset(inputs.UNPOOLED if unpooled is None else unpooled)
     behind = counterparts(named)
+    stated = patterns(named)
     work.mkdir(parents=True)
     folder = work / reference.name
     scripted = {'python': python, 'counterparts': behind}
@@ -593,7 +698,8 @@ def run(
             f'Side {answering.item.name!r} answers for no function named {unknown[0]!r}.'
         )
     chosen = [name for name in listed if (not only) or (name in only)]
-    asked = sorted({case.name for case in given} - (set(chosen) & set(known)))
+    compared = (set(known) | set(stated)) - _charts()
+    asked = sorted({case.name for case in given} - (set(chosen) & compared))
     if asked:
         raise ValueError(
             f'A given request names {asked[0]!r}, a function the run does not'
@@ -601,7 +707,24 @@ def run(
         )
     # hold the stated parameters to v1's, and name what no case is drawn for
     drawn = {}
+    reached = set()
     for name in chosen:
+        if (name not in known) and (name not in _charts()) and (name in stated):
+            if name in parameters:
+                if _TEXT in parameters[name]:
+                    drawn[name] = parameters[name]
+                else:
+                    detail = f'{list(parameters[name])} stated, and a pattern takes {_TEXT!r}'
+                    findings.add(Finding('parameters', name, detail))
+            elif stated[name].built:
+                findings.add(
+                    Finding('ungenerated', name, 'no row states its parameters')
+                )
+            else:
+                text = inputs.reaching(stated[name].pattern.text, stated[name].flags)
+                drawn[name] = {_TEXT: text}
+                reached.add(name)
+            continue
         if name not in known:
             continue
         if name not in parameters:
@@ -634,6 +757,9 @@ def run(
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
     judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
+    spanned = [name for name in chosen if (name in drawn) and (name not in known)]
+    texts = _texts(formats, held, seed=seed) if spanned else []
+    keys = list(dict.fromkeys(key for text in texts for key in inputs.keys(text)))
     # put each function to its cases
     differences: list[Difference] = []
     functions = {}
@@ -657,29 +783,68 @@ def run(
                 detail = _first(charts[name], got)
                 differences.append(Difference(case, {}, {}, detail=detail))
             continue
-        if name not in known:
-            continue
         kinds = drawn.get(name, {})
-        seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
-        stream = itertools.chain(
-            recorded.get(name, ()),
-            _generated(name, kinds, seeds, count=cases, seed=seed),
-            _pooled(name, kinds, seeds, held, seed=seed),
-            (case for case in given if case.name == name),
-        )
-        found, shown = _compare(
-            stream,
-            expecting,
-            answering,
-            text=engine is not None,
-            kinds=kinds,
-            judge=judge,
-            tally=tally,
-        )
+        if name in spanned:
+            # a pattern is held by the operations the engine lists for it
+            operations = [
+                operation
+                for operation in OPERATIONS
+                if operation in (listed[name].get('operations') or ())
+            ]
+            tally.update(operations=operations, matched=0)
+            if not operations:
+                continue
+            seeds = {
+                parameter: {_TEXT: texts, _KEY: keys}.get(parameter, ())
+                for parameter in kinds
+            }
+            stream = itertools.chain(
+                _generated(name, kinds, seeds, count=cases, seed=seed),
+                _pooled(name, kinds, seeds, held, seed=seed),
+            )
+            stream = itertools.chain(
+                _fielded(stream, name, seed=seed),
+                (case for case in given if case.name == name),
+            )
+            found, shown = _compare(
+                stream,
+                expecting,
+                answering,
+                text=True,
+                kinds=kinds,
+                judge=judge,
+                tally=tally,
+                stated=stated[name],
+            )
+            if tally['cases'][GENERATED] and not tally['matched']:
+                detail = (
+                    f'none of {tally["cases"][GENERATED]:,} drawn cases held a match'
+                )
+                findings.add(Finding('unmatched', name, detail))
+        elif name in known:
+            seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
+            stream = itertools.chain(
+                recorded.get(name, ()),
+                _generated(name, kinds, seeds, count=cases, seed=seed),
+                _pooled(name, kinds, seeds, held, seed=seed),
+                (case for case in given if case.name == name),
+            )
+            found, shown = _compare(
+                stream,
+                expecting,
+                answering,
+                text=engine is not None,
+                kinds=kinds,
+                judge=judge,
+                tally=tally,
+            )
+        else:
+            continue
         findings.update(found)
         differences.extend(shown)
-        # a function that takes a block or an index is given those of the corpora
-        if corpora and (name in drawn) and (name not in unpooled):
+        # a function that takes a block or an index is given those of the
+        # corpora, and so is a pattern whose row states what it is put to
+        if corpora and (name in drawn) and (name not in unpooled | reached):
             if not tally['cases'][CORPUS]:
                 detail = 'no parameter was given a block or an index of a corpus'
                 findings.add(Finding('unpooled', name, detail))
@@ -707,6 +872,40 @@ def _charts() -> frozenset[str]:
     return frozenset(table.name for table in tables.TABLES if table.engine)
 
 
+def _listed(name: str, line: Mapping[str, Any], stated: Stated) -> list[Finding]:
+    """Hold what an engine lists for a pattern to the pattern's row of the format map.
+
+    The text and the flags are the row's: a text the engine builds for a
+    key is listed with its flags alone. The operations are one or more of
+    :data:`OPERATIONS`, each once.
+    """
+    findings = []
+    text = None if stated.built else stated.pattern.text
+    if line.get('pattern') != text:
+        detail = f'{line.get("pattern")!r} listed, and the format map states {text!r}'
+        if stated.built:
+            detail = (
+                f'{line.get("pattern")!r} listed, and the format map states a template'
+            )
+        findings.append(Finding('literal', name, detail))
+    if line.get('flags') != stated.flags:
+        detail = (
+            f'the flags {line.get("flags")!r} listed, and the format map states'
+            f' {stated.flags!r}'
+        )
+        findings.append(Finding('literal', name, detail))
+    operations = line.get('operations')
+    if not (
+        isinstance(operations, list)
+        and operations
+        and (len(set(operations)) == len(operations))
+        and (set(operations) <= set(OPERATIONS))
+    ):
+        detail = f'{operations!r} listed, and the operations are {list(OPERATIONS)}'
+        findings.append(Finding('operations', name, detail))
+    return findings
+
+
 def _compare(
     cases: Iterable[Case],
     expecting: Probe,
@@ -716,6 +915,7 @@ def _compare(
     kinds: Mapping[str, Kind],
     judge: Optional[Judge],
     tally: dict[str, Any],
+    stated: Optional[Stated] = None,
 ) -> tuple[list[Finding], list[Difference]]:
     """Ask two probes for the cases of one function, a batch at a time.
 
@@ -728,6 +928,9 @@ def _compare(
         kinds: What each parameter of the function takes, for a refusal.
         judge: The judge of the reference side, or ``None``.
         tally: The counts of the function, which the cases are added to.
+        stated: The pattern the cases are those of, which the reference
+            side answers for by its text; ``None`` for a function, which
+            the reference side answers for by the same request.
 
     Returns:
         One finding of each kind the answers hold, and the first
@@ -748,7 +951,11 @@ def _compare(
             tally['unasked'] += len(batch) - asked[len(given)]
             batch = batch[: asked[len(given)]]
         answers = iter(given)
-        for case, expected, keep in zip(batch, expecting.ask(batch), kept):
+        if stated is None:
+            expectations = expecting.ask(batch)
+        else:
+            expectations = _referred(batch, kept, given, expecting, stated)
+        for case, expected, keep in zip(batch, expectations, kept):
             tally['cases'][case.source] += 1
             if not keep:
                 tally['unheld'] += 1
@@ -761,7 +968,17 @@ def _compare(
                     unanswered = True
                     detail = f'{item.name}: {answer[kind]}'
                     found.setdefault(kind, Finding(kind, case.name, detail))
-            if unanswered or _same(got, expected):
+            if unanswered:
+                continue
+            same = _same(got, expected)
+            if stated is not None:
+                same, kind, detail, expected = _spans(
+                    stated, tally['operations'], got, expected
+                )
+                tally['matched'] += _matched(expected)
+                if kind:
+                    found.setdefault(kind, Finding(kind, case.name, detail))
+            if same:
                 continue
             # the words of a library's own error are no engine's to repeat
             if ('raised' in got) and _uncompiled(expected, kinds):
@@ -782,6 +999,100 @@ def _compare(
                 found['unasked'] = Finding('unasked', batch[0].name, detail)
             break
     return list(found.values()), differences
+
+
+def _referred(
+    batch: Sequence[Case],
+    kept: Sequence[bool],
+    given: Sequence[Mapping[str, Any]],
+    expecting: Probe,
+    stated: Stated,
+) -> list[dict[str, Any]]:
+    """Return what ``re`` finds for each case of a pattern, by every operation.
+
+    The reference side runs the text the format map states, or for a
+    pattern built for a key the text the engine's answer states, under the
+    row's flags. A case the engine was not asked has no such answer, and
+    neither has one whose answer states no text.
+
+    Args:
+        batch: The cases.
+        kept: Whether the engine was asked each case.
+        given: The engine's answers to the cases it was asked, in order.
+        expecting: The probe of the reference side.
+        stated: The pattern.
+
+    """
+    answers = iter(given)
+    asked, places = [], []
+    for place, (case, keep) in enumerate(zip(batch, kept)):
+        if not keep:
+            continue
+        returned = next(answers).get('returned')
+        pattern: Any = stated.pattern.text
+        if stated.built:
+            pattern = returned.get(_BUILT) if isinstance(returned, dict) else None
+        text = case.args.get(_TEXT)
+        if isinstance(pattern, str) and isinstance(text, str):
+            args = {'pattern': pattern, 'flags': stated.flags, 'text': text}
+            asked.append(dataclasses.replace(case, name=_SPANS, args=args))
+            places.append(place)
+    expected: list[dict[str, Any]] = [{} for _ in batch]
+    if asked:
+        for place, answer in zip(places, expecting.ask(asked)):
+            expected[place] = answer
+    return expected
+
+
+def _spans(
+    stated: Stated,
+    operations: Sequence[str],
+    got: Mapping[str, Any],
+    expected: Mapping[str, Any],
+) -> tuple[bool, str, str, Mapping[str, Any]]:
+    """Hold an engine's answer for a pattern to what ``re`` finds with the pattern's text.
+
+    An answer holds each operation the engine lists for the pattern, and
+    for a pattern built for a key the text it built, which has the form of
+    the row's template. Each operation is held to what ``re`` finds by it.
+
+    Args:
+        stated: The pattern.
+        operations: The operations the engine lists.
+        got: The engine's answer.
+        expected: The reference side's answer, from :func:`_referred`.
+
+    Returns:
+        Whether the answer agrees; the kind and the detail of the finding
+        the answer is, each empty where it is none; and what ``re`` finds
+        by the listed operations, which a difference shows as expected.
+
+    """
+    found: dict[str, Any] = dict(zip(OPERATIONS, expected.get('returned') or ()))
+    if found:
+        expected = {'returned': {name: found[name] for name in operations}}
+    if 'returned' not in got:
+        return False, '', '', expected
+    value = got['returned']
+    names = sorted({*operations, _BUILT} if stated.built else operations)
+    if not (isinstance(value, dict) and (sorted(value) == names)):
+        held = sorted(value) if isinstance(value, dict) else type(value).__name__
+        detail = f'an answer holds {held}, and the pattern is listed with {names}'
+        return False, 'operations', detail, expected
+    if stated.built and not stated.shaped(value[_BUILT]):
+        detail = (
+            f'{value[_BUILT]!r} built, and the format map states'
+            f' {stated.pattern.text!r}'
+        )
+        return False, 'template', detail, expected
+    same = bool(found) and all(_same(value[name], found[name]) for name in operations)
+    return same, '', '', expected
+
+
+def _matched(expected: Mapping[str, Any]) -> bool:
+    """Return whether ``re`` found a match by one of the operations of an answer."""
+    returned = expected.get('returned')
+    return isinstance(returned, dict) and any(returned.values())
 
 
 def _same(got: Any, expected: Any) -> bool:
@@ -880,6 +1191,67 @@ def _seeds(
             sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
             known[parameter].extend(pool[index][0] for index in sample)
     return known
+
+
+def _texts(
+    formats: Sequence[Mapping[str, Any]],
+    held: Mapping[str, Sequence[tuple[str, str]]],
+    *,
+    seed: int,
+) -> list[str]:
+    """Return the texts the draws of a pattern's text may change.
+
+    They are a sample of the texts the recorded calls hand to v1's format
+    functions, a block, a line or a page each, and a sample of every pool
+    the run read, each a text an engine can hold.
+    """
+    found: dict[str, None] = {}
+    for entry in formats:
+        named = [item for _, item in entry['kwargs'].get('items', ())]
+        for value in _strings([entry['args'], named]):
+            if inputs.held(value):
+                found.setdefault(value)
+    generator = random.Random(f'{seed}/texts')
+    texts = list(found)
+    if len(texts) > _TEXTS:
+        texts = generator.sample(texts, _TEXTS)
+    for pool in held.values():
+        sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
+        texts.extend(pool[index][0] for index in sample)
+    return texts
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Yield every text JSON data holds as a value, in the form of a recorded call."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, dict):
+        yield from _strings(value.get('items', []))
+
+
+def _fielded(cases: Iterable[Case], name: str, *, seed: int) -> Iterator[Case]:
+    """Yield the cases of a pattern, half of those that name a key with a text that holds it.
+
+    A key drawn by itself is seldom one its text holds, and a pattern built
+    for a key the text lacks finds nothing. A drawn text takes a field of
+    the key, from :func:`parity.inputs.field`. A text of a corpus keeps its
+    bytes, and the case takes one of the keys the text holds.
+    """
+    generator = random.Random(f'{seed}/{name}/fields')
+    for case in cases:
+        key, text = case.args.get(_KEY), case.args.get(_TEXT)
+        if isinstance(key, str) and isinstance(text, str) and generator.random() < 0.5:
+            args = dict(case.args)
+            if case.source != CORPUS:
+                field = inputs.field(generator, key)
+                args[_TEXT] = inputs.planted(generator, text, field)
+            elif inputs.keys(text):
+                args[_KEY] = generator.choice(inputs.keys(text))
+            case = dataclasses.replace(case, args=args)
+        yield case
 
 
 def _generated(

@@ -16,14 +16,21 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import importlib
 import random
 import re
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from . import formatmap, judge
 
 __all__ = []
+
+# NOTE: the parser of ``re`` is a private module of the standard library,
+#   which no type checker knows; a draw walks what it reads from a pattern
+_constants: Any = importlib.import_module('re._constants')
+_parser: Any = importlib.import_module('re._parser')
 
 #: the pools of a corpus: the frontmatter block of every Markdown file, and
 #: the text of every index
@@ -216,6 +223,44 @@ _SUBJECT_LENGTH = 12
 # page name holds
 _TEXTS = 4
 _NAME_WORDS = 3
+# the keys of a frontmatter block: the ones an engine writes, ones that hold
+# a character a pattern reads otherwise than a key does, ones a block spells
+# in quotes or not at all, and ones past ASCII
+_KEYS = (
+    'name', 'title', 'desc', 'category', 'tags', 'created', 'updated', 'k1',
+    'a.b', 'a-b', 'a_b', 'a+b', 'k*', 'a|b', '(k)', '[k]', '{k}', 'k?', '^k',
+    'k$', 'a\\b', '\\d', '.', 'a b', 'k:', "it's", '"q"', '#k', '&k', '!k', '-',
+    '', '\xe9', 'e\u0301', 'cl\xe9', '\u043a\u043b\u044e\u0447', '\u540d\u524d',
+    'n\xb2', 'stra\xdfe', '\u0130', '\U0001f600',
+)  # fmt: skip
+# the parts of a field: the properties before its key, the spellings of the
+# key, what follows the key, the value on the key line, and the lines below
+_FIELD_PROPERTIES = ('', '', '', '', '&a ', '!t ', '&a !t ', '!!str\t', '&a')
+_FIELD_SPELLINGS = ('{key}', '{key}', '"{key}"', "'{key}'")
+_FIELD_COLONS = (
+    ': ', ': ', ': ', ': ', ':  ', ' : ', ' :\t', ':\t', ':', ':\xa0', '',
+)  # fmt: skip
+_FIELD_VALUES = (
+    '', '', 'v', 'a value', '"q"', "'it''s'", '"open', '|', '>-', '|2 # c', '>+ text',
+    '&a !t v', '!t', '# c', 'v # c', '[a, b]', '- x',
+)  # fmt: skip
+_FIELD_BELOW = (
+    '  more\n', '\tx\n', '\n', '   \n', ' \t\n', '- item\n', '-\n', '-x\n',
+    '# note\n', '  # note\n', '  - nested\n', 'next: v\n',
+)  # fmt: skip
+# the flag of `re` each letter of a pattern's flags names
+_FLAG_BITS = {'i': re.IGNORECASE, 'm': re.MULTILINE, 's': re.DOTALL, 'x': re.VERBOSE}
+# how many lines a drawn field runs below its key line at most, and how many
+# rounds a walk of a pattern gives a repeat beyond the fewest it takes
+_FIELD_LINES = 4
+_ROUNDS = 3
+# the characters a walk of a pattern draws where the pattern takes any of a
+# class: ones of each class `re` names, and the ones a page is marked up with
+_WALKED = (
+    'a', 'b', 'Z', 'k', '0', '7', '_', '-', ' ', ' ', '\t', '.', ':', '#', '|', '[',
+    ']', '`', '~', '<', '>', '!', '&', '"', "'", '\\', '*', '+', '\xe9', '\xb2',
+    '\u0663', '\u3000', '\u5b57', '\U0001f600',
+)  # fmt: skip
 
 
 @dataclasses.dataclass(frozen=True)
@@ -362,6 +407,129 @@ def replacement(generator: random.Random, known: Sequence[Any]) -> str:
     return ''.join(generator.choice(_REFERENCES) for _ in range(count))
 
 
+def passage(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw what a pattern of the page format runs over: one line, or a text of several.
+
+    A line is drawn from one line of a known text, not from the text with
+    its lines joined.
+    """
+    if generator.random() < 0.5:
+        return text(generator, known)
+    return line(generator, _lines(generator, known) if known else ())
+
+
+def key(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the key of a field: a known one, one a pattern could misread, or a short text.
+
+    A pattern built for a key holds the key escaped, so the keys hold the
+    characters a pattern gives a meaning to, the quotes a block spells a key
+    in, and letters past ASCII. The empty key is among them.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.3):
+        value = generator.choice(known)
+        return value if isinstance(value, str) else ''
+    if drawn < 0.8:
+        return generator.choice(_KEYS)
+    if drawn < 0.9:
+        return generator.choice(_WORDS) + generator.choice(_MARKUP)
+    return ''.join(
+        _token(generator, breaks=False) for _ in range(generator.randint(1, 2))
+    )
+
+
+def field(generator: random.Random, key: str) -> str:
+    """Draw the lines of a field of ``key``: its key line, and now and then lines below it.
+
+    The key line holds the key in one of the spellings of a block, after
+    node properties now and then, with a value or none. Not every draw is a
+    field as the line grammar reads one: a key line with no colon, or with
+    no space after it, is among them.
+    """
+    spelled = generator.choice(_FIELD_SPELLINGS).format(key=key)
+    opening = generator.choice(_FIELD_PROPERTIES) + spelled
+    key_line = (
+        opening + generator.choice(_FIELD_COLONS) + generator.choice(_FIELD_VALUES)
+    )
+    count = generator.randint(0, _FIELD_LINES)
+    below = ''.join(generator.choice(_FIELD_BELOW) for _ in range(count))
+    return f'{key_line}{_NEWLINE}{below}'
+
+
+def keys(text: str) -> list[str]:
+    """Return what each line of ``text`` holds before its first colon, as a key spells it.
+
+    The spaces and the quotes around it are left out. So the list holds the
+    key of every field a block of that text opens, and whatever else a line
+    holds before a colon.
+    """
+    found = []
+    for drawn in text.split(_NEWLINE):
+        opening, colon, _ = drawn.partition(':')
+        opening = opening.strip(' \t')
+        if (len(opening) > 1) and (opening[0] == opening[-1]) and (opening[0] in '"\''):
+            opening = opening[1:-1]
+        if colon and opening:
+            found.append(opening)
+    return found
+
+
+def matching(generator: random.Random, pattern: str, flags: str = '') -> str:
+    """Draw a text ``pattern`` takes whole, from a walk of what ``re`` reads it as.
+
+    The walk takes one arm of each choice, a few rounds of each repeat and
+    one character of each class, and gives a reference the text of its
+    group. It reads past everything else, the anchors and the lookarounds
+    among them, so a text it draws may still be one the pattern does not
+    match.
+
+    Args:
+        generator: The generator to draw from.
+        pattern: The pattern, which ``re`` compiles.
+        flags: The letters of the flags the pattern is compiled under.
+
+    """
+    return _walked(generator, _parsed(pattern, flags), {})
+
+
+def planted(generator: random.Random, text: str, piece: str) -> str:
+    """Put ``piece`` into ``text``: in its place, at its start, at the start of a line, or anywhere."""
+    drawn = generator.randrange(4)
+    if drawn == 0:
+        return piece
+    if drawn == 1:
+        return piece + text
+    if drawn == 2:
+        starts = [0, *(at + 1 for at, char in enumerate(text) if char == _NEWLINE)]
+        at = generator.choice(starts)
+    else:
+        at = generator.randint(0, len(text))
+    return text[:at] + piece + text[at:]
+
+
+def reaching(pattern: str, flags: str = '') -> Kind:
+    """Return the kind of the texts ``pattern`` is put to: half of them hold a text it takes.
+
+    A drawn passage alone seldom holds what a pattern looks for, and a
+    pattern that matches nothing is held to nothing. So half the draws
+    plant a text the pattern takes whole, from :func:`matching`, in the
+    passage.
+
+    Args:
+        pattern: The pattern, which ``re`` compiles.
+        flags: The letters of the flags the pattern is compiled under.
+
+    """
+
+    def draw(generator: random.Random, known: Sequence[Any]) -> str:
+        drawn = passage(generator, known)
+        if generator.random() < 0.5:
+            return planted(generator, drawn, matching(generator, pattern, flags))
+        return drawn
+
+    return Kind(name='passage', draw=draw)
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -380,6 +548,10 @@ FLAGS = Kind(name='flags', draw=flags, judged='flags')
 SUBJECT = Kind(name='subject', draw=subject)
 REPLACEMENT = Kind(name='replacement', draw=replacement)
 TEXTS = Kind(name='texts', draw=texts)
+#: what a pattern of the page format runs over, a line or a text of several
+#: lines, and the key a pattern is built for
+PASSAGE = Kind(name='passage', draw=passage)
+KEY = Kind(name='key', draw=key)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -692,6 +864,96 @@ def _changed_pattern(generator: random.Random, known: Sequence[Any]) -> str:
         else:
             value = value[:start] + _item(generator, 0, _Groups()) + value[end:]
     return value
+
+
+def _lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Return the lines of one text of ``known``, drawn."""
+    value = generator.choice(known)
+    return value.split(_NEWLINE) if isinstance(value, str) else ['']
+
+
+@functools.cache
+def _parsed(pattern: str, flags: str) -> Any:
+    """Return what the parser of ``re`` reads ``pattern`` as under the flag letters ``flags``."""
+    bits = 0
+    for letter in flags:
+        bits |= _FLAG_BITS[letter]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', FutureWarning)
+        return _parser.parse(pattern, bits)
+
+
+def _walked(generator: random.Random, items: Any, groups: dict[int, str]) -> str:
+    """Draw a text for a run of items of a parsed pattern."""
+    parts = []
+    for op, value in items:
+        if op is _constants.LITERAL:
+            parts.append(chr(value))
+        elif op in (_constants.NOT_LITERAL, _constants.ANY, _constants.IN):
+            parts.append(_member(generator, op, value))
+        elif op is _constants.BRANCH:
+            parts.append(_walked(generator, generator.choice(value[1]), groups))
+        elif op is _constants.SUBPATTERN:
+            drawn = _walked(generator, value[3], groups)
+            if value[0] is not None:
+                groups[value[0]] = drawn
+            parts.append(drawn)
+        elif op in (_constants.MAX_REPEAT, _constants.MIN_REPEAT):
+            low, high, body = value
+            count = min(low + generator.randint(0, _ROUNDS), int(high))
+            parts.extend(_walked(generator, body, groups) for _ in range(count))
+        elif op is _constants.GROUPREF:
+            parts.append(groups.get(value, ''))
+    return ''.join(parts)
+
+
+def _member(generator: random.Random, op: Any, value: Any) -> str:
+    """Draw one character that an item of a parsed pattern takes.
+
+    The item is a class, any character, or any but one. A class that
+    names its members gives one of them most often; any other is drawn
+    from the characters of :data:`_WALKED` the item takes, and is the
+    empty text where it takes none of them.
+    """
+    if op is _constants.IN:
+        named = [item for item in value if item[0] is not _constants.NEGATE]
+        if (len(named) == len(value)) and (generator.random() < 0.7):
+            kind, held = generator.choice(named)
+            if kind is _constants.LITERAL:
+                return chr(held)
+            if kind is _constants.RANGE:
+                point = generator.randint(*held)
+                if point not in _SURROGATES:
+                    return chr(point)
+    taken = [char for char in _WALKED if _takes(op, value, char)]
+    return generator.choice(taken) if taken else ''
+
+
+def _takes(op: Any, value: Any, char: str) -> bool:
+    """Return whether an item of a parsed pattern takes ``char``, by the tests of ``str``."""
+    if op is _constants.ANY:
+        return char != _NEWLINE
+    if op is _constants.NOT_LITERAL:
+        return ord(char) != value
+    if op is _constants.LITERAL:
+        return ord(char) == value
+    if op is _constants.RANGE:
+        return value[0] <= ord(char) <= value[1]
+    if op is _constants.CATEGORY:
+        word = char.isalnum() or (char == '_')
+        tests = {
+            _constants.CATEGORY_DIGIT: char.isdecimal(),
+            _constants.CATEGORY_NOT_DIGIT: not char.isdecimal(),
+            _constants.CATEGORY_SPACE: char.isspace(),
+            _constants.CATEGORY_NOT_SPACE: not char.isspace(),
+            _constants.CATEGORY_WORD: word,
+            _constants.CATEGORY_NOT_WORD: not word,
+        }
+        return tests[value]
+    # a class takes what one of its members takes, or what none does
+    members = [item for item in value if item[0] is not _constants.NEGATE]
+    held = any(_takes(kind, item, char) for kind, item in members)
+    return held == (len(members) == len(value))
 
 
 def _char(generator: random.Random) -> str:

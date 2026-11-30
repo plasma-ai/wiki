@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from parity import inputs, judge
+from parity import formatmap, inputs, judge, probe
 
 __all__ = [
     'test_one_seed_draws_one_sequence',
@@ -22,6 +22,8 @@ __all__ = [
     'test_patterns_reach_the_set_and_what_lies_outside_it',
     'test_deep_patterns_nest_either_side_of_each_limit',
     'test_texts_are_lines_and_page_names',
+    'test_every_pattern_of_the_format_map_is_reached',
+    'test_field_of_a_key_is_one_its_key_line_opens',
     'test_yaml_meets_the_limits_of_libyaml',
     'test_held_names_the_text_an_engine_cannot_hold',
 ]
@@ -50,6 +52,8 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.SUBJECT,
         inputs.REPLACEMENT,
         inputs.TEXTS,
+        inputs.PASSAGE,
+        inputs.KEY,
     ],
     ids=lambda kind: kind.name,
 )
@@ -196,6 +200,57 @@ def test_texts_are_lines_and_page_names() -> None:
     drawn = [text for _ in range(_DRAWS) for text in inputs.texts(generator, ())]
     assert not any('\n' in text for text in drawn)
     assert {'page', 'Lemma'} <= {word for text in drawn for word in text.split()}
+
+
+def test_every_pattern_of_the_format_map_is_reached() -> None:
+    """The texts a pattern of v1 is put to hold a match of it, for every such pattern.
+
+    A drawn passage alone seldom holds what a pattern looks for, so half
+    the draws plant a text the pattern takes, from a walk of its parse.
+    Each pattern the format map states whole is found in a fair share of
+    its draws, and a line and a text of several lines are both drawn.
+    """
+    known = ['---\nname: a\ntitle: "B"\n---', '[[a|b]]: text\n# H']
+    reached = {}
+    for name, stated in probe.patterns(formatmap.load()).items():
+        if stated.built:
+            continue
+        generator = random.Random(f'0/{name}')
+        kind = inputs.reaching(stated.pattern.text, stated.flags)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', FutureWarning)
+            flags = sum(inputs._FLAG_BITS[letter] for letter in stated.flags)
+            compiled = re.compile(stated.pattern.text, flags)
+        drawn = [kind.draw(generator, known) for _ in range(_DRAWS // 4)]
+        assert all(inputs.held(value) for value in drawn)
+        assert any('\n' in value for value in drawn)
+        reached[name] = sum(compiled.search(value) is not None for value in drawn)
+    assert len(reached) > 50
+    seldom = {name: count for name, count in reached.items() if count < _DRAWS // 80}
+    assert seldom == {}
+
+
+def test_field_of_a_key_is_one_its_key_line_opens() -> None:
+    """A drawn field opens with its key as a block spells one, whatever the key holds.
+
+    The keys hold the characters a pattern gives a meaning to and letters
+    past ASCII. Most drawn fields open with a line the grammar of a key
+    line takes for the key, and some with one it does not. The keys of a
+    text are read back from it without their quotes.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.key(generator, ['title']) for _ in range(_DRAWS)]
+    assert {'title', 'a.b', 'k*', '[k]', 'a\\b', '', 'cl\xe9'} <= set(drawn)
+    found = 0
+    for key in drawn:
+        spelled = re.escape(key)
+        key_line = rf'^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
+        field = inputs.field(generator, key)
+        assert field.endswith('\n')
+        found += re.search(key_line, field, re.MULTILINE) is not None
+    assert _DRAWS * 0.5 < found < _DRAWS
+    text = '---\n"na me": x\n title : y\nplain\n: z\n\'k\':\n---'
+    assert inputs.keys(text) == ['na me', 'title', 'k']
 
 
 def test_yaml_meets_the_limits_of_libyaml() -> None:

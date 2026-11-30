@@ -2384,7 +2384,9 @@ turns on something its arguments do not hold shows as a difference.
   is a JSON object of `name`, the name of a function, and `args`, an object that
   gives every parameter of the function its argument by the parameter's name.
   `_probe --list` prints one object for each function instead, with its `name`
-  and, as `rust`, the path of the function or of the static it reads.
+  and, as `rust`, the path of the function or of the static it reads. The object
+  of a pattern (below) also holds its `flags`, its `operations` and, where the
+  engine does not build the text for a key, its `pattern` text.
 - **Answers.** `returned` with the value; `raised` with the type of the
   exception v1 raises and its `text`; `refused` with the engine's own message
   for input it does not run; or `invalid` with the reason the request is not one
@@ -2435,14 +2437,63 @@ turns on something its arguments do not hold shows as a difference.
   reached, and its error is not: the words are the library's. A pattern nested
   past the interpreter's own stack raises that `RecursionError`, which no
   engine's hints can follow, so it is judged as a refusal is (below).
-- **Listing.** What an engine lists is held to what v1 has. A function of the
-  format map must be at a path its row states (`home`). Something of v1 must
-  stand behind every name: a function of the reference side or a character table
-  (`counterpart`). A name of the format map the engine does not answer for
-  waits, and so does a test that the routing table sends to the probe with no
-  `target`; a `target` the engine does not answer for is a finding (`routed`).
-  The run prints how many wait, and under `--every` each is an `unported`
-  finding.
+- **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
+  under the name the format map gives the text as `probe`. No function of v1
+  stands behind such a name: the text does. The reference side runs it under
+  `re` through `pattern_spans`, which takes `pattern`, `flags` and `text` and
+  returns what `search`, `match` and `fullmatch` find and then every match of
+  `finditer`, each match as above. An engine lists a pattern with its `pattern`
+  text and its `flags`, as letters in the order `i`, `m`, `s`, `x`, and both
+  must be those of its row (`literal`). It also lists its `operations`: one or
+  more of the four, each once (`operations`). A request gives the `text`, and
+  the answer is an object that holds what each listed operation finds, under the
+  operation's name. Each is held to what `re` finds by it with the row's text
+  under the row's flags. So a hand scanner, which offers the operations an
+  engine calls on its pattern and no others, lists those and is held by them. An
+  answer that does not hold exactly the listed operations is a difference and a
+  finding (`operations`). A name the reference side lists as a function is that
+  function first, as `regex_verdict` is.
+- **A pattern built for a key.** Where the row states a template, the engine
+  builds the text for each request. It lists the flags and the operations and no
+  text. A request gives the `text`, the `key` and whatever else the engine
+  builds the pattern from, as the pattern's row in `parity/inputs.py` states: a
+  template with no row is `ungenerated`, and a row that does not name `text` is
+  a `parameters` finding. The answer also holds the text the engine built, as
+  `pattern`, and the reference side runs that text under the row's flags. The
+  built text must have the form of the template: each part the template states
+  outside braces, in order, with any text where a brace stands. One that has not
+  is a difference and a finding (`template`). What stands in the braces is held
+  elsewhere: the pattern of a key's line through the function `_key_pattern`,
+  which an engine answers for as for any function of the format map, and the
+  rest by the functions that run the pattern.
+- **Pattern cases.** A pattern is put to drawn cases and to given ones. Its
+  `text` is a passage, one line or a text of several: written from the grammar
+  of a text, or changed from a text the recorded calls hand to v1's format
+  functions or, where the run reads the pools, from one of a sample of each
+  pool. A passage alone seldom holds what a pattern looks for. So half the texts
+  of a pattern the row states whole also hold a text the pattern takes, put in
+  the passage's place, at its start, at the start of one of its lines or
+  anywhere: it comes from a walk of the pattern as `re` parses it, with one arm
+  of each choice, a few rounds of each repeat, one character of each class and,
+  for a reference, the text of its group. And half the cases that name a `key`
+  hold a field of it: a drawn text takes a key line in one of the spellings of a
+  block, with lines below it now and then, and a text of a corpus keeps its
+  bytes and gives the case one of the keys it holds. A drawn key is one the
+  known texts hold, one that holds a character a pattern gives a meaning to, a
+  quote or nothing at all, or one past ASCII. A row of `parity/inputs.py` for a
+  pattern takes the place of these kinds whole. The run counts the cases of each
+  pattern in which `re` finds a match by a listed operation, and a pattern none
+  of whose drawn cases holds one is a finding (`unmatched`): it was held to
+  nothing.
+- **Listing.** What an engine lists is held to what v1 has. A function or a
+  pattern of the format map must be at a path its row states (`home`). Something
+  of v1 must stand behind every name: a function of the reference side, a
+  character table, or a pattern text the format map states under flags of `i`,
+  `m`, `s` and `x` (`counterpart`). A name of the format map the engine does not
+  answer for waits, and so does a test that the routing table sends to the probe
+  with no `target`; a `target` the engine does not answer for is a finding
+  (`routed`). The run prints how many wait, and under `--every` each is an
+  `unported` finding.
 - **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
   binds every call of a function the second side answers for by v1's own
   signature, so the case names each parameter, the defaults among them. A call
@@ -2511,8 +2562,9 @@ turns on something its arguments do not hold shows as a difference.
   (`exit`), and a format test of v1 that does not pass.
 - **Result.** `<out>/probe.json` holds the sides, the seed, and for each
   function its two paths, its cases by source, and how many were unheld,
-  excused, not asked and different; what waits; the corpora read; the findings;
-  and up to twenty differences of each function, each with its case and both
+  excused, not asked and different, and for a pattern also its operations and
+  how many cases held a match; what waits; the corpora read; the findings; and
+  up to twenty differences of each function, each with its case and both
   answers. `--name NAME` (repeatable) compares those functions alone. The
   command exits 0 when there is no difference and no finding and then removes
   its work folder, 1 when there is one, and 2 on a function `--name` gives that
