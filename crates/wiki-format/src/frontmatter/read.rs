@@ -3,8 +3,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use wiki_pytext::re::SearchError;
-
 use crate::frontmatter::Frontmatter;
 use crate::frontmatter::block::BlockIssue;
 use crate::frontmatter::block::BlockKind;
@@ -47,13 +45,9 @@ impl Frontmatter {
     /// lines that continue it, or `None` where the block has no such field.
     ///
     /// The field is the one [`Self::field_span`] bounds.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError`] where [`Self::field_span`] does.
-    pub fn field_text(&self, key: &str) -> Result<Option<&str>, SearchError> {
+    pub fn field_text(&self, key: &str) -> Option<&str> {
         let span = self.field_span(key)?;
-        Ok(span.map(|span| &self.as_str()[span]))
+        Some(&self.as_str()[span])
     }
 
     /// Returns the line of the file the first field of `key` opens on,
@@ -61,13 +55,9 @@ impl Frontmatter {
     ///
     /// The field is the one [`Self::field_span`] bounds. The block opens the
     /// file, so a line of the block is a line of the file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError`] where [`Self::field_span`] does.
-    pub fn field_line(&self, key: &str) -> Result<Option<usize>, SearchError> {
+    pub fn field_line(&self, key: &str) -> Option<usize> {
         let span = self.field_span(key)?;
-        Ok(span.map(|span| self.as_str()[..span.start].matches('\n').count() + 1))
+        Some(self.as_str()[..span.start].matches('\n').count() + 1)
     }
 
     /// Returns the key each key line of the block opens, by its block line,
@@ -111,34 +101,25 @@ impl Frontmatter {
     /// [`patterns::VALUED_EXTENT`] where the key line holds a value, after
     /// which a sequence item at column 0 is text. The last field runs to the
     /// line [`grammar::end_line`] names.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError`] where the backtracking engine runs out of its
-    /// stack on the line grammar's pattern, which the whole block is given:
-    /// a line of some hundred thousand node properties does that.
-    pub fn field_span(&self, key: &str) -> Result<Option<Range<usize>>, SearchError> {
+    pub fn field_span(&self, key: &str) -> Option<Range<usize>> {
         let block = self.block();
         let text = self.as_str();
         if block.kind == BlockKind::Mapping && !block.keys.is_empty() {
             let lines: Vec<&str> = text.split('\n').collect();
             let keys = &block.keys;
-            let Some(position) = keys
+            let position = keys
                 .iter()
-                .position(|line| line.key.as_deref() == Some(key))
-            else {
-                return Ok(None);
-            };
+                .position(|line| line.key.as_deref() == Some(key))?;
             let end = keys
                 .get(position + 1)
                 .map_or_else(|| grammar::end_line(&lines), |next| next.line);
             let start = line_start(&lines, keys[position].line);
-            return Ok(Some(start..line_start(&lines, end)));
+            return Some(start..line_start(&lines, end));
         }
+        // The extent patterns hold no lookaround, so the search of a whole
+        // block runs on the automaton and cannot panic.
         let extent = patterns::field_extent(key);
-        let Some(matched) = extent.try_search(text)? else {
-            return Ok(None);
-        };
+        let matched = extent.search(text)?;
         // A sequence item at column 0 is the value of a key with none on its
         // line, but for node properties and a comment: after a value it is
         // text, outside the field.
@@ -150,13 +131,13 @@ impl Frontmatter {
             .sub_with(value, |_| "")
             .is_empty()
         {
-            return Ok(Some(matched.range()));
+            return Some(matched.range());
         }
         let valued = patterns::valued_extent(key);
         let matched = valued
-            .try_search(text)?
+            .search(text)
             .expect("the valued extent should match where the field extent does");
-        Ok(Some(matched.range()))
+        Some(matched.range())
     }
 }
 

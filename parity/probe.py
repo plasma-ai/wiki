@@ -287,6 +287,13 @@ class Stated:
         """
         return _built(self.pattern.text, args, spelled, self.pieces)
 
+    def rewritten(self: Stated, text: str) -> str:
+        """Return the text the engine runs where v1 runs ``text``: with the piece the row rewrites put the row's way."""
+        if not self.home.rewrite:
+            return text
+        piece, replacement = self.home.rewrite
+        return text.replace(piece, replacement)
+
 
 class Probe:
     """The probe of one side, ready to be asked."""
@@ -1032,7 +1039,7 @@ def _listed(name: str, line: Mapping[str, Any], stated: Stated) -> list[Finding]
     states, each once.
     """
     findings = []
-    text = None if stated.built else stated.pattern.text
+    text = None if stated.built else stated.rewritten(stated.pattern.text)
     if line.get('pattern') != text:
         detail = f'{line.get("pattern")!r} listed, and the format map states {text!r}'
         if stated.built:
@@ -1257,7 +1264,8 @@ def _spans(
 
     An answer holds each operation the engine lists for the pattern, and
     for a pattern built for a key the text it built, which is the one v1
-    builds. Each operation is held to what ``re`` finds by it.
+    builds, with the piece its row rewrites put the row's way. Each
+    operation is held to what ``re`` finds by it with v1's text.
 
     Args:
         stated: The pattern.
@@ -1270,16 +1278,17 @@ def _spans(
     Returns:
         Whether the answer agrees; the kind and the detail of the finding
         the answer is, each empty where it is none; and what ``re`` finds
-        by the listed operations, with the text v1 builds for a key, which
-        a difference shows as expected.
+        by the listed operations, with the text the engine should build for
+        a key, which a difference shows as expected.
 
     """
     found: dict[str, Any] = dict(
         zip(formatmap.OPERATIONS, expected.get('returned') or ())
     )
+    builds = stated.rewritten(runs)
     if found:
         held = {name: found[name] for name in operations}
-        expected = {'returned': {**held, _BUILT: runs} if stated.built else held}
+        expected = {'returned': {**held, _BUILT: builds} if stated.built else held}
     if 'returned' not in got:
         return False, '', '', expected
     value = got['returned']
@@ -1288,8 +1297,10 @@ def _spans(
         held = sorted(value) if isinstance(value, dict) else type(value).__name__
         detail = f'an answer holds {held}, and the pattern is listed with {names}'
         return False, 'operations', detail, expected
-    if stated.built and (value[_BUILT] != runs):
+    if stated.built and (value[_BUILT] != builds):
         detail = f'{value[_BUILT]!r} built, and v1 builds {runs!r}'
+        if builds != runs:
+            detail += f', which its row rewrites as {builds!r}'
         return False, 'template', detail, expected
     same = bool(found) and all(_same(value[name], found[name]) for name in operations)
     return same, '', '', expected

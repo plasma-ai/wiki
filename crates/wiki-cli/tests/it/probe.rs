@@ -331,8 +331,8 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"finditer":[[[[0,8]],[]]],"fullmatch":null,"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,8]],[]]}}
     {"returned":{"finditer":[[[[0,5]],[]]],"fullmatch":null,"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,5]],[]]}}
-    {"returned":{"finditer":[[[[0,10],[5,5]],[]]],"fullmatch":null,"match":[[[0,10],[5,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)(.*)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*","search":[[[0,10],[5,5]],[]]}}
-    {"returned":{"finditer":[[[[0,12]],[]]],"fullmatch":null,"match":[[[0,12]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?=[ \\t]|$).*\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*","search":[[[0,12]],[]]}}
+    {"returned":{"finditer":[[[[0,10],[5,5]],[]]],"fullmatch":null,"match":[[[0,10],[5,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:([ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*","search":[[[0,10],[5,5]],[]]}}
+    {"returned":{"finditer":[[[[0,12]],[]]],"fullmatch":null,"match":[[[0,12]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*","search":[[[0,12]],[]]}}
     {"returned":{"finditer":[[[[5,10],[9,10]],[]]],"fullmatch":null,"match":null,"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"né\"|\\'né\\'|né)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)$","search":[[[5,10],[9,10]],[]]}}
     {"returned":{"finditer":[[[[0,10],[5,5],[6,10]],[]]],"fullmatch":[[[0,10],[5,5],[6,10]],[]],"match":[[[0,10],[5,5],[6,10]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n|-(?:[ \\t].*)?\\n)*)","search":[[[0,10],[5,5],[6,10]],[]]}}
     {"returned":{"finditer":[[[[0,6],[5,5],[6,6]],[]]],"fullmatch":null,"match":[[[0,6],[5,5],[6,6]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
@@ -498,17 +498,18 @@ fn a_block_function_answers_as_python_does() -> TestResult {
 /// the end of a block are answered as Python holds them, by the composed key
 /// lines and by the line grammar; that the check of a repair answers both
 /// verdicts and v1's `IndexError` where v1 splits a key line past its end;
-/// and that a search past the backtracking engine's stack is a refusal.
+/// and that a block of a megabyte line of node properties is answered as v1
+/// answers it.
 #[test]
 fn a_span_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let properties = "&x ".repeat(600_000);
-    let exhausting = format!(r#"---\n<<: {{}}\nk: \"\n{properties}a\"\nname: \"v\"\n---"#);
+    let properties = "&x ".repeat(500_000);
+    let megabyte = format!(r#"---\n<<: {{}}\nk: \"\n{properties}a\"\nname: \"v\"\n---"#);
     let text = format!(
-        r#"{{"name": "field_text", "args": {{"frontmatter": "{exhausting}", "key": "name"}}}}"#
+        r#"{{"name": "field_text", "args": {{"frontmatter": "{megabyte}", "key": "name"}}}}"#
     );
     let breaks = format!(
-        r#"{{"name": "repair_breaks_frontmatter", "args": {{"before": "{exhausting}", "after": "---\n---"}}}}"#
+        r#"{{"name": "repair_breaks_frontmatter", "args": {{"before": "{megabyte}", "after": "---\n---"}}}}"#
     );
     let requests = [
         r#"{"name": "_field_span", "args": {"frontmatter": "---\ntitle: \u00e9\nname: a\ndesc: \"two\nlines\"\n...\n---", "key": "desc"}}"#,
@@ -549,8 +550,8 @@ fn a_span_function_answers_as_python_does() -> TestResult {
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":false}
     {"raised":"IndexError","text":"list index out of range"}
-    {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
-    {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
+    {"returned":"name: \"v\"\n"}
+    {"returned":true}
     "#);
     Ok(())
 }

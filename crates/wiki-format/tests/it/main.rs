@@ -12,4 +12,3 @@ mod patterns;
 mod resolve;
 mod scalar;
 mod span;
-mod support;

@@ -3,18 +3,15 @@
 //!
 //! The differential holds each reader and the check to v1 on drawn blocks
 //! and on every block of the corpora. These tests pin the rest: that no
-//! text panics and every span is whole lines of its block, that a search the
-//! backtracking engine cannot finish is an error of each reader and of the
-//! check, and two tables that reach each path the differential holds, with
-//! v1's answers.
+//! text panics and every span is whole lines of its block, that a block of a
+//! megabyte line is read as v1 reads it, and tables that reach each path the
+//! differential holds, with v1's answers.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
-
-use crate::support::TestResult;
 
 /// Returns the pieces a drawn block is made of: fences, the end of a
 /// document, keys and their colons, quotes left open and closed, items,
@@ -76,13 +73,13 @@ proptest! {
     fn no_block_panics_and_every_field_is_whole_lines(text in block(), other in block()) {
         let block = Frontmatter::new(&text);
         for key in ["name", "created", "desc", "k", "a"] {
-            let span = block.field_span(key)?;
+            let span = block.field_span(key);
             if let Some(span) = &span {
                 whole_lines(&text, span)?;
             }
             let line = span.as_ref().map(|span| text[..span.start].matches('\n').count() + 1);
-            prop_assert_eq!(block.field_text(key)?, span.map(|span| &text[span]));
-            prop_assert_eq!(block.field_line(key)?, line);
+            prop_assert_eq!(block.field_text(key), span.map(|span| &text[span]));
+            prop_assert_eq!(block.field_line(key), line);
         }
         let lines = text.split('\n').count();
         if let Some(keys) = block.key_at() {
@@ -91,8 +88,8 @@ proptest! {
         let end = block.block_end();
         whole_lines(&text, &(end..end))?;
         let other = Frontmatter::new(&other);
-        wiki_format::repair_breaks_frontmatter(&block, &other)?;
-        wiki_format::repair_breaks_frontmatter(&other, &block)?;
+        wiki_format::repair_breaks_frontmatter(&block, &other);
+        wiki_format::repair_breaks_frontmatter(&other, &block);
         for field in text.split('\n') {
             wiki_format::folds_structure(field);
         }
@@ -113,7 +110,7 @@ struct Spanned {
 /// Checks each way v1 bounds a field, by the key lines a strict reader
 /// composes and by the line grammar, against v1's answers.
 #[test]
-fn each_field_is_bounded_as_v1_bounds_it() -> TestResult {
+fn each_field_is_bounded_as_v1_bounds_it() {
     let ended = "---\nname: a\ndesc: \"two\nlines\"\ntags:\n- x\n...\n# c\n---";
     let open = "---\ntags:\n- x\n  # c\nname: [a,\n---";
     let rows = [
@@ -202,16 +199,24 @@ fn each_field_is_bounded_as_v1_bounds_it() -> TestResult {
     for row in &rows {
         let block = Frontmatter::new(row.text);
         let read = (
-            block.field_span(row.key)?,
-            block.field_text(row.key)?,
-            block.field_line(row.key)?,
+            block.field_span(row.key),
+            block.field_text(row.key),
+            block.field_line(row.key),
         );
         if read != (row.span.clone(), row.field, row.line) {
             wrong.push(row.name);
         }
     }
     assert_eq!(wrong, Vec::<&str>::new());
-    Ok(())
+}
+
+/// A block, the key lines v1 names in it, and the end of the block v1
+/// names.
+struct Ended {
+    name: &'static str,
+    text: &'static str,
+    keys: Option<BTreeMap<usize, &'static str>>,
+    end: usize,
 }
 
 /// Checks the key lines and the end of a block v1 names: the composed key
@@ -222,21 +227,50 @@ fn each_field_is_bounded_as_v1_bounds_it() -> TestResult {
 fn key_lines_and_the_end_of_a_block_are_v1s() {
     let named = BTreeMap::from([(1, "name")]);
     let rows = [
-        ("---\nname: a\n# c\n...\n# d\n---", Some(named.clone()), 16),
-        ("---\njust text\n---", Some(BTreeMap::new()), 14),
-        ("---\n{name: a}\n---", None, 14),
-        ("---\n---", None, 4),
-        ("---\nname: [\n---", None, 12),
-        ("---\nname: a\n---", Some(named), 12),
+        Ended {
+            name: "a mapping that ends its document above comments",
+            text: "---\nname: a\n# c\n...\n# d\n---",
+            keys: Some(named.clone()),
+            end: 16,
+        },
+        Ended {
+            name: "a block that is no mapping",
+            text: "---\njust text\n---",
+            keys: Some(BTreeMap::new()),
+            end: 14,
+        },
+        Ended {
+            name: "a flow mapping",
+            text: "---\n{name: a}\n---",
+            keys: None,
+            end: 14,
+        },
+        Ended {
+            name: "an empty block",
+            text: "---\n---",
+            keys: None,
+            end: 4,
+        },
+        Ended {
+            name: "a block the reader rejects",
+            text: "---\nname: [\n---",
+            keys: None,
+            end: 12,
+        },
+        Ended {
+            name: "a mapping a writer can address",
+            text: "---\nname: a\n---",
+            keys: Some(named),
+            end: 12,
+        },
     ];
-    let wrong: Vec<&str> = rows
-        .iter()
-        .filter(|(text, keys, end)| {
-            let block = Frontmatter::new(text);
-            (block.key_at(), block.block_end()) != (keys.clone(), *end)
-        })
-        .map(|(text, _, _)| *text)
-        .collect();
+    let mut wrong = Vec::new();
+    for row in &rows {
+        let block = Frontmatter::new(row.text);
+        if (block.key_at(), block.block_end()) != (row.keys.clone(), row.end) {
+            wrong.push(row.name);
+        }
+    }
     assert_eq!(wrong, Vec::<&str>::new());
 }
 
@@ -252,7 +286,7 @@ struct Repair {
 /// Checks each rule by which v1 calls a repair one that breaks a block,
 /// against v1's answers.
 #[test]
-fn each_rule_of_a_breaking_repair_is_v1s() -> TestResult {
+fn each_rule_of_a_breaking_repair_is_v1s() {
     let repaired = "---\nname: N\ndesc: D.\ncreated: C\nupdated: U\n---";
     let rows = [
         Repair {
@@ -338,30 +372,66 @@ fn each_rule_of_a_breaking_repair_is_v1s() -> TestResult {
     for row in &rows {
         let before = Frontmatter::new(row.before);
         let after = Frontmatter::new(row.after);
-        if wiki_format::repair_breaks_frontmatter(&before, &after)? != row.breaks {
+        if wiki_format::repair_breaks_frontmatter(&before, &after) != row.breaks {
             wrong.push(row.name);
         }
     }
     assert_eq!(wrong, Vec::<&str>::new());
-    Ok(())
 }
 
-/// Checks that a search of the line grammar the backtracking engine cannot
-/// finish is an error of each reader, and of the check where it scans the
-/// field of a quoted name, and that a block whose key lines a strict reader
-/// composes is read with no search at all.
+/// A block of one line of about a megabyte that the line grammar reads,
+/// the line of the file v1 reads its field of `name` on, and whether v1
+/// calls a repair of it one that breaks it.
+struct Megabyte {
+    name: &'static str,
+    text: String,
+    line: usize,
+    breaks: bool,
+}
+
+/// Checks that each reader and the check read a block of a megabyte line
+/// as v1 reads it, by the line grammar's search of the whole block. A line
+/// that opens with `&` or `!` and runs for about a million characters runs
+/// the backtracking engine out of its stack, so this pins that the extent
+/// patterns stay on the automaton.
 #[test]
-fn a_search_past_the_engines_stack_is_an_error() {
-    let properties = "&x ".repeat(600_000);
-    let unaddressable = format!("---\n<<: {{}}\nk: \"\n{properties}a\"\nname: \"v\"\n---");
-    let block = Frontmatter::new(&unaddressable);
-    assert!(block.is_unaddressable());
-    assert!(block.field_span("name").is_err());
-    assert!(block.field_text("name").is_err());
-    assert!(block.field_line("name").is_err());
+fn a_block_of_a_megabyte_line_is_read_as_v1_reads_it() {
+    let properties = "&x ".repeat(500_000);
+    let token = format!("!{}", "x".repeat(1_000_000));
+    let rows = [
+        Megabyte {
+            name: "node properties in a quote of a mapping no writer can address",
+            text: format!("---\n<<: {{}}\nk: \"\n{properties}a\"\nname: \"v\"\n---"),
+            line: 5,
+            breaks: false,
+        },
+        Megabyte {
+            name: "node properties in a block the reader rejects",
+            text: format!("---\nk: [\n{properties}a\nname: v\n---"),
+            line: 4,
+            breaks: true,
+        },
+        Megabyte {
+            name: "a tag of a million characters in a block the reader rejects",
+            text: format!("---\nk: [\n{token}\nname: v\n---"),
+            line: 4,
+            breaks: true,
+        },
+        Megabyte {
+            name: "node properties before the key",
+            text: format!("---\nk: [\n{properties}name: v\n---"),
+            line: 3,
+            breaks: true,
+        },
+    ];
     let repaired = Frontmatter::new("---\nname: N\ndesc: D.\ncreated: C\nupdated: U\n---");
-    assert!(wiki_format::repair_breaks_frontmatter(&block, &repaired).is_err());
-    let addressable = format!("---\nk: \"\n{properties}a\"\nname: \"v\"\n---");
-    let block = Frontmatter::new(&addressable);
-    assert_eq!(block.field_line("name").ok(), Some(Some(4)));
+    let mut wrong = Vec::new();
+    for row in &rows {
+        let block = Frontmatter::new(&row.text);
+        let breaks = wiki_format::repair_breaks_frontmatter(&block, &repaired);
+        if block.field_line("name") != Some(row.line) || breaks != row.breaks {
+            wrong.push(row.name);
+        }
+    }
+    assert_eq!(wrong, Vec::<&str>::new());
 }

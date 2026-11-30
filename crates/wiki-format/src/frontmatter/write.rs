@@ -1,7 +1,6 @@
 //! The writers of a frontmatter block, and the check that a repair keeps a
 //! block whole.
 
-use wiki_pytext::re::SearchError;
 use wiki_pytext::text;
 use wiki_yaml::ScalarStyle;
 
@@ -42,22 +41,14 @@ const REMOVED: [&str; 2] = ["title", "category"];
 /// v1 may read the field of a quoted value the tool owns as no text at all
 /// and split its key line past its end, where the check scans no line of
 /// that value.
-///
-/// # Errors
-///
-/// Returns [`SearchError`] where [`Frontmatter::field_text`] does on
-/// `before`.
-pub fn repair_breaks_frontmatter(
-    before: &Frontmatter,
-    after: &Frontmatter,
-) -> Result<bool, SearchError> {
+pub fn repair_breaks_frontmatter(before: &Frontmatter, after: &Frontmatter) -> bool {
     let read = before.block();
     let written = after.block();
     if !written.issues.is_empty() && read.issues.is_empty() {
-        return Ok(true);
+        return true;
     }
     if written.kind == BlockKind::Invalid {
-        return Ok(false);
+        return false;
     }
     let mut required = WRITTEN.to_vec();
     if read.kind == BlockKind::Mapping {
@@ -70,8 +61,8 @@ pub fn repair_breaks_frontmatter(
                 Some(FieldValue::Scalar(scalar))
                     if matches!(scalar.style, ScalarStyle::DoubleQuoted | ScalarStyle::SingleQuoted)
             );
-            if quoted && folds_structure(before.field_text(key)?.unwrap_or_default()) {
-                return Ok(true);
+            if quoted && folds_structure(before.field_text(key).unwrap_or_default()) {
+                return true;
             }
         }
     } else {
@@ -80,7 +71,7 @@ pub fn repair_breaks_frontmatter(
         let read_keys = before.as_str().split('\n').filter_map(grammar::key_of);
         required.extend(read_keys.filter(|key| !REMOVED.contains(key)));
     }
-    Ok(required.iter().any(|key| written.field(key).is_none()))
+    required.iter().any(|key| written.field(key).is_none())
 }
 
 /// Returns whether the quoted value a field opens on its key line, left

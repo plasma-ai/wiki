@@ -267,11 +267,18 @@ pub static DOCUMENT_END: LazyLock<Pattern> =
 /// Returns the pattern of the field of `key` under the line grammar: its key
 /// line, with the value on it as group 1, and the lines of [`FIELD_EXTENT`].
 /// v1 runs it on a whole block.
+///
+/// v1's text is `{key_pattern(key)}(.*)\n{FIELD_EXTENT}`. This one writes
+/// the lookahead after the colon out, as `([ \t].*|)\n`, which matches what
+/// `(?=[ \t]|$)(.*)\n` matches, with the same group 1. With no lookaround
+/// a whole block runs on the automaton; the backtracking engine runs out of
+/// its stack on a line of about a million characters that opens with `&` or
+/// `!`, which v1 reads.
 pub fn field_extent(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
         compiled(
-            &format!(r"{}(.*)\n{FIELD_EXTENT}", key_pattern(key)),
+            &format!(r"{}([ \t].*|)\n{FIELD_EXTENT}", key_colon(key)),
             MULTILINE,
         )
     })
@@ -280,11 +287,15 @@ pub fn field_extent(key: &str) -> Arc<Pattern> {
 /// Returns the pattern of the field of `key` that holds a value on its key
 /// line: the key line and the lines of [`VALUED_EXTENT`]. v1 runs it on a
 /// whole block.
+///
+/// v1's text is `{key_pattern(key)}.*\n{VALUED_EXTENT}`. This one writes
+/// the lookahead after the colon out, as `(?:[ \t].*|)\n`, for the reason
+/// [`field_extent`] gives.
 pub fn valued_extent(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
         compiled(
-            &format!(r"{}.*\n{VALUED_EXTENT}", key_pattern(key)),
+            &format!(r"{}(?:[ \t].*|)\n{VALUED_EXTENT}", key_colon(key)),
             MULTILINE,
         )
     })
@@ -294,8 +305,14 @@ pub fn valued_extent(key: &str) -> Arc<Pattern> {
 /// or bare, after node properties, up to its colon, with a blank or the end
 /// of the line after it.
 pub fn key_pattern(key: &str) -> String {
+    format!(r"{}(?=[ \t]|$)", key_colon(key))
+}
+
+/// Returns the text of [`key_pattern`] up to its colon, without the
+/// lookahead after it.
+fn key_colon(key: &str) -> String {
     let spelled = re::escape(key);
-    format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)"#)
+    format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
 }
 
 /// Returns the pattern of the key line of `key`, with the rest of the line

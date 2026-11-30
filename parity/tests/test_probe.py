@@ -143,6 +143,8 @@ for line in sys.stdin.buffer:
             key = request['args']['key'] if mine['key'] is None else mine['key']
             key_line = functions['_key_pattern'](key)
             text = mine['builds'].replace('KEY_LINE', key_line)
+            if mine['rewrites']:
+                text = text.replace(*mine['rewrites'])
         found = parity_probe.pattern_spans(text, mine['flags'], request['args']['text'])
         found = dict(zip(('search', 'match', 'fullmatch', 'finditer'), found))
         answer = {{'returned': {{name: found[name] for name in mine['answers']}}}}
@@ -244,9 +246,10 @@ def _engine(
             the text it ``runs`` in the place of its row's, the text it
             ``builds`` for a key, with ``KEY_LINE`` where v1's pattern of
             the key's line goes, the ``key`` it builds that line for in
-            the place of the request's, what it ``states`` as the text it
-            built in the place of the text it runs, and the operations it
-            ``answers``.
+            the place of the request's, the pair of a piece of the built
+            text and another it ``rewrites`` the piece as, what it
+            ``states`` as the text it built in the place of the text it
+            runs, and the operations it ``answers``.
         identity: The identity record the side owes and never writes.
         log: File the stand-in writes every request it reads to.
         tmpdir: File the stand-in writes the ``TMPDIR`` it answers under to.
@@ -276,6 +279,7 @@ def _engine(
             'runs': mine.get('runs', text),
             'builds': mine.get('builds', ''),
             'key': mine.get('key'),
+            'rewrites': mine.get('rewrites'),
             'states': mine.get('states'),
             'flags': stated.flags,
             'answers': mine.get('answers', stating['operations']),
@@ -1361,6 +1365,54 @@ def test_pattern_answer_is_held_to_its_listing_and_its_template(
     ):
         assert functions[name]['differences'] == 20
     assert functions['plain_body']['cases'][probe.GENERATED] == 0
+
+
+@_needs_git
+def test_pattern_built_in_another_form_is_held_to_v1s_text(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A row that rewrites a piece of v1's text asks the engine for v1's text with the piece put its way.
+
+    An engine that builds that text agrees on every case, since each
+    operation is held to what ``re`` finds with v1's text. One that builds
+    v1's text itself is a finding, which names the text the row asks for.
+    """
+    stated = probe.patterns(named)
+    extent = 'KEY_LINE(.*)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*'
+    second = _engine(
+        tmp_path,
+        engine,
+        named,
+        listed=[],
+        patterns={
+            'field_extent': {
+                'builds': extent,
+                'rewrites': list(stated['field_extent'].home.rewrite),
+            },
+            'valued_extent': {'builds': _VALUED},
+        },
+    )
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters=inputs.PARAMETERS,
+        cases=20,
+        work=tmp_path / 'work',
+    )
+    assert [(finding.kind, finding.subject) for finding in result.findings] == [
+        ('template', 'valued_extent'),
+    ]
+    detail = result.findings[0].detail
+    assert ', which its row rewrites as ' in detail
+    rewritten = '(?:[ \\t].*|)' + _VALUED.removeprefix('KEY_LINE.*')
+    assert detail.endswith(repr(rewritten)[1:])
+    functions = result.report['functions']
+    assert functions['field_extent']['differences'] == 0
+    assert functions['valued_extent']['differences'] == 20
 
 
 @_needs_git

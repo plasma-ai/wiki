@@ -4,11 +4,9 @@
 //!
 //! An answer is in Python's shape: a span is v1's tuple of two positions, a
 //! position is a count of code points, and the key lines are v1's mapping of
-//! each block line to its key. The line grammar's search can run out of the
-//! backtracking engine's stack, which Python's cannot, and that is answered
-//! as a refusal. Where v1 splits the key line of a field past its end, which
-//! no caller of v1's meets, the answer is the `IndexError` v1 raises, and
-//! the engine's function is not called.
+//! each block line to its key. Where v1 splits the key line of a field past
+//! its end, which no caller of v1's meets, the answer is the `IndexError` v1
+//! raises, and the engine's function is not called.
 
 use std::any;
 
@@ -18,12 +16,10 @@ use wiki_format::BlockKind;
 use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::ScalarStyle;
-use wiki_pytext::re::SearchError;
 
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::TAG;
-use crate::command::probe::chain;
 use crate::command::probe::past_list;
 use crate::command::probe::points;
 use crate::command::probe::request::Arguments;
@@ -50,7 +46,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             let key = arguments.text("key")?;
-            Ok(searched(block.field_text(key), |text| json!(text)))
+            Ok(ProbeOutcome::Returned(json!(block.field_text(key))))
         },
     },
     ProbeEntry {
@@ -59,7 +55,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             let key = arguments.text("key")?;
-            Ok(searched(block.field_line(key), |line| json!(line)))
+            Ok(ProbeOutcome::Returned(json!(block.field_line(key))))
         },
     },
     ProbeEntry {
@@ -90,15 +86,13 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             let key = arguments.text("key")?;
             let text = block.as_str();
-            Ok(searched(block.field_span(key), |span| {
-                span.map(|span| {
-                    tuple(vec![
-                        json!(points(text, span.start)),
-                        json!(points(text, span.end)),
-                    ])
-                })
-                .into()
-            }))
+            let span = block.field_span(key).map(|span| {
+                tuple(vec![
+                    json!(points(text, span.start)),
+                    json!(points(text, span.end)),
+                ])
+            });
+            Ok(ProbeOutcome::Returned(span.into()))
         },
     },
 ];
@@ -110,15 +104,11 @@ fn repair_breaks_frontmatter(
 ) -> Result<ProbeOutcome, InvalidRequestError> {
     let before = Frontmatter::new(arguments.text("before")?);
     let after = Frontmatter::new(arguments.text("after")?);
-    let splits = match splits_past_a_key_line(&before, &after) {
-        Ok(splits) => splits,
-        Err(error) => return Ok(ProbeOutcome::Refused(chain(&error))),
-    };
-    if splits {
+    if splits_past_a_key_line(&before, &after) {
         return Ok(past_list());
     }
     let breaks = wiki_format::repair_breaks_frontmatter(&before, &after);
-    Ok(searched(breaks, Value::Bool))
+    Ok(ProbeOutcome::Returned(Value::Bool(breaks)))
 }
 
 /// Returns whether v1 splits the key line of a field of `before` past its
@@ -130,12 +120,12 @@ fn repair_breaks_frontmatter(
 /// key the block holds, as in a mapping no writer can address, and where
 /// the field's key line is the last line of a block with no closing fence.
 /// No caller of v1's repairs either block.
-fn splits_past_a_key_line(before: &Frontmatter, after: &Frontmatter) -> Result<bool, SearchError> {
+fn splits_past_a_key_line(before: &Frontmatter, after: &Frontmatter) -> bool {
     let read = before.block();
     let written = after.block();
     let breaks = !written.issues.is_empty() && read.issues.is_empty();
     if breaks || written.kind == BlockKind::Invalid || read.kind != BlockKind::Mapping {
-        return Ok(false);
+        return false;
     }
     for key in OWNED {
         let quoted = matches!(
@@ -146,23 +136,14 @@ fn splits_past_a_key_line(before: &Frontmatter, after: &Frontmatter) -> Result<b
         if !quoted {
             continue;
         }
-        let field = before.field_text(key)?.unwrap_or_default();
+        let field = before.field_text(key).unwrap_or_default();
         let key_line = field.split('\n').next().unwrap_or_default();
         if !key_line.contains(':') {
-            return Ok(true);
+            return true;
         }
         if wiki_format::folds_structure(field) {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(false)
-}
-
-/// Answers what a search of the line grammar returned, as `answer` writes
-/// it, or the engine's refusal where the search ran out of its stack.
-fn searched<T>(found: Result<T, SearchError>, answer: impl FnOnce(T) -> Value) -> ProbeOutcome {
-    match found {
-        Ok(found) => ProbeOutcome::Returned(answer(found)),
-        Err(error) => ProbeOutcome::Refused(chain(&error)),
-    }
+    false
 }

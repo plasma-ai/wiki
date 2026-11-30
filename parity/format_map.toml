@@ -751,7 +751,8 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._field_span"]
 rust = "wiki_format::patterns::field_extent"
 probe = "field_extent"
-note = "A function builds the pattern for a key and keeps it."
+rewrite = ['(?=[ \t]|$)(.*)\n', '([ \t].*|)\n']
+note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, in a form that matches what v1's matches, with the same group 1, so that a whole block runs on the automaton: the backtracking engine runs out of its stack on a line of about a million characters that opens with `&` or `!`."
 
 [[pattern]]
 template = '{_key_pattern(key)}.*\n{_VALUED_EXTENT}'
@@ -759,7 +760,8 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._field_span"]
 rust = "wiki_format::patterns::valued_extent"
 probe = "valued_extent"
-note = "A function builds the pattern for a key and keeps it."
+rewrite = ['(?=[ \t]|$).*\n', '(?:[ \t].*|)\n']
+note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, as `field_extent` does."
 
 [[pattern]]
 template = '''^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'''
