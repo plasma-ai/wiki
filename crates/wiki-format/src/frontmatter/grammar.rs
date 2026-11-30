@@ -415,6 +415,11 @@ pub fn key_of(line: &str) -> Option<&str> {
 /// backslash inside a double-quoted one, are text and close nothing. The
 /// character at `start` opens the scalar, and `None` is also the answer
 /// where `start` is the end of `value`.
+///
+/// # Panics
+///
+/// Panics where `start` is past the end of `value` or inside a character: a
+/// position is a byte offset on a character boundary.
 pub fn closing_quote(value: &str, start: usize) -> Option<usize> {
     let quote_char = value[start..].chars().next()?;
     let mut index = start + quote_char.len_utf8();
@@ -442,6 +447,11 @@ pub fn closing_quote(value: &str, start: usize) -> Option<usize> {
 /// the text, a blank, `,`, `]`, `}` or `:` follows it. A quote that more
 /// text follows (the apostrophe of `'Bob's #1 hit'`) is text, so the `#`
 /// after it opens no comment.
+///
+/// # Panics
+///
+/// Panics where `start` is past the end of `value` or inside a character: a
+/// position is a byte offset on a character boundary.
 pub fn flow_close(value: &str, start: usize) -> Option<usize> {
     let mut index = start;
     loop {
