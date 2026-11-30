@@ -7,4 +7,5 @@ pub(super) mod json;
 pub(super) mod re;
 pub(super) mod repr;
 pub(super) mod text;
+pub(super) mod time;
 pub(super) mod unicode;

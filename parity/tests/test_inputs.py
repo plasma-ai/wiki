@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import fractions
 import importlib
 import json
@@ -36,6 +37,10 @@ __all__ = [
     'test_words_meet_the_case_and_name_rules',
     'test_bytes_meet_every_way_utf8_does_not_decode',
     'test_error_numbers_lie_within_and_past_the_table',
+    'test_stamp_formats_meet_what_strptime_reads_otherwise',
+    'test_instants_meet_the_edges_of_datetime',
+    'test_zones_meet_keys_that_hold_no_zone',
+    'test_stamps_read_and_fail_for_each_reason',
     'test_held_names_the_text_an_engine_cannot_hold',
     'test_doubles_meet_every_form_of_their_text',
     'test_counts_end_in_50_at_every_scale_and_meet_each_tiers_edges',
@@ -85,6 +90,9 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.PLAIN_JSON,
         inputs.INDENT,
         inputs.FLAG,
+        inputs.STAMP_FORMAT,
+        inputs.INSTANT,
+        inputs.ZONE,
     ],
     ids=lambda kind: kind.name,
 )
@@ -427,6 +435,96 @@ def test_error_numbers_lie_within_and_past_the_table() -> None:
     assert any(1 <= value <= 107 for value in drawn)
     assert any(108 <= value <= 140 for value in drawn)
     assert any((value < 1) or (value > 140) for value in drawn)
+
+
+def test_stamp_formats_meet_what_strptime_reads_otherwise() -> None:
+    """Drawn formats hold each directive and name one twice, or a number after ``%z``.
+
+    Their literal text holds what ``re`` takes for syntax, white space past
+    ASCII and an apostrophe, which ``strptime`` reads as patterns of their
+    own, and a default format is among them.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.stamp_format(generator, ()) for _ in range(_DRAWS)]
+    for directive in ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%'):
+        assert any(directive in format for format in drawn)
+    assert any(re.search(r'(%[YmdHMSz]).*\1', format) for format in drawn)
+    assert any(re.search(r'%z(?:[0-9]|%[YmdHMS])', format) for format in drawn)
+    for literal in ('(', '\\', "'", '\u3000'):
+        assert any(literal in format for format in drawn)
+    assert '%Y-%m-%dT%H:%M:%SZ' in drawn
+
+
+def test_instants_meet_the_edges_of_datetime() -> None:
+    """Drawn instants hold the first and the last second ``datetime`` holds, and past them.
+
+    They also hold v1's own instants, and years of fewer than four digits.
+    """
+    generator = random.Random('0/f')
+    drawn = {inputs.instant(generator, ()) for _ in range(_DRAWS * 5)}
+    first = int(dt.datetime(1, 1, 1, tzinfo=dt.UTC).timestamp())
+    last = int(dt.datetime(9999, 12, 31, 23, 59, 59, tzinfo=dt.UTC).timestamp())
+    assert {first - 1, first, last, last + 1} <= drawn
+    assert {1_700_950_496, 1_702_462_354} <= drawn
+    assert any(first < value < first + 999 * 365 * 86_400 for value in drawn)
+
+
+def test_zones_meet_keys_that_hold_no_zone() -> None:
+    """Drawn zones are UTC, keys of the database, and keys that name no zone.
+
+    A key that names none is one of the database in another case, a file of
+    the database that holds no zone, or one ``zoneinfo`` refuses.
+    """
+    generator = random.Random('0/f')
+    drawn = {inputs.zone(generator, ()) for _ in range(_DRAWS)}
+    keys = set(inputs._zone_keys())
+    cased = {key.lower() for key in keys} | {key.upper() for key in keys}
+    assert None in drawn
+    assert drawn & keys
+    assert (drawn & cased) - keys
+    assert {'zone.tab', '../_/UTC', ''} & drawn
+
+
+def test_stamps_read_and_fail_for_each_reason() -> None:
+    """A stamp drawn beside its format reads, and fails for each reason ``strptime`` has.
+
+    Some that read hold an offset and digits of another script; others
+    match nothing, leave text over, use the colons of an offset unlike, or
+    state a date, a time or an offset ``datetime`` does not hold.
+    """
+    generator = random.Random('0/f')
+    kinds = inputs.PARAMETERS['strptime']
+    read = failed = 0
+    reasons: set[str] = set()
+    for _ in range(_DRAWS * 2):
+        args = probe._drawn(generator, kinds, {'data_string': [], 'format': []}, {})
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            try:
+                moment = dt.datetime.strptime(args['data_string'], args['format'])
+            except re.error:
+                reasons.add('twice')
+                continue
+            except ValueError as error:
+                failed += 1
+                reasons.add(f'{error}'.split(' ')[0])
+                continue
+        read += 1
+        if moment.utcoffset() is not None:
+            reasons.add('aware')
+        if any(char.isdecimal() and not char.isascii() for char in args['data_string']):
+            reasons.add('script')
+    assert read > _DRAWS // 5
+    assert failed > _DRAWS // 5
+    assert {
+        'twice',
+        'offset',
+        'script',
+        'time',
+        'unconverted',
+        'Inconsistent',
+    } <= reasons
+    assert {'year', 'second', 'offset', 'day'} <= reasons
 
 
 def test_held_names_the_text_an_engine_cannot_hold() -> None:

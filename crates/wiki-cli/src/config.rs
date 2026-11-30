@@ -3,6 +3,8 @@
 use std::env;
 use std::path::PathBuf;
 
+use wiki_pytext::time;
+
 /// The environment, read once at startup.
 #[derive(Debug)]
 pub(crate) struct Config {
@@ -11,6 +13,9 @@ pub(crate) struct Config {
     /// The file the identity record is appended to, when `WIKI_TRACE` names
     /// one.
     pub(crate) trace: Option<PathBuf>,
+    /// The folders a named zone's file is looked for in, as v1's `zoneinfo`
+    /// reads them from `PYTHONTZPATH`.
+    pub(crate) tzpath: Vec<PathBuf>,
 }
 
 impl Config {
@@ -27,6 +32,7 @@ impl Config {
             trace: env::var_os("WIKI_TRACE")
                 .filter(|trace| !trace.is_empty())
                 .map(PathBuf::from),
+            tzpath: time::tzpath(env::var_os("PYTHONTZPATH").as_deref()),
         }
     }
 }

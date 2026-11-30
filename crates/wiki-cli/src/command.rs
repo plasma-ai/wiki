@@ -32,7 +32,7 @@ impl Command {
         match self {
             Self::Install(args) => install::run(output, args, config),
             Self::Completion(args) => completion::run(output, args),
-            Self::Probe(args) => probe::run(output, args),
+            Self::Probe(args) => probe::run(output, args, config),
         }
     }
 }
