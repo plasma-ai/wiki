@@ -1289,7 +1289,8 @@ def test_pattern_answer_is_held_to_its_listing_and_its_template(
     An engine that leaves an operation out of its answers is a finding. So
     is one that builds for a key another text than v1 builds: one that
     lacks a part of the row's template, one with another piece in a brace,
-    one built for a fixed key, and an answer whose text is no text at all.
+    one built for a fixed key, which no case names, and an answer whose text
+    is no text at all.
     The reference side runs v1's text, so each answer of another text is a
     difference. A pattern built for a key needs a row that states what it
     is put to, with the text among it.
@@ -1303,7 +1304,7 @@ def test_pattern_answer_is_held_to_its_listing_and_its_template(
             'LINK_ROW': {'answers': ['search', 'match']},
             'key_value': {'builds': 'KEY_LINE(.*)$'},
             'field_extent': {'builds': 'KEY_LINE(.*)\\n(?:x)*'},
-            'valued_extent': {'builds': _VALUED, 'key': 'name'},
+            'valued_extent': {'builds': _VALUED, 'key': 'fixed'},
             'block_body': {'builds': _BLOCK, 'states': 7},
             'plain_body': {},
             'keyed_value': {},
