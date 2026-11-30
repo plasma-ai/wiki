@@ -71,6 +71,10 @@ __all__ = [
     'test_repair_draws_one_sequence_from_one_seed_and_v1s_answers',
     'test_repair_meets_each_form_of_a_written_block',
     'test_swallowed_quote_opens_where_a_value_starts',
+    'test_stamps_meet_clocks_formats_backslashes_and_misread_scalars',
+    'test_stamped_blocks_meet_each_field_a_writer_of_a_stamp_tells_apart',
+    'test_key_before_a_missing_stamp_is_most_often_the_one_v1_pairs_it_with',
+    'test_descriptions_meet_each_form_a_new_block_writes',
     'test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator',
     'test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart',
     'test_index_is_cut_into_its_lines_body_descriptions_and_rows',
@@ -1326,6 +1330,89 @@ def test_swallowed_quote_opens_where_a_value_starts() -> None:
     assert any(re.search('["\']\n#k: v\n', value) for value in drawn)
     assert any(value.count('"') + value.count("'") == 1 for value in drawn)
     assert inputs._swallowed(generator, text, ('created',)) == text
+
+
+def test_stamps_meet_clocks_formats_backslashes_and_misread_scalars() -> None:
+    """A stamp a writer is given is a clock's, one a format renders, one with a backslash, or one a plain scalar misreads.
+
+    A rendered stamp is written at an offset from UTC now and then.
+    """
+    generator = random.Random('0/n')
+    drawn = [inputs.now(generator, ()) for _ in range(_DRAWS)]
+    assert set(inputs._STAMPS) <= set(drawn)
+    assert any(
+        re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-](?!0000)\d{4}', stamp)
+        for stamp in drawn
+    )
+    assert any('\\' in stamp for stamp in drawn)
+    assert {'null', 'true', '~'} & set(drawn)
+    assert any(stamp.startswith(('#', '[', '{', '&', '!', '- ')) for stamp in drawn)
+
+
+def test_stamped_blocks_meet_each_field_a_writer_of_a_stamp_tells_apart() -> None:
+    """A block a writer of a stamp is given holds the fields that writer tells apart.
+
+    Among them a stamp's field with no value, an empty quoted value, a
+    comment alone, an anchor over nothing, a value continued below its key
+    line and a comment line below it, a key line that ends with a carriage
+    return, and a block every line of which ends with one.
+    """
+    generator = random.Random('0/s')
+    drawn = [inputs.stamped(generator, ()) for _ in range(_DRAWS)]
+    lines = [line for value in drawn for line in value.split('\n')]
+    stamps = [
+        line
+        for line in lines
+        if re.match(r'(?:[&!]\S*\s*)*(?:created|updated)\s*:', line)
+    ]
+    assert any(re.fullmatch(r'(?:created|updated): ?', line) for line in stamps)
+    assert any(line.endswith(": ''") for line in stamps)
+    assert any(line.endswith(': # c') for line in stamps)
+    assert any(line.endswith(': &a') for line in stamps)
+    assert any(line.endswith('\r') and not line.startswith('---') for line in stamps)
+    assert any(
+        re.search(r'\n(?:created|updated): [^\n]*\n  03:04\n', value) for value in drawn
+    )
+    assert any(
+        re.search(r'\n(?:created|updated):[^\n]*\n  # c\n', value) for value in drawn
+    )
+    assert any(value.count('\r\n') == value.count('\n') > 2 for value in drawn)
+
+
+def test_key_before_a_missing_stamp_is_most_often_the_one_v1_pairs_it_with() -> None:
+    """A missing ``created`` goes before ``updated`` most often, and any other key at the end of the block.
+
+    The rest are none, a stamp's key or a key of a block.
+    """
+    generator = random.Random('0/b')
+    created = [inputs.stamp_before(generator, (), 'created') for _ in range(_DRAWS)]
+    updated = [inputs.stamp_before(generator, (), 'updated') for _ in range(_DRAWS)]
+    assert _DRAWS * 0.6 < created.count('updated') < _DRAWS * 0.9
+    assert _DRAWS * 0.7 < updated.count(None) < _DRAWS * 0.95
+    assert None in created
+    assert {'created', 'name'} <= set(updated)
+
+
+def test_descriptions_meet_each_form_a_new_block_writes() -> None:
+    """A description of a new page is the placeholder, one line, or lines a literal block scalar takes.
+
+    Among the lines are a first line of content after a blank one, one that
+    opens with a space and one with a tab, lines that end in white space,
+    and lines that hold a character only a double-quoted scalar escapes.
+    """
+    generator = random.Random('0/d')
+    drawn = [inputs.block_desc(generator, ()) for _ in range(_DRAWS)]
+    several = [desc for desc in drawn if '\n' in desc]
+    firsts = [
+        next((line for line in desc.split('\n') if line.strip()), '')
+        for desc in several
+    ]
+    assert '...' in drawn
+    assert any(first.startswith(' ') for first in firsts)
+    assert any(first.startswith('\t') for first in firsts)
+    assert any(not desc.split('\n')[0].strip() for desc in several)
+    assert any(re.search(r'[ \t]\n', desc) for desc in several)
+    assert any(re.search(r'[\x01\x85\u2028]', desc) for desc in several)
 
 
 def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:

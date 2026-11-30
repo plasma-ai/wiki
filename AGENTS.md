@@ -709,8 +709,13 @@ full-text table, so a binary whose C code does not work leaves none.
   parameter, with a new kind where none draws what a parameter takes. Where one
   argument is what v1 makes of another, such as the block a repair writes of the
   block it read, the row is a joint row (`inputs.Joint`), whose draw makes the
-  whole case and asks the reference side for v1's part of it. A method lists
-  under the module that holds its `impl`
+  whole case and asks the reference side for v1's part of it. A writer of a
+  block also answers under its name with `_checked` after it, as a list of the
+  block it writes and whether that breaks the block it was given, so a write
+  that breaks a block shows in the verdict too: its entry sits beside the
+  writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's check to
+  v1's writer under the same name. A method lists under the module that holds
+  its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A

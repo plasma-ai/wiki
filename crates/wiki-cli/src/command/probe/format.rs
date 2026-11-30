@@ -19,6 +19,7 @@ pub(super) mod patterns;
 pub(super) mod scalar;
 pub(super) mod scan;
 pub(super) mod span;
+pub(super) mod write;
 
 /// The entries, in the order of the format map.
 pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {

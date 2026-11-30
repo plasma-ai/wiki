@@ -62,6 +62,7 @@ __all__ = [
     'test_kind_that_cuts_its_pool_is_given_every_distinct_part_once',
     'test_joint_row_draws_each_case_whole_with_v1s_answers',
     'test_joint_row_asks_an_engine_the_same_requests_on_every_run',
+    'test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given',
     'test_sides_build_their_trees_in_one_folder',
     'test_run_gives_every_side_one_folder_for_temporary_files',
     'test_function_given_no_corpus_case_is_a_finding',
@@ -1743,6 +1744,65 @@ def test_joint_row_draws_each_case_whole_with_v1s_answers(
     assert (pooled.source, pooled.origin) == (probe.CORPUS, 'small: a.md')
     with pytest.raises(ValueError, match='asks v1'):
         list(probe._generated('f', row, known, count=1, seed=0))
+
+
+def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A writer of a block checked answers what v1's writer writes and v1's verdict on it.
+
+    The verdict is that of v1's check that a repair breaks a block, put to
+    the block written and the block the writer was given, or the empty block
+    for a new page's. The second name takes the writer's parameters, and the
+    error v1's writer raises is its answer.
+    """
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    whole = '---\nname: n\ndesc: d\ncreated: c\nupdated: u\n---'
+    calls = [
+        ('restamp_checked', {'frontmatter': whole, 'key': 'updated', 'now': 'x'}),
+        (
+            'restamp_checked',
+            {'frontmatter': '---\nname: n\n---', 'key': 'updated', 'now': 'x'},
+        ),
+        (
+            'build_frontmatter_checked',
+            {'name': 'p', 'created': 'c', 'updated': 'u', 'desc': '...'},
+        ),
+        (
+            'restamp_updated_checked',
+            {'frontmatter': whole, 'now': '1' + ':30' * 180 + '.5'},
+        ),
+    ]
+    cases = [
+        probe.Case(name=name, args=args, source=probe.GENERATED) for name, args in calls
+    ]
+    answers = reference.ask(cases)
+    built = (
+        '---\nname: p\ndesc: ...\ntags: []\nsources: []\ncreated: c\nupdated: u\n---'
+    )
+    assert answers[:3] == [
+        {'returned': [whole.replace('updated: u', 'updated: x'), False]},
+        {'returned': ['---\nname: n\nupdated: x\n---', True]},
+        {'returned': [built, False]},
+    ]
+    assert answers[3]['raised'] == 'OverflowError'
+    listed = reference.listing()
+    assert listed['_fill_stamp_checked']['parameters'] == [
+        'frontmatter',
+        'key',
+        'now',
+        'before',
+    ]
+    assert listed['restamp_checked']['python'] == (
+        'wiki.core.format.restamp+repair_breaks_frontmatter'
+    )
 
 
 @_needs_git

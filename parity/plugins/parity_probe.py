@@ -5,7 +5,9 @@ usage: <a v1 venv's python> parity_probe.py NAMES [--list | --library | --bind |
 ``NAMES`` is a JSON file that maps each name a second engine's probe may
 answer under to the function of v1 that stands behind it, as its module and
 its name with a colon between them. The functions of :data:`OWN` stand
-behind their names without it.
+behind their names without it, and each writer of a block :data:`CHECKED`
+names stands behind a second name, with the check of v1 that a repair
+breaks a block put to what it writes.
 
 With no option the script answers requests as a second engine's probe
 does. Each line of stdin is one request: an object of ``name`` and ``args``,
@@ -63,6 +65,10 @@ __all__ = []
 
 # the function that cuts the frontmatter block from the lines of a file
 _EXTRACT = 'extract_frontmatter'
+# the check that a repair breaks a block, and the block a new page's block is
+# checked against: the empty one, of a page that has none
+_CHECK = 'repair_breaks_frontmatter'
+_EMPTY = '---\n---'
 # the flag a pattern is compiled under for each letter a request may give
 _FLAGS = {
     'i': re.IGNORECASE,
@@ -582,6 +588,17 @@ OWN: Mapping[str, Callable[..., Any]] = {
 }
 
 
+#: v1's writers of a block, each by the second name that stands for it with
+#: the check of what it writes: a call answers a list of the block written and
+#: whether it breaks the block the writer was given, its ``frontmatter``
+CHECKED: Mapping[str, str] = {
+    'build_frontmatter_checked': 'build_frontmatter',
+    'restamp_updated_checked': 'restamp_updated',
+    'restamp_checked': 'restamp',
+    '_fill_stamp_checked': '_fill_stamp',
+}
+
+
 def main(argv: Sequence[str]) -> int:
     """Answer one line of stdout for each line of stdin, or list the names."""
     functions = _functions(pathlib.Path(argv[0]))
@@ -672,19 +689,50 @@ def _match(found: re.Match[str]) -> list[Any]:
 
 
 def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
-    """Return the function behind each name: Python's own, then v1's.
+    """Return the function behind each name: Python's own, then v1's, then v1's writers checked.
+
+    A writer of :data:`CHECKED` is checked where the file gives it and the
+    check.
 
     Raises:
-        ValueError: If the file at ``path`` gives a name of :data:`OWN`.
+        ValueError: If the file at ``path`` gives a name of :data:`OWN` or of
+            :data:`CHECKED`.
 
     """
     functions = dict(OWN)
     for name, target in json.loads(path.read_text(encoding='utf-8')).items():
         if name in OWN:
             raise ValueError(f"{name!r} is a name of Python's own behavior.")
+        if name in CHECKED:
+            raise ValueError(f'{name!r} is the name of a writer checked.')
         module, _, attribute = target.partition(':')
         functions[name] = getattr(importlib.import_module(module), attribute)
+    for name, writer in CHECKED.items():
+        if (writer in functions) and (_CHECK in functions):
+            functions[name] = _checked(functions[writer], functions[_CHECK])
     return functions
+
+
+def _checked(
+    writer: Callable[..., str], check: Callable[[str, str], bool]
+) -> Callable[..., list[Any]]:
+    """Return ``writer`` with ``check`` put to the block it writes and the block it was given.
+
+    The block given is the ``frontmatter`` of the call, or the empty block
+    for a writer of a new page's block, which is given none. The function
+    returned has the parameters of ``writer``.
+    """
+    signature = _signature(writer)
+
+    @functools.wraps(writer)
+    def checked(*args: Any, **kwargs: Any) -> list[Any]:
+        bound = signature.bind(*args, **kwargs)
+        written = writer(*args, **kwargs)
+        before = bound.arguments.get('frontmatter', _EMPTY)
+        return [written, check(before, written)]
+
+    checked.__qualname__ = f'{writer.__qualname__}+{check.__qualname__}'
+    return checked
 
 
 def _answer(
