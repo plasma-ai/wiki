@@ -617,26 +617,28 @@ full-text table, so a binary whose C code does not work leaves none.
   `python -m parity probe --engine rust` puts every function the probe lists to
   the same cases as v1's and fails on a difference, in the `suite` job of every
   pull request. So the change that writes a function also writes, in order: its
-  entry in `probe/format.rs` or `probe/pytext.rs`, under the name its row of the
-  format map states as `probe`, with `home` as `any::type_name_of_val` of the
-  function, which is the path the harness holds to the row; an adapter that
-  reads each parameter of v1's function under v1's name and returns the value as
-  Python holds it, so a tuple, a set and a mapping take the marked forms of the
-  spec, a position is a count of code points, and a sentinel of v1's is that
-  sentinel; the function's line in the listing the CLI tests pin
-  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
-  which names a kind for each parameter, with a new kind where none draws what a
-  parameter takes. A parameter that takes a frontmatter block or the text of an
-  index gets a kind that names that pool, so the function is put to every one
-  the corpora hold; a function that takes neither is named in `UNPOOLED` beside
-  the rows, and a run on corpora fails for a function that is neither. The
-  harness compares two answers by their JSON text, so an adapter writes a float
-  with a float's spelling and an integer with an integer's. A function that
-  ports Python's own behavior, with no function of v1 behind it, also gets its
-  function in `OWN` of `parity/plugins/parity_probe.py`. `Outcome` holds the
-  answers the functions so far give: the first function that raises in v1, and
-  the first whose input the engine refuses, adds its variant with the answer the
-  spec states. No code outside the probe keeps a Python shape for it.
+  entry in `probe/format.rs` or a family module of `probe/pytext/`, under the
+  name its row of the format map states as `probe`, with `home` as
+  `any::type_name_of_val` of the function, which is the path the harness holds
+  to the row; an adapter that reads each parameter of v1's function under v1's
+  name and returns the value as Python holds it, so a tuple, a set and a mapping
+  take the marked forms of the spec, a position is a count of code points, and a
+  sentinel of v1's is that sentinel; the function's line in the listing the CLI
+  tests pin (`tests/it/probe.rs`); and its row in `PARAMETERS` of
+  `parity/inputs.py`, which names a kind for each parameter, with a new kind
+  where none draws what a parameter takes. A parameter that takes a frontmatter
+  block or the text of an index gets a kind that names that pool, so the
+  function is put to every one the corpora hold; a function that takes neither
+  is named in `UNPOOLED` beside the rows, and a run on corpora fails for a
+  function that is neither. The harness compares two answers by their JSON text,
+  so an adapter writes a float with a float's spelling and an integer with an
+  integer's. A function that ports Python's own behavior, with no function of v1
+  behind it, also gets its function in `OWN` of
+  `parity/plugins/parity_probe.py`. `Outcome` holds the three answers of the
+  spec: a value returned, an exception raised where Python raises, named by a
+  variant of `Exception` that the first function to raise it adds, and a refusal
+  of input outside the supported set with the engine's message. No code outside
+  the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -664,6 +666,42 @@ full-text table, so a binary whose C code does not work leaves none.
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
   `RUST_NIGHTLY` names in `tests.yaml` with `miri` and `rust-src`, which the
   minimal profile lacks.
+- **Every pattern runs through the regex gateway.** `wiki_pytext::re::Pattern`
+  reads a pattern as Python's parser of the oracle's interpreter reads it, all
+  of Python's syntax with its errors and its two warnings, and writes it out as
+  a native pattern with nothing passed through: every class, `\b`, `$` and case
+  fold is spelled from the character tables. A pattern Python rejects is
+  `CompileError::Invalid`, whatever else it holds, and the probe answers it as
+  Python's error. A construct outside the supported set is
+  `CompileError::Unsupported` and names its `Construct`, and a pattern the
+  native engine does not compile is `CompileError::Native`: both are refusals
+  under registry entry D3, never a pattern run by rules that are not Python's.
+  The differential excuses a refusal only where the judge (`parity/judge.py`)
+  calls the pattern outside the set, so a construct the gateway comes to refuse
+  goes into the judge's walk and the spec's table, under the Decision that puts
+  it outside, in the same change.
+- **A search on the backtracking engine can run out of its stack.** The
+  backtracking engine keeps at most 1,000,000 places to go back to, and Python's
+  has no such limit: a greedy repeat it runs keeps one for each round and one
+  for each choice a round leaves untried, so `(?:(?=a)a)*` runs out at 1,000,000
+  rounds and `(?:(?=a)a|b)*` at 500,000. The operations that return no error
+  panic there, so they are for a pattern and a text that bound the rounds; the
+  `try_` forms return `SearchError`, and a user's pattern, or a pattern run over
+  a whole page or block, takes them. The proof is by call site, not by pattern:
+  a static that holds a lookaround, a backreference, `\b` or a `$` outside the
+  multiline flag states at its site what text it is given (one line, or a whole
+  block or page), and a site that gives unbounded text of several lines takes
+  the fallible form or a hand scanner.
+- **`\b` and `$` fit a line.** Their plain spellings, which run on the
+  automaton, read a text as Python does where every word character of the text
+  is an ASCII one and where the text holds no newline but a last one. Any other
+  text runs on the backtracking engine at several times CPython's cost, so a
+  pattern with either runs per line where v1's call allows it, and a static run
+  over a page is timed on the text it is really given.
+- **`regex` and `fancy-regex` are taken without their default features.** The
+  gateway passes nothing through, so no native Unicode class, case fold or word
+  boundary is ever used, and the crates' Unicode tables are left out. A feature
+  that brings one in is a change to the gateway's proof.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
@@ -774,9 +812,17 @@ under one fixed clock, so a seed gives the same cases again wherever the
 recorded calls and the corpora are the same, which is how the seed a failed run
 prints brings its cases back. Give a kind whose values an engine may refuse
 under registry entry D3 its `judged` input, and the judge then decides each
-refusal; any other refusal is a difference. A change to a rule of the
-differential changes the spec and its test in `parity/tests/test_probe.py` in
-the same commit.
+refusal; any other refusal is a difference. A pattern is judged under the flags
+of its case, which the parameter whose kind is judged as `flags` gives. Where
+the reference side raised an error of `re`'s own on a pattern (`re.error`,
+`OverflowError`, `RecursionError`), an engine that raised agrees whatever type
+and text it gives, since the words are the library's; any other exception, such
+as the `IndexError` of a replacement that names no group, is compared whole. The
+pattern functions draw from the kinds `pattern`, `flags`, `subject` and
+`replacement`, which keep a drawn pattern and its text small enough that
+Python's backtracking ends at once. A change to a rule of the differential
+changes the spec and its test in `parity/tests/test_probe.py` in the same
+commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal
