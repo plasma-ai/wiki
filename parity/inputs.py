@@ -657,28 +657,30 @@ _PROPERTIES = re.compile(r'^(?:[&!]\S*\s+)+')
 # the keys whose values v1 reads, and the values that each reader of a field
 # tells apart: double-quoted ones whose escapes decode to controls or to
 # text, a carriage return and a NUL among them, plain ones a comment cuts
-# on the key line or below it, the spellings that unset a field and the
-# ones that are text, block scalars with their indicators, collections in
-# flow and in blocks, and values over several lines, a bare key over a
-# quoted body among them
+# on the key line or below it and ones below which a comment line holds a
+# ` #`, which cuts nothing, the spellings that unset a field and the
+# ones that are text, block scalars with their indicators, one whose body
+# opens with a blank line among them, collections in flow and in blocks, and
+# values over several lines, a bare key over a quoted body among them
 _READ_KEYS = ('name', 'title', 'desc', 'desc', 'category', 'tags', 'created', 'updated')
 _READ_VALUES = (
     '"a\\tb"', '"\\f\\x01\\x7f"', '"x\\N\\L\\P"', '"\\0\\e\\a\\b\\v"',
     '"a\\rb\\r\\nc\\0d"', '"a\\u0007\\x1f"', '"\\x41\\u00e9"', '"t\\tt\\t"',
     'v # c', 'a #b', 'a\t# c', 'text # c\n  more', 'one\n  two # c\n  three',
-    'a\n  # c\n  b', '"a" # c', "'b' # c",
+    'a\n  # c\n  b', 'a\n  # c # d', '"a" # c', "'b' # c",
     'null', 'null # c', '~', 'Null', '"null"', "'null'", '!!str null', '', '""',
     '|\n  null', '&a null', '!t',
     '|\n  lit\n  eral\n', '>-\n  fold\n  ed', '|2\n   x\n  y', '>\n  a\n\n  b',
-    '| # c\n  x', '>+ text', '|',
+    '| # c\n  x', '>+ text', '|', '|\n\n   x\n  y',
     '[a, b]', '\n  - a\n  - b # c', '{a: 1}', '[a,\n  b]', '\n- x\n- y',
     '"two\n  lines"', "'it''s'", 'plain\n  continued', '\n  "two\n  lines"',
     "\n  'q' # c", '&a v', '!t v',
 )  # fmt: skip
 # the key line of a block scalar that ends a block with no closing fence, the
-# lines between two fields, and the marks that open a body
+# lines between two fields, a comment line with a ` #` in it among them, and
+# the marks that open a body
 _READ_HEADERS = ('|', '>-', '|2 # c')
-_READ_BETWEEN = ('# c', '', '  # c')
+_READ_BETWEEN = ('# c', '', '  # c', '# c # d')
 _READ_MARKS = '\ufeff\ufeff'
 
 # how many parts a drawn block holds at most, the depths a drawn nest
