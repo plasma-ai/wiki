@@ -69,13 +69,15 @@ pub(super) fn translate(tree: &Tree, boundary: Boundary, dollar: Dollar) -> Stri
     write(tree, ZeroWidth::Written { boundary, dollar })
 }
 
-/// Returns the native pattern of `tree` with every item of no width left
-/// out: `\b`, `\B`, the anchors, and each lookaround with what it holds. It
-/// matches every text `tree` matches, and holds no lookaround. An item of no
-/// width consumes nothing, so a match of `tree` takes the same path through
-/// what is left of it.
+/// Returns the line filter of `tree`: its native pattern with `\b`, `\B` and
+/// each lookaround, with what it holds, left out, and a `$` outside the
+/// multiline flag written as the end of the text. It matches every text
+/// that does not end in a newline and that `tree` matches, and holds no
+/// lookaround. An item of no width consumes nothing, so a match of `tree`
+/// takes the same path through what is left of it; the anchors are kept,
+/// so the automaton refuses a line at an anchor as the pattern does.
 pub(super) fn filter(tree: &Tree) -> String {
-    write(tree, ZeroWidth::Dropped)
+    write(tree, ZeroWidth::Filter)
 }
 
 fn write(tree: &Tree, zero_width: ZeroWidth) -> String {
@@ -94,8 +96,9 @@ enum ZeroWidth {
     /// Writes it, with `\b`, `\B` and a `$` outside the multiline flag in
     /// these spellings.
     Written { boundary: Boundary, dollar: Dollar },
-    /// Leaves it out.
-    Dropped,
+    /// Leaves out `\b`, `\B` and each lookaround, and writes an anchor as
+    /// for a text that does not end in a newline.
+    Filter,
 }
 
 struct Writer {
@@ -123,11 +126,11 @@ impl Writer {
             Node::Any { dot_all: true } => self.text.push_str(r"[\x{0}-\x{10FFFF}]"),
             Node::Any { dot_all: false } => self.text.push_str(r"[^\x{A}]"),
             Node::Class(class) => members(class).write(&mut self.text),
-            Node::At(place) => {
-                if let ZeroWidth::Written { boundary, dollar } = self.zero_width {
-                    self.at(*place, boundary, dollar);
-                }
-            }
+            Node::At(place) => match (self.zero_width, place) {
+                (ZeroWidth::Written { boundary, dollar }, _) => self.at(*place, boundary, dollar),
+                (ZeroWidth::Filter, At::Boundary | At::NotBoundary) => {}
+                (ZeroWidth::Filter, _) => self.at(*place, Boundary::Spelled, Dollar::End),
+            },
             Node::Group(node) => {
                 self.text.push('(');
                 self.node(node);
@@ -154,7 +157,7 @@ impl Writer {
                 lazy,
                 node,
             } => self.repeat(*min, *max, *lazy, node),
-            Node::Look { .. } if matches!(self.zero_width, ZeroWidth::Dropped) => {}
+            Node::Look { .. } if matches!(self.zero_width, ZeroWidth::Filter) => {}
             Node::Look {
                 behind,
                 negated,

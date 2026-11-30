@@ -465,13 +465,16 @@ impl Pattern {
         form
     }
 
-    /// Returns the line filter of the pattern: the pattern with every item
-    /// of no width left out, compiled on the automaton. It matches every
-    /// text the pattern matches. `None` where the pattern holds a
-    /// backreference, which the automaton cannot run, or the automaton
-    /// does not compile the filter.
+    /// Returns the line filter of the pattern: the pattern with `\b`, `\B`
+    /// and each lookaround left out, compiled on the automaton. It matches
+    /// every text that does not end in a newline and that the pattern
+    /// matches. `None` where the pattern holds a backreference, which the
+    /// automaton cannot run, or neither `\b`, `\B` nor a lookaround, where
+    /// the filter would be the pattern itself, or the automaton does not
+    /// compile the filter.
     pub(super) fn line_filter(&self) -> Option<Engine> {
-        if self.tree.uses.backreference {
+        let uses = self.tree.uses;
+        if uses.backreference || !(uses.boundary || uses.backtracking) {
             return None;
         }
         compile(

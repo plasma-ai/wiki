@@ -8,13 +8,15 @@ use crate::re::pattern::SearchError;
 /// each line of a page.
 ///
 /// It answers what [`Pattern::try_is_match`] answers, through a line
-/// filter: the pattern with every item of no width left out (`\b`, `\B`,
-/// the anchors, and each lookaround with what it holds), which the
-/// automaton runs on any text. The filter matches every line the pattern
-/// matches, so a line it does not match is answered at its cost, and only
-/// a line it matches is searched with the pattern itself. A pattern that
-/// holds a backreference, or whose filter the automaton does not compile,
-/// is searched without one.
+/// filter: the pattern with `\b`, `\B` and each lookaround, with what it
+/// holds, left out, which the automaton runs on any text. The filter
+/// matches every line the pattern matches, so a line it does not match is
+/// answered at its cost, and only a line it matches is searched with the
+/// pattern itself. The filter reads a `$` outside the multiline flag as the
+/// end of the text, so a line that ends in a newline is searched without
+/// it. A pattern that holds a backreference, or none of `\b`, `\B` and the
+/// lookarounds, or whose filter the automaton does not compile, is searched
+/// without one.
 #[derive(Debug)]
 pub struct LineSearch {
     pattern: Pattern,
@@ -43,6 +45,7 @@ impl LineSearch {
     /// stack.
     pub fn try_is_match(&self, line: &str) -> Result<bool, SearchError> {
         if let Some(filter) = &self.filter
+            && !line.ends_with('\n')
             && !filter.is_match(line)?
         {
             return Ok(false);

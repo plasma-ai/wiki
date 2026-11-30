@@ -787,6 +787,20 @@ fn the_line_filter_answers_where_the_pattern_alone_runs_out(
     Ok(())
 }
 
+/// Checks that the search of a line reads a `$` outside the multiline flag
+/// as Python does, before a newline that ends the line as well as at its
+/// end. The line filter reads that `$` as the end of the text alone, so a
+/// line that ends in a newline is searched without it.
+#[test_case("proof.", true; "a line with no newline")]
+#[test_case("x proof.\n", true; "a line that ends in a newline")]
+#[test_case("proof.\nx", false; "a newline inside the line")]
+#[test_case("proof.\n\n", false; "two newlines at the end")]
+fn the_search_of_a_line_reads_a_dollar_as_python_does(line: &str, found: bool) -> TestResult {
+    let search = LineSearch::new(Pattern::new(r"\bproof\.$", Flags::default())?);
+    assert_eq!(search.try_is_match(line)?, found);
+    Ok(())
+}
+
 /// The pieces a drawn pattern is made of: Python's syntax, constructs
 /// outside the set, and pieces that break a pattern.
 const SYNTAX: &[&str] = &[
