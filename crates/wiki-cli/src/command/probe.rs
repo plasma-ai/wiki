@@ -83,6 +83,10 @@ enum ProbeOutcome {
 
 /// An exception of Python's that an answer names.
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant is named as the class of Python's it stands for"
+)]
 enum PythonException {
     /// `re.PatternError`, the error of `re` for a pattern or a replacement it
     /// does not take.
@@ -90,6 +94,9 @@ enum PythonException {
     /// `IndexError`, which `re` raises for a replacement that names no group
     /// of the pattern.
     IndexError,
+    /// `UnicodeDecodeError`, which a read raises for bytes that do not
+    /// decode.
+    UnicodeDecodeError,
 }
 
 impl PythonException {
@@ -98,6 +105,7 @@ impl PythonException {
         match self {
             Self::PatternError => "PatternError",
             Self::IndexError => "IndexError",
+            Self::UnicodeDecodeError => "UnicodeDecodeError",
         }
     }
 }
@@ -152,6 +160,9 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .iter()
         .chain(pytext::unicode::ENTRIES)
         .chain(pytext::re::ENTRIES)
+        .chain(pytext::text::ENTRIES)
+        .chain(pytext::repr::ENTRIES)
+        .chain(pytext::codec::ENTRIES)
         .chain(yaml::ENTRIES)
 }
 

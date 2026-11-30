@@ -143,19 +143,14 @@ fn sub(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErro
     };
     let replacement = match Replacement::new(repl, &pattern) {
         Ok(replacement) => replacement,
-        Err(error @ InvalidReplacementError::Invalid { .. }) => {
+        Err(error) => {
+            let exception = match error {
+                InvalidReplacementError::Invalid { .. } => PythonException::PatternError,
+                InvalidReplacementError::UnknownGroup { .. } => PythonException::IndexError,
+            };
             return Ok(ProbeOutcome::Raised {
-                exception: PythonException::PatternError,
+                exception,
                 text: error.to_string(),
-            });
-        }
-        // NOTE: The text is Python's, which an answer of `IndexError` is held
-        // to whole. A group name is an identifier, which its `repr` quotes and
-        // leaves as it is.
-        Err(InvalidReplacementError::UnknownGroup { name }) => {
-            return Ok(ProbeOutcome::Raised {
-                exception: PythonException::IndexError,
-                text: format!("unknown group name '{name}'"),
             });
         }
     };

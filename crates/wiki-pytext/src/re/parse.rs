@@ -14,6 +14,8 @@ use crate::re::Construct;
 use crate::re::Flags;
 use crate::re::InvalidReplacementError;
 use crate::re::LineColumn;
+use crate::repr::py_repr;
+use crate::text;
 use crate::unicode;
 
 /// Python's `MAXREPEAT`, which no stated count may reach.
@@ -476,16 +478,11 @@ impl<'a> Tokenizer<'a> {
 
     /// Refuses a group name that is no identifier.
     fn check_group_name(&self, name: &str, offset: usize) -> Result<(), SyntaxError> {
-        let mut chars = name.chars();
-        let identifier = chars
-            .next()
-            .is_some_and(|c| unicode::IDENTIFIER_START.contains(c))
-            && chars.all(|c| unicode::IDENTIFIER_CONTINUE.contains(c));
-        if identifier {
+        if text::isidentifier(name) {
             return Ok(());
         }
         Err(self.error(
-            format!("bad character in group name '{name}'"),
+            format!("bad character in group name {}", py_repr(name)),
             name.chars().count() + offset,
         ))
     }
@@ -1271,7 +1268,8 @@ impl Parser<'_> {
             if let Some((_, other)) = self.names.iter().find(|(known, _)| *known == name) {
                 return Err(self.error(
                     format!(
-                        "redefinition of group name '{name}' as group {index}; was group {other}"
+                        "redefinition of group name {} as group {index}; was group {other}",
+                        py_repr(&name),
                     ),
                     name.chars().count() + 1,
                 ));
@@ -1287,7 +1285,7 @@ impl Parser<'_> {
         self.source.check_group_name(&name, 1)?;
         let offset = name.chars().count() + 1;
         let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
-            return Err(self.error(format!("unknown group name '{name}'"), offset));
+            return Err(self.error(format!("unknown group name {}", py_repr(&name)), offset));
         };
         let Some(width) = self.widths[group] else {
             return Err(self.error("cannot refer to an open group", offset));
@@ -1384,7 +1382,7 @@ impl Parser<'_> {
         } else {
             self.source.check_group_name(&name, 1)?;
             let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
-                return Err(self.error(format!("unknown group name '{name}'"), offset));
+                return Err(self.error(format!("unknown group name {}", py_repr(&name)), offset));
             };
             group
         };

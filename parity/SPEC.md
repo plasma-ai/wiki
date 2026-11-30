@@ -2188,10 +2188,10 @@ files must be.
 
 A second engine ports v1's format functions one for one, and runs every pattern
 v1 runs. `parity/format_map.toml` is the format map: it names the home, in the
-second engine, of each function of v1's format modules and of each pattern text
-v1 hands to `re`. `python -m parity formatmap` holds the map to v1 at the oracle
-commit, so a function or a pattern that v1 gains has no home until the map names
-one. It compares no two engines.
+second engine, of each function of v1's format modules and of its helper modules
+of text, and of each pattern text v1 hands to `re`. `python -m parity formatmap`
+holds the map to v1 at the oracle commit, so a function or a pattern that v1
+gains has no home until the map names one. It compares no two engines.
 
 ```toml
 [function."wiki.core.format.repair_frontmatter"]
@@ -2226,7 +2226,9 @@ piece = true
   objects at the oracle commit, so no file of a checkout answers for v1.
 - **Functions.** The map lists the functions and classes that `wiki.core.format`
   and `wiki.util.markdown` define outside every function and class, the two
-  modules the format crate ports, each by its qualified name. One that a module
+  modules the format crate ports, and those of `wiki.util.str`,
+  `wiki.util.json`, `wiki.util.re` and `wiki.util.glob`, the helpers of text
+  that the other crates port, each by its qualified name. One that a module
   defines under a condition is listed like any other. A function inside another
   and a method belong to what holds them.
 - **Pattern texts.** A pattern text is a string that reaches the pattern
@@ -2501,6 +2503,24 @@ turns on something its arguments do not hold shows as a difference.
   pattern in which `re` finds a match by a listed operation, and a pattern none
   of whose drawn cases holds one is a finding (`unmatched`): it was held to
   nothing.
+- **Text.** Python's `str` stands behind fourteen names. `str_strip`,
+  `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
+  or null for white space. `str_split`, `str_splitlines`, `str_lower`,
+  `str_casefold`, `str_isalpha`, `str_isalnum`, `str_isidentifier`,
+  `str_isprintable` and `str_len` take `text`; `str_expandtabs` takes `text` and
+  `tabsize`; and `str_slice` takes `text`, `start` and `stop` and returns
+  `text[start:stop]`. `textwrap_dedent` takes `text`, and `py_repr` returns the
+  `repr` of its `text`.
+- **Bytes and the operating system.** A request gives bytes as a list of
+  integers, one for each byte. `read_text` returns what a read of `data` in text
+  mode returns, as v1 reads a file: decoded as UTF-8, with each line end written
+  as `\n`; bytes that do not decode raise the codec's `UnicodeDecodeError`,
+  whose text is compared. `decode_replace` returns `data` decoded with each
+  sequence that does not decode replaced. `os_strerror` returns the message for
+  the error number `errno`, and `os_error` the text of an `OSError` of `errno`
+  for a call that names `filename`. The message is the C library's of the host,
+  so on each host the engine is held to the interpreter there, and a host of
+  another C library has other messages.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a

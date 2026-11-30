@@ -76,6 +76,27 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"re_sub","rust":"wiki_pytext::re::pattern::Pattern::sub"}
     {"name":"re_escape","rust":"wiki_pytext::re::pattern::escape"}
     {"name":"regex_verdict","rust":"wiki_pytext::re::pattern::Pattern::new"}
+    {"name":"split_lines","rust":"wiki_pytext::text::split_lines"}
+    {"name":"str_strip","rust":"wiki_pytext::text::strip"}
+    {"name":"str_lstrip","rust":"wiki_pytext::text::lstrip"}
+    {"name":"str_rstrip","rust":"wiki_pytext::text::rstrip"}
+    {"name":"str_split","rust":"wiki_pytext::text::split"}
+    {"name":"str_splitlines","rust":"wiki_pytext::text::splitlines"}
+    {"name":"str_expandtabs","rust":"wiki_pytext::text::expandtabs"}
+    {"name":"str_lower","rust":"wiki_pytext::text::lower"}
+    {"name":"str_casefold","rust":"wiki_pytext::text::casefold"}
+    {"name":"str_isalpha","rust":"wiki_pytext::text::isalpha"}
+    {"name":"str_isalnum","rust":"wiki_pytext::text::isalnum"}
+    {"name":"str_isidentifier","rust":"wiki_pytext::text::isidentifier"}
+    {"name":"str_isprintable","rust":"wiki_pytext::text::isprintable"}
+    {"name":"textwrap_dedent","rust":"wiki_pytext::text::dedent"}
+    {"name":"str_len","rust":"wiki_pytext::text::len"}
+    {"name":"str_slice","rust":"wiki_pytext::text::offset"}
+    {"name":"py_repr","rust":"wiki_pytext::repr::py_repr"}
+    {"name":"read_text","rust":"wiki_pytext::codec::decode_utf8"}
+    {"name":"decode_replace","rust":"alloc::string::String::from_utf8_lossy"}
+    {"name":"os_strerror","rust":"wiki_pytext::codec::strerror"}
+    {"name":"os_error","rust":"wiki_pytext::codec::OSError"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     {"flags":"","name":"LINK_ROW","operations":["search","match","fullmatch","finditer"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["search","match","fullmatch","finditer"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
@@ -286,6 +307,83 @@ fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
     {"refused":"unsupported construct: groups nested too deep"}
     {"invalid":"the argument for `texts` is not a list of strings"}
     {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
+    "#);
+    Ok(())
+}
+
+/// Checks the answers of Python's `str`, `repr` and codec in the forms the
+/// spec states: a text, a list or a truth value as Python returns it, the
+/// slice of a text in code points, the text of a read of bytes given as
+/// integers, Python's error where a read raises, and a refusal of each
+/// argument of the wrong type.
+#[test]
+fn a_text_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "split_lines", "args": {"text": "a\r\nb\fc\n"}}"#,
+        r#"{"name": "str_strip", "args": {"text": " \u00a0a b\u3000", "chars": null}}"#,
+        r#"{"name": "str_strip", "args": {"text": "xyaxy", "chars": "yx"}}"#,
+        r#"{"name": "str_lstrip", "args": {"text": "\u001fa ", "chars": null}}"#,
+        r#"{"name": "str_rstrip", "args": {"text": "/a//", "chars": "/"}}"#,
+        r#"{"name": "str_split", "args": {"text": " a\u001cb\u0085 c "}}"#,
+        r#"{"name": "str_splitlines", "args": {"text": "a\u000bb\r\n\u001dc"}}"#,
+        r#"{"name": "str_expandtabs", "args": {"text": "a\tb\n\tc", "tabsize": 4}}"#,
+        r#"{"name": "str_lower", "args": {"text": "ΑΣ ΣΑ Σ"}}"#,
+        r#"{"name": "str_casefold", "args": {"text": "Straße"}}"#,
+        r#"{"name": "str_isalpha", "args": {"text": "é²"}}"#,
+        r#"{"name": "str_isalnum", "args": {"text": "é²"}}"#,
+        r#"{"name": "str_isidentifier", "args": {"text": "_é1"}}"#,
+        r#"{"name": "str_isprintable", "args": {"text": "a\u00a0"}}"#,
+        r#"{"name": "textwrap_dedent", "args": {"text": "  a\n \u000b\n  b\n"}}"#,
+        r#"{"name": "str_len", "args": {"text": "héllo"}}"#,
+        r#"{"name": "str_slice", "args": {"text": "héllo", "start": 1, "stop": 3}}"#,
+        r#"{"name": "str_slice", "args": {"text": "héllo", "start": 3, "stop": 1}}"#,
+        r#"{"name": "py_repr", "args": {"text": "it's \"q\" \\ \u0007 \u00ad \udbc0\udc00"}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 13, 10, 195, 169, 13]}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 255]}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 240, 159, 65]}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 240, 159, 152]}}"#,
+        r#"{"name": "decode_replace", "args": {"data": [97, 240, 159, 65, 255]}}"#,
+        r#"{"name": "os_strerror", "args": {"errno": 2}}"#,
+        r#"{"name": "os_error", "args": {"errno": 2, "filename": "a b"}}"#,
+        r#"{"name": "str_strip", "args": {"text": "a", "chars": 1}}"#,
+        r#"{"name": "read_text", "args": {"data": [256]}}"#,
+        r#"{"name": "read_text", "args": {"data": 1}}"#,
+        r#"{"name": "os_strerror", "args": {"errno": 2147483648}}"#,
+        r#"{"name": "str_expandtabs", "args": {"text": "a", "tabsize": -1}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":["a\r","b\fc"]}
+    {"returned":"a b"}
+    {"returned":"a"}
+    {"returned":"a "}
+    {"returned":"/a"}
+    {"returned":["a","b","c"]}
+    {"returned":["a","b","","c"]}
+    {"returned":"a   b\n    c"}
+    {"returned":"ας σα σ"}
+    {"returned":"strasse"}
+    {"returned":false}
+    {"returned":true}
+    {"returned":true}
+    {"returned":false}
+    {"returned":"a\n\nb\n"}
+    {"returned":5}
+    {"returned":"él"}
+    {"returned":""}
+    {"returned":"'it\\'s \"q\" \\\\ \\x07 \\xad \\U00100000'"}
+    {"returned":"a\né\n"}
+    {"raised":"UnicodeDecodeError","text":"'utf-8' codec can't decode byte 0xff in position 1: invalid start byte"}
+    {"raised":"UnicodeDecodeError","text":"'utf-8' codec can't decode bytes in position 1-2: invalid continuation byte"}
+    {"raised":"UnicodeDecodeError","text":"'utf-8' codec can't decode bytes in position 1-3: unexpected end of data"}
+    {"returned":"a�A�"}
+    {"returned":"No such file or directory"}
+    {"returned":"[Errno 2] No such file or directory: 'a b'"}
+    {"invalid":"the argument for `chars` is not a string or null"}
+    {"invalid":"the argument for `data` is not a list of bytes"}
+    {"invalid":"the argument for `data` is not a list of bytes"}
+    {"invalid":"the argument for `errno` is not an integer of 32 bits"}
+    {"invalid":"the argument for `tabsize` is not a count"}
     "#);
     Ok(())
 }

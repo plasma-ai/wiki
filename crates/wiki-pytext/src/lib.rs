@@ -3,5 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod codec;
 pub mod re;
+pub mod repr;
+pub mod text;
 pub mod unicode;

@@ -18,7 +18,16 @@ from typing import Any, Optional
 
 import pytest
 
-from parity import __main__ as cli, formatmap, inputs, probe, runner, side, suite
+from parity import (
+    __main__ as cli,
+    formatmap,
+    inputs,
+    probe,
+    routing,
+    runner,
+    side,
+    suite,
+)
 from parity.routing import Route
 
 from .conftest import _needs_git
@@ -302,6 +311,18 @@ def _python(reference: side.Side) -> pathlib.Path:
 def named() -> formatmap.Map:
     """Return the committed format map."""
     return formatmap.load()
+
+
+@pytest.fixture
+def unrouted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the routing table empty, so a run sends no test to the probe.
+
+    A stand-in answers for a few functions; a function the committed table
+    sends tests to would be a finding of every run of the command.
+    """
+    table = tmp_path / 'routing.toml'
+    table.write_text('', encoding='utf-8')
+    monkeypatch.setattr(routing, 'PATH', table)
 
 
 @_needs_git
@@ -1597,6 +1618,7 @@ def test_probe_command_fails_on_an_engine_that_differs(
     capsys: pytest.CaptureFixture[str],
     engine: side.Side,
     named: formatmap.Map,
+    unrouted: None,
 ) -> None:
     """The command exits 1 on a difference, prints it and keeps its work folder.
 
@@ -1622,6 +1644,7 @@ def test_probe_command_fails_on_an_engine_that_differs(
     assert '  tables: U+3000, the first of 1 code points\n' in printed
     assert 'probe: 1 difference\n' in printed
     document = json.loads((out / 'probe.json').read_text(encoding='utf-8'))
+    assert document['findings'] == []
     (item,) = document['differences']
     assert item['case']['name'] == 'WHITESPACE'
     assert (tmp_path / 'work' / 'probe').is_dir()
@@ -1634,6 +1657,7 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     capsys: pytest.CaptureFixture[str],
     engine: side.Side,
     named: formatmap.Map,
+    unrouted: None,
 ) -> None:
     """Two runs of the command from one seed ask an engine the same requests.
 

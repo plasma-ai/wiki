@@ -88,6 +88,46 @@ impl<'a> Arguments<'a> {
             })
     }
 
+    /// Returns the argument of the parameter `name`, bytes, which a request
+    /// gives as a list of integers from 0 to 255.
+    pub(super) fn bytes(&mut self, name: &'static str) -> Result<Vec<u8>, InvalidRequestError> {
+        let bytes = match self.argument(name)? {
+            Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                .collect(),
+            _ => None,
+        };
+        bytes.ok_or(InvalidRequestError::WrongType {
+            name,
+            expected: "a list of bytes",
+        })
+    }
+
+    /// Returns the argument of the parameter `name`, an integer that fits
+    /// 32 bits.
+    pub(super) fn integer(&mut self, name: &'static str) -> Result<i32, InvalidRequestError> {
+        self.argument(name)?
+            .as_i64()
+            .and_then(|integer| i32::try_from(integer).ok())
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "an integer of 32 bits",
+            })
+    }
+
+    /// Returns the argument of the parameter `name`, a count: an integer
+    /// that is not negative.
+    pub(super) fn count(&mut self, name: &'static str) -> Result<usize, InvalidRequestError> {
+        self.argument(name)?
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a count",
+            })
+    }
+
     /// Returns the argument of the parameter `name`, a list of texts.
     pub(super) fn texts(
         &mut self,
