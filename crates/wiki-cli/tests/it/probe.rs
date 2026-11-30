@@ -156,6 +156,9 @@ fn a_pattern_function_answers_as_python_does() -> TestResult {
         r#"{"name": "re_split", "args": {"pattern": "(-)|x", "flags": "", "text": "a-bxc"}}"#,
         r#"{"name": "re_sub", "args": {"pattern": "x*", "flags": "", "text": "abxd", "repl": "-"}}"#,
         r#"{"name": "re_sub", "args": {"pattern": "a", "flags": "", "text": "a", "repl": "\\g<nope>"}}"#,
+        r#"{"name": "re_findall", "args": {"pattern": "^\\w.", "flags": "msx", "text": "ab\ncd"}}"#,
+        r#"{"name": "re_sub", "args": {"pattern": "(", "flags": "", "text": "a", "repl": "-"}}"#,
+        r#"{"name": "re_sub", "args": {"pattern": "a", "flags": "", "text": "a", "repl": "\\q"}}"#,
         r#"{"name": "re_escape", "args": {"text": "a.b c"}}"#,
         r#"{"name": "re_search", "args": {"pattern": "a**", "flags": "", "text": "a"}}"#,
         r#"{"name": "re_search", "args": {"pattern": "a*+", "flags": "", "text": "a"}}"#,
@@ -170,6 +173,9 @@ fn a_pattern_function_answers_as_python_does() -> TestResult {
     {"returned":["a","-","b",null,"c"]}
     {"returned":"-a-b--d-"}
     {"raised":"IndexError","text":"unknown group name 'nope'"}
+    {"returned":["ab","cd"]}
+    {"raised":"PatternError","text":"missing ), unterminated subpattern at position 0"}
+    {"raised":"PatternError","text":"bad escape \\q at position 0"}
     {"returned":"a\\.b\\ c"}
     {"raised":"PatternError","text":"multiple repeat at position 2"}
     {"refused":"unsupported construct: possessive quantifier"}
