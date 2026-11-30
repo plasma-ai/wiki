@@ -1,5 +1,7 @@
 //! A request of the probe: the function it names and the arguments it gives.
 
+use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 
 use serde_json::Map;
@@ -37,12 +39,14 @@ impl Request {
     }
 
     /// Returns the arguments of the request, none of them read yet, with
-    /// the search path `tzpath` that a function given a zone finds it on.
-    pub(super) fn arguments<'a>(&'a self, tzpath: &'a [PathBuf]) -> Arguments<'a> {
+    /// the search path `tzpath` that a function given a zone finds it on and
+    /// the folder `temp` that a function given a tree builds it in.
+    pub(super) fn arguments<'a>(&'a self, tzpath: &'a [PathBuf], temp: &'a Path) -> Arguments<'a> {
         Arguments {
             given: &self.arguments,
             read: 0,
             tzpath,
+            temp,
         }
     }
 }
@@ -56,6 +60,9 @@ pub(super) struct Arguments<'a> {
     /// The folders a zone's file is looked for in, which v1 reads from its
     /// environment and not from its arguments.
     tzpath: &'a [PathBuf],
+    /// The folder a tree of files is built in, for a function of the file
+    /// system.
+    temp: &'a Path,
 }
 
 impl<'a> Arguments<'a> {
@@ -193,6 +200,28 @@ impl<'a> Arguments<'a> {
         })
     }
 
+    /// Returns the argument of the parameter `name`, a list of lists of
+    /// texts.
+    pub(super) fn text_lists(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Vec<Vec<&'a str>>, InvalidRequestError> {
+        let lists = match self.argument(name)? {
+            Value::Array(items) => items
+                .iter()
+                .map(|item| match item {
+                    Value::Array(texts) => texts.iter().map(Value::as_str).collect(),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        };
+        lists.ok_or(InvalidRequestError::WrongType {
+            name,
+            expected: "a list of lists of strings",
+        })
+    }
+
     /// Returns the argument of the parameter `name`, a code point: a
     /// surrogate is one, though no character has it.
     pub(super) fn code_point(&mut self, name: &'static str) -> Result<u32, InvalidRequestError> {
@@ -209,6 +238,11 @@ impl<'a> Arguments<'a> {
     /// Returns the folders a zone's file is looked for in.
     pub(super) fn tzpath(&self) -> &'a [PathBuf] {
         self.tzpath
+    }
+
+    /// Returns the folder a tree of files is built in.
+    pub(super) fn temp(&self) -> &'a Path {
+        self.temp
     }
 
     /// Checks that the function read every argument the request gives.
@@ -256,6 +290,9 @@ pub(super) enum InvalidRequestError {
         /// What the parameter takes.
         expected: &'static str,
     },
+    /// The tree of files the request describes cannot be built.
+    #[error("the tree of the request cannot be built")]
+    Unbuilt(#[source] io::Error),
     /// The request gives arguments for parameters the function does not
     /// have.
     #[error("the request gives {given} arguments, and the function takes {read}")]

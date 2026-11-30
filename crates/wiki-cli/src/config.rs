@@ -16,6 +16,8 @@ pub(crate) struct Config {
     /// The folders a named zone's file is looked for in, as v1's `zoneinfo`
     /// reads them from `PYTHONTZPATH`.
     pub(crate) tzpath: Vec<PathBuf>,
+    /// The folder for temporary files, which `TMPDIR` names.
+    pub(crate) temp: PathBuf,
 }
 
 impl Config {
@@ -33,6 +35,7 @@ impl Config {
                 .filter(|trace| !trace.is_empty())
                 .map(PathBuf::from),
             tzpath: time::tzpath(env::var_os("PYTHONTZPATH").as_deref()),
+            temp: env::temp_dir(),
         }
     }
 }

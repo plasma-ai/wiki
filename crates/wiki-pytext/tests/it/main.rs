@@ -6,6 +6,7 @@ mod difflib;
 mod float;
 mod json;
 mod oracle;
+mod path;
 mod re;
 mod support;
 mod text;

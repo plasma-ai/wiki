@@ -44,7 +44,9 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sys
+import tempfile
 import textwrap
 import unicodedata
 import warnings
@@ -365,6 +367,102 @@ def unified_diff(a: list[str], b: list[str]) -> list[str]:
     return list(difflib.unified_diff(a, b, lineterm=''))
 
 
+def os_path_normpath(path: str) -> str:
+    """Return ``path`` as ``os.path.normpath`` writes it."""
+    return os.path.normpath(path)
+
+
+def os_path_relpath(path: str, start: str) -> str:
+    """Return the path ``os.path.relpath`` gives from ``start`` to ``path``."""
+    return os.path.relpath(path, start)
+
+
+def os_path_realpath(tree: list[list[str]], path: str) -> list[str]:
+    """Return what ``realpath`` and ``Path.resolve`` make of ``path`` below a tree.
+
+    The tree is built in a folder of its own, which is removed once the path
+    is resolved: each entry is a folder (``dir`` and its path), an empty file
+    (``file`` and its path) or a link (``link``, its path and its target), in
+    the order given, and a target that opens with ``/`` is read below the
+    folder. ``path`` is read below the folder, and the resolved folder is
+    written ``<root>`` in each answer, since it differs from one side to the
+    other.
+    """
+    root = tempfile.mkdtemp()
+    try:
+        for kind, entry, *target in tree:
+            built = f'{root}/{entry}'
+            if kind == 'dir':
+                os.mkdir(built)
+            elif kind == 'file':
+                pathlib.Path(built).write_bytes(b'')
+            else:
+                link = target[0]
+                os.symlink(f'{root}{link}' if link.startswith('/') else link, built)
+        real = os.path.realpath(root)
+        joined = f'{root}/{path}'
+        return [
+            _rooted(os.path.realpath(joined), real),
+            _rooted(str(pathlib.Path(joined).resolve()), real),
+        ]
+    finally:
+        shutil.rmtree(root)
+
+
+def pathlib_parse(path: str) -> list[Any]:
+    """Return what ``pathlib`` makes of ``path``.
+
+    The value lists its text, its parts, its name, stem and suffix, its
+    parent, its parents and whether it is absolute. v1's ``pathlib.Path``
+    parses a text as ``PurePosixPath`` does.
+    """
+    parsed = pathlib.PurePosixPath(path)
+    return [
+        str(parsed),
+        list(parsed.parts),
+        parsed.name,
+        parsed.stem,
+        parsed.suffix,
+        str(parsed.parent),
+        [str(parent) for parent in parsed.parents],
+        parsed.is_absolute(),
+    ]
+
+
+def pathlib_joinpath(path: str, other: str) -> str:
+    """Return the text of ``other`` read from ``path`` with ``/``."""
+    return str(pathlib.PurePosixPath(path) / other)
+
+
+def pathlib_relative_to(path: str, other: str) -> list[Any]:
+    """Return whether ``path`` is relative to ``other``, and ``path`` read from it.
+
+    The second is ``None`` where ``relative_to`` raises a ``ValueError``.
+    """
+    parsed = pathlib.PurePosixPath(path)
+    try:
+        relative: Optional[str] = str(parsed.relative_to(other))
+    except ValueError:
+        relative = None
+    return [parsed.is_relative_to(other), relative]
+
+
+def pathlib_with_name(path: str, name: str) -> Optional[str]:
+    """Return ``path`` with its name replaced by ``name``, or ``None`` where it raises."""
+    try:
+        return str(pathlib.PurePosixPath(path).with_name(name))
+    except ValueError:
+        return None
+
+
+def pathlib_with_suffix(path: str, suffix: str) -> Optional[str]:
+    """Return ``path`` with its suffix replaced by ``suffix``, or ``None`` where it raises."""
+    try:
+        return str(pathlib.PurePosixPath(path).with_suffix(suffix))
+    except ValueError:
+        return None
+
+
 def yaml_events(text: str) -> list[list[Any]]:
     """Return the events the C parser v1 loads with reads from ``text``.
 
@@ -436,6 +534,14 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'strptime': strptime,
     'strptime_pattern': strptime_pattern,
     'unified_diff': unified_diff,
+    'os_path_normpath': os_path_normpath,
+    'os_path_relpath': os_path_relpath,
+    'os_path_realpath': os_path_realpath,
+    'pathlib_parse': pathlib_parse,
+    'pathlib_joinpath': pathlib_joinpath,
+    'pathlib_relative_to': pathlib_relative_to,
+    'pathlib_with_name': pathlib_with_name,
+    'pathlib_with_suffix': pathlib_with_suffix,
     'yaml_events': yaml_events,
 }
 
@@ -593,6 +699,13 @@ def _event(event: Any) -> list[Any]:
 def _mark(mark: Any) -> Any:
     """Return a mark of the C parser as its index, line and column."""
     return None if mark is None else [mark.index, mark.line, mark.column]
+
+
+def _rooted(resolved: str, real: str) -> str:
+    """Return ``resolved`` with ``<root>`` in place of the folder ``real`` where it opens with it."""
+    if (resolved == real) or resolved.startswith(f'{real}/'):
+        return f'<root>{resolved[len(real) :]}'
+    return resolved
 
 
 @functools.cache
