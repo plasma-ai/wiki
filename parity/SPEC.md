@@ -2529,9 +2529,10 @@ turns on something its arguments do not hold shows as a difference.
   together, and the lines of a whole block. A drawn line is a run of the pieces
   the grammar reads, so one line meets a quote where a value starts and inside
   one, a scalar left open, nested flow brackets and a comment after text, with
-  anchors and tags. A part of a corpus is cut from each block of the pool: its
-  lines, the values on them a quote opens, and the fields that open at a
-  column-0 line holding a colon, each running to the next.
+  anchors and tags. A double-quoted value may end in an escaped quote, and a
+  drawn block now and then opens with no fence. A part of a corpus is cut from
+  each block of the pool: its lines, the values on them a quote opens, and the
+  fields that open at a column-0 line holding a colon, each running to the next.
 - **Blocks.** v1's reading of a block through its strict loader
   (`_compose_block`, the three verdicts v1 reads from it, `_nested_too_deep` and
   `_continues_a_scalar`) is put to drawn blocks and to every block of a corpus.

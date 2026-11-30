@@ -77,7 +77,8 @@ proptest! {
     }
 
     /// Checks that the readers of a field take any key line that holds a
-    /// colon, with any body, and that the end of a block is one of its lines.
+    /// colon, with any body, that the end of a block is one of its lines, and
+    /// that the first line of a text with no opening fence is never its end.
     #[test]
     fn no_field_panics(key_line in line(), body in line()) {
         let indicator = format!("k:{key_line}");
@@ -91,5 +92,13 @@ proptest! {
         let block = format!("---\n{indicator}\n{body}...\n{key_line}\n---");
         let lines: Vec<&str> = block.split('\n').collect();
         prop_assert!(wiki_format::end_line(&lines) < lines.len());
+        // A text with no opening fence walks its comments up to the first
+        // line, which ends no document and is no comment the walk passes.
+        let ended = format!("...\n#{key_line}\n  # c\n{key_line}");
+        let comments = format!("# a\n#{key_line}\n# b");
+        for opened in [ended, comments] {
+            let lines: Vec<&str> = opened.split('\n').collect();
+            prop_assert_eq!(wiki_format::end_line(&lines), lines.len() - 1);
+        }
     }
 }

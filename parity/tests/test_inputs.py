@@ -56,12 +56,12 @@ __all__ = [
     'test_paths_meet_what_pathlib_and_normpath_read_otherwise',
     'test_starts_share_a_beginning_with_their_path',
     'test_trees_meet_loops_missing_names_and_another_case',
-    'test_scalars_meet_each_limit_of_the_loader',
     'test_block_lines_meet_what_the_line_grammar_reads_on_one_line',
     'test_fields_meet_key_lines_with_no_colon_and_bodies_of_every_line',
     'test_quoted_values_and_their_starts_are_mostly_at_a_quote',
     'test_lines_of_a_block_end_a_document_before_the_fence',
     'test_block_is_cut_into_its_lines_values_and_fields',
+    'test_scalars_meet_each_limit_of_the_loader',
     'test_blocks_meet_what_a_strict_reader_finds_in_one',
     'test_bodies_nest_either_side_of_the_deepest_v1_reads',
     'test_most_bodies_of_parts_hold_none_a_strict_reader_rejects',
@@ -118,7 +118,6 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.ABSOLUTE,
         inputs.SUFFIX,
         inputs.TREE,
-        inputs.SCALAR,
         inputs.BLOCK_LINE,
         inputs.QUOTED_VALUE,
         inputs.KEY_LINE,
@@ -130,6 +129,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.BOUND,
         inputs.QUOTE,
         inputs.NULLS,
+        inputs.SCALAR,
     ],
     ids=lambda kind: kind.name,
 )
@@ -888,31 +888,6 @@ def test_trees_meet_loops_missing_names_and_another_case(
     } <= reasons
 
 
-def test_scalars_meet_each_limit_of_the_loader() -> None:
-    """Drawn values meet both sides of each limit of the loader, and each way a writer quotes.
-
-    The resolver's first character decides a line break alone, the null
-    words before a line break and the empty text, so each run draws them. A
-    sexagesimal float overflows at 174 colons and a run of decimal digits
-    at 4,301, so both sides of each are drawn. A value is quoted with
-    escapes or doubled quotes, and opens or ends with white space.
-    """
-    generator = random.Random('0/quote')
-    drawn = [inputs.scalar(generator, ()) for _ in range(5 * _DRAWS)]
-    assert {'\n', '~\n', 'null\n', ''} <= set(drawn)
-    colons = {
-        value.count(':')
-        for value in drawn
-        if re.fullmatch(r'[-+]?[0-9]+(?::[0-5]?[0-9])+\.[0-9]*', value)
-    }
-    assert {173, 174} <= colons
-    runs = {len(run) for value in drawn for run in re.findall('[0-9]{4000,}', value)}
-    assert {4_300, 4_301} <= runs
-    assert any(re.fullmatch(r'"[^"]*\\U[0-9A-F]{8}[^"]*"', value) for value in drawn)
-    assert any(value.startswith("'") and ("''" in value[1:-1]) for value in drawn)
-    assert any(value != value.strip() for value in drawn)
-
-
 def test_block_lines_meet_what_the_line_grammar_reads_on_one_line() -> None:
     """Drawn lines of a block meet what the line grammar reads, and meet it together.
 
@@ -967,12 +942,18 @@ def test_quoted_values_and_their_starts_are_mostly_at_a_quote() -> None:
     """A drawn value mostly opens with a quote, and a drawn start is mostly at one.
 
     Seldom a value is empty and a start is the end of its value, where v1
-    indexes past the text.
+    indexes past the text. A double-quoted value ends in a quote after an
+    odd run of backslashes, which escapes it, and after an even run, which
+    does not.
     """
     generator = random.Random('0/f')
     values = [inputs.quoted_value(generator, ()) for _ in range(_DRAWS)]
     assert '' in values
     assert sum(value[:1] in ('"', "'") for value in values) > _DRAWS * 0.8
+    double = [value for value in values if value.startswith('"')]
+    for run in (r'(?:\\\\)*\\', r'(?:\\\\)+'):
+        ending = rf'(?<!\\){run}"[ \t]*(?:#.*)?$'
+        assert any(re.search(ending, value) for value in double), run
     lines = [inputs.block_line(generator, ()) for _ in range(_DRAWS)]
     starts = [(value, inputs.quote_start(generator, (), value)) for value in lines]
     at_quote = sum(
@@ -986,7 +967,8 @@ def test_lines_of_a_block_end_a_document_before_the_fence() -> None:
     """Drawn lines of a block put the end of a document and comments before the closing fence.
 
     A known block takes such lines too, and a block now and then has no
-    closing fence.
+    closing fence. Now and then a block opens with the end of a document or
+    a comment, and only comments stand between it and the last line.
     """
     generator = random.Random('0/f')
     known = [['---', 'a: b', '---']]
@@ -998,6 +980,13 @@ def test_lines_of_a_block_end_a_document_before_the_fence() -> None:
     )
     assert any(('a: b' in lines) and (len(lines) > 3) for lines in drawn)
     assert any(lines[-1] != '---' for lines in drawn)
+    for first in (r'\.\.\.', r'[ \t]*#'):
+        assert any(
+            (len(lines) > 1)
+            and re.match(first, lines[0])
+            and all(re.match(r'[ \t]*#', line) for line in lines[1:-1])
+            for lines in drawn
+        ), first
 
 
 def test_block_is_cut_into_its_lines_values_and_fields() -> None:
@@ -1017,6 +1006,31 @@ def test_block_is_cut_into_its_lines_values_and_fields() -> None:
         '"t k": \'a\' # c\n  more\n# note\n',
         'tags: [a,\n  "b"]\n- x\n  "q"\n',
     ]
+
+
+def test_scalars_meet_each_limit_of_the_loader() -> None:
+    """Drawn values meet both sides of each limit of the loader, and each way a writer quotes.
+
+    The resolver's first character decides a line break alone, the null
+    words before a line break and the empty text, so each run draws them. A
+    sexagesimal float overflows at 174 colons and a run of decimal digits
+    at 4,301, so both sides of each are drawn. A value is quoted with
+    escapes or doubled quotes, and opens or ends with white space.
+    """
+    generator = random.Random('0/quote')
+    drawn = [inputs.scalar(generator, ()) for _ in range(5 * _DRAWS)]
+    assert {'\n', '~\n', 'null\n', ''} <= set(drawn)
+    colons = {
+        value.count(':')
+        for value in drawn
+        if re.fullmatch(r'[-+]?[0-9]+(?::[0-5]?[0-9])+\.[0-9]*', value)
+    }
+    assert {173, 174} <= colons
+    runs = {len(run) for value in drawn for run in re.findall('[0-9]{4000,}', value)}
+    assert {4_300, 4_301} <= runs
+    assert any(re.fullmatch(r'"[^"]*\\U[0-9A-F]{8}[^"]*"', value) for value in drawn)
+    assert any(value.startswith("'") and ("''" in value[1:-1]) for value in drawn)
+    assert any(value != value.strip() for value in drawn)
 
 
 def test_blocks_meet_what_a_strict_reader_finds_in_one() -> None:

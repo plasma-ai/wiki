@@ -50,11 +50,6 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     assert_snapshot!(sandbox.run(&["_probe", "--list"])?, @r#"
     {"name":"format_link","rust":"wiki_format::index::format_link"}
     {"name":"_key_pattern","rust":"wiki_format::patterns::key_pattern"}
-    {"name":"quote","rust":"wiki_format::frontmatter::scalar::quote"}
-    {"name":"unquote","rust":"wiki_format::frontmatter::scalar::unquote"}
-    {"name":"_is_plain_safe","rust":"wiki_format::frontmatter::scalar::is_plain_safe"}
-    {"name":"yaml_resolve","rust":"wiki_format::frontmatter::resolve::ScalarTag::resolve"}
-    {"name":"yaml_constructs","rust":"wiki_format::frontmatter::resolve::ScalarTag::construct"}
     {"name":"fold_lines","rust":"wiki_format::frontmatter::grammar::fold_lines"}
     {"name":"_uncommented","rust":"wiki_format::frontmatter::grammar::uncommented"}
     {"name":"_properties","rust":"wiki_format::frontmatter::grammar::properties"}
@@ -69,6 +64,11 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_closing_quote","rust":"wiki_format::frontmatter::grammar::closing_quote"}
     {"name":"_flow_close","rust":"wiki_format::frontmatter::grammar::flow_close"}
     {"name":"_quote_close","rust":"wiki_format::frontmatter::grammar::quote_close"}
+    {"name":"quote","rust":"wiki_format::frontmatter::scalar::quote"}
+    {"name":"unquote","rust":"wiki_format::frontmatter::scalar::unquote"}
+    {"name":"_is_plain_safe","rust":"wiki_format::frontmatter::scalar::is_plain_safe"}
+    {"name":"yaml_resolve","rust":"wiki_format::frontmatter::resolve::ScalarTag::resolve"}
+    {"name":"yaml_constructs","rust":"wiki_format::frontmatter::resolve::ScalarTag::construct"}
     {"name":"is_nonmapping_frontmatter","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_nonmapping"}
     {"name":"is_unaddressable_frontmatter","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_unaddressable"}
     {"name":"frontmatter_issues","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues"}
@@ -372,6 +372,8 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
         r##"{"name": "_flow_close", "args": {"value": "'a'b", "start": 0}}"##,
         r##"{"name": "_quote_close", "args": {"value": "'Bob's Page' # c"}}"##,
         r##"{"name": "_quote_close", "args": {"value": "\"a\" b"}}"##,
+        r##"{"name": "_quote_close", "args": {"value": "\"a\\\""}}"##,
+        r##"{"name": "_quote_close", "args": {"value": "\"a\\\\\""}}"##,
         r##"{"name": "_quote_close", "args": {"value": ""}}"##,
         r##"{"name": "_uncommented", "args": {"text": "a", "quote": "ab"}}"##,
         r##"{"name": "_is_valueless", "args": {"indicator": "k:", "body": "", "nulls": ["", "null"]}}"##,
@@ -415,6 +417,8 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"returned":-1}
     {"returned":11}
     {"returned":-1}
+    {"returned":-1}
+    {"returned":4}
     {"raised":"IndexError","text":"string index out of range"}
     {"invalid":"the argument for `quote` is not a quote or null"}
     {"invalid":"the argument for `nulls` is not a tuple of strings"}
