@@ -1,9 +1,12 @@
 //! A page: its frontmatter block and the content below it.
 
+use std::borrow::Cow;
+
 use wiki_pytext::text;
 
 use crate::frontmatter::Frontmatter;
 use crate::frontmatter::extract_frontmatter;
+use crate::markdown::find_heading;
 
 /// Reads the text of a page as its frontmatter block and its content.
 ///
@@ -18,6 +21,19 @@ pub fn parse_page(text: &str) -> (Option<Frontmatter>, &str) {
     // nothing where the block ends the text.
     let content = text.splitn(line_number + 1, '\n').nth(line_number);
     (Some(frontmatter), content.unwrap_or_default())
+}
+
+/// Writes `# <name>` in place of the line of the heading [`find_heading`]
+/// finds in `content`, a heading outside the fenced code blocks; content with
+/// no heading is returned as it is.
+pub fn replace_heading<'c>(content: &'c str, name: &str) -> Cow<'c, str> {
+    let Some(heading) = find_heading(content) else {
+        return Cow::Borrowed(content);
+    };
+    let replaced = format!("# {name}");
+    let mut lines: Vec<&str> = content.split('\n').collect();
+    lines[heading.line] = &replaced;
+    Cow::Owned(lines.join("\n"))
 }
 
 /// Writes the text of a page: the block, a line break, and the content.

@@ -74,6 +74,8 @@ __all__ = [
     'test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator',
     'test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart',
     'test_index_is_cut_into_its_lines_body_descriptions_and_rows',
+    'test_markdown_meets_what_the_masks_and_the_scans_tell_apart',
+    'test_unmasked_text_keeps_the_lines_of_its_masked_one',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -148,6 +150,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.DELIMITER,
         inputs.PAGE,
         inputs.FILE_LINES,
+        inputs.MARKDOWN,
     ],
     ids=lambda kind: kind.name,
 )
@@ -1448,3 +1451,75 @@ def test_index_is_cut_into_its_lines_body_descriptions_and_rows() -> None:
             {'~': 'tuple', 'items': ['d', 'e', '']},
         ]
     ]
+
+
+def test_markdown_meets_what_the_masks_and_the_scans_tell_apart() -> None:
+    """Drawn pages meet what the masks, the first heading and the scans of lint tell apart.
+
+    A fence is of backticks or tildes, three or more long, indented and too
+    far indented, with text after it; a code span is of one to three
+    backticks and runs across a line; a comment is closed, left open and
+    runs across lines; a region is well formed and its directives are out of
+    form, a nested start spoils a region and a well-formed one of its
+    directive follows, and a page leaves open a start of a directive after
+    a later start of another; a list item stands under prose and indented code under an item;
+    a tab indents; a wikilink is escaped; a line ends in a hyphen; a control
+    character stands in a line; and a heading stands in a fence and out of
+    one. A known page takes drawn lines and keeps its own.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.markdown(generator, ()) for _ in range(_DRAWS)]
+    reached = (
+        r'^```$',
+        r'^~~~~+$',
+        r'^ {1,3}```',
+        r'^ {4,}```',
+        r'^```[^`\n]',
+        r'^``` a`',
+        r'(?<!`)`[^`\n]+`(?!`)',
+        r'(?<!`)``[^`]',
+        r'```x```',
+        r'`a\nb`',
+        r'<!-- c -->',
+        r'<!-- open',
+        r'<!-- a\nb -->',
+        r'^<!-- start: no-lint -->\n(?:.*\n)*?<!-- end: no-lint -->$',
+        r'<!-- start:no-lint -->',
+        r'^<!-- start: (\S+) -->\n<!-- end: \1 -->\n<!-- start: \1 -->\n.*\n<!-- end: \1 -->$',
+        r'<!-- end: (\S+) -->(?:.*\n)*<!-- start: (?!\1 )\S+ -->\n<!-- start: \1 -->$',
+        r'^[a-zA-Z].*\n- item$',
+        r'^- item\n(?:\s*\n)?    \S',
+        r'^\t',
+        r'\\\[\\\[',
+        r'\w-$',
+        r'-\n(?:and|or|nor) ',
+        r'[\x00-\x08\x0b-\x1f\x7f]',
+        r'^# Title$',
+        r'^(?:```|~~~)$\n(?:(?!```|~~~).*\n)*?# \S',
+    )
+    for pattern in reached:
+        assert any(re.search(pattern, value, re.MULTILINE) for value in drawn), pattern
+    assert any('\r\n' in value for value in drawn)
+    assert any(value.endswith('\n') for value in drawn)
+    assert any(('`' not in value) and ('~~~' not in value) for value in drawn)
+    known = ['zebra\n- item\n\n    code']
+    changed = [inputs.markdown(generator, known) for _ in range(_DRAWS)]
+    kept = [value for value in changed if 'zebra' in value]
+    assert _DRAWS * 0.2 < len(kept) < _DRAWS * 0.4
+    assert all(value != known[0] for value in kept)
+
+
+def test_unmasked_text_keeps_the_lines_of_its_masked_one() -> None:
+    """The raw text drawn beside a masked one has its lines, some with a code span before them or in place of a blank line, and now and then one fewer."""
+    generator = random.Random('0/f')
+    masked = 'prose\n- item\n\n- more\n\nend'
+    drawn = [inputs.unmasked(generator, (), masked) for _ in range(_DRAWS)]
+    lines = masked.split('\n')
+    counts = collections.Counter(len(value.split('\n')) for value in drawn)
+    assert set(counts) == {len(lines), len(lines) - 1}
+    assert counts[len(lines) - 1] < _DRAWS * 0.1
+    assert any(value.split('\n')[1].startswith('`') for value in drawn)
+    assert any(value.split('\n')[2] in ('```', '`path/to/a`') for value in drawn)
+    for value in drawn:
+        for raw, line in zip(value.split('\n'), lines, strict=False):
+            assert raw.endswith(line) or not line.strip(), (raw, line)

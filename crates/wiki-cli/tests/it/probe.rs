@@ -51,6 +51,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_key_pattern","rust":"wiki_format::patterns::key_pattern"}
     {"name":"extract_frontmatter","rust":"wiki_format::frontmatter::extract_frontmatter"}
     {"name":"parse_page","rust":"wiki_format::page::parse_page"}
+    {"name":"replace_heading","rust":"wiki_format::page::replace_heading"}
     {"name":"body_words","rust":"wiki_format::page::body_words"}
     {"name":"render_page","rust":"wiki_format::page::render_page"}
     {"name":"match_link_row","rust":"wiki_format::index::match_link_row"}
@@ -59,6 +60,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"render_index","rust":"wiki_format::index::render_index"}
     {"name":"format_link","rust":"wiki_format::index::format_link"}
     {"name":"escape_desc","rust":"wiki_format::index::escape_desc"}
+    {"name":"parse_regions","rust":"wiki_format::scan::parse_regions"}
+    {"name":"no_lint_lines","rust":"wiki_format::scan::no_lint_lines"}
+    {"name":"escaped_wikilink_lines","rust":"wiki_format::scan::escaped_wikilink_lines"}
+    {"name":"hyphen_dangle_lines","rust":"wiki_format::scan::hyphen_dangle_lines"}
+    {"name":"wrapped_marker_lines","rust":"wiki_format::scan::wrapped_marker_lines"}
+    {"name":"control_characters","rust":"wiki_format::scan::control_characters"}
     {"name":"fold_lines","rust":"wiki_format::frontmatter::grammar::fold_lines"}
     {"name":"_uncommented","rust":"wiki_format::frontmatter::grammar::uncommented"}
     {"name":"_properties","rust":"wiki_format::frontmatter::grammar::properties"}
@@ -90,6 +97,10 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_key_at","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::key_at"}
     {"name":"_block_end","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::block_end"}
     {"name":"_field_span","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_span"}
+    {"name":"mask_code","rust":"wiki_format::markdown::mask_code"}
+    {"name":"mask_comments","rust":"wiki_format::markdown::mask_comments"}
+    {"name":"mask_indented_code","rust":"wiki_format::markdown::mask_indented_code"}
+    {"name":"find_heading","rust":"wiki_format::markdown::find_heading"}
     {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
     {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
     {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
@@ -607,6 +618,52 @@ fn an_index_or_page_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `links` is not a list of tuples of a target, a label and a description"}
     {"invalid":"the argument for `links` is not a list of tuples of strings"}
     {"invalid":"the argument for `links` is not a list of tuples of strings"}
+    "##);
+    Ok(())
+}
+
+/// Checks that a mask, the heading of a page and a scan of lint answer as
+/// v1 does: a fence closed only by a run as long, one left open, a span
+/// across a line and runs of another length inside one, a comment left open,
+/// indented code after a tab and inside a list, a heading behind a fence and
+/// one too far indented, regions that nest and dangle, a set of lines in the
+/// order of its JSON text, a marker under a line a fence blanked, v1's
+/// `IndexError` where the masked text runs past the raw one, and control
+/// characters by their code points. Each answer was checked against v1.
+#[test]
+fn a_markdown_or_scan_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "mask_code", "args": {"text": "```\n# in\n~~~\n```` \nb `c\nd` e ``f` g"}}"##,
+        r##"{"name": "mask_code", "args": {"text": "~~~\n```\nnever closed"}}"##,
+        r##"{"name": "mask_comments", "args": {"text": "keep <!-- a\nb --> keep <!-- open"}}"##,
+        r##"{"name": "mask_indented_code", "args": {"text": "para\n\n\tcode\n  \n    more\nback\n- item\n\n    still the list"}}"##,
+        r##"{"name": "find_heading", "args": {"text": "```\n# not\n```\n   # `Title`"}}"##,
+        r##"{"name": "find_heading", "args": {"text": "    # too far\n#Title"}}"##,
+        r##"{"name": "replace_heading", "args": {"content": "~~~\n# not\n~~~\n# Old\n# Second", "name": "New"}}"##,
+        r##"{"name": "parse_regions", "args": {"masked": "<!-- start: no-lint -->\n<!-- start: a -->\n<!-- end: no-lint -->\n<!-- start: a -->\n<!-- end: a -->\n<!-- end: b -->\n<!-- start: no-lint -->\n<!-- end: no-lint -->\n<!-- start: c -->"}}"##,
+        r##"{"name": "no_lint_lines", "args": {"masked": "a\na\na\na\na\na\na\na\n<!-- start: no-lint -->\nb\n<!-- end: no-lint -->"}}"##,
+        r##"{"name": "escaped_wikilink_lines", "args": {"masked": "\\[\\[a|b]]\n[\\[a|b]]\nx \\[[y"}}"##,
+        r##"{"name": "hyphen_dangle_lines", "args": {"masked": "twenty-\nclass\nthirty- \nand more\nn\u00b2-\n  x"}}"##,
+        r##"{"name": "wrapped_marker_lines", "args": {"masked": "prose\n- wrapped\n\n- list\n  - nested\n * item\ntext\n - mark", "text": "prose\n- wrapped\n```\n- list\n  - nested\n * item\ntext\n`a` - mark"}}"##,
+        r##"{"name": "wrapped_marker_lines", "args": {"masked": "prose\n\n", "text": "prose"}}"##,
+        r##"{"name": "control_characters", "args": {"text": "a\fb\n\tok\n\u0001\u007f"}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":"\n\n\n\nb \n e ``f` g"}
+    {"returned":"\n\n"}
+    {"returned":"keep \n keep <!-- open"}
+    {"returned":"para\n\n\n  \n\nback\n- item\n\n    still the list"}
+    {"returned":{"items":[3,"`Title`"],"~":"tuple"}}
+    {"returned":null}
+    {"returned":"~~~\n# not\n~~~\n# New\n# Second"}
+    {"returned":{"items":[{"items":[["no-lint",[{"items":[1,3],"~":"tuple"},{"items":[7,8],"~":"tuple"}]]],"~":"map"},["Nested '<!-- start: a -->' (line 4)","Dangling '<!-- end: b -->' (line 6)","Dangling '<!-- start: c -->' (line 9)"]],"~":"tuple"}}
+    {"returned":{"items":[10,11,9],"~":"set"}}
+    {"returned":[1,3]}
+    {"returned":[1,5]}
+    {"returned":[2]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":[{"items":[1,"U+000C"],"~":"tuple"},{"items":[3,"U+0001"],"~":"tuple"},{"items":[3,"U+007F"],"~":"tuple"}]}
     "##);
     Ok(())
 }

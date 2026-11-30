@@ -1516,9 +1516,10 @@ def _pooled(
     """Yield a case for every value of the pool of each parameter that has one.
 
     The parameter takes the value, every other parameter whose kind fixes
-    its value takes that one, and the rest are drawn. A parameter whose kind
-    cuts the values takes each distinct part once, with the first value that
-    holds it as the case's origin. The draws of a joint row ask
+    its value takes that one, one whose kind copies the parameter it is
+    drawn beside takes the value too, and the rest are drawn. A parameter
+    whose kind cuts the values takes each distinct part once, with the first
+    value that holds it as the case's origin. The draws of a joint row ask
     ``reference``, the probe of the reference side.
     """
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
@@ -1541,7 +1542,8 @@ def _pool_values(
     """Yield the arguments each value of a pool gives a case, with the file the value comes from.
 
     The parameter whose kind names the pool takes the value or its part,
-    and every other parameter whose kind fixes its value takes that one.
+    every other parameter whose kind fixes its value takes that one, and one
+    whose kind copies the parameter it is drawn beside takes the value too.
     """
     for taking, kind in kinds.items():
         fixed = {
@@ -1549,6 +1551,11 @@ def _pool_values(
             for parameter, other in kinds.items()
             if (parameter != taking) and (other.fixed is not None)
         }
+        copied = [
+            parameter
+            for parameter, other in kinds.items()
+            if other.copied and (other.beside == taking)
+        ]
         given: set[str] = set()
         for value, origin in held.get(kind.pool, ()):
             for part in _parts(kind, value):
@@ -1557,7 +1564,7 @@ def _pool_values(
                     if spelled in given:
                         continue
                     given.add(spelled)
-                yield {**fixed, taking: part}, origin
+                yield {**fixed, **dict.fromkeys(copied, part), taking: part}, origin
 
 
 def _joined(
