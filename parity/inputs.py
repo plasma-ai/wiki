@@ -507,7 +507,8 @@ _BLOCK_COLONS = (':', ' : ', ':\t', ':  ', ' :', ': \t')
 # the values of a field that leave a block one a strict reader composes:
 # plain scalars a resolver gives each tag, quoted ones with their escapes,
 # block scalars, values that run over lines, flow and block collections with
-# a key named twice inside them, anchors with aliases that name them, tags
+# a key named twice inside them, in two mappings of one line among them,
+# anchors with aliases that name them, tags
 # that state a type or resolve one, and the characters the parser alone
 # breaks a line at
 _BLOCK_SOUND = (
@@ -521,6 +522,8 @@ _BLOCK_SOUND = (
     '[a, b]', '[a, [b, c]]', '{a: 1, b: 2}', '{a: 1, a: 2}', '[{a: 1, a: 2}]',
     '{a: {b: 1, b: 2}}', '[a,\n  b]', '{a: 1,\n  b: 2}', '[\n  a\n ]',
     '{[a]: b}', '{? a : b, ? a : c}', '{a: 1, a: 2, a: 3}',
+    '{{a: 1, a: 2}: {b: 1, b: 2}}', '{x: {a: 1, a: 2}, y: {b: 1, b: 2}}',
+    '[{a: 1, a: 2}, {b: 1, b: 2}, [{c: 1, c: 2}]]',
     '\n- a\n- b', '\n  - a\n  - b', '\n- a: 1\n  a: 2', '\n  x: 1\n  y: 2',
     '\n  x: 1\n  x: 2', '\n  x:\n    y: 1\n    y: 2', '\n  ? [a]\n  : b',
     '\n  [a]: b', '\n  x: 1\n  "x": 2\n  y: {z: 1, z: 2}',
@@ -564,6 +567,8 @@ _BLOCK_GROUPS = (
     'KEY:\n  x: 1\n  x: 2\n  y: {z: 1, z: 2}\nKEY: w\n',
     'KEY: {a: 1, a: 2}\nj: [{b: 1, b: 2}]\nj: {c: 1, c: 2}\n',
     'j:\n  text\nKEY: v\n more\n', '[KEY]: v\n{KEY: w}: x\nKEY: y\nKEY: z\n',
+    'KEY: {a: 1, a: 2}\x85j: {b: 1, b: 2}\n', '? {a: 1, a: 2}\n: {b: 1, b: 2}\n',
+    '{a: 1, a: 2}: {b: 1, b: 2}\nKEY: v\nKEY: {c: 1, c: 2}\n',
 )  # fmt: skip
 # parts a reader rejects by what one line is to another: an anchor stated
 # twice, a second document, a bracket or a quote left open above a field,
