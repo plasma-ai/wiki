@@ -154,6 +154,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"LIST_MARKER_LINE","operations":["search","match","fullmatch","finditer"],"pattern":" {0,3}(?:[-*+]|\\d{1,9}[.)])(?:\\s|$)","rust":"wiki_format::patterns::LIST_MARKER_LINE"}
     {"flags":"","name":"HEADING","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}# (.+)$","rust":"wiki_format::patterns::HEADING"}
     {"flags":"s","name":"HTML_COMMENT","operations":["search","match","fullmatch","finditer"],"pattern":"<!--.*?-->","rust":"wiki_format::patterns::HTML_COMMENT"}
+    {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["search","match","fullmatch","finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     "#);
     Ok(())
 }

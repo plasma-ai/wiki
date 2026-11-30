@@ -132,7 +132,7 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
             let line = json!({"name": entry.name, "rust": (entry.home)()});
             output.data(&line.to_string())?;
         }
-        for entry in format::patterns::ENTRIES {
+        for entry in pattern_entries() {
             let mut line = json!({
                 "name": entry.name,
                 "rust": entry.home,
@@ -184,6 +184,14 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(yaml::ENTRIES)
 }
 
+/// Returns every pattern the probe answers for, in the order `--list` prints
+/// them, after the functions.
+fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
+    format::patterns::ENTRIES
+        .iter()
+        .chain(pytext::json::PATTERNS)
+}
+
 /// Answers the request one line of stdin holds, for a function or for a
 /// pattern.
 fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
@@ -191,8 +199,7 @@ fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
     let function = entries()
         .find(|entry| entry.name == request.name())
         .map(|entry| entry.answer);
-    let pattern = format::patterns::ENTRIES
-        .iter()
+    let pattern = pattern_entries()
         .find(|entry| entry.name == request.name())
         .map(|entry| entry.answer);
     let answer = function

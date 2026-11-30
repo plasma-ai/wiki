@@ -8,9 +8,12 @@ use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::LoadError;
 
+use crate::command::probe::PatternEntry;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
+use crate::command::probe::format::patterns::OPERATIONS;
+use crate::command::probe::format::patterns::operated;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -36,6 +39,17 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: json_dumps,
     },
 ];
+
+/// The pattern v1's strict reader counts the nesting of a text with, under
+/// the name its row of the format map states, with every operation.
+pub(in crate::command::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
+    name: "JSON_NESTING_TOKEN",
+    home: "wiki_pytext::json::NESTING_TOKEN",
+    text: Some(|| json::NESTING_TOKEN.as_str()),
+    flags: || json::NESTING_TOKEN.flags(),
+    operations: &OPERATIONS,
+    answer: |arguments| operated(&json::NESTING_TOKEN, arguments),
+}];
 
 /// Answers the value v1's strict reader reads from `text`, in the form of
 /// an answer: an object as a tagged mapping of its pairs.
