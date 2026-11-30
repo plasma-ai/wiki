@@ -178,13 +178,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "_is_unset_field",
         home: || any::type_name_of_val(&Frontmatter::is_unset_field),
-        answer: |arguments| {
-            let block = Frontmatter::new(arguments.text("frontmatter")?);
-            let key = arguments.text("key")?;
-            Ok(ProbeOutcome::Returned(Value::Bool(
-                block.is_unset_field(key),
-            )))
-        },
+        answer: is_unset_field,
     },
 ];
 
@@ -223,13 +217,36 @@ fn field_line_ranges(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Inva
     Ok(ProbeOutcome::Returned(scan::set(&ranges)))
 }
 
+/// Answers whether `key` is unset, or the `IndexError` v1 raises where the
+/// line grammar reads the block and the first line of the field of `key`
+/// holds no colon, as where `key` holds a line break. No caller of v1's asks
+/// for such a key.
+fn is_unset_field(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let block = Frontmatter::new(arguments.text("frontmatter")?);
+    let key = arguments.text("key")?;
+    let first_line = block
+        .field_text(key)
+        .and_then(|text| text.split('\n').next());
+    if block.scalar_fields().is_none() && first_line.is_some_and(|line| !line.contains(':')) {
+        return Ok(past_list());
+    }
+    Ok(ProbeOutcome::Returned(Value::Bool(
+        block.is_unset_field(key),
+    )))
+}
+
 /// Returns whether v1 splits the key line of the field of `key` at a colon it
 /// does not hold: where a strict reader composes the value of `key` as a
 /// collection, and the line the composed block names as its key line holds
 /// no colon. v1 reads every collection's text from after that colon, and in
 /// a body two byte order marks open it names each key line a character
-/// early, which is the line above it.
+/// early, which is the line above it. A page can hold such a body, and
+/// `wiki search` reads `tags` of every page.
 fn splits_past_a_key_line(block: &Frontmatter, key: &str) -> bool {
+    // TODO: drop this guard and the colon test in `Frontmatter::read_field`
+    // once v1 reads such a collection without raising, because the engine
+    // reads no value where v1 fails the command, a difference the registry
+    // does not hold.
     let collection = block
         .scalar_fields()
         .and_then(|fields| fields.iter().find(|field| field.key == key))

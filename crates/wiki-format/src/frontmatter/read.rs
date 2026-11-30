@@ -167,6 +167,10 @@ impl Frontmatter {
     /// A carriage return reads as the line break it is, since every caller
     /// reads the value by lines, and a NUL is dropped, since git reads a
     /// file that holds one as binary.
+    ///
+    /// A collection whose key line, as the composed block places it, holds
+    /// no colon reads as no value, where v1 fails the command: in a body two
+    /// byte order marks open, each key line is placed on the line above it.
     pub fn read_field(&self, key: &str) -> Option<Cow<'_, str>> {
         let Some(fields) = self.scalar_fields() else {
             return self
@@ -504,6 +508,12 @@ impl Frontmatter {
     /// The line grammar asks the repair's own test of no value of the field
     /// as written, since a value unquoted first would read an authored
     /// `'null'` as the word that unsets it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the line grammar reads the block and `key` holds a line
+    /// break: the field's first line is then no key line, and a key line
+    /// holds the colon after its key.
     pub fn is_unset_field(&self, key: &str) -> bool {
         if let Some(fields) = self.scalar_fields() {
             return match field_of(fields, key) {

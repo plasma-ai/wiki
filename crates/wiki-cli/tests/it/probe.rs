@@ -587,11 +587,12 @@ fn a_span_function_answers_as_python_does() -> TestResult {
 /// with an indentation indicator, a carriage return and a NUL read away, a
 /// collection's lines, a bare key, v1's `IndexError` where a body two byte
 /// order marks open names a key line a line early, the unset and the authored
-/// `null`, a quoted value and a flow collection over lines, a block scalar
-/// cut short or with no body, the controls of a quoted value, a search of a
-/// line under each of the three states of its key, the lines of fields and
-/// v1's `IndexError` where the lines end above the block, and a text joined
-/// into one line. Each answer was checked against v1.
+/// `null`, v1's `IndexError` where the line grammar reads the field of a key
+/// with a line break, a quoted value and a flow collection over lines, a
+/// block scalar cut short or with no body, the controls of a quoted value, a
+/// search of a line under each of the three states of its key, the lines of
+/// fields and v1's `IndexError` where the lines end above the block, and a
+/// text joined into one line. Each answer was checked against v1.
 #[test]
 fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -613,6 +614,7 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
         r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: > # c\n---", "key": "desc"}}"##,
         r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: |", "key": "desc"}}"##,
         r##"{"name": "_is_unset_field", "args": {"frontmatter": "---\ntitle: null\nx: [\n---", "key": "title"}}"##,
+        r##"{"name": "_is_unset_field", "args": {"frontmatter": "---\na\nb: x\nx: [\n---", "key": "a\nb"}}"##,
         r##"{"name": "_scalar_fields", "args": {"frontmatter": "---\nname: a\ntags: [b]\ndesc: |\n  c\n---"}}"##,
         r##"{"name": "is_collection_field", "args": {"frontmatter": "---\ntags: [b]\n---", "key": "tags"}}"##,
         r##"{"name": "quoted_controls", "args": {"frontmatter": "---\ndesc: \"a\\tb\\x01\\t\\N\\u2028\"\n---", "key": "desc"}}"##,
@@ -644,6 +646,7 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     {"returned":""}
     {"returned":null}
     {"returned":true}
+    {"raised":"IndexError","text":"list index out of range"}
     {"returned":{"items":[["name",{"items":["a",null,"tag:yaml.org,2002:str"],"~":"tuple"}],["tags",null],["desc",{"items":["c\n","|","tag:yaml.org,2002:str"],"~":"tuple"}]],"~":"map"}}
     {"returned":true}
     {"returned":[{"items":["U+0009","\\t"],"~":"tuple"},{"items":["U+0001",null],"~":"tuple"},{"items":["U+0085","\\N"],"~":"tuple"},{"items":["U+2028","\\L"],"~":"tuple"}]}

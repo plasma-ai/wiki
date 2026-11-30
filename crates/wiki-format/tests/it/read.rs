@@ -4,21 +4,22 @@
 //! The differential holds each reader to v1 on drawn blocks and on every
 //! block of the corpora, through the composed block and through the line
 //! grammar. This test pins that no block, key or line makes a reader panic,
-//! including the lines v1 reads past the end of.
+//! including the lines v1 reads past the end of, but for the one input
+//! `is_unset_field` states it panics on.
 
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
 use wiki_format::LineKey;
 
 /// The keys every reader is asked for: those v1 reads, and others a drawn
-/// block holds.
-const KEYS: [&str; 7] = ["name", "title", "desc", "category", "tags", "k", ""];
+/// block holds, one of them across two lines.
+const KEYS: [&str; 8] = ["name", "title", "desc", "category", "tags", "k", "", "a\nk"];
 
 /// Returns the pieces a drawn block is made of: fences, keys and their
-/// colons, quotes left open and closed with escapes inside, the headers of
-/// block scalars, flow brackets, items, comments, node properties, byte
-/// order marks, indentation, characters of every width in UTF-8, and
-/// whatever else a text holds.
+/// colons, a key across two lines, quotes left open and closed with escapes
+/// inside, the headers of block scalars, flow brackets, items, comments,
+/// node properties, byte order marks, indentation, characters of every width
+/// in UTF-8, and whatever else a text holds.
 fn block() -> impl Strategy<Value = String> {
     let marks = vec![
         "---\n",
@@ -34,6 +35,7 @@ fn block() -> impl Strategy<Value = String> {
         "category: ",
         "tags:",
         "k:",
+        "a\nk:",
         ": ",
         "- ",
         "# c",
@@ -80,8 +82,11 @@ proptest! {
         let _ = (block.comment_cuts_desc(), block.scalar_fields(), block.line_keys());
         for key in KEYS {
             let _ = (block.read_field(key), block.read_field_lines(key));
-            let _ = (block.is_unset_field(key), block.is_collection_field(key));
-            let _ = block.quoted_controls(key);
+            let _ = (block.is_collection_field(key), block.quoted_controls(key));
+            // A key with a line break is the input it states it panics on.
+            if !key.contains('\n') {
+                let _ = block.is_unset_field(key);
+            }
         }
         let lines: Vec<&str> = text.split('\n').collect();
         for line in &lines {
