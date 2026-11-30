@@ -1,9 +1,10 @@
-//! Tests for the regex gateway: Python's patterns, run on native engines as
-//! Python runs them.
+//! Tests for the regex gateway: what the function differential cannot show.
 //!
-//! Each expected answer is what CPython 3.14's `re` gives. The function
-//! differential holds the gateway to the oracle's interpreter on drawn cases;
-//! these tests pin the rules by name.
+//! The differential holds every operation to Python's `re` on drawn cases,
+//! so these tests pin the rest: the place Python names for an error and the
+//! construct a refusal names, which no answer compares; both sides of each
+//! limit; the parser's warnings; that no text panics; and what the Rust
+//! shape adds, a fallible search and a pattern shared between threads.
 
 use std::sync::LazyLock;
 use std::thread;
@@ -14,7 +15,6 @@ use wiki_pytext::re;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Construct;
 use wiki_pytext::re::Flags;
-use wiki_pytext::re::InvalidReplacementError;
 use wiki_pytext::re::ParseWarningKind;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
@@ -26,152 +26,6 @@ use crate::support::TestResult;
 static HEADING: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"^(#+) +\b(\w+)$", Flags::default()).expect("the pattern should compile")
 });
-
-/// Checks that a search finds the match Python's finds, with the text of
-/// each group, on the rules where Python's `re` and the native engines part:
-/// its word, digit and space classes, `\b` from its word class, `$` before a
-/// final newline, its case folding, and its flags.
-#[test_case(r"(?P<word>\w+)", "", "n² + é", Some(&[Some("n²"), Some("n²")]); "word class")]
-#[test_case(r"\bn\b", "", "n² n", Some(&[Some("n")]); "boundary of the word class")]
-#[test_case(r"\d+", "", "٣4", Some(&[Some("٣4")]); "digit class")]
-#[test_case(r"\s+", "", "a\x1c\u{85}b", Some(&[Some("\x1c\u{85}")]); "space class")]
-#[test_case(r"[^\W\d]+", "", "1ab2", Some(&[Some("ab")]); "class of negated classes")]
-#[test_case(r"foo$", "", "foo\n", Some(&[Some("foo")]); "dollar before a final newline")]
-#[test_case(r"foo$", "", "foo\n\n", None; "dollar before another newline")]
-#[test_case(r"a\Z", "", "a\n", None; "end of the text")]
-#[test_case(r"^b", "m", "a\nb", Some(&[Some("b")]); "multiline")]
-#[test_case(r"k", "i", "\u{212a}", Some(&[Some("\u{212a}")]); "kelvin sign under ignore case")]
-#[test_case(r"ſ+", "i", "sS", Some(&[Some("sS")]); "long s under ignore case")]
-#[test_case(r"a.b", "", "a\nb", None; "dot")]
-#[test_case(r"a.b", "s", "a\nb", Some(&[Some("a\nb")]); "dot under dotall")]
-#[test_case(r" a b # c", "x", "ab", Some(&[Some("ab")]); "verbose")]
-#[test_case(r"(?<=a)b", "", "ab", Some(&[Some("b")]); "lookbehind")]
-#[test_case(r"(a+)\1", "", "aaaaa", Some(&[Some("aaaa"), Some("aa")]); "backreference")]
-#[test_case(r"(a)|b", "", "b", Some(&[Some("b"), None]); "group that takes no part")]
-fn search_finds_what_python_finds(
-    pattern: &str,
-    flags: &str,
-    text: &str,
-    expected: Option<&[Option<&str>]>,
-) -> TestResult {
-    let pattern = Pattern::new(pattern, letters(flags))?;
-    let found = pattern.search(text).map(|matched| {
-        (0..=pattern.groups())
-            .map(|group| matched.get(group))
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(found.as_deref(), expected);
-    assert_eq!(pattern.is_match(text), expected.is_some());
-    assert_eq!(pattern.try_is_match(text)?, expected.is_some());
-    Ok(())
-}
-
-/// Checks that a match at the start, and one over the whole text, are
-/// Python's: `fullmatch` tries every way to cover the text.
-#[test]
-fn match_and_fullmatch_are_anchored_as_python_anchors_them() -> TestResult {
-    let pattern = Pattern::new("a|ab", Flags::default())?;
-    assert_eq!(
-        pattern.match_start("ab").map(|matched| matched.range()),
-        Some(0..1)
-    );
-    assert_eq!(
-        pattern.fullmatch("ab").map(|matched| matched.range()),
-        Some(0..2)
-    );
-    assert_eq!(
-        pattern.try_fullmatch("abc")?.map(|matched| matched.range()),
-        None
-    );
-    assert!(
-        Pattern::new("b", Flags::default())?
-            .match_start("ab")
-            .is_none()
-    );
-    Ok(())
-}
-
-/// Checks that the operations that step through a text step as Python's do:
-/// an empty match counts, also straight after another match, and after one
-/// the next match starts at the same place only if it is not empty.
-#[test]
-fn stepping_through_a_text_is_pythons() -> TestResult {
-    let stars = Pattern::new("x*", Flags::default())?;
-    assert_eq!(
-        stars.sub(&Replacement::new("-", &stars)?, "abxd"),
-        "-a-b--d-"
-    );
-    let pieces = stars.split("axbc");
-    assert_eq!(
-        pieces,
-        [
-            Some(""),
-            Some("a"),
-            Some(""),
-            Some("b"),
-            Some("c"),
-            Some("")
-        ]
-    );
-    let boundary = Pattern::new(r"\b", Flags::default())?;
-    let starts: Vec<usize> = boundary
-        .finditer("a b")
-        .map(|matched| matched.start())
-        .collect();
-    assert_eq!(starts, [0, 1, 2, 3]);
-    Ok(())
-}
-
-/// Checks the lists of `split` and `findall` for a pattern with groups: a
-/// group that took no part is `None` in `split` and empty in `findall`,
-/// whose list is flat.
-#[test]
-fn split_and_findall_give_the_groups_of_each_match() -> TestResult {
-    let pattern = Pattern::new("(-)|x", Flags::default())?;
-    assert_eq!(
-        pattern.split("a-bxc"),
-        [Some("a"), Some("-"), Some("b"), None, Some("c")]
-    );
-    let pattern = Pattern::new("(a)(b)?", Flags::default())?;
-    assert_eq!(pattern.findall("aab"), ["a", "", "a", "b"]);
-    let words = Pattern::new(r"\w+", Flags::default())?;
-    assert_eq!(words.findall("é n² _"), ["é", "n²", "_"]);
-    Ok(())
-}
-
-/// Checks that a replacement reads Python's references to a group, and that
-/// one Python rejects is rejected for the same reason.
-#[test]
-fn a_replacement_reads_references_as_python_does() -> TestResult {
-    let pattern = Pattern::new(r"(?P<n>\w)", Flags::default())?;
-    let replacement = Replacement::new(r"<\g<n>\1\g<0>>", &pattern)?;
-    assert_eq!(pattern.sub(&replacement, "ab"), "<aaa><bbb>");
-    let unknown = Replacement::new(r"\g<nope>", &pattern);
-    assert!(
-        matches!(&unknown, Err(InvalidReplacementError::UnknownGroup { name }) if name == "nope"),
-        "{unknown:?}"
-    );
-    let invalid = Replacement::new(r"\9", &pattern);
-    assert!(
-        matches!(
-            invalid,
-            Err(InvalidReplacementError::Invalid {
-                position: Some(1),
-                ..
-            })
-        ),
-        "{invalid:?}"
-    );
-    Ok(())
-}
-
-/// Checks that `escape` puts a backslash where Python's does, and leaves a
-/// text with nothing to escape as it is.
-#[test]
-fn escape_is_pythons() {
-    assert_eq!(re::escape("a.b c\n#"), "a\\.b\\ c\\\n\\#");
-    assert_eq!(re::escape("plain"), "plain");
-}
 
 /// Checks that a pattern Python rejects is invalid, with the place Python
 /// names, also where it holds a construct the gateway refuses.
@@ -394,15 +248,5 @@ proptest! {
         }
         rebuilt.push_str(pieces.next().copied().flatten().unwrap_or_default());
         prop_assert_eq!(rebuilt, text);
-    }
-}
-
-/// Returns the flags the letters `i`, `m`, `s` and `x` name.
-fn letters(letters: &str) -> Flags {
-    Flags {
-        ignore_case: letters.contains('i'),
-        multiline: letters.contains('m'),
-        dot_all: letters.contains('s'),
-        verbose: letters.contains('x'),
     }
 }
