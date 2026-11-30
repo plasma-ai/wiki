@@ -223,6 +223,11 @@ def _turns(name: str, values: Sequence[Any], *, judged: str = '') -> inputs.Kind
     )
 
 
+def _nested(depth: int) -> str:
+    """Return a pattern of one literal inside ``depth`` nested groups."""
+    return '(' * depth + 'a' + ')' * depth
+
+
 def _python(reference: side.Side) -> pathlib.Path:
     """Return the interpreter of a v1 side, which its command line opens with."""
     return pathlib.Path(reference.argv[0])
@@ -541,11 +546,16 @@ def test_error_of_re_is_held_without_its_words(
     engine raises on two of them, once in other words and once under
     another type: both agree with the reference side and are counted. It
     refuses the third, which the judge calls inside the set since ``re``
-    rejects it, and returns a value for the fourth: both show. ``re`` runs
-    the fifth, so an engine that raises on it shows too. The engine refuses
-    the last pattern twice: under the flag ``i`` the judge calls it outside
-    the set, for a backreference compared without case, and under no flag
-    it shows.
+    rejects it and its groups nest no deeper than a second engine's parser
+    reads, and returns a value for the fourth: both show. ``re`` runs the
+    fifth, so an engine that raises on it shows too. The engine refuses the
+    next pattern twice: under the flag ``i`` the judge calls it outside the
+    set, for a backreference compared without case, and under no flag it
+    shows. It refuses two patterns ``re`` rejects after their groups: the
+    judge calls the one nested 101 deep outside the set, past what that
+    parser reads, and the one nested 100 deep shows. ``regex_verdict`` of a
+    pattern nested past Python's own stack raises ``RecursionError``, and an
+    engine's refusal of it is judged as any refusal is, by depth.
     """
     words = {'raised': 'PatternError', 'text': 'words of its own'}
     drawn = [
@@ -556,6 +566,8 @@ def test_error_of_re_is_held_without_its_words(
         ('x+', '', words),
         ('(a)\\1', 'i', {'refused': 'not supported'}),
         ('(a)\\1', '', {'refused': 'not supported'}),
+        (_nested(101) + '(', '', {'refused': 'not supported'}),
+        (_nested(100) + '(', '', {'refused': 'not supported'}),
     ]
     edits = [
         (
@@ -586,9 +598,35 @@ def test_error_of_re_is_held_without_its_words(
         (item.case.args['pattern'], item.case.args['flags'])
         for item in result.differences
     ]
-    assert shown == [(')', ''), ('[z-a]', ''), ('x+', ''), ('(a)\\1', '')]
+    assert shown == [
+        (')', ''),
+        ('[z-a]', ''),
+        ('x+', ''),
+        ('(a)\\1', ''),
+        (_nested(100) + '(', ''),
+    ]
     assert result.differences[0].expected['raised'] == 'PatternError'
-    assert result.report['functions']['re_search']['excused'] == 3
+    assert result.report['functions']['re_search']['excused'] == 4
+    assert result.findings == ()
+    deep = {'pattern': _nested(3_000), 'flags': '', 'texts': ['a']}
+    edits = [({'name': 'regex_verdict', 'args': deep}, {'refused': 'not supported'})]
+    second = _engine(tmp_path, engine, named, listed=['regex_verdict'], edits=edits)
+    row = {
+        'pattern': _turns('pattern', [deep['pattern']], judged='regex'),
+        'flags': _turns('flags', [''], judged='flags'),
+        'texts': _turns('texts', [deep['texts']]),
+    }
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters={'regex_verdict': row},
+        cases=1,
+        work=tmp_path / 'verdict',
+    )
+    assert result.differences == ()
+    assert result.report['functions']['regex_verdict']['excused'] == 1
     assert result.findings == ()
 
 
