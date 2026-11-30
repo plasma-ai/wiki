@@ -142,8 +142,9 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
 
     Each node the supported set names is drawn, so is a construct outside
     it, and so is a pattern ``re`` rejects, whose error an engine must give
-    too. Some are v1's own patterns, changed. None names a character, which
-    an engine reads from a table of names it may not hold.
+    too. Some are v1's own patterns, changed. Some name a character, which
+    an engine with no table of names refuses, and some of those name one
+    ``re`` does not hold.
     """
     generator = random.Random('0/f')
     drawn = [inputs.pattern(generator, ()) for _ in range(_PATTERNS)]
@@ -167,7 +168,9 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     assert sum(
         any(value in literal for literal in literals) for value in drawn if value
     )
-    assert not any('\\N{' in value for value in drawn)
+    named = [value for value in drawn if '\\N{' in value]
+    assert named
+    assert any('\\N{PARITY NO SUCH NAME}' in value for value in named)
 
 
 def test_deep_patterns_nest_either_side_of_each_limit() -> None:

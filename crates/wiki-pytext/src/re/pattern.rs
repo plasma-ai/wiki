@@ -59,7 +59,9 @@ pub enum Construct {
     ConditionalGroup,
     /// The flag `a`, inline for the pattern or for a group.
     AsciiFlag,
-    /// `\N{...}`.
+    /// `\N{...}`, whether or not Python holds the name, and whatever error
+    /// the pattern holds: without a table of names the gateway cannot tell
+    /// which error Python gives.
     NamedCharacter,
     /// A backreference where the ignore-case flag holds.
     IgnoreCaseBackreference,
@@ -97,7 +99,7 @@ pub enum CompileError {
         position: Option<usize>,
     },
     /// Python compiles the pattern, and it holds a construct outside the
-    /// supported set.
+    /// supported set; or the pattern names a character.
     #[error("unsupported construct: {construct}")]
     Unsupported {
         /// The first such construct of the pattern.
@@ -197,8 +199,8 @@ impl Pattern {
     ///
     /// Returns [`CompileError::Invalid`] for a pattern Python rejects,
     /// [`CompileError::Unsupported`] for one that holds a construct outside
-    /// the supported set, and [`CompileError::Native`] for one the native
-    /// engine refuses.
+    /// the supported set or names a character, and [`CompileError::Native`]
+    /// for one the native engine refuses.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
         let tree = parse::parse(text, flags).tree?;
         if tree.depth > NESTING_LIMIT {

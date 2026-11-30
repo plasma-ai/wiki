@@ -25,6 +25,7 @@ from .conftest import NOW, _needs_git
 __all__ = [
     'test_judge_draws_the_line_of_the_supported_set',
     'test_judge_judges_nesting_by_depth_alone',
+    'test_judge_calls_a_named_character_outside_the_set',
     'test_classifier_excuses_only_its_own_frame',
     'test_forbidden_exit_code_is_excused_only_with_a_refusal',
 ]
@@ -40,6 +41,8 @@ _INSIDE = (
 _EMPTY_REPEAT = 'repeat of what can match the empty text'
 # the reason the judge gives groups nested too deep
 _DEEP = 'groups nested too deep'
+# the reason the judge gives a named character
+_NAMED = 'named character'
 # the prefixes a library's text follows: in a malformed settings file, behind
 # an invalid query, and behind an invalid pattern
 _MALFORMED = b'Error: Malformed JSON in .wiki/settings.json: '
@@ -215,6 +218,66 @@ def test_judge_judges_nesting_by_depth_alone(
     an error past the groups, or runs out of its own stack.
     """
     answer = judge.ask(kind='regex', pattern=pattern)
+    assert answer['outside'] == outside
+    assert (answer['error'] is not None) == error
+
+
+@pytest.mark.parametrize(
+    argnames=('pattern', 'flags', 'error', 'outside'),
+    argvalues=[
+        (r'\N{LATIN SMALL LETTER A}', '', False, [_NAMED]),
+        (r'[\N{LATIN SMALL LETTER A}-z]', '', False, [_NAMED]),
+        # a name `re` does not hold
+        (r'\N{PARITY NO SUCH NAME}', '', True, [_NAMED]),
+        # a range with a named end, out of order
+        (r'[b-\N{LATIN SMALL LETTER A}]', '', True, [_NAMED]),
+        (r'[\N{PARITY NO SUCH NAME}-a]', '', True, [_NAMED]),
+        # a named character in a class under a scoped verbose flag, where `#`
+        # opens no comment
+        ('(?x:[#\\N{PARITY NO SUCH NAME}] # \\N{X}\n)', '', True, [_NAMED]),
+        # spellings that name no character
+        ('(?x) # \\N{PARITY NO SUCH NAME}\na', '', False, []),
+        (r'# \N{PARITY NO SUCH NAME}', 'x', False, []),
+        (r'(?#\N{PARITY NO SUCH NAME})a', '', False, []),
+        (r'\\N{2}', '', False, []),
+        # an error of another kind past a named character, and one the parser
+        # stops at before it
+        (r'\N{PARITY NO SUCH NAME}(', '', True, [_NAMED]),
+        (r'[\N{LATIN SMALL LETTER A}z-a]', '', True, [_NAMED]),
+        (r')\N{LATIN SMALL LETTER A}', '', True, []),
+        (r'\N{LATIN SMALL LETTER A', '', True, []),
+    ],
+    ids=[
+        'named character',
+        'named range',
+        'unknown name',
+        'named range out of order',
+        'unknown name in a range',
+        'class under a scoped verbose flag',
+        'verbose comment',
+        'comment under the flag x',
+        'comment group',
+        'escaped backslash',
+        'error past an unknown name',
+        'bad range beside a named character',
+        'error before a named character',
+        'name cut short',
+    ],
+)
+def test_judge_calls_a_named_character_outside_the_set(
+    judge: classify.Judge,
+    pattern: str,
+    flags: str,
+    error: bool,
+    outside: list[str],
+) -> None:
+    r"""A named character, ``\N{...}``, puts a pattern outside the set where the parser reads one.
+
+    An engine with no table of names refuses it whatever ``re`` makes of
+    the pattern, since it cannot tell which error Python gives past the
+    name; a pattern whose parser stops before a name stays inside.
+    """
+    answer = judge.ask(kind='regex', pattern=pattern, flags=flags)
     assert answer['outside'] == outside
     assert (answer['error'] is not None) == error
 

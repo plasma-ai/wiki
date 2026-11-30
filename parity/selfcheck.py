@@ -103,6 +103,8 @@ _REFUSED_ZONE = {
 }
 # a pattern of groups nested as deep as a second engine compiles them
 _NESTED = '(' * judge.NESTING_LIMIT + _ABSENT + ')' * judge.NESTING_LIMIT
+# a named character, which a pattern holds or a comment group of it hides
+_NAMED = r'\N{LATIN SMALL LETTER Z}'
 # a zone file that only the `tzdata` package holds: TZif, one type, UTC
 _ZONES = 'zones'
 _TZIF = (
@@ -289,6 +291,23 @@ FIXTURES = (
         entry='D3',
         tree='snapshot',
         args=('match', _NESTED),
+        edit=_REFUSED,
+        codes=frozenset({0, 1}),
+        shows=(('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
+    ),
+    Fixture(
+        name='named character',
+        entry='D3',
+        tree='snapshot',
+        args=('match', f'{_NAMED}{_ABSENT}'),
+        edit=_REFUSED,
+        codes=frozenset({0, 1}),
+    ),
+    Fixture(
+        name='commented name',
+        entry='D3',
+        tree='snapshot',
+        args=('match', f'(?#{_NAMED}){_ABSENT}'),
         edit=_REFUSED,
         codes=frozenset({0, 1}),
         shows=(('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),

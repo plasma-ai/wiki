@@ -222,7 +222,8 @@ impl Width {
     }
 }
 
-/// Parses `text` under `flags`.
+/// Parses `text` under `flags`. A pattern that names a character is refused,
+/// whatever error it holds.
 pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
     let source = match Tokenizer::new(text) {
         Ok(source) => source,
@@ -251,8 +252,14 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
         warnings: Vec::new(),
         outside: None,
         uncompiled: None,
+        named: false,
     };
-    let tree = parser.pattern();
+    let tree = match parser.pattern() {
+        Err(CompileError::Invalid { .. }) if parser.named => Err(CompileError::Unsupported {
+            construct: Construct::NamedCharacter,
+        }),
+        tree => tree,
+    };
     Parsed {
         tree,
         warnings: parser.warnings,
@@ -581,6 +588,11 @@ struct Parser<'a> {
     outside: Option<Construct>,
     /// The first error of Python's compiler, which runs after the parser.
     uncompiled: Option<CompileError>,
+    /// Whether the parser read a named character. The pattern is refused
+    /// then, whatever error follows: Python rejects a name its Unicode
+    /// database does not hold, and stops there, so without a table of names
+    /// the gateway cannot tell which error Python gives, or which warnings.
+    named: bool,
 }
 
 impl Parser<'_> {
@@ -876,9 +888,7 @@ impl Parser<'_> {
                     return Err(self.error("missing {", 0));
                 }
                 self.source.get_until('}', "character name")?;
-                // NOTE: Python rejects a name its Unicode database does not
-                //   hold. The gateway holds no names, so it refuses every
-                //   named character, and a name Python rejects among them.
+                self.named = true;
                 self.refuse(Construct::NamedCharacter);
                 return Ok(Some(0));
             }

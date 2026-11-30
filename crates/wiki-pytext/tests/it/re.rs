@@ -254,13 +254,17 @@ fn a_replacement_python_rejects_is_invalid_where_python_says() -> TestResult {
 }
 
 /// Checks that each construct outside the supported set is refused by name,
-/// in the words the refusal gives: the judge names the construct alike.
+/// in the words the refusal gives: the judge names the construct alike. A
+/// pattern that names a character is refused whatever error it holds.
 #[test_case("(?>a)", Construct::AtomicGroup, "atomic group"; "atomic group")]
 #[test_case("a*+", Construct::PossessiveQuantifier, "possessive quantifier"; "possessive quantifier")]
 #[test_case("(a)(?(1)b|c)", Construct::ConditionalGroup, "conditional group"; "conditional group")]
 #[test_case(r"(?a)\w", Construct::AsciiFlag, "flag a"; "flag a")]
 #[test_case(r"\N{BULLET}", Construct::NamedCharacter, "named character"; "named character")]
 #[test_case(r"[a-\N{LATIN SMALL LETTER B}]", Construct::NamedCharacter, "named character"; "named character in a range")]
+#[test_case(r"[b-\N{LATIN SMALL LETTER A}]", Construct::NamedCharacter, "named character"; "named range out of order")]
+#[test_case(r"\N{PARITY NO SUCH NAME}", Construct::NamedCharacter, "named character"; "name python does not hold")]
+#[test_case(r"\N{LATIN SMALL LETTER A}(", Construct::NamedCharacter, "named character"; "named character before an error")]
 #[test_case(r"(?i)(a)\1", Construct::IgnoreCaseBackreference, "backreference under flag i"; "backreference under flag i")]
 #[test_case("(a*)*", Construct::EmptyRepeat, "repeat of what can match the empty text"; "repeat of an empty match")]
 #[test_case("(?:a|)+?", Construct::EmptyRepeat, "repeat of what can match the empty text"; "lazy repeat of an empty match")]

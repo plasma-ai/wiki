@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import warnings
 import zoneinfo
 from collections.abc import Callable
@@ -84,6 +85,8 @@ NESTING_LIMIT = 20
 PARSE_LIMIT = 100
 # the reason a pattern nested deeper than that is outside the set
 _DEEP = 'groups nested too deep'
+# the reason a pattern that names a character is outside the set
+_NAMED = 'named character'
 # the functions of the parser that read one level of a pattern when
 # `_parse` calls them
 _LEVELS = ('_parse_sub', '_parse')
@@ -98,7 +101,8 @@ def regex(pattern: str, flags: str = '') -> dict[str, Any]:
     nested deeper than a second engine compiles put a pattern that compiles
     outside the set, and groups nested deeper than its parser reads put any
     pattern outside it, so where Python's own stack runs out, a few hundred
-    levels down, is no part of the verdict.
+    levels down, is no part of the verdict. A named character the parser
+    reads puts any pattern outside the set (:func:`_named`).
     """
     bits = 0
     for letter in flags:
@@ -115,6 +119,8 @@ def regex(pattern: str, flags: str = '') -> dict[str, Any]:
             outside.append('flag a')
         ignorecase = bool(parsed.state.flags & re.IGNORECASE)
         outside.extend(_constructs(parsed, ignorecase=ignorecase))
+    if _named(pattern, bits):
+        outside.append(_NAMED)
     depth = _depth(pattern, bits)
     if (depth > PARSE_LIMIT) or ((depth > NESTING_LIMIT) and (error is None)):
         outside.append(_DEEP)
@@ -298,6 +304,40 @@ def _depth(pattern: str, bits: int) -> int:
         for name, function in originals.items():
             setattr(_parser, name, function)
     return reached
+
+
+def _named(pattern: str, bits: int) -> bool:
+    r"""Return whether the parser of ``pattern`` reads a named character, ``\N{...}``.
+
+    The parser looks a name up as it reads the escape, so a parse with the
+    lookup wrapped sees each named character it reaches, and none in a
+    comment, a comment group or behind an escaped backslash. A second
+    engine holds no table of names, so it cannot tell which error Python
+    gives once the parser has read a name, nor which warnings: Python stops
+    at a name it does not hold and reads on past one it holds. So a pattern
+    whose parser reads a name is outside the set whatever ``re`` makes of
+    it, as a pattern nested past what a second engine's parser reads is.
+    """
+    looked_up = False
+    lookup = unicodedata.lookup
+
+    def counted(name: str) -> str:
+        nonlocal looked_up
+        looked_up = True
+        return lookup(name)
+
+    # NOTE: the parser imports the module as it reads a named character, so
+    #   it calls the lookup the module holds then
+    unicodedata.lookup = counted
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', FutureWarning)
+            _parser.parse(pattern, bits)
+    except (re.error, ValueError, RecursionError, OverflowError):
+        pass
+    finally:
+        unicodedata.lookup = lookup
+    return looked_up
 
 
 def _members(items: Any) -> list[str]:
