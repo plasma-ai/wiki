@@ -1,0 +1,210 @@
+//! Tests for what a strict reader composes from a block: what the function
+//! differential cannot show.
+//!
+//! The differential holds every part of a composed block to v1 on drawn
+//! blocks and on every block of the corpora. These tests pin the rest: that
+//! no text panics and every line a block names is a line of its text, both
+//! sides of the bound on nesting, what a line is counted from, that a text
+//! nests as deep by indentation as it likes, and that the clones of a value
+//! share what is composed.
+
+use std::ptr;
+
+use proptest::prelude::*;
+use wiki_format::Block;
+use wiki_format::BlockKind;
+use wiki_format::Frontmatter;
+use wiki_format::IssueCause;
+use wiki_format::KeyLine;
+
+/// The deepest nesting of collections a block is read with.
+const MAX_NESTING: usize = 100;
+
+/// Returns the pieces a drawn block is made of: fences, keys with their
+/// colons, quotes with escapes, flow brackets, indicators, anchors, aliases
+/// and tags, block scalar headers, a byte order mark, the characters a YAML
+/// parser alone breaks a line at, one it refuses, and whatever else a text
+/// holds.
+fn block() -> impl Strategy<Value = String> {
+    let marks = vec![
+        "---",
+        "---\n",
+        "\n---",
+        "...",
+        "\n",
+        "\n",
+        "\n  ",
+        "name: ",
+        "k: ",
+        "k:",
+        ": ",
+        "? ",
+        "- ",
+        "[",
+        "]",
+        "{",
+        "}",
+        ", ",
+        "#",
+        " # c",
+        "\"",
+        "'",
+        "\\",
+        "\\x4",
+        "\\u00e9",
+        "&a ",
+        "*a",
+        "*b",
+        "!!str ",
+        "!<%C0%80> ",
+        "! ",
+        "<<",
+        "|\n  ",
+        ">-\n ",
+        "%YAML 1.1\n",
+        " ",
+        "\t",
+        "\r",
+        "v",
+        "\u{feff}",
+        "\u{85}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{1}",
+        "\u{e9}",
+        "\u{4e2d}",
+        "\u{1f600}",
+    ];
+    let piece = prop_oneof![
+        8 => prop::sample::select(marks).prop_map(str::to_owned),
+        1 => any::<char>().prop_map(String::from),
+    ];
+    prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
+}
+
+proptest! {
+    /// Checks that any text composes, that every finding and every key line
+    /// names a line of the text, in order, and that a value composes what
+    /// its text does.
+    #[test]
+    fn no_text_panics_and_every_line_is_a_line_of_the_text(text in block()) {
+        let composed = Block::compose(&text);
+        let lines = text.split('\n').count();
+        for issue in &composed.issues {
+            prop_assert!((1..=lines + 1).contains(&issue.line), "{issue:?} in {text:?}");
+        }
+        prop_assert!(composed.issues.is_sorted_by_key(|issue| issue.line));
+        for key in &composed.keys {
+            prop_assert!(key.line < lines, "{key:?} in {text:?}");
+        }
+        prop_assert!(composed.keys.is_sorted_by(|above, below| above.line < below.line));
+        let value = Frontmatter::new(&text);
+        prop_assert_eq!(value.block(), &composed);
+        for line in text.split('\n') {
+            wiki_format::continues_a_scalar(line);
+        }
+        if let Some(deep) = wiki_format::nested_too_deep(&text) {
+            prop_assert!(deep < lines);
+        }
+    }
+}
+
+/// Returns a block whose collections nest to `depth` on its last line, in
+/// one of the forms that nest: `opened` and `closed` around a value.
+fn nest(opened: &str, closed: &str, depth: usize) -> String {
+    format!(
+        "---\nname: page\nk:\n  {}x{}\n---",
+        opened.repeat(depth),
+        closed.repeat(depth)
+    )
+}
+
+/// Checks that collections nested to the bound are read, and that one level
+/// more is refused on the line that holds it, before any reader meets it.
+#[test]
+fn nesting_is_read_to_the_bound_and_refused_one_level_past_it() {
+    for (opened, closed) in [("[", "]"), ("- ", ""), ("? ", "")] {
+        let read = Block::compose(&nest(opened, closed, MAX_NESTING));
+        assert!(read.issues.is_empty(), "{opened:?}: {:?}", read.issues);
+        assert_eq!(read.kind, BlockKind::Mapping, "{opened:?}");
+
+        let refused = Block::compose(&nest(opened, closed, MAX_NESTING + 1));
+        assert_eq!(refused.kind, BlockKind::Invalid, "{opened:?}");
+        assert!(refused.fields.is_empty(), "{opened:?}");
+        let [issue] = refused.issues.as_slice() else {
+            panic!("{opened:?} should give one finding: {:?}", refused.issues);
+        };
+        assert_eq!(issue.line, 4, "{opened:?}");
+        assert_eq!(issue.cause, IssueCause::Parse, "{opened:?}");
+        assert_eq!(
+            issue.reason, "collections nested deeper than 100 levels",
+            "{opened:?}"
+        );
+    }
+}
+
+/// Checks what a line is counted from: a key line from 0 at the first fence
+/// of the block, and a finding from 1 there. A line ends at a newline alone,
+/// so a character that only a YAML parser breaks a line at moves no line,
+/// and neither does a character of several bytes.
+#[test]
+fn key_line_counts_from_zero_at_the_fence_and_a_finding_from_one() {
+    let text = "---\n# \u{e9}\u{4e2d}\u{1f600}\nname: \"a\u{85}b\u{2028}c\u{2029}d\"\ndesc: x\nname: y\n---";
+    let block = Block::compose(text);
+    let lines: Vec<(Option<&str>, usize)> = block
+        .keys
+        .iter()
+        .map(|KeyLine { key, line }| (key.as_deref(), *line))
+        .collect();
+    assert_eq!(
+        lines,
+        [(Some("name"), 2), (Some("desc"), 3), (Some("name"), 4)]
+    );
+    let [issue] = block.issues.as_slice() else {
+        panic!(
+            "a key named twice should give one finding: {:?}",
+            block.issues
+        );
+    };
+    assert_eq!(issue.line, 5);
+    assert_eq!(issue.reason, "duplicate key 'name' (first at line 3)");
+    assert_eq!(issue.cause, IssueCause::DuplicateKey);
+
+    let unfenced = Block::compose("name: x\nname: y");
+    assert_eq!(unfenced.keys.first().map(|key| key.line), Some(0));
+    assert_eq!(unfenced.issues.first().map(|issue| issue.line), Some(2));
+}
+
+/// Checks that a mapping nested by indentation alone composes however deep
+/// it goes: the composer holds the collections that are open in a list of
+/// its own, and a composed block drops no node inside another.
+#[test]
+fn mapping_nested_by_indentation_composes_at_any_depth() {
+    let depth = 2_000;
+    let mut text = String::from("---\n");
+    for level in 0..depth {
+        text.push_str(&" ".repeat(level));
+        text.push_str("a:\n");
+    }
+    text.push_str(&" ".repeat(depth));
+    text.push_str("x\n---");
+    let block = Block::compose(&text);
+    assert_eq!(block.kind, BlockKind::Mapping);
+    assert!(block.issues.is_empty(), "{:?}", block.issues);
+    assert_eq!(block.keys.len(), 1);
+}
+
+/// Checks that the clones of a value share the one block composed from
+/// their text, whichever of them is read first, and that two values wrapped
+/// apart compose blocks that are equal.
+#[test]
+fn clones_share_the_block_composed_from_their_text() {
+    let text = "---\nname: page\ntags: [a, b]\n---";
+    let read = Frontmatter::new(text);
+    let kept = read.clone();
+    assert!(ptr::eq(kept.block(), read.block()));
+    assert!(ptr::eq(read.clone().block(), read.block()));
+    let apart = Frontmatter::new(text);
+    assert!(!ptr::eq(apart.block(), read.block()));
+    assert_eq!(apart.block(), read.block());
+}

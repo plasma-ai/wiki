@@ -769,6 +769,7 @@ dependencies = [
  "proptest",
  "thiserror",
  "wiki-pytext",
+ "wiki-yaml",
 ]
 
 [[package]]

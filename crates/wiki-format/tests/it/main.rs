@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod block;
 mod frontmatter;
 mod grammar;
 mod link;
