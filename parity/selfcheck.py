@@ -17,7 +17,7 @@ import sys
 from collections.abc import Mapping
 from typing import Any, Optional
 
-from . import doctor, runner, standin
+from . import doctor, judge, runner, standin
 from .cache import CACHE
 from .classify import Excused
 from .compare import Difference
@@ -101,6 +101,8 @@ _REFUSED_ZONE = {
     'stderr': [_KEPT, r'\1Error: timestamp.timezone refused by the stand-in.\n'],
     'exit': 2,
 }
+# a pattern of groups nested as deep as a second engine compiles them
+_NESTED = '(' * judge.NESTING_LIMIT + _ABSENT + ')' * judge.NESTING_LIMIT
 # a zone file that only the `tzdata` package holds: TZif, one type, UTC
 _ZONES = 'zones'
 _TZIF = (
@@ -270,6 +272,23 @@ FIXTURES = (
         entry='D3',
         tree='snapshot',
         args=('match', f'{_ABSENT}+'),
+        edit=_REFUSED,
+        codes=frozenset({0, 1}),
+        shows=(('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
+    ),
+    Fixture(
+        name='regex nesting',
+        entry='D3',
+        tree='snapshot',
+        args=('match', f'({_NESTED})'),
+        edit=_REFUSED,
+        codes=frozenset({0, 1}),
+    ),
+    Fixture(
+        name='supported nesting',
+        entry='D3',
+        tree='snapshot',
+        args=('match', _NESTED),
         edit=_REFUSED,
         codes=frozenset({0, 1}),
         shows=(('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),

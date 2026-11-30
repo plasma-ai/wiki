@@ -1282,10 +1282,10 @@ harness did not choose: D1, D2 and D3.
 
 The supported set, as the judge decides it:
 
-| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                                                                                 |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, a repeat of two rounds or more of what can match the empty text, and any other parse node. |
-| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                                                                                             |
+| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                                                                                                                  |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, a repeat of two rounds or more of what can match the empty text, groups nested more than 20 deep, and any other parse node. |
+| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                                                                                                                              |
 
 - **Regex walk.** The judge walks the tree `re._parser.parse` returns. A flag
   counts where it is in force: an inline group that sets `i` puts the
@@ -1297,19 +1297,26 @@ The supported set, as the judge decides it:
   that matched nothing and keeps the groups of that round, which no other engine
   does. The judge reads the width as `getwidth` gives it. `(a+)*` and `(a*)?`
   are inside the set.
+- **Nesting.** Groups nested more than 20 deep put a pattern outside the set,
+  and groups nested more than 100 deep put it outside whatever `re` makes of it:
+  a second engine compiles no deeper, and its parser reads no deeper, so up to
+  that depth Python's error and warnings past the groups are the pattern's. The
+  depth is the parser's, as far as it reads: a group, a lookaround and a branch
+  of a conditional are each a level. So where Python's own stack runs out, a few
+  hundred levels down, is no part of the verdict.
 - **Spellings the walk cannot see.** The judge decides from the parse tree, so a
   spelling the parser folds into a supported node is inside the set: a comment
   group `(?#...)`, which leaves no node; a named character `\N{...}`, which is a
   literal; and `\z`, which Python 3.14 reads as `\Z` and Python 3.13 refuses as
   a bad escape. A second engine that refuses one of them is reported.
-- **Outside the classifiers.** Five clauses of the three entries have no
+- **Outside the classifiers.** Four clauses of the three entries have no
   classifier code, so a difference of their kind is reported. Two are a test's
   to hold: the text of a failed plugin download (D1), and typer's two completion
   options, which a second engine does not have (D2). The label of a `_merge`
   error line (D1) is never excused: the merge replay runs the driver, and no
-  classifier is asked about a merge. A pattern past the compiled-size limits,
-  and nesting past the depth limit (D3), are limits of the second engine's regex
-  library, and the judge's walk does not hold them.
+  classifier is asked about a merge. A pattern past the compiled-size limits
+  (D3) is a limit of the second engine's regex library, which the judge does not
+  hold.
 - **No entry.** One library text has no clause in any entry. `init --settings`
   with text that is not JSON ends in a parameter error of wiki's own code,
   `Invalid value: --settings must be valid JSON (<text>).`, whose `<text>` is
@@ -1401,6 +1408,8 @@ arguments, so one corpus proves them.
 | `help page`                 | D2    | `snapshot`  | `lint --help`                  | prints another page                      | registered                               |
 | `regex construct`           | D3    | `snapshot`  | `match` with a possessive `*+` | refuses                                  | registered                               |
 | `supported construct`       | D3    | `snapshot`  | `match` with a greedy `+`      | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `regex nesting`             | D3    | `snapshot`  | `match` with groups 21 deep    | refuses                                  | registered                               |
+| `supported nesting`         | D3    | `snapshot`  | `match` with groups 20 deep    | refuses                                  | `stderr`, `exit`, `unexpected`           |
 | `named zone`                | D3    | `zone`      | `lint`                         | refuses in a line that names the field   | registered                               |
 | `unnamed field`             | D3    | `zone`      | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 
@@ -2401,6 +2410,18 @@ turns on something its arguments do not hold shows as a difference.
   `re_finditer` a list of matches. `re_findall` and `re_split` return Python's
   lists as they are, so `re_findall` holds a tuple for each match of a pattern
   with two groups or more.
+- **A pattern a user wrote.** `regex_verdict` takes `pattern`, `flags` and
+  `texts`, a list of texts, and stands for the three places v1 takes such a
+  pattern: `match`, which compiles it under `i` where `--ignore-case` asks and
+  asks `search` of each line; `naming.pattern`, which compiles it under no flag
+  and asks `fullmatch` of each page name; and the hint lines `match` prints,
+  which v1 reads from the warnings of a compile under no flag. It returns a list
+  of two: the hint lines, and for each text whether the pattern finds it and
+  whether it matches all of it, or null where `re` does not compile the pattern.
+  So the hints of a pattern `re` rejects are compared too, as far as its parse
+  reached, and its error is not: the words are the library's. A pattern nested
+  past the interpreter's own stack raises that `RecursionError`, which no
+  engine's hints can follow, so it is judged as a refusal is (below).
 - **Listing.** What an engine lists is held to what v1 has. A function of the
   format map must be at a path its row states (`home`). Something of v1 must
   stand behind every name: a function of the reference side or a character table
@@ -2467,9 +2488,10 @@ turns on something its arguments do not hold shows as a difference.
   its answer gives: the words are the library's, which registry entry D1
   excuses. Such a case is counted as `excused`. An engine that refused the case
   is judged as any refusal is, and the judge calls no pattern outside the set
-  that `re` itself rejects, so that refusal is a difference. An engine that
-  returned a value is a difference, and so is one that raised where the
-  reference side returned.
+  that `re` itself rejects but one nested deeper than a second engine's parser
+  reads (Registry, Classifiers), so any other such refusal is a difference. An
+  engine that returned a value is a difference, and so is one that raised where
+  the reference side returned.
 - **Findings.** Besides those above: a name listed twice (`listing`), a request
   a probe does not take (`invalid`), a run of the engine's probe that leaves no
   identity record (`identity`), a probe that fails after its last answer

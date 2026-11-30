@@ -16,6 +16,7 @@ import pytest
 
 from parity import cache, classify, compare, side
 from parity.compare import Difference, Record, Run
+from parity.judge import NESTING_LIMIT, PARSE_LIMIT
 from parity.matrix import Case, Stage
 from parity.side import Outcome
 
@@ -23,6 +24,7 @@ from .conftest import NOW, _needs_git
 
 __all__ = [
     'test_judge_draws_the_line_of_the_supported_set',
+    'test_judge_judges_nesting_by_depth_alone',
     'test_classifier_excuses_only_its_own_frame',
     'test_forbidden_exit_code_is_excused_only_with_a_refusal',
 ]
@@ -36,6 +38,8 @@ _INSIDE = (
 )
 # the reason the judge gives a repeat of what can match the empty text
 _EMPTY_REPEAT = 'repeat of what can match the empty text'
+# the reason the judge gives groups nested too deep
+_DEEP = 'groups nested too deep'
 # the prefixes a library's text follows: in a malformed settings file, behind
 # an invalid query, and behind an invalid pattern
 _MALFORMED = b'Error: Malformed JSON in .wiki/settings.json: '
@@ -164,6 +168,55 @@ def test_judge_draws_the_line_of_the_supported_set(
     answer = judge.ask(**asked)
     assert answer['outside'] == outside
     assert answer.get('error') is None
+
+
+def _nested(depth: int, after: str = '') -> str:
+    """Return a pattern of ``depth`` nested groups, then ``after``."""
+    return '(' * depth + 'a' + ')' * depth + after
+
+
+@pytest.mark.parametrize(
+    argnames=('pattern', 'error', 'outside'),
+    argvalues=[
+        (_nested(NESTING_LIMIT), False, []),
+        (_nested(NESTING_LIMIT + 1), False, [_DEEP]),
+        # a branch of a conditional is a level too
+        (
+            '(a)(?(1)' + _nested(NESTING_LIMIT) + ')',
+            False,
+            ['conditional group', _DEEP],
+        ),
+        # Python's own error past the groups, where the engine reads to it
+        (_nested(PARSE_LIMIT, '[('), True, []),
+        (_nested(PARSE_LIMIT + 1, '[('), True, [_DEEP]),
+        # nesting past the interpreter's stack
+        (_nested(3_000), True, [_DEEP]),
+    ],
+    ids=[
+        'nesting the engine compiles',
+        'nesting past it',
+        'nesting in a conditional',
+        'error after the nesting the engine reads',
+        'error after nesting past it',
+        'nesting past the stack',
+    ],
+)
+def test_judge_judges_nesting_by_depth_alone(
+    judge: classify.Judge,
+    pattern: str,
+    error: bool,
+    outside: list[str],
+) -> None:
+    """Groups nested deeper than an engine compiles put a pattern outside the set.
+
+    The depth is the parser's, as far as it reads: groups nested deeper
+    than an engine's parser reads put the pattern outside the set whatever
+    ``re`` makes of it, so a refusal there is excused where Python raises
+    an error past the groups, or runs out of its own stack.
+    """
+    answer = judge.ask(kind='regex', pattern=pattern)
+    assert answer['outside'] == outside
+    assert (answer['error'] is not None) == error
 
 
 def _record(

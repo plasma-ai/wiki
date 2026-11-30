@@ -1,4 +1,5 @@
-//! Python's `re`: the operations of a compiled pattern, and `escape`.
+//! Python's `re`: the operations of a compiled pattern, and `escape`; and
+//! what v1 makes of a pattern a user wrote.
 //!
 //! An operation takes the pattern, the letters of its flags and the text,
 //! as the reference side's functions of the same names do. A pattern that
@@ -12,6 +13,7 @@ use serde_json::json;
 use wiki_pytext::re;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
+use wiki_pytext::re::Hint;
 use wiki_pytext::re::InvalidReplacementError;
 use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
@@ -71,6 +73,11 @@ pub(in crate::command::probe) const ENTRIES: &[Entry] = &[
         name: "re_escape",
         home: || any::type_name_of_val(&re::escape),
         answer: escape,
+    },
+    Entry {
+        name: "regex_verdict",
+        home: || any::type_name_of_val(&Pattern::new),
+        answer: verdict,
     },
 ];
 
@@ -161,6 +168,47 @@ fn escape(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError>
     Ok(Outcome::Returned(Value::String(
         re::escape(text).into_owned(),
     )))
+}
+
+/// Answers what v1 makes of a pattern a user wrote: the lines `wiki match`
+/// prints for its hints, then for each text whether the pattern compiled
+/// under the flags finds it, as `match` asks of a line, and whether it
+/// matches the whole text, as `naming.pattern` asks of a name. Where Python
+/// does not compile the pattern there are no such verdicts, and its error
+/// is not part of the answer: the words are the library's.
+fn verdict(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+    let source = arguments.text("pattern")?;
+    let flags = flags(arguments)?;
+    let texts = arguments.texts("texts")?;
+    let hints: Vec<&str> = re::hints(source).into_iter().map(line).collect();
+    let pattern = match Pattern::new(source, flags) {
+        Ok(pattern) => pattern,
+        Err(CompileError::Invalid { .. }) => return Ok(Outcome::Returned(json!([hints, null]))),
+        Err(error) => return Ok(Outcome::Refused(chain(&error))),
+    };
+    let mut verdicts = Vec::with_capacity(texts.len());
+    for text in texts {
+        let found = pattern.try_is_match(text);
+        let whole = pattern.try_fullmatch(text);
+        match (found, whole) {
+            (Ok(found), Ok(whole)) => verdicts.push(json!([found, whole.is_some()])),
+            (Err(error), _) | (_, Err(error)) => return Ok(Outcome::Refused(chain(&error))),
+        }
+    }
+    Ok(Outcome::Returned(json!([hints, verdicts])))
+}
+
+/// Returns the line `wiki match` prints for `hint`, in v1's words.
+fn line(hint: Hint) -> &'static str {
+    match hint {
+        Hint::NestedSet => {
+            r"An unescaped '[[' opens a character class; match a wikilink with '\[\['."
+        }
+        Hint::SetOperation => {
+            "A doubled '--', '&&', '~~' or '||' inside a character class is not a set \
+             operation; escape each character to match it as written."
+        }
+    }
 }
 
 /// Answers with what `operate` makes of the pattern of a request, compiled

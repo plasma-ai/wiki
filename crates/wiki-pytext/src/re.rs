@@ -31,9 +31,42 @@ pub use pattern::Replacement;
 pub use pattern::SearchError;
 pub use pattern::escape;
 
+/// A construct of a pattern that Python's parser warns may come to mean
+/// something else: what one or more of its warnings say, as a reader of the
+/// pattern is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    /// An unescaped `[[`, which opens a class whose first member is `[`.
+    NestedSet,
+    /// A doubled `-`, `&`, `~` or `|` inside a class, which reads as the
+    /// character twice.
+    SetOperation,
+}
+
 /// Returns the warnings Python's parser gives for the pattern `text` under
 /// `flags`, in the order it gives them. A pattern that does not compile
 /// gives the warnings its parse reached.
 pub fn warnings(text: &str, flags: Flags) -> Vec<ParseWarning> {
     parse::parse(text, flags).warnings
+}
+
+/// Returns the hints of the warnings Python's parser gives for the pattern
+/// `text` under no flag: [`Hint::NestedSet`] before [`Hint::SetOperation`],
+/// each once. A pattern that does not compile gives the hints of the
+/// warnings its parse reached.
+pub fn hints(text: &str) -> Vec<Hint> {
+    let warned: Vec<Hint> = warnings(text, Flags::default())
+        .iter()
+        .map(|warning| match warning.kind {
+            ParseWarningKind::NestedSet => Hint::NestedSet,
+            ParseWarningKind::SetDifference
+            | ParseWarningKind::SetIntersection
+            | ParseWarningKind::SetSymmetricDifference
+            | ParseWarningKind::SetUnion => Hint::SetOperation,
+        })
+        .collect();
+    [Hint::NestedSet, Hint::SetOperation]
+        .into_iter()
+        .filter(|hint| warned.contains(hint))
+        .collect()
 }

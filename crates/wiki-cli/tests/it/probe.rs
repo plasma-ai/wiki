@@ -73,6 +73,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"re_split","rust":"wiki_pytext::re::pattern::Pattern::split"}
     {"name":"re_sub","rust":"wiki_pytext::re::pattern::Pattern::sub"}
     {"name":"re_escape","rust":"wiki_pytext::re::pattern::escape"}
+    {"name":"regex_verdict","rust":"wiki_pytext::re::pattern::Pattern::new"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     "#);
     Ok(())
@@ -180,6 +181,38 @@ fn a_pattern_function_answers_as_python_does() -> TestResult {
     {"raised":"PatternError","text":"multiple repeat at position 2"}
     {"refused":"unsupported construct: possessive quantifier"}
     {"invalid":"the argument for `flags` is not letters of i, m, s and x"}
+    "#);
+    Ok(())
+}
+
+/// Checks the answers about a pattern a user wrote: the lines its hints
+/// print, then whether it finds each text and is the whole of it; the hint
+/// lines alone, in their order, where Python does not compile the pattern;
+/// a refusal of groups nested deeper than the gateway compiles; and one of
+/// a text the backtracking engine runs out of its stack on, where Python
+/// answers.
+#[test]
+fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let deep = format!("{}a{}", "(".repeat(21), ")".repeat(21));
+    let long = "a".repeat(1_000_000);
+    let requests = [
+        r#"{"name": "regex_verdict", "args": {"pattern": "[[a]|b", "flags": "i", "texts": ["A", "xb", "ab"]}}"#,
+        r#"{"name": "regex_verdict", "args": {"pattern": "[ --a][[a](", "flags": "", "texts": ["a"]}}"#,
+        &format!(
+            r#"{{"name": "regex_verdict", "args": {{"pattern": "{deep}", "flags": "", "texts": []}}}}"#
+        ),
+        r#"{"name": "regex_verdict", "args": {"pattern": "a", "flags": "", "texts": "a"}}"#,
+        &format!(
+            r#"{{"name": "regex_verdict", "args": {{"pattern": "(?:(?=a)a)*b", "flags": "", "texts": ["{long}"]}}}}"#
+        ),
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[["An unescaped '[[' opens a character class; match a wikilink with '\\[\\['."],[[true,true],[true,false],[true,false]]]}
+    {"returned":[["An unescaped '[[' opens a character class; match a wikilink with '\\[\\['.","A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written."],null]}
+    {"refused":"unsupported construct: groups nested too deep"}
+    {"invalid":"the argument for `texts` is not a list of strings"}
+    {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
     "#);
     Ok(())
 }

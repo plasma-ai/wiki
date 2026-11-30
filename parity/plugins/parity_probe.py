@@ -114,6 +114,32 @@ def re_escape(text: str) -> str:
     return re.escape(text)
 
 
+def regex_verdict(pattern: str, flags: str, texts: list[str]) -> list[Any]:
+    """Return what v1 makes of a pattern a user wrote: its hint lines and its verdicts.
+
+    The first item lists the lines ``wiki match`` prints for the pattern.
+    The second lists, for each text, whether the pattern compiled under
+    ``flags`` finds it, as ``match`` asks of a line, and whether it matches
+    all of it, as ``naming.pattern`` asks of a name. It is ``None`` where
+    ``re`` does not compile the pattern, whose words are the library's. A
+    pattern nested past the interpreter's own stack raises the
+    ``RecursionError`` of the compile.
+    """
+    # NOTE: v1's modules are a side's, and the harness's own interpreter
+    #   collects this module for its doctests without them
+    hints = importlib.import_module('wiki.cli.utils').pattern_hints(pattern)
+    compiling = importlib.import_module('wiki.util.re')
+    try:
+        compiled = compiling.quiet_compile(pattern, flags=_bits(flags))
+    except (re.error, OverflowError):
+        return [hints, None]
+    verdicts = [
+        [compiled.search(text) is not None, compiled.fullmatch(text) is not None]
+        for text in texts
+    ]
+    return [hints, verdicts]
+
+
 def yaml_events(text: str) -> list[list[Any]]:
     """Return the events the C parser v1 loads with reads from ``text``.
 
@@ -155,6 +181,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     're_split': re_split,
     're_sub': re_sub,
     're_escape': re_escape,
+    'regex_verdict': regex_verdict,
     'yaml_events': yaml_events,
 }
 
@@ -187,12 +214,17 @@ def _compile(pattern: str, flags: str) -> re.Pattern[str]:
     ``re.compile`` warns of a set it may read otherwise one day, on stderr,
     which is no part of an answer.
     """
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', FutureWarning)
+        return re.compile(pattern, _bits(flags))
+
+
+def _bits(flags: str) -> int:
+    """Return the flags of ``re`` the letters ``flags`` name."""
     bits = 0
     for letter in flags:
         bits |= _FLAGS[letter]
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', FutureWarning)
-        return re.compile(pattern, bits)
+    return bits
 
 
 def _match(found: re.Match[str]) -> list[Any]:

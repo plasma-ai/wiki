@@ -34,7 +34,9 @@ import json
 import os
 import re
 import sys
+import warnings
 import zoneinfo
+from collections.abc import Callable
 from typing import Any
 
 __all__ = []
@@ -75,6 +77,16 @@ _CATEGORIES = (
     _constants.CATEGORY_WORD,
     _constants.CATEGORY_NOT_WORD,
 )
+#: how deep groups may nest in a pattern a second engine compiles, and in one
+#: its parser reads to the end, as the Rust gateway's constants of the same
+#: names hold them
+NESTING_LIMIT = 20
+PARSE_LIMIT = 100
+# the reason a pattern nested deeper than that is outside the set
+_DEEP = 'groups nested too deep'
+# the functions of the parser that read one level of a pattern when
+# `_parse` calls them
+_LEVELS = ('_parse_sub', '_parse')
 
 
 def regex(pattern: str, flags: str = '') -> dict[str, Any]:
@@ -82,7 +94,11 @@ def regex(pattern: str, flags: str = '') -> dict[str, Any]:
 
     ``error`` is the text ``re.compile`` raises with, and ``outside`` the
     constructs of a pattern that compiles which lie outside the supported
-    set.
+    set. Nesting is judged by depth alone, as far as the parser reads: groups
+    nested deeper than a second engine compiles put a pattern that compiles
+    outside the set, and groups nested deeper than its parser reads put any
+    pattern outside it, so where Python's own stack runs out, a few hundred
+    levels down, is no part of the verdict.
     """
     bits = 0
     for letter in flags:
@@ -99,6 +115,9 @@ def regex(pattern: str, flags: str = '') -> dict[str, Any]:
             outside.append('flag a')
         ignorecase = bool(parsed.state.flags & re.IGNORECASE)
         outside.extend(_constructs(parsed, ignorecase=ignorecase))
+    depth = _depth(pattern, bits)
+    if (depth > PARSE_LIMIT) or ((depth > NESTING_LIMIT) and (error is None)):
+        outside.append(_DEEP)
     return {
         'error': error,
         'outside': sorted(set(outside)),
@@ -237,6 +256,48 @@ def _constructs(parsed: Any, *, ignorecase: bool) -> list[str]:
         else:
             result.append(f'{op}')
     return result
+
+
+def _depth(pattern: str, bits: int) -> int:
+    """Return how deep the groups of ``pattern`` nest, as far as its parse reaches.
+
+    The parser reads a level, a group, a lookaround or a branch of a
+    conditional, by a call from ``_parse``, so a call of the parser is as
+    deep as the calls of ``_parse`` under way. A parse that fails nests as
+    deep as it reached: the counted calls take frames of their own, so a
+    deep one ends sooner than ``re.compile`` does, and still hundreds of
+    levels down.
+    """
+    reached = 0
+    under_way = 0
+    originals = {name: getattr(_parser, name) for name in _LEVELS}
+
+    def counted(name: str) -> Callable[..., Any]:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            nonlocal reached, under_way
+            reached = max(reached, under_way)
+            reads = name == '_parse'
+            under_way += reads
+            try:
+                return originals[name](*args, **kwargs)
+            finally:
+                under_way -= reads
+
+        return call
+
+    for name in _LEVELS:
+        setattr(_parser, name, counted(name))
+    try:
+        # the warnings are the compile's, which the parse repeats
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', FutureWarning)
+            _parser.parse(pattern, bits)
+    except (re.error, ValueError, RecursionError, OverflowError):
+        pass
+    finally:
+        for name, function in originals.items():
+            setattr(_parser, name, function)
+    return reached
 
 
 def _members(items: Any) -> list[str]:
