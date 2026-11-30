@@ -1213,8 +1213,9 @@ def _repaired(question: inputs.Asked) -> dict[str, Any]:
 def test_repair_draws_one_sequence_from_one_seed_and_v1s_answers() -> None:
     """A repair draws the same cases from one seed and the same answers, and others from another.
 
-    A case names its block as read and its block as written, and a block a
-    pool gives is kept as it is.
+    A case names its block as read and its block as written. A block a pool
+    gives is kept as it is, and written as a planner writes it: v1's repair
+    under the planner's options, restamped, and no more.
     """
     known = {'before': ['---\nname: a\n---'], 'after': ['---\nb: c\n---']}
     runs = []
@@ -1229,8 +1230,16 @@ def test_repair_draws_one_sequence_from_one_seed_and_v1s_answers() -> None:
     given = {'before': '---\nname: corpus\n---'}
     generator = random.Random('1/f')
     for _ in range(50):
-        _, case = _drive(generator, known, given, _repaired)
+        asked, case = _drive(generator, known, given, _repaired)
         assert case['before'] == given['before']
+        assert [question.name for question in asked] == [
+            'repair_frontmatter',
+            'restamp_updated',
+        ]
+        args = asked[0].args
+        assert (args['title'], args['category'], args['order']) == (True, True, True)
+        written = f'{given["before"]}\n# repair_frontmatter\n# restamp_updated'
+        assert case['after'] == written
 
 
 def test_repair_meets_each_form_of_a_written_block() -> None:

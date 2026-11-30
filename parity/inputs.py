@@ -2101,23 +2101,27 @@ def repair(
 ) -> Generator[Asked, Mapping[str, Any], dict[str, Any]]:
     """Draw a block and what a repair writes of it, which v1 is asked for.
 
-    ``before`` is given, or drawn as a block is, and then one in five has
+    A ``before`` that is given, such as a block of a corpus, takes the
+    ``after`` a planner passes: what v1's repair writes of it under the
+    options a planner gives, with a drawn page name and stamp, and then
+    with its stamp written again as a planner writes it.
+    A drawn ``before`` is drawn as a block is, and then one in five has
     the value of a key the tool owns open a quote that folds the lines
     below it in, key lines among them, closed some lines down or never, and
     some take a title or a category with no value, which a repair removes.
     One in twenty is then a block no planner repairs, which ends in a quoted
     value of a key the tool owns that v1 may read as no text at all: its
-    body indented as a whole, or its closing fence cut.
-    ``after`` is most often what v1's repair writes of ``before``, under the
-    options a planner gives or others, with a drawn page name and stamp,
-    and then with its stamp written again as a planner writes it. One in
-    four of those is changed: a quote opens the value of one of its key
-    lines and swallows the key lines below it, closed some lines down or
-    never, or a few characters change. The rest are ``before`` itself or an
-    unrelated block, one a test gives or a drawn one. Where v1 raises on the
-    repair, ``after`` is ``before``.
+    body indented as a whole, or its closing fence cut. Its ``after`` is
+    most often what v1's repair writes of it, under the options a planner
+    gives or others, restamped or not. One in four of those is changed: a
+    quote opens the value of one of its key lines and swallows the key
+    lines below it, closed some lines down or never, or a few characters
+    change. The rest are ``before`` itself or an unrelated block, one a
+    test gives or a drawn one. Where v1 raises on the repair, ``after`` is
+    ``before``.
     """
     before = given.get('before')
+    planner = before is not None
     if before is None:
         before = block(generator, known['before'])
         if generator.random() < 0.2:
@@ -2129,12 +2133,12 @@ def repair(
             before = _NEWLINE.join(lines)
         if generator.random() < 0.05:
             before = _unplanned(generator, before)
-    drawn = generator.random()
-    if drawn < 0.05:
-        return {'before': before, 'after': before}
-    if drawn < 0.12:
-        return {'before': before, 'after': block(generator, known['after'])}
-    planned = generator.random() < 0.8
+        drawn = generator.random()
+        if drawn < 0.05:
+            return {'before': before, 'after': before}
+        if drawn < 0.12:
+            return {'before': before, 'after': block(generator, known['after'])}
+    planned = planner or (generator.random() < 0.8)
     options = {
         option: planned or (generator.random() < 0.5)
         for option in ('title', 'category', 'order')
@@ -2145,12 +2149,14 @@ def repair(
     after = answer.get('returned')
     if not isinstance(after, str):
         return {'before': before, 'after': before}
-    if generator.random() < 0.8:
+    if planner or (generator.random() < 0.8):
         args = {'frontmatter': after, 'now': stamp}
         answer = yield Asked(name='restamp_updated', args=args)
         restamped = answer.get('returned')
         if isinstance(restamped, str):
             after = restamped
+    if planner:
+        return {'before': before, 'after': after}
     changed = generator.random()
     if changed < 0.15:
         after = _swallowed(generator, after, ())
