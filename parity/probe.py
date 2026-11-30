@@ -123,6 +123,8 @@ _LAST = 0x10FFFF
 # take, by the names an answer gives them: `re.error` is named
 # `PatternError` from Python 3.13 on
 _UNCOMPILED = frozenset({'PatternError', 'error', 'OverflowError', 'RecursionError'})
+# the error Python's reader of JSON raises for a syntax error
+_SYNTAX = 'JSONDecodeError'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1041,6 +1043,9 @@ def _compare(
             if ('raised' in got) and _uncompiled(expected, kinds):
                 tally['excused'] += 1
                 continue
+            if _unparsed(got, expected, kinds):
+                tally['excused'] += 1
+                continue
             if ('refused' in got) and _outside(case, kinds, judge):
                 tally['excused'] += 1
                 continue
@@ -1452,6 +1457,22 @@ def _uncompiled(expected: Mapping[str, Any], kinds: Mapping[str, Kind]) -> bool:
     if expected.get('raised') not in _UNCOMPILED:
         return False
     return any(kind.judged == 'regex' for kind in kinds.values())
+
+
+def _unparsed(
+    got: Mapping[str, Any], expected: Mapping[str, Any], kinds: Mapping[str, Kind]
+) -> bool:
+    """Return whether both sides raised a syntax error of JSON on a JSON text.
+
+    Only a function with a parameter that takes a JSON text counts. The
+    reference side's error is then the one plain ``json.loads`` raises, the
+    library's words, which the registry's entry for a library's text lets
+    an engine word its own way. A refusal v1 words itself, a ``ValueError``,
+    is compared whole, and so is a syntax error against any other answer.
+    """
+    if not any(kind.worded == 'json' for kind in kinds.values()):
+        return False
+    return got.get('raised') == expected.get('raised') == _SYNTAX
 
 
 def _outside(case: Case, kinds: Mapping[str, Kind], judge: Optional[Judge]) -> bool:
