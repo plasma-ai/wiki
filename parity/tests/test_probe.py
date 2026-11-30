@@ -13,7 +13,8 @@ import dataclasses
 import itertools
 import json
 import pathlib
-from collections.abc import Mapping, Sequence
+import random
+from collections.abc import Generator, Mapping, Sequence
 from typing import Any, Optional
 
 import pytest
@@ -59,6 +60,8 @@ __all__ = [
     'test_every_value_of_a_pool_is_a_case',
     'test_kind_drawn_beside_another_is_handed_its_value',
     'test_kind_that_cuts_its_pool_is_given_every_distinct_part_once',
+    'test_joint_row_draws_each_case_whole_with_v1s_answers',
+    'test_joint_row_asks_an_engine_the_same_requests_on_every_run',
     'test_sides_build_their_trees_in_one_folder',
     'test_run_gives_every_side_one_folder_for_temporary_files',
     'test_function_given_no_corpus_case_is_a_finding',
@@ -1634,6 +1637,96 @@ def test_kind_that_cuts_its_pool_is_given_every_distinct_part_once() -> None:
     ]
     known = probe._seeds((), kinds, {inputs.BLOCKS: pool}, seed=0)
     assert sorted(known['line']) == ['---', '---', '---', '---', 'a: b', 'c: d']
+
+
+def _quoted(
+    generator: random.Random,
+    known: Mapping[str, Sequence[Any]],
+    given: Mapping[str, Any],
+) -> Generator[inputs.Asked, Mapping[str, Any], dict[str, Any]]:
+    """Draw a value, or take the one given, and ask v1 how it quotes it."""
+    value = given.get('value') or generator.choice(('a', '%b'))
+    answer = yield inputs.Asked(name='quote', args={'value': value})
+    return {'quoted': answer['returned'], 'value': value}
+
+
+@_needs_git
+def test_joint_row_draws_each_case_whole_with_v1s_answers(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A joint row draws a case whole, with v1's answer to what its draw asks.
+
+    One seed gives one sequence of cases, and a case names its parameters
+    in the order of the row, a drawn case and a case given a value of a
+    pool alike. A draw that asks v1 with no reference side is an error.
+    """
+    row = inputs.Joint(
+        kinds={'value': inputs.BLOCK, 'quoted': inputs.TEXT}, draw=_quoted
+    )
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    known: dict[str, list[Any]] = {'value': [], 'quoted': []}
+    runs = [
+        list(probe._generated('f', row, known, count=30, seed=0, reference=reference))
+        for _ in range(2)
+    ]
+    assert runs[0] == runs[1]
+    assert all(list(case.args) == ['value', 'quoted'] for case in runs[0])
+    assert {(case.args['value'], case.args['quoted']) for case in runs[0]} == {
+        ('a', 'a'),
+        ('%b', "'%b'"),
+    }
+    block = '---\nname: a\n---'
+    pool = {inputs.BLOCKS: [(block, 'small: a.md')]}
+    (pooled,) = probe._pooled('f', row, known, pool, seed=0, reference=reference)
+    asked = probe.Case(name='quote', args={'value': block}, source=probe.GENERATED)
+    (answer,) = reference.ask([asked])
+    assert pooled.args == {'value': block, 'quoted': answer['returned']}
+    assert (pooled.source, pooled.origin) == (probe.CORPUS, 'small: a.md')
+    with pytest.raises(ValueError, match='asks v1'):
+        list(probe._generated('f', row, known, count=1, seed=0))
+
+
+@_needs_git
+def test_joint_row_asks_an_engine_the_same_requests_on_every_run(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """Two runs from one seed ask an engine the same cases of a joint row, which a faithful engine answers alike.
+
+    The check of a repair is put to blocks and to what v1's repair writes of
+    them, which each run asks v1 for again.
+    """
+    rows = {'repair_breaks_frontmatter': inputs.PARAMETERS['repair_breaks_frontmatter']}
+    asked = []
+    for number in (1, 2):
+        folder = tmp_path / f'run {number}'
+        folder.mkdir()
+        log = folder / 'requests.jsonl'
+        listed = ['repair_breaks_frontmatter']
+        second = _engine(folder, engine, named, listed=listed, log=log)
+        result = probe.run(
+            engine,
+            second,
+            python=_python(engine),
+            named=named,
+            parameters=rows,
+            cases=40,
+            work=folder / 'work',
+        )
+        assert (result.findings, result.differences) == ((), ())
+        cases = result.report['functions']['repair_breaks_frontmatter']['cases']
+        assert cases[probe.GENERATED] == 40
+        asked.append(log.read_text(encoding='utf-8').splitlines())
+    assert asked[0] == asked[1]
+    assert len(asked[0]) == 40
 
 
 @_needs_git

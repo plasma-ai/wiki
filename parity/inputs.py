@@ -25,7 +25,7 @@ import random
 import re
 import struct
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
 from . import formatmap, judge
@@ -639,6 +639,14 @@ _BLOCK_CLOSINGS = (
 # lines of white space alone that end a body, where a finding past the end of
 # the content names the last line that holds any
 _BLOCK_TAILS = ('  \n', '\t\n', ' \t', '   \n \n', '\n\n\n', ' \n\t', '\xa0\n', '\x0c')
+# the keys whose values the tool owns, which a repair rewrites whole; the
+# stamps a drawn repair writes, in the forms a clock and a timestamp format
+# give; and the node properties that open what a line holds before its colon
+_OWNED = ('name', 'created', 'updated')
+_STAMPS = (
+    '2026-01-02T03:04:05Z', '2026-11-30T12:00:00+01:00', '2026-01-02', '2026-01-02 03:04',
+)  # fmt: skip
+_PROPERTIES = re.compile(r'^(?:[&!]\S*\s+)+')
 # how many parts a drawn block holds at most, the depths a drawn nest
 # reaches, either side of the deepest v1 reads, and how many lines of a nest
 # by indentation a drawn block holds
@@ -890,6 +898,60 @@ class Kind:
     worded: str = ''
     beside: str = ''
     cut: Optional[Callable[[str], Sequence[Any]]] = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Asked:
+    """A call of v1's whose answer a draw asks the reference side for.
+
+    Attributes:
+        name: The name the reference side answers for the function under.
+        args: The argument of every parameter of the function, by name.
+
+    """
+
+    name: str
+    args: Mapping[str, Any]
+
+
+@dataclasses.dataclass(frozen=True)
+class Joint(Mapping[str, Kind]):
+    """A row of :data:`PARAMETERS` that draws all the arguments of a case at once.
+
+    A row of kinds draws each parameter by itself, or beside one other. A
+    joint row draws a case whole, so that an argument can be what v1 makes
+    of another, such as the block a repair writes of the block it read. As
+    a mapping it is the kind of each parameter, which names the pool the
+    parameter is given every value of, gives the values it is known to take
+    and says what an engine may refuse, as in a row of kinds; the kinds draw
+    nothing.
+
+    Attributes:
+        kinds: The kind of each parameter, in the order of v1's parameters.
+        draw: Draws the arguments of one case. A generator function: it is
+            handed the generator, the values each parameter is known to take
+            and the arguments the case is given, a value of a pool or none.
+            It may yield an :class:`Asked`, and is then sent the reference
+            side's answer to it, and it returns the argument of every
+            parameter. So a draw turns on the seed and on v1's answers, and
+            one seed still gives one sequence of cases.
+
+    """
+
+    kinds: Mapping[str, Kind]
+    draw: Callable[..., Generator[Asked, Mapping[str, Any], dict[str, Any]]]
+
+    def __getitem__(self: Joint, parameter: str) -> Kind:
+        """Return the kind of ``parameter``."""
+        return self.kinds[parameter]
+
+    def __iter__(self: Joint) -> Iterator[str]:
+        """Yield the parameters, in the order of v1's."""
+        return iter(self.kinds)
+
+    def __len__(self: Joint) -> int:
+        """Return how many parameters the function takes."""
+        return len(self.kinds)
 
 
 def line(generator: random.Random, known: Sequence[Any]) -> str:
@@ -1903,6 +1965,112 @@ def scalar(generator: random.Random, known: Sequence[Any]) -> str:
     return _touched(generator, value)
 
 
+def fielded(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a block as a reader of one field meets it, with a field of the grammar of a line most often.
+
+    The block is drawn as a block is. Half of them take a field of a key a
+    block holds, after node properties now and then, with a value on its key
+    line or none, a comment alone among them, and lines below it, items and
+    comments among them, at the start of a line inside the fences. One in
+    five then ends its document above the closing fence, with comments
+    after the end or none.
+    """
+    lines = block(generator, known).split(_NEWLINE)
+    if generator.random() < 0.5:
+        planted = field(generator, generator.choice(_BLOCK_KEYS))
+        at = generator.randint(min(1, len(lines)), max(1, len(lines) - 1))
+        lines[at:at] = planted.removesuffix(_NEWLINE).split(_NEWLINE)
+    if (len(lines) > 1) and (generator.random() < 0.2):
+        ending = [generator.choice(_EPILOGUE[:5])]
+        ending.extend(
+            generator.choice(_EPILOGUE[5:9]) for _ in range(generator.randint(0, 2))
+        )
+        lines[-1:-1] = ending
+    return _NEWLINE.join(lines)
+
+
+def block_key(generator: random.Random, known: Sequence[Any], frontmatter: str) -> str:
+    """Draw the key of a field of ``frontmatter``: most often one it holds, now and then one it does not.
+
+    A held key is what a line of the block holds before its first colon,
+    without the node properties and the quotes around it, so it is one the
+    line grammar or a strict reader reads, or a near miss of one. A key the
+    block may not hold is a key of the grammar of a block, among them those
+    a repair writes, or one drawn as the key of a pattern is.
+    """
+    held = []
+    for opening in keys(frontmatter):
+        opening = _PROPERTIES.sub('', opening)
+        if (len(opening) > 1) and (opening[0] == opening[-1]) and (opening[0] in '"\''):
+            opening = opening[1:-1]
+        held.append(opening)
+    drawn = generator.random()
+    if held and (drawn < 0.75):
+        return generator.choice(held)
+    if drawn < 0.9:
+        return generator.choice(_BLOCK_KEYS)
+    return key(generator, known)
+
+
+def repair(
+    generator: random.Random,
+    known: Mapping[str, Sequence[Any]],
+    given: Mapping[str, Any],
+) -> Generator[Asked, Mapping[str, Any], dict[str, Any]]:
+    """Draw a block and what a repair writes of it, which v1 is asked for.
+
+    ``before`` is given, or drawn as a block is, and then one in five has
+    the value of a key the tool owns open a quote that folds the lines
+    below it in, key lines among them, closed some lines down or never. One
+    in twenty is then a block no planner repairs, which ends in a quoted
+    value of a key the tool owns that v1 may read as no text at all: its
+    body indented as a whole, or its closing fence cut.
+    ``after`` is most often what v1's repair writes of ``before``, under the
+    options a planner gives or others, with a drawn page name and stamp,
+    and then with its stamp written again as a planner writes it. One in
+    four of those is changed: a quote opens the value of one of its key
+    lines and swallows the key lines below it, closed some lines down or
+    never, or a few characters change. The rest are ``before`` itself or an
+    unrelated block, one a test gives or a drawn one. Where v1 raises on the
+    repair, ``after`` is ``before``.
+    """
+    before = given.get('before')
+    if before is None:
+        before = block(generator, known['before'])
+        if generator.random() < 0.2:
+            before = _swallowed(generator, before, _OWNED)
+        if generator.random() < 0.05:
+            before = _unplanned(generator, before)
+    drawn = generator.random()
+    if drawn < 0.05:
+        return {'before': before, 'after': before}
+    if drawn < 0.12:
+        return {'before': before, 'after': block(generator, known['after'])}
+    planned = generator.random() < 0.8
+    options = {
+        option: planned or (generator.random() < 0.5)
+        for option in ('title', 'category', 'order')
+    }
+    stamp = generator.choice(_STAMPS)
+    args = {'frontmatter': before, 'name': name(generator, ()), 'now': stamp, **options}
+    answer = yield Asked(name='repair_frontmatter', args=args)
+    after = answer.get('returned')
+    if not isinstance(after, str):
+        return {'before': before, 'after': before}
+    if generator.random() < 0.8:
+        args = {'frontmatter': after, 'now': stamp}
+        answer = yield Asked(name='restamp_updated', args=args)
+        restamped = answer.get('returned')
+        if isinstance(restamped, str):
+            after = restamped
+    changed = generator.random()
+    if changed < 0.15:
+        after = _swallowed(generator, after, ())
+    elif changed < 0.25:
+        after = _changed(generator, [after], breaks=True)
+    return {'before': before, 'after': after}
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -1942,6 +2110,13 @@ FIELD_BODY = Kind(name='field body', draw=field_body, pool=BLOCKS, cut=cut_bodie
 FIELD = Kind(name='field', draw=field_text, pool=BLOCKS, cut=cut_fields)
 BLOCK_LINES = Kind(name='block lines', draw=block_lines, pool=BLOCKS, cut=cut_block)
 BODY = Kind(name='body', draw=body, pool=BLOCKS, cut=cut_body)
+#: a block a reader of one field is given, which also takes every one a
+#: corpus holds; the key of a field of the block a case gives; and a block a
+#: repair writes, which the row of the check of a repair draws beside the
+#: block it read
+FIELDED = Kind(name='fielded block', draw=fielded, pool=BLOCKS)
+BLOCK_KEY = Kind(name='block key', draw=block_key, beside='frontmatter')
+WRITTEN = Kind(name='written block', draw=block)
 #: the depth of flow collections a walk starts at, the depth it stops past,
 #: the quote a line above leaves open, and v1's tuples of the spellings of no
 #: value
@@ -2041,6 +2216,14 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     '_nested_too_deep': {'body': BODY},
     '_compose_block': {'frontmatter': BLOCK},
     '_continues_a_scalar': {'line': BLOCK_LINE},
+    'repair_breaks_frontmatter': Joint(
+        kinds={'before': BLOCK, 'after': WRITTEN}, draw=repair
+    ),
+    'field_text': {'frontmatter': FIELDED, 'key': BLOCK_KEY},
+    'field_line': {'frontmatter': FIELDED, 'key': BLOCK_KEY},
+    '_key_at': {'frontmatter': BLOCK},
+    '_block_end': {'frontmatter': BLOCK},
+    '_field_span': {'frontmatter': FIELDED, 'key': BLOCK_KEY},
     'split_lines': {'text': TEXT},
     'str_strip': {'text': TEXT, 'chars': CHARS},
     'str_lstrip': {'text': TEXT, 'chars': CHARS},
@@ -2314,6 +2497,48 @@ def _block_nest(generator: random.Random) -> str:
     before = _block_parts(generator, generator.randint(0, 2))
     after = _block_parts(generator, generator.randint(0, 1))
     return f'{before}{nest}\n{after}'
+
+
+def _swallowed(generator: random.Random, text: str, keys: Sequence[str]) -> str:
+    """Return ``text`` with a quote opened where the value of one of its key lines starts, closed some lines down or never.
+
+    The key line is one of ``keys``, or any line with a colon where
+    ``keys`` is empty; ``text`` is returned as it is where no line is one.
+    To a strict reader the lines below are the quoted scalar's up to the
+    line the quote closes on, key lines among them, and a quote that never
+    closes leaves the block one it rejects.
+    """
+    lines = text.split(_NEWLINE)
+    keyed = [
+        index
+        for index, drawn in enumerate(lines)
+        if (':' in drawn) and ((not keys) or (drawn.partition(':')[0].strip() in keys))
+    ]
+    if not keyed:
+        return text
+    at = generator.choice(keyed)
+    quote = generator.choice(('"', "'"))
+    opening, _, value = lines[at].partition(':')
+    lines[at] = f'{opening}: {quote}{value.strip()}'
+    if (at + 1 < len(lines) - 1) and (generator.random() < 0.7):
+        lines[generator.randint(at + 1, len(lines) - 2)] += quote
+    return _NEWLINE.join(lines)
+
+
+def _unplanned(generator: random.Random, text: str) -> str:
+    """Return ``text`` as a block no planner repairs, its last field the quoted value of a key the tool owns.
+
+    The field is put last in the body, which is then indented as a whole,
+    so that no key line opens at column 0, or loses the closing fence, so
+    that the field's key line is the last line of the block.
+    """
+    lines = text.split(_NEWLINE)
+    quote = generator.choice(('"', "'"))
+    field = f'{generator.choice(_OWNED)}: {quote}v{quote}'
+    body = [*lines[1:-1], field]
+    if generator.random() < 0.5:
+        return _NEWLINE.join([lines[0], *(f'  {drawn}' for drawn in body), lines[-1]])
+    return _NEWLINE.join([lines[0], *body])
 
 
 def _long_key(generator: random.Random) -> str:

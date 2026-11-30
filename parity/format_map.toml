@@ -65,9 +65,12 @@ probe = "is_unaddressable_frontmatter"
 note = "A function that reads or edits one block is a method of the block's value."
 
 [function."wiki.core.format.repair_breaks_frontmatter"]
-rust = "wiki_format::frontmatter::write::repair_breaks_frontmatter"
+rust = [
+    "wiki_format::frontmatter::write::repair_breaks_frontmatter",
+    "wiki_format::frontmatter::write::folds_structure",
+]
 probe = "repair_breaks_frontmatter"
-note = "It reads two blocks, the one a repair read and the one it wrote, so it is a method of neither."
+note = "It reads two blocks, the one a repair read and the one it wrote, so it is a method of neither. The scan of the quoted value of a key the tool owns is a function of its own, which the probe reads too: v1 splits the key line of a field it cannot find past its end there, and the probe answers that IndexError without a call."
 
 [function."wiki.core.format.frontmatter_issues"]
 rust = "wiki_format::frontmatter::Frontmatter::issues"

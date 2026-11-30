@@ -21,6 +21,7 @@ use wiki_pytext::text;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
+use crate::command::probe::past_list;
 use crate::command::probe::points;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
@@ -267,15 +268,6 @@ fn quote(
 /// Returns the position `at` of `value` as Python counts it, or -1 for none.
 fn position(value: &str, at: Option<usize>) -> Value {
     at.map_or(json!(-1), |at| json!(points(value, at)))
-}
-
-/// Returns the `IndexError` Python raises for an index past a list's end, as
-/// v1's split of a key line at its colon does for a line with none.
-fn past_list() -> ProbeOutcome {
-    ProbeOutcome::Raised {
-        exception: PythonException::IndexError,
-        text: "list index out of range".to_owned(),
-    }
 }
 
 /// Returns the `IndexError` Python raises for an index past a text's end.

@@ -192,6 +192,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(format::grammar::ENTRIES)
         .chain(format::scalar::ENTRIES)
         .chain(format::block::ENTRIES)
+        .chain(format::span::ENTRIES)
         .chain(pytext::unicode::ENTRIES)
         .chain(pytext::re::ENTRIES)
         .chain(pytext::text::ENTRIES)
@@ -273,6 +274,15 @@ fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
         .map(|(name, group)| json!([name, spans[group]]))
         .collect();
     json!([spans, named])
+}
+
+/// Returns the `IndexError` Python raises for an index past a list's end, as
+/// v1's split of a key line at its colon does for a line with none.
+fn past_list() -> ProbeOutcome {
+    ProbeOutcome::Raised {
+        exception: PythonException::IndexError,
+        text: "list index out of range".to_owned(),
+    }
 }
 
 /// Returns a tuple of `items` in the form the spec states.

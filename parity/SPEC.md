@@ -2560,6 +2560,30 @@ turns on something its arguments do not hold shows as a difference.
   mark, or a body a second mark opens. `_nested_too_deep` takes the body of a
   block: a drawn one, and the lines between the fences of each block of the
   pool.
+- **Fields and repairs.** v1's span of a field (`_field_span`, and `field_text`
+  and `field_line`, which read it), its key lines (`_key_at`) and the end of a
+  block (`_block_end`) take a block, and the three that take a `key` are given
+  one the block holds most often: what a line holds before its first colon,
+  without node properties and quotes. The others are keys of the grammar of a
+  block or keys drawn as a pattern's are. A span is v1's tuple of two positions,
+  and the key lines are v1's mapping of each block line to its key. Half the
+  drawn blocks of a reader of one field hold a field of the grammar of a line,
+  behind node properties now and then, with a value, none or a comment alone on
+  its key line, and items and comments below it, and one in five ends its
+  document above the closing fence. `repair_breaks_frontmatter` takes `before`
+  and `after` from a joint row. `before` is a drawn block or one of a corpus,
+  and `after` is most often what v1's `repair_frontmatter` writes of it, under
+  the options a planner gives or others, with its stamp written again by
+  `restamp_updated`. One in four of those is changed, by a quote that opens a
+  value and swallows the key lines below it, closed some lines down or never, or
+  in a few characters, and the rest are `before` itself or an unrelated block.
+  One drawn `before` in five folds the lines below a quoted value of a key the
+  tool owns into it, and one in twenty is one no planner repairs, in which v1
+  may split the key line of such a field past its end and raise `IndexError`,
+  which an engine answers as v1 raises it. A search of the line grammar runs out
+  of a backtracking engine's stack on a line of some hundred thousand node
+  properties, where Python's does not: an engine refuses such a block, and the
+  refusal is a difference.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
@@ -2686,7 +2710,15 @@ turns on something its arguments do not hold shows as a difference.
   parameter of the case, which it names: it is drawn after the others and handed
   that parameter's value, as a stamp is written in the format the case reads it
   by and the second sequence of a diff is a changed copy of the first. The case
-  still names its parameters in the order of the row.
+  still names its parameters in the order of the row. A row may instead be a
+  joint row, which draws all the arguments of a case at once, so that one
+  argument is what v1 makes of another: its draw may ask the reference side what
+  a function of v1's returns, and goes on from the answer. The draws of a batch
+  of cases run side by side, and their questions go to the reference side
+  together, in a run for each round of them, so one seed still gives one
+  sequence of cases. Each parameter of a joint row still has a kind, which names
+  its pool and the values it is known to take, and the case names its parameters
+  in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

@@ -962,8 +962,10 @@ def run(
             seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
             stream = itertools.chain(
                 recorded.get(name, ()),
-                _generated(name, kinds, seeds, count=cases, seed=seed),
-                _pooled(name, kinds, seeds, held, seed=seed),
+                _generated(
+                    name, kinds, seeds, count=cases, seed=seed, reference=expecting
+                ),
+                _pooled(name, kinds, seeds, held, seed=seed, reference=expecting),
                 (case for case in given if case.name == name),
             )
             found, shown = _compare(
@@ -1469,11 +1471,23 @@ def _generated(
     *,
     count: int,
     seed: int,
+    reference: Optional[Probe] = None,
 ) -> Iterator[Case]:
-    """Yield ``count`` cases drawn for the function ``name`` from ``seed``."""
+    """Yield ``count`` cases drawn for the function ``name`` from ``seed``.
+
+    The draws of a joint row ask ``reference``, the probe of the reference
+    side.
+    """
     if not kinds:
         return
     generator = random.Random(f'{seed}/{name}')
+    if isinstance(kinds, inputs.Joint):
+        unjoined = (
+            Case(name=name, args={}, source=GENERATED, origin=f'draw {number}')
+            for number in range(count)
+        )
+        yield from _joined(kinds, unjoined, known, generator, reference)
+        return
     for number in range(count):
         args = _drawn(generator, kinds, known, {})
         yield Case(name=name, args=args, source=GENERATED, origin=f'draw {number}')
@@ -1486,14 +1500,33 @@ def _pooled(
     held: Mapping[str, Sequence[tuple[str, str]]],
     *,
     seed: int,
+    reference: Optional[Probe] = None,
 ) -> Iterator[Case]:
     """Yield a case for every value of the pool of each parameter that has one.
 
     The parameter takes the value, and every other parameter is drawn. A
     parameter whose kind cuts the values takes each distinct part once,
-    with the first value that holds it as the case's origin.
+    with the first value that holds it as the case's origin. The draws of
+    a joint row ask ``reference``, the probe of the reference side.
     """
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
+    unjoined = (
+        Case(name=name, args={taking: part}, source=CORPUS, origin=origin)
+        for taking, part, origin in _pool_values(kinds, held)
+    )
+    if isinstance(kinds, inputs.Joint):
+        yield from _joined(kinds, unjoined, known, generator, reference)
+        return
+    for case in unjoined:
+        args = _drawn(generator, kinds, known, case.args)
+        yield dataclasses.replace(case, args=args)
+
+
+def _pool_values(
+    kinds: Mapping[str, Kind],
+    held: Mapping[str, Sequence[tuple[str, str]]],
+) -> Iterator[tuple[str, Any, str]]:
+    """Yield each value of a pool a parameter is given: the parameter, the value or its part, and the file it comes from."""
     for taking, kind in kinds.items():
         given: set[str] = set()
         for value, origin in held.get(kind.pool, ()):
@@ -1503,8 +1536,58 @@ def _pooled(
                     if spelled in given:
                         continue
                     given.add(spelled)
-                args = _drawn(generator, kinds, known, {taking: part})
-                yield Case(name=name, args=args, source=CORPUS, origin=origin)
+                yield taking, part, origin
+
+
+def _joined(
+    row: inputs.Joint,
+    cases: Iterable[Case],
+    known: Mapping[str, Sequence[Any]],
+    generator: random.Random,
+    reference: Optional[Probe],
+) -> Iterator[Case]:
+    """Yield each case with the arguments a joint row draws for it beside those it is given.
+
+    The draws of a batch of cases run side by side: each runs until it asks
+    v1 something or returns, the questions of the batch go to ``reference``,
+    the probe of the reference side, in one run, and each draw is sent its
+    answer. So the reference side runs once for each round of questions of
+    a batch, and a seed gives one sequence of cases, since v1 answers a
+    question alike every time.
+
+    Raises:
+        ValueError: If a draw asks a question and no reference is given.
+
+    """
+    for batch in _batches(cases):
+        drawing = [row.draw(generator, known, case.args) for case in batch]
+        drawn: list[dict[str, Any]] = [{} for _ in batch]
+        answers: list[Any] = [None for _ in batch]
+        waiting = list(range(len(batch)))
+        while waiting:
+            asked = []
+            for index in waiting:
+                try:
+                    question = drawing[index].send(answers[index])
+                except StopIteration as stop:
+                    drawn[index] = stop.value
+                else:
+                    asked.append((index, question))
+            if asked:
+                if reference is None:
+                    raise ValueError(
+                        f'A draw of {batch[0].name!r} asks v1, and no side answers.'
+                    )
+                questions = [
+                    Case(name=question.name, args=question.args, source=GENERATED)
+                    for _, question in asked
+                ]
+                for (index, _), answer in zip(asked, reference.ask(questions)):
+                    answers[index] = answer
+            waiting = [index for index, _ in asked]
+        for case, args in zip(batch, drawn):
+            ordered = {parameter: args[parameter] for parameter in row}
+            yield dataclasses.replace(case, args=ordered)
 
 
 def _parts(kind: Kind, value: str) -> Sequence[Any]:

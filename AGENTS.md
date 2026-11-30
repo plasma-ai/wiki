@@ -704,8 +704,11 @@ full-text table, so a binary whose C code does not work leaves none.
   without a call of the function, whose doc comment states the input it takes;
   the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
   and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
-  parameter, with a new kind where none draws what a parameter takes. A method
-  lists under the module that holds its `impl`
+  parameter, with a new kind where none draws what a parameter takes. Where one
+  argument is what v1 makes of another, such as the block a repair writes of the
+  block it read, the row is a joint row (`inputs.Joint`), whose draw makes the
+  whole case and asks the reference side for v1's part of it. A method lists
+  under the module that holds its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A
@@ -837,7 +840,11 @@ full-text table, so a binary whose C code does not work leaves none.
   lookaround, a backreference, `\b` or a `$` outside the multiline flag states
   at its site what text it is given (one line, or a whole block or page), and a
   site that gives unbounded text of several lines takes the fallible form or a
-  hand scanner.
+  hand scanner. The readers of a field that run the line grammar over a whole
+  block (`Frontmatter::field_span` and the readers built on it) return the
+  error, and so does the check of a repair, since a line of some hundred
+  thousand node properties runs the key line's pattern out of the stack; the
+  probe answers it as a refusal.
 - **A pattern a user wrote enters at three places, through one gateway.**
   `wiki match` compiles its pattern with `Pattern::new`, under `i` where
   `--ignore-case` asks, and asks `LineSearch::try_is_match` of each line;

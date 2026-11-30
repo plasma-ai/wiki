@@ -75,6 +75,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_nested_too_deep","rust":"wiki_format::frontmatter::block::nested_too_deep"}
     {"name":"_compose_block","rust":"wiki_format::frontmatter::block::Block::compose"}
     {"name":"_continues_a_scalar","rust":"wiki_format::frontmatter::block::continues_a_scalar"}
+    {"name":"repair_breaks_frontmatter","rust":"wiki_format::frontmatter::write::repair_breaks_frontmatter"}
+    {"name":"field_text","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_text"}
+    {"name":"field_line","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_line"}
+    {"name":"_key_at","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::key_at"}
+    {"name":"_block_end","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::block_end"}
+    {"name":"_field_span","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_span"}
     {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
     {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
     {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
@@ -475,6 +481,67 @@ fn a_block_function_answers_as_python_does() -> TestResult {
     {"returned":true}
     {"returned":false}
     {"returned":false}
+    "#);
+    Ok(())
+}
+
+/// Checks that the span of a field, its text, its line, the key lines and
+/// the end of a block are answered as Python holds them, by the composed key
+/// lines and by the line grammar; that the check of a repair answers both
+/// verdicts and v1's `IndexError` where v1 splits a key line past its end;
+/// and that a search past the backtracking engine's stack is a refusal.
+#[test]
+fn a_span_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let properties = "&x ".repeat(600_000);
+    let exhausting = format!(r#"---\n<<: {{}}\nk: \"\n{properties}a\"\nname: \"v\"\n---"#);
+    let text = format!(
+        r#"{{"name": "field_text", "args": {{"frontmatter": "{exhausting}", "key": "name"}}}}"#
+    );
+    let breaks = format!(
+        r#"{{"name": "repair_breaks_frontmatter", "args": {{"before": "{exhausting}", "after": "---\n---"}}}}"#
+    );
+    let requests = [
+        r#"{"name": "_field_span", "args": {"frontmatter": "---\ntitle: \u00e9\nname: a\ndesc: \"two\nlines\"\n...\n---", "key": "desc"}}"#,
+        r#"{"name": "_field_span", "args": {"frontmatter": "---\ntags: &t # c\n- x\nname: [\u00e9,\n---", "key": "tags"}}"#,
+        r#"{"name": "_field_span", "args": {"frontmatter": "---\ntags: v\n- x\nname: [a,\n---", "key": "tags"}}"#,
+        r#"{"name": "_field_span", "args": {"frontmatter": "---\n{name: a}\n---", "key": "name"}}"#,
+        r#"{"name": "field_text", "args": {"frontmatter": "---\nname: a\nname: b\n---", "key": "name"}}"#,
+        r#"{"name": "field_text", "args": {"frontmatter": "---\nname: a\n---", "key": "desc"}}"#,
+        r#"{"name": "field_line", "args": {"frontmatter": "---\nname: a\ndesc: b\n---", "key": "desc"}}"#,
+        r#"{"name": "field_line", "args": {"frontmatter": "---\nname: a\n---", "key": "desc"}}"#,
+        r#"{"name": "_key_at", "args": {"frontmatter": "---\nname: a\ndesc: b\n---"}}"#,
+        r#"{"name": "_key_at", "args": {"frontmatter": "---\njust text\n---"}}"#,
+        r#"{"name": "_key_at", "args": {"frontmatter": "---\n{name: a}\n---"}}"#,
+        r#"{"name": "_block_end", "args": {"frontmatter": "---\nname: \u00e9\n# c\n...\n# d\n---"}}"#,
+        r#"{"name": "repair_breaks_frontmatter", "args": {"before": "---\nname: \"p\ndesc: D.\nx: y\"\n---", "after": "---\nname: N\ndesc: D.\ncreated: C\nupdated: U\n---"}}"#,
+        r#"{"name": "repair_breaks_frontmatter", "args": {"before": "---\nname: a\n---", "after": "---\nname: N\ndesc: D.\ncreated: C\nupdated: U\n---"}}"#,
+        r#"{"name": "repair_breaks_frontmatter", "args": {"before": "---\n  name: \"v\"\n---", "after": "---\nname: N\n---"}}"#,
+        r#"{"name": "repair_breaks_frontmatter", "args": {"before": "---\njust text\n---", "after": "---\nname: [\n---"}}"#,
+        r#"{"name": "repair_breaks_frontmatter", "args": {"before": "---\nname: \"v\"", "after": "---\nname: N\n---"}}"#,
+        text.as_str(),
+        breaks.as_str(),
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"items":[21,39],"~":"tuple"}}
+    {"returned":{"items":[4,21],"~":"tuple"}}
+    {"returned":{"items":[4,12],"~":"tuple"}}
+    {"returned":null}
+    {"returned":"name: a\n"}
+    {"returned":null}
+    {"returned":3}
+    {"returned":null}
+    {"returned":{"items":[[1,"name"],[2,"desc"]],"~":"map"}}
+    {"returned":{"items":[],"~":"map"}}
+    {"returned":null}
+    {"returned":16}
+    {"returned":true}
+    {"returned":false}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":false}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
+    {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
     "#);
     Ok(())
 }

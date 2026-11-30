@@ -14,6 +14,7 @@ pub(super) mod block;
 pub(super) mod grammar;
 pub(super) mod patterns;
 pub(super) mod scalar;
+pub(super) mod span;
 
 /// The entries, in the order of the format map.
 pub(super) const ENTRIES: &[ProbeEntry] = &[
