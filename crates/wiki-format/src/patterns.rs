@@ -304,12 +304,17 @@ pub fn valued_extent(key: &str) -> Arc<Pattern> {
 /// Returns the pattern of the line grammar for the key line of `key`, quoted
 /// or bare, after node properties, up to its colon, with a blank or the end
 /// of the line after it.
+///
+/// It is the piece of v1's text of each pattern built for a key. Those of
+/// this module start with its text up to the colon and spell what follows
+/// the colon without the lookahead, each as its doc comment says.
 pub fn key_pattern(key: &str) -> String {
     format!(r"{}(?=[ \t]|$)", key_colon(key))
 }
 
-/// Returns the text of [`key_pattern`] up to its colon, without the
-/// lookahead after it.
+/// Returns the key line of `key` up to its colon: the text of
+/// [`key_pattern`] without the lookahead after it, which each pattern built
+/// for a key starts with.
 fn key_colon(key: &str) -> String {
     let spelled = re::escape(key);
     format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
@@ -317,12 +322,21 @@ fn key_colon(key: &str) -> String {
 
 /// Returns the pattern of the key line of `key`, with the rest of the line
 /// after the blanks as group 1. v1 runs it on a whole block.
+///
+/// v1's text is `{key_pattern(key)}[^\S\n]*(.*)$`. This one writes the
+/// lookahead after the colon and the white space after it,
+/// `(?=[ \t]|$)[^\S\n]*`, out as `(?:[ \t][^\S\n]*|$)`, which matches what
+/// that matches, for the reason [`field_extent`] gives.
 pub fn key_value(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
-        compiled(&format!(r"{}[^\S\n]*(.*)$", key_pattern(key)), MULTILINE)
+        compiled(&format!(r"{}{TO_VALUE}(.*)$", key_colon(key)), MULTILINE)
     })
 }
+
+/// What follows the colon of a key line before its value, in a pattern built
+/// for a key: a blank and the white space after it, or the end of the line.
+const TO_VALUE: &str = r"(?:[ \t][^\S\n]*|$)";
 
 /// The node properties that open a value, each with the blanks or the end
 /// after it. v1 runs it on one line.
@@ -336,6 +350,9 @@ pub const ITEM_ARM: &str = r"|-(?:[ \t].*)?\n";
 /// line, with the rest of it after the blanks as group 1, and as group 2 the
 /// lines below that continue it, sequence items at column 0 among them where
 /// `items` is true. v1 runs it on a whole block.
+///
+/// v1 writes the white space after the colon as `(?=[ \t]|$)[^\S\n]*`, and
+/// this one as [`key_value`] writes it.
 pub fn plain_body(key: &str, items: bool) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     static ITEMS: Store = Store::new();
@@ -347,8 +364,8 @@ pub fn plain_body(key: &str, items: bool) -> Arc<Pattern> {
     store.get(key, || {
         compiled(
             &format!(
-                r"{}[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n|#.*\n{arm})*)",
-                key_pattern(key)
+                r"{}{TO_VALUE}(.*)\n((?:[ \t]+.*\n|[ \t]*\n|#.*\n{arm})*)",
+                key_colon(key)
             ),
             MULTILINE,
         )
@@ -359,13 +376,16 @@ pub fn plain_body(key: &str, items: bool) -> Arc<Pattern> {
 /// its key line, with the indicator, the indicators after it and the rest of
 /// the line as groups 1 to 3, and its body as group 4. v1 runs it on a whole
 /// block.
+///
+/// v1 writes the white space after the colon as `(?=[ \t]|$)[^\S\n]*`, and
+/// this one as [`key_value`] writes it.
 pub fn block_body(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
         compiled(
             &format!(
-                r"{}[^\S\n]*(?:[&!]\S*[ \t]+)*([|>])([-+0-9]*)[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n)*)",
-                key_pattern(key)
+                r"{}{TO_VALUE}(?:[&!]\S*[ \t]+)*([|>])([-+0-9]*)[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n)*)",
+                key_colon(key)
             ),
             MULTILINE,
         )

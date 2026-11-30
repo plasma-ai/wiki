@@ -10,6 +10,7 @@ mod link;
 mod markdown;
 mod page;
 mod patterns;
+mod read;
 mod resolve;
 mod scalar;
 mod scan;

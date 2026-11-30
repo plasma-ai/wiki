@@ -150,7 +150,7 @@ fn regions(regions: &Regions<'_>) -> Value {
 
 /// Returns a set of lines in its marked form, its members in the order of
 /// their JSON text, as the spec states.
-fn set(lines: &BTreeSet<usize>) -> Value {
+pub(in crate::command::probe) fn set(lines: &BTreeSet<usize>) -> Value {
     let mut items: Vec<usize> = lines.iter().copied().collect();
     items.sort_by_cached_key(usize::to_string);
     json!({TAG: SET, "items": items})

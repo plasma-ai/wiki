@@ -97,6 +97,21 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_key_at","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::key_at"}
     {"name":"_block_end","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::block_end"}
     {"name":"_field_span","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_span"}
+    {"name":"is_collection_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_collection_field"}
+    {"name":"quoted_controls","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::quoted_controls"}
+    {"name":"comment_cuts_desc","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::comment_cuts_desc"}
+    {"name":"read_frontmatter_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::read_field"}
+    {"name":"read_frontmatter_name","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::name"}
+    {"name":"read_frontmatter_title","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::title"}
+    {"name":"read_frontmatter_desc","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::desc"}
+    {"name":"read_frontmatter_category","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::category"}
+    {"name":"field_value","rust":"wiki_format::frontmatter::read::field_value"}
+    {"name":"line_keys","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::line_keys"}
+    {"name":"field_line_ranges","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_line_ranges"}
+    {"name":"join_lines","rust":"wiki_format::frontmatter::read::join_lines"}
+    {"name":"_scalar_fields","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::scalar_fields"}
+    {"name":"_read_field_lines","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::read_field_lines"}
+    {"name":"_is_unset_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_unset_field"}
     {"name":"build_frontmatter","rust":"wiki_format::frontmatter::write::build_frontmatter"}
     {"name":"build_frontmatter_checked","rust":"wiki_format::frontmatter::write::build_frontmatter"}
     {"name":"restamp_updated","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp_updated"}
@@ -352,10 +367,10 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     {"returned":{"finditer":[[[[0,5]],[]]],"fullmatch":null,"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,5]],[]]}}
     {"returned":{"finditer":[[[[0,10],[5,5]],[]]],"fullmatch":null,"match":[[[0,10],[5,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:([ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*","search":[[[0,10],[5,5]],[]]}}
     {"returned":{"finditer":[[[[0,12]],[]]],"fullmatch":null,"match":[[[0,12]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*","search":[[[0,12]],[]]}}
-    {"returned":{"finditer":[[[[5,10],[9,10]],[]]],"fullmatch":null,"match":null,"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"né\"|\\'né\\'|né)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)$","search":[[[5,10],[9,10]],[]]}}
-    {"returned":{"finditer":[[[[0,10],[5,5],[6,10]],[]]],"fullmatch":[[[0,10],[5,5],[6,10]],[]],"match":[[[0,10],[5,5],[6,10]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n|-(?:[ \\t].*)?\\n)*)","search":[[[0,10],[5,5],[6,10]],[]]}}
-    {"returned":{"finditer":[[[[0,6],[5,5],[6,6]],[]]],"fullmatch":null,"match":[[[0,6],[5,5],[6,6]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
-    {"returned":{"finditer":[[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]],"fullmatch":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"match":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)","search":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]}}
+    {"returned":{"finditer":[[[[5,10],[9,10]],[]]],"fullmatch":null,"match":null,"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"né\"|\\'né\\'|né)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)$","search":[[[5,10],[9,10]],[]]}}
+    {"returned":{"finditer":[[[[0,10],[5,5],[6,10]],[]]],"fullmatch":[[[0,10],[5,5],[6,10]],[]],"match":[[[0,10],[5,5],[6,10]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n|-(?:[ \\t].*)?\\n)*)","search":[[[0,10],[5,5],[6,10]],[]]}}
+    {"returned":{"finditer":[[[[0,6],[5,5],[6,6]],[]]],"fullmatch":null,"match":[[[0,6],[5,5],[6,6]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
+    {"returned":{"finditer":[[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]],"fullmatch":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"match":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)","search":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]}}
     "#);
     Ok(())
 }
@@ -572,6 +587,96 @@ fn a_span_function_answers_as_python_does() -> TestResult {
     {"returned":"name: \"v\"\n"}
     {"returned":true}
     "#);
+    Ok(())
+}
+
+/// Checks that a reader of a block's fields answers as Python holds it,
+/// through the composed block and through the line grammar: a block scalar
+/// with an indentation indicator, a carriage return and a NUL read away, a
+/// collection's lines, a bare key, v1's `IndexError` in each reader where a
+/// body two byte order marks open names a key line a line early, the unset
+/// and the authored `null`, v1's `IndexError` where the line grammar reads
+/// the field of a key with a line break, a quoted value and a flow
+/// collection over lines, a block scalar cut short or with no body, the
+/// controls of a quoted value, a search of a line under each of the three
+/// states of its key, the lines of fields and v1's `IndexError` where the
+/// lines end above the block, and a text joined into one line. Each answer
+/// was checked against v1.
+#[test]
+fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\ndesc: |2\n   x\n  y\n\n---", "key": "desc"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\ndesc: \"a\\rb\\0c\"\n---", "key": "desc"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\ntags:\n  - a # c\n  - b\n---", "key": "tags"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\nname:\n---", "key": "name"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\n\ufeff\ufeffname: a\n# c\ntags: [x]\n---", "key": "tags"}}"##,
+        r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\nname: >\n  one\n  two\n---"}}"##,
+        r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\nname: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ntitle: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ndesc: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_category", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ncategory: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: null # c\n---"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: 'null'\n---"}}"##,
+        r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\ndesc: Text with: a colon\n  more\n---"}}"##,
+        r##"{"name": "read_frontmatter_category", "args": {"frontmatter": "---\ncategory: !!str null\n---"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: \"two\n  lines\" # c\nname: a\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc:\n  \"\u00e9 it's\n  done\" # c\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ntags: [a, \"b # c\",\n  d] # e\n---", "key": "tags"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: &a |-\n    x\n   y\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: > # c\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: |", "key": "desc"}}"##,
+        r##"{"name": "_is_unset_field", "args": {"frontmatter": "---\ntitle: null\nx: [\n---", "key": "title"}}"##,
+        r##"{"name": "_is_unset_field", "args": {"frontmatter": "---\na\nb: x\nx: [\n---", "key": "a\nb"}}"##,
+        r##"{"name": "_scalar_fields", "args": {"frontmatter": "---\nname: a\ntags: [b]\ndesc: |\n  c\n---"}}"##,
+        r##"{"name": "is_collection_field", "args": {"frontmatter": "---\ntags: [b]\n---", "key": "tags"}}"##,
+        r##"{"name": "quoted_controls", "args": {"frontmatter": "---\ndesc: \"a\\tb\\x01\\t\\N\\u2028\"\n---", "key": "desc"}}"##,
+        r##"{"name": "comment_cuts_desc", "args": {"frontmatter": "---\ndesc: one\n  # whole line\n  two # c\n---"}}"##,
+        r##"{"name": "field_value", "args": {"line": "&a \"na me\": \"v\" # c", "key": "na me"}}"##,
+        r##"{"name": "field_value", "args": {"line": "\"na me\": v", "key": null}}"##,
+        r##"{"name": "field_value", "args": {"line": "  \"x\" # c", "key": ""}}"##,
+        r##"{"name": "field_value", "args": {"line": "name: 'open", "key": null}}"##,
+        r##"{"name": "line_keys", "args": {"frontmatter": "---\nname: a\n\"k k\": b\n---"}}"##,
+        r##"{"name": "field_line_ranges", "args": {"frontmatter": "---\ndesc: a\n  b\nk k: c\n- d\nname: e\n---", "lines": ["---", "desc: a", "  b", "k k: c", "- d", "name: e", "---", "body"], "fields": ["desc", "name"]}}"##,
+        r##"{"name": "field_line_ranges", "args": {"frontmatter": "---\ndesc: a\n---", "lines": ["---"], "fields": ["desc"]}}"##,
+        r##"{"name": "join_lines", "args": {"text": " a\n\u3000b \n\nc "}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":" x\ny"}
+    {"returned":"a\nbc"}
+    {"returned":"- a - b"}
+    {"returned":null}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"one two"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":""}
+    {"returned":"null"}
+    {"returned":"Text with: a colon more"}
+    {"returned":"null"}
+    {"returned":"two lines"}
+    {"returned":"é it's done"}
+    {"returned":"[a, \"b # c\", d]"}
+    {"returned":"x"}
+    {"returned":""}
+    {"returned":null}
+    {"returned":true}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":{"items":[["name",{"items":["a",null,"tag:yaml.org,2002:str"],"~":"tuple"}],["tags",null],["desc",{"items":["c\n","|","tag:yaml.org,2002:str"],"~":"tuple"}]],"~":"map"}}
+    {"returned":true}
+    {"returned":[{"items":["U+0009","\\t"],"~":"tuple"},{"items":["U+0001",null],"~":"tuple"},{"items":["U+0085","\\N"],"~":"tuple"},{"items":["U+2028","\\L"],"~":"tuple"}]}
+    {"returned":false}
+    {"returned":"v"}
+    {"returned":"v"}
+    {"returned":"\"x\" # c"}
+    {"returned":"open"}
+    {"returned":{"items":[[2,"name"],[3,"k k"]],"~":"map"}}
+    {"returned":{"items":[2,3,6],"~":"set"}}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"a b  c"}
+    "##);
     Ok(())
 }
 

@@ -16,6 +16,7 @@ pub(super) mod index;
 pub(super) mod markdown;
 pub(super) mod page;
 pub(super) mod patterns;
+pub(super) mod read;
 pub(super) mod scalar;
 pub(super) mod scan;
 pub(super) mod span;

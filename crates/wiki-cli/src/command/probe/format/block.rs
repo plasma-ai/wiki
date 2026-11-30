@@ -12,6 +12,7 @@ use serde_json::json;
 use wiki_format::Block;
 use wiki_format::BlockIssue;
 use wiki_format::BlockKind;
+use wiki_format::Field;
 use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
@@ -94,8 +95,29 @@ fn compose_block(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
         BlockKind::NonMapping => "nonmapping",
         BlockKind::Invalid => "invalid",
     };
-    let fields: Vec<Value> = block
-        .fields
+    let keys = block
+        .keys
+        .iter()
+        .map(|key| {
+            tuple(vec![
+                json!(key.key.as_deref().unwrap_or("")),
+                json!(key.line),
+            ])
+        })
+        .collect();
+    Ok(ProbeOutcome::Returned(tuple(vec![
+        Value::from(kind),
+        fields(&block.fields),
+        tuple(block.issues.iter().map(issue).collect()),
+        tuple(keys),
+        Value::Bool(block.aliased),
+    ])))
+}
+
+/// Returns the fields of a block as v1's mapping of each key to the text,
+/// the style and the tag of its scalar, or to `None` for a collection.
+pub(in crate::command::probe) fn fields(fields: &[Field]) -> Value {
+    let items: Vec<Value> = fields
         .iter()
         .map(|field| {
             let value = match &field.value {
@@ -109,23 +131,7 @@ fn compose_block(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
             json!([field.key, value])
         })
         .collect();
-    let keys = block
-        .keys
-        .iter()
-        .map(|key| {
-            tuple(vec![
-                json!(key.key.as_deref().unwrap_or("")),
-                json!(key.line),
-            ])
-        })
-        .collect();
-    Ok(ProbeOutcome::Returned(tuple(vec![
-        Value::from(kind),
-        json!({TAG: MAP, "items": fields}),
-        tuple(block.issues.iter().map(issue).collect()),
-        tuple(keys),
-        Value::Bool(block.aliased),
-    ])))
+    json!({TAG: MAP, "items": items})
 }
 
 /// Returns a finding as v1's tuple of its line, its reason and its cause.

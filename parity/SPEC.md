@@ -2595,6 +2595,28 @@ turns on something its arguments do not hold shows as a difference.
   removes; and one in twenty is one no planner repairs, in which v1 may split
   the key line of such a field past its end and raise `IndexError`, which an
   engine answers as v1 raises it.
+- **Readers of a field.** v1's readers of one field (`read_frontmatter_field`
+  and the four readers of a named field, `_read_field_lines`, `_scalar_fields`,
+  `_is_unset_field`, `is_collection_field`, `quoted_controls` and
+  `comment_cuts_desc`), `line_keys` and `field_line_ranges` take a block, and
+  those that take a `key` are given one as the span of a field is. Half the
+  drawn blocks are drawn as a reader of one field meets them, as above; the
+  others hold a few fields of the keys v1 reads, in the spellings each reader
+  tells apart: escapes that decode to controls, to a carriage return or a NUL,
+  or to text, comments that cut a plain value, the spellings that unset a field
+  and those that are text, block scalars with their indicators, collections and
+  values over lines. Some of those hold a part a strict reader rejects, so the
+  line grammar reads the same fields, some open their body with two byte order
+  marks, after which v1 names each key line a line early and raises `IndexError`
+  reading a collection, which an engine answers as v1 raises it, and some end
+  with a block scalar's header and no closing fence. `field_line_ranges` is
+  given the lines of the file the block opens, a body's among them, with a line
+  of the block now and then blanked or written otherwise, as a mask writes it,
+  or cut short above the end of the block, where v1 raises `IndexError`; and its
+  keys are none, `desc` alone, or a few keys drawn as the key of a span is.
+  `field_value` is given a line of a block and what v1's caller knows of the key
+  it opens: none, the empty text, or most often what the line holds before its
+  first colon, without node properties and quotes. `join_lines` is given a text.
 - **Writers.** v1's writers of a stamp (`restamp_updated`, `restamp` and
   `_fill_stamp`) take a block, and its writer of a new page's block
   (`build_frontmatter`) takes a name, two stamps and a description. Each stands

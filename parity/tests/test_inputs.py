@@ -68,6 +68,8 @@ __all__ = [
     'test_most_bodies_of_parts_hold_none_a_strict_reader_rejects',
     'test_fielded_blocks_take_fields_and_end_their_document_early',
     'test_key_of_a_block_is_most_often_one_it_holds',
+    'test_read_blocks_meet_what_the_readers_of_a_field_tell_apart',
+    'test_lines_and_keys_of_a_page_are_drawn_beside_its_block',
     'test_repair_draws_one_sequence_from_one_seed_and_v1s_answers',
     'test_repair_meets_each_form_of_a_written_block',
     'test_swallowed_quote_opens_where_a_value_starts',
@@ -147,6 +149,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.SCALAR,
         inputs.FIELDED,
         inputs.WRITTEN,
+        inputs.READ,
         inputs.INDEX_LINE,
         inputs.INDEX_BODY,
         inputs.DESC,
@@ -1191,6 +1194,48 @@ def test_key_of_a_block_is_most_often_one_it_holds() -> None:
     assert _DRAWS * 0.6 < held < _DRAWS * 0.9
     assert {'created', 'updated', 'k*'} <= set(drawn)
     assert '&a "name"' not in drawn
+
+
+def test_read_blocks_meet_what_the_readers_of_a_field_tell_apart() -> None:
+    """A block the readers of its fields are given holds the values each reader tells apart.
+
+    Among them an escape that decodes to a control, a plain value a comment
+    cuts, the plain and the quoted `null`, a body two byte order marks open
+    with a comment line between two fields, and a block that ends with the
+    header of a block scalar and no closing fence.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.read_block(generator, ()) for _ in range(_DRAWS)]
+    lines = [line for value in drawn for line in value.split('\n')]
+    assert any(re.fullmatch(r'\w+: "[^"]*\\[tfx0][^"]*"', line) for line in lines)
+    assert any(re.fullmatch(r'desc: \S+ # c', line) for line in lines)
+    assert {'title: null', "title: 'null'"} <= set(lines)
+    assert any(
+        re.match(r'---\n\ufeff\ufeff\w+: [^\n]*\n(?:  )?# c\n\w+:', value)
+        for value in drawn
+    )
+    assert any(re.search(r'\n\w+: [|>][^\n]*$', value) for value in drawn)
+
+
+def test_lines_and_keys_of_a_page_are_drawn_beside_its_block() -> None:
+    """The lines of a file hold those of its block, now and then cut short, and the keys of a line or a block are those it holds.
+
+    A key of a line is now and then none or the empty text, and is else
+    most often what the line holds before its first colon, without node
+    properties and quotes.
+    """
+    generator = random.Random('0/f')
+    block = '---\n&a "name": x\ndesc: y\n---'
+    pages = [inputs.page_lines(generator, (), block) for _ in range(_DRAWS)]
+    assert any(page[:4] == block.split('\n') and len(page) > 4 for page in pages)
+    assert any(len(page) < 3 for page in pages)
+    fields = [inputs.field_keys(generator, (), block) for _ in range(_DRAWS)]
+    assert [] in fields
+    assert ['desc'] in fields
+    assert any('name' in keys for keys in fields)
+    keys = [inputs.line_key(generator, ['k*'], '&a "name": x') for _ in range(_DRAWS)]
+    assert {None, '', 'name', 'k*'} <= set(keys)
+    assert '&a "name"' not in keys
 
 
 def _drive(
