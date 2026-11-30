@@ -9,6 +9,7 @@
 //! share what is composed.
 
 use std::ptr;
+use std::thread;
 
 use proptest::prelude::*;
 use wiki_format::Block;
@@ -195,14 +196,18 @@ fn mapping_nested_by_indentation_composes_at_any_depth() {
 }
 
 /// Checks that the clones of a value share the one block composed from
-/// their text, whichever of them is read first, and that two values wrapped
-/// apart compose blocks that are equal.
+/// their text, whichever of them is read first and on whichever thread, and
+/// that two values wrapped apart compose blocks that are equal.
 #[test]
 fn clones_share_the_block_composed_from_their_text() {
     let text = "---\nname: page\ntags: [a, b]\n---";
     let read = Frontmatter::new(text);
     let kept = read.clone();
-    assert!(ptr::eq(kept.block(), read.block()));
+    let elsewhere = thread::scope(|scope| {
+        let reader = scope.spawn(|| ptr::from_ref(kept.block()).addr());
+        reader.join().expect("a reader of a block should not panic")
+    });
+    assert_eq!(elsewhere, ptr::from_ref(read.block()).addr());
     assert!(ptr::eq(read.clone().block(), read.block()));
     let apart = Frontmatter::new(text);
     assert!(!ptr::eq(apart.block(), read.block()));
