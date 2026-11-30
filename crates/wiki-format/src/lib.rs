@@ -31,6 +31,7 @@ pub use crate::frontmatter::Nulls;
 pub use crate::frontmatter::Quote;
 pub use crate::frontmatter::Scalar;
 pub use crate::frontmatter::ScalarTag;
+pub use crate::frontmatter::build_frontmatter;
 pub use crate::frontmatter::closing_quote;
 pub use crate::frontmatter::collection_text;
 pub use crate::frontmatter::comment_lines;

@@ -2439,10 +2439,11 @@ turns on something its arguments do not hold shows as a difference.
   (`yaml_events`, the events and the error of PyYAML's C parser, as v1 loads it;
   `yaml_resolve`, the tag its resolver gives a `value` whose text states none;
   and `yaml_constructs`, the name of the class of the error its safe constructor
-  raises on that value under that tag, or null where it builds one). The script
-  lists each name with its function and that function's parameters, binds a
-  recorded call to the request that makes it, and cuts the frontmatter block
-  from a file as v1 reads and splits it.
+  raises on that value under that tag, or null where it builds one), or a writer
+  of v1's checked (Writers, below). The script lists each name with its function
+  and that function's parameters, binds a recorded call to the request that
+  makes it, and cuts the frontmatter block from a file as v1 reads and splits
+  it.
 - **Patterns.** Python's `re` stands behind eight names of the reference side.
   `re_search`, `re_match`, `re_fullmatch`, `re_finditer`, `re_findall` and
   `re_split` take `pattern`, `flags` and `text`, `re_sub` takes `repl` after
@@ -2616,6 +2617,35 @@ turns on something its arguments do not hold shows as a difference.
   `field_value` is given a line of a block and what v1's caller knows of the key
   it opens: none, the empty text, or most often what the line holds before its
   first colon, without node properties and quotes. `join_lines` is given a text.
+- **Writers.** v1's writers of a stamp (`restamp_updated`, `restamp` and
+  `_fill_stamp`) take a block, and its writer of a new page's block
+  (`build_frontmatter`) takes a name, two stamps and a description. Each stands
+  behind a second name too, its own with `_checked` after it, for which the
+  reference side's script puts v1's `repair_breaks_frontmatter` to what the
+  writer writes: the answer is a list of the block written and whether it breaks
+  the block the writer was given, or the empty block for a new page's, so a
+  write that breaks a block shows in the verdict as well as in the text. The
+  reference side lists the writer behind a second name as its `checks`, and a
+  recorded call of a writer is a suite case of its second name too. A drawn
+  block is drawn as a block is, and most take a field of a stamp or two, behind
+  node properties now and then, with no value, comments alone, node properties
+  over nothing, a stamp or a value over lines, and lines below it; one in ten
+  ends such a key line with a carriage return, one in ten ends every line of the
+  block with one, and one in twenty has such a key line in place of its closing
+  fence. The key is a stamp's most often, else one the block holds, and the key
+  a missing stamp goes before is most often the one v1 pairs it with: `updated`
+  for `created`, and none for any other. A stamp is a clock's, one `strftime`
+  writes in a drawn format at UTC or at an offset from it, the format holding a
+  backslash now and then, or a value a plain scalar would misread, drawn as a
+  scalar is. A name is words of a page or such a value, and a description the
+  placeholder, one line, or lines a literal block scalar takes, whose first line
+  of content opens with white space now and then and some of which hold a
+  character that leaves them a double-quoted scalar. A corpus case gives each
+  writer of a stamp every block of the pool, and the writer of a new page's
+  block every description of a row of an index. Where the field of the key opens
+  on the last line of a block with no closing fence, v1 splits its empty key
+  line past its end and raises `IndexError`, which an engine answers as v1
+  raises it.
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index
@@ -2764,7 +2794,9 @@ turns on something its arguments do not hold shows as a difference.
   `m`, `s` and `x` (`counterpart`). A method is held to its row by its type: an
   engine lists one whose `impl` stands outside the module of its type as that
   module, `<impl`, the type's path, `>` and the method, and the format map names
-  it as the type's path and the method, whichever module holds it. A name of the
+  it as the type's path and the method, whichever module holds it. An engine
+  that answers for a writer of a block answers for its checked form too
+  (`unchecked`, Writers above), at the path of the writer's row. A name of the
   format map the engine does not answer for waits, and so does a test that the
   routing table sends to the probe with no `target`; a `target` the engine does
   not answer for is a finding (`routed`). The run prints how many wait, and

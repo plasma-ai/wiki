@@ -103,7 +103,7 @@ fn yaml_constructs(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
 /// Answers the error a writer passes on as the `OverflowError` the Python
 /// tool raises: the one error a value that passes the tests of white space
 /// can meet.
-fn raised(error: ConstructError) -> ProbeOutcome {
+pub(in crate::command::probe) fn raised(error: ConstructError) -> ProbeOutcome {
     debug_assert_eq!(error, ConstructError::FloatOverflow);
     ProbeOutcome::Raised {
         exception: PythonException::OverflowError,

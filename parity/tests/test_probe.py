@@ -62,6 +62,9 @@ __all__ = [
     'test_kind_that_cuts_its_pool_is_given_every_distinct_part_once',
     'test_joint_row_draws_each_case_whole_with_v1s_answers',
     'test_joint_row_asks_an_engine_the_same_requests_on_every_run',
+    'test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given',
+    'test_writer_is_held_to_its_checked_form',
+    'test_recorded_call_of_a_writer_is_a_case_of_its_checked_form',
     'test_sides_build_their_trees_in_one_folder',
     'test_run_gives_every_side_one_folder_for_temporary_files',
     'test_function_given_no_corpus_case_is_a_finding',
@@ -234,8 +237,9 @@ def _engine(
         tmp_path: Folder for the stand-in's script and settings.
         reference: The v1 side, whose interpreter the stand-in runs under.
         named: The format map, which gives each function its Rust path.
-        listed: The functions the stand-in lists, by probe name. A name the
-            map does not hold is listed at a path of its own.
+        listed: The functions the stand-in lists, by probe name. The
+            checked form of a writer is listed at the writer's path, and
+            any other name the map does not hold at a path of its own.
         twice: The functions the stand-in lists a second time.
         edits: Pairs of a request and the answer the stand-in gives it.
         tables: The character tables the stand-in answers for, each with
@@ -259,6 +263,7 @@ def _engine(
     homes = {
         home.probe: home.rust[0] for home in named.functions.values() if home.probe
     }
+    homes.update({f'{name}_checked': rust for name, rust in list(homes.items())})
     names = tmp_path / 'standin-names.json'
     names.write_text(json.dumps(probe.counterparts(named)), encoding='utf-8')
     # a faithful engine lists a pattern as its row states it, and runs that text
@@ -1748,6 +1753,150 @@ def test_joint_row_draws_each_case_whole_with_v1s_answers(
         list(probe._generated('f', row, known, count=1, seed=0))
 
 
+def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A writer of a block checked answers what v1's writer writes and v1's verdict on it.
+
+    The verdict is that of v1's check that a repair breaks a block, put to
+    the block written and the block the writer was given, or the empty block
+    for a new page's. The second name takes the writer's parameters, and the
+    error v1's writer raises is its answer.
+    """
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    whole = '---\nname: n\ndesc: d\ncreated: c\nupdated: u\n---'
+    calls = [
+        ('restamp_checked', {'frontmatter': whole, 'key': 'updated', 'now': 'x'}),
+        (
+            'restamp_checked',
+            {'frontmatter': '---\nname: n\n---', 'key': 'updated', 'now': 'x'},
+        ),
+        (
+            'build_frontmatter_checked',
+            {'name': 'p', 'created': 'c', 'updated': 'u', 'desc': '...'},
+        ),
+        (
+            'restamp_updated_checked',
+            {'frontmatter': whole, 'now': '1' + ':30' * 180 + '.5'},
+        ),
+    ]
+    cases = [
+        probe.Case(name=name, args=args, source=probe.GENERATED) for name, args in calls
+    ]
+    answers = reference.ask(cases)
+    built = (
+        '---\nname: p\ndesc: ...\ntags: []\nsources: []\ncreated: c\nupdated: u\n---'
+    )
+    assert answers[:3] == [
+        {'returned': [whole.replace('updated: u', 'updated: x'), False]},
+        {'returned': ['---\nname: n\nupdated: x\n---', True]},
+        {'returned': [built, False]},
+    ]
+    assert answers[3]['raised'] == 'OverflowError'
+    listed = reference.listing()
+    assert listed['_fill_stamp_checked']['parameters'] == [
+        'frontmatter',
+        'key',
+        'now',
+        'before',
+    ]
+    assert listed['restamp_checked']['python'] == (
+        'wiki.core.format.restamp+repair_breaks_frontmatter'
+    )
+
+
+def test_writer_is_held_to_its_checked_form(named: formatmap.Map) -> None:
+    """An engine that answers for a writer of a block answers for its checked form too.
+
+    The reference side lists the writer behind a checked form, and the
+    checked form is held to the writer's row.
+    """
+    known = {
+        'restamp': {},
+        'restamp_checked': {'checks': 'restamp'},
+        'restamp_updated': {},
+        'restamp_updated_checked': {'checks': 'restamp_updated'},
+    }
+    frontmatter = 'wiki_format::frontmatter::Frontmatter'
+    listed = {
+        'restamp': {'name': 'restamp', 'rust': f'{frontmatter}::restamp'},
+        'restamp_updated': {
+            'name': 'restamp_updated',
+            'rust': f'{frontmatter}::restamp_updated',
+        },
+        'restamp_updated_checked': {
+            'name': 'restamp_updated_checked',
+            'rust': f'{frontmatter}::restamp',
+        },
+    }
+    findings, _ = probe.hold(listed, known, named, routes={})
+    home = (
+        f'at {frontmatter}::restamp, and the format map names'
+        f" ['{frontmatter}::restamp_updated']"
+    )
+    assert findings == [
+        probe.Finding('home', 'restamp_updated_checked', home),
+        probe.Finding(
+            'unchecked', 'restamp', 'the probe does not answer for restamp_checked'
+        ),
+    ]
+
+
+@_needs_git
+def test_recorded_call_of_a_writer_is_a_case_of_its_checked_form(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A call v1's tests make of a writer of a block is a suite case of its checked form too.
+
+    So the verdict on the block the call writes is held to v1's: the engine
+    writes the block v1 writes and gives the other verdict, which shows
+    under the checked form alone.
+    """
+    block = '---\nname: n\ndesc: d\ncreated: c\nupdated: u\n---'
+    written = block.replace('updated: u', 'updated: now')
+    calls = (
+        {
+            'function': 'restamp_updated',
+            'args': [block, 'now'],
+            'kwargs': {'~': 'map', 'items': []},
+            'outcome': {'returned': written},
+            'count': 1,
+            'tests': ['tests/test_core/test_format.py::test_restamp'],
+        },
+    )
+    request = {
+        'name': 'restamp_updated_checked',
+        'args': {'frontmatter': block, 'now': 'now'},
+    }
+    answer = {'returned': [written, True]}
+    listed = ['restamp_updated', 'restamp_updated_checked']
+    second = _engine(tmp_path, engine, named, listed=listed, edits=[(request, answer)])
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        formats=calls,
+        work=tmp_path / 'work',
+    )
+    assert result.findings == ()
+    functions = result.report['functions']
+    for name in listed:
+        assert functions[name]['cases'][probe.SUITE] == 1
+    (shown,) = result.differences
+    assert (shown.case.name, shown.case.source) == (request['name'], probe.SUITE)
+    assert shown.expected == {'returned': [written, False]}
+
+
 @_needs_git
 def test_joint_row_asks_an_engine_the_same_requests_on_every_run(
     tmp_path: pathlib.Path,
@@ -2107,14 +2256,16 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     run records the tests under one fixed clock, so the second run, a
     moment later, records the same calls and draws the same cases.
     """
-    rows = {'restamp_updated': {'frontmatter': inputs.BLOCK, 'now': inputs.LINE}}
+    row = {'frontmatter': inputs.BLOCK, 'now': inputs.LINE}
+    rows = {'restamp_updated': row, 'restamp_updated_checked': row}
     monkeypatch.setattr(inputs, 'PARAMETERS', rows)
     asked = []
     for number in (1, 2):
         folder = tmp_path / f'run {number}'
         folder.mkdir()
         log = folder / 'requests.jsonl'
-        second = _engine(folder, engine, named, listed=['restamp_updated'], log=log)
+        listed = ['restamp_updated', 'restamp_updated_checked']
+        second = _engine(folder, engine, named, listed=listed, log=log)
         sides = folder / 'sides.toml'
         sides.write_text(
             f'[standin]\nargv = {json.dumps(second.argv)}\n', encoding='utf-8'

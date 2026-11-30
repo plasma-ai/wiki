@@ -120,7 +120,10 @@ fn repair_breaks_frontmatter(
 /// key the block holds, as in a mapping no writer can address, and where
 /// the field's key line is the last line of a block with no closing fence.
 /// No caller of v1's repairs either block.
-fn splits_past_a_key_line(before: &Frontmatter, after: &Frontmatter) -> bool {
+pub(in crate::command::probe) fn splits_past_a_key_line(
+    before: &Frontmatter,
+    after: &Frontmatter,
+) -> bool {
     let read = before.block();
     let written = after.block();
     let breaks = !written.issues.is_empty() && read.issues.is_empty();
