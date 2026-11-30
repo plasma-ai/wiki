@@ -27,11 +27,10 @@ import json
 import os
 import pathlib
 import random
-import re
 import shutil
 import string
 import subprocess
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
 from . import formatmap, inputs, replay, side, snapshot, tables
@@ -51,9 +50,6 @@ CORPUS = 'corpus'
 TABLES = 'tables'
 GIVEN = 'given'
 SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN)
-#: the operations of ``re`` a pattern is put to, in the order the reference
-#: side answers them
-OPERATIONS = ('search', 'match', 'fullmatch', 'finditer')
 
 # the hash seeds the reference side answers under: the first gives what is
 # expected, and with no second engine the second is compared with it
@@ -65,8 +61,10 @@ _SCRIPT = pathlib.Path(__file__).parent / 'plugins' / 'parity_probe.py'
 _RECORDED = 'wiki.core.format'
 # the function that cuts the frontmatter block from a file
 _EXTRACT = 'extract_frontmatter'
-# the function of the reference side that runs a pattern text under `re`
+# the functions of the reference side that run a pattern text under `re`,
+# and that escape a key as v1 does where it builds a pattern for one
 _SPANS = 'pattern_spans'
+_ESCAPE = 're_escape'
 # the parameters every pattern built for a key has: the text it runs over,
 # which is the one parameter of any other pattern, and the key
 _TEXT = 'text'
@@ -74,6 +72,29 @@ _KEY = 'key'
 # what an answer for a pattern built for a key holds besides its operations:
 # the text the engine built
 _BUILT = 'pattern'
+# the piece v1 puts in each brace of a template of the format map, by the
+# Rust path of the piece's row: a brace that names a local of v1's names the
+# piece the local holds, and two hold a piece or another by the arguments of
+# the case; the key escaped stands in the brace `spelled`
+_KEY_PATTERN = 'wiki_format::patterns::key_pattern'
+_PIECES: Mapping[str, Callable[[Mapping[str, Any]], str]] = {
+    '_key_pattern(key)': lambda args: _KEY_PATTERN,
+    'key_line': lambda args: _KEY_PATTERN,
+    'FIELD_EXTENT': lambda args: 'wiki_format::patterns::FIELD_EXTENT',
+    '_VALUED_EXTENT': lambda args: 'wiki_format::patterns::VALUED_EXTENT',
+    'opener': lambda args: (
+        'wiki_format::patterns::KEY_OPENER'
+        if args.get(_KEY) is None
+        else 'wiki_format::patterns::key_opener'
+    ),
+    'items': lambda args: (
+        'wiki_format::patterns::ITEM_ARM' if args.get('items') else ''
+    ),
+}
+_SPELLED = 'spelled'
+# arguments of a case under which each brace above names, between them, every
+# piece it can
+_EITHER: tuple[Mapping[str, Any], ...] = ({}, {_KEY: '', 'items': True})
 # the letter of each flag a row of the format map may state for a pattern the
 # reference side runs, in the order an engine lists them
 _LETTERS = {'IGNORECASE': 'i', 'MULTILINE': 'm', 'DOTALL': 's', 'VERBOSE': 'x'}
@@ -151,11 +172,13 @@ class Finding:
             no block and no index of the corpora, and
             :data:`parity.inputs.UNPOOLED` does not name it); ``literal``
             (the text or the flags an engine lists for a pattern are not
-            those of its row of the format map); ``operations`` (an engine
-            lists no operation of :data:`OPERATIONS` for a pattern, or an
-            answer does not hold the ones it lists); ``template`` (a text
-            an engine built for a key is not of the form its row states);
-            or ``unmatched`` (no drawn case of a pattern held a match).
+            those of its row of the format map); ``operations`` (the
+            operations an engine lists for a pattern are not those of its
+            row, or an answer does not hold the ones it lists);
+            ``template`` (a text an engine built for a key is not the one
+            v1 builds for it, or the template of a pattern holds a brace
+            the run puts no piece in); or ``unmatched`` (no drawn case of
+            a pattern held a match).
         subject: The function.
         detail: What was found.
 
@@ -213,30 +236,47 @@ class Stated:
         home: Where the format map sends it.
         flags: The letters of the flags the text is compiled under, in the
             order ``i``, ``m``, ``s``, ``x``.
+        pieces: The text of every piece of the format map, by the Rust
+            path of its row, for a template to be built from.
 
     """
 
     pattern: formatmap.Pattern
     home: formatmap.Home
     flags: str
+    pieces: Mapping[str, formatmap.Pattern]
 
     @property
     def built(self: Stated) -> bool:
         """Whether the engine builds the text for a key, so each answer states it."""
         return self.pattern.form == 'template'
 
-    def shaped(self: Stated, text: str) -> bool:
-        """Return whether ``text`` is of the form of the template: its own parts, in order.
+    def unknown(self: Stated) -> str:
+        """Return a brace of the template, or of a piece in it, that names no piece; empty for none."""
+        texts = [self.pattern.text]
+        while texts:
+            for _, field, _, _ in string.Formatter().parse(texts.pop()):
+                if (field is None) or (field == _SPELLED):
+                    continue
+                if field not in _PIECES:
+                    return field
+                paths = {_PIECES[field](args) for args in _EITHER} - {''}
+                if not paths <= set(self.pieces):
+                    return field
+                texts.extend(
+                    self.pieces[path].text
+                    for path in paths
+                    if self.pieces[path].form == 'template'
+                )
+        return ''
 
-        What v1 has only at run time, which the template states in braces,
-        may be any text.
+    def text(self: Stated, args: Mapping[str, Any], spelled: str) -> str:
+        """Return the text v1 builds for the arguments of a case.
+
+        Each brace of the template holds the piece v1 puts there, and a
+        brace of a piece the key as ``re.escape`` spells it, ``spelled``.
         """
-        parts = []
-        for literal, field, _, _ in string.Formatter().parse(self.pattern.text):
-            parts.append(re.escape(literal))
-            if field is not None:
-                parts.append('.*')
-        return re.fullmatch(''.join(parts), text, re.DOTALL) is not None
+        return _built(self.pattern.text, args, spelled, self.pieces)
 
 
 class Probe:
@@ -456,13 +496,21 @@ def patterns(named: Map) -> dict[str, Stated]:
     pattern a user wrote is held as a function of its own.
     """
     behind = {}
+    pieces = {
+        path: pattern
+        for pattern, home in named.patterns
+        if pattern.piece
+        for path in home.rust
+    }
     for pattern, home in named.patterns:
         names = pattern.flags.split('|') if pattern.flags else []
         if home.probe and all(name in _LETTERS for name in names):
             letters = ''.join(
                 letter for name, letter in _LETTERS.items() if name in names
             )
-            behind[home.probe] = Stated(pattern=pattern, home=home, flags=letters)
+            behind[home.probe] = Stated(
+                pattern=pattern, home=home, flags=letters, pieces=pieces
+            )
     return behind
 
 
@@ -481,8 +529,8 @@ def hold(
     pattern text of the format map. A function and a pattern of the format
     map must be where their rows send them. A pattern is listed with the
     text and the flags its row states, or with the flags alone where the
-    engine builds the text for a key, and with the operations it answers.
-    A name of the map that the engine does not answer for waits, and so
+    engine builds the text for a key, and with the operations its row
+    states. A name of the map that the engine does not answer for waits, and so
     does a row of the routing table that sends its tests to the probe and
     names no function.
 
@@ -631,11 +679,12 @@ def run(
     whose answer turns on something its arguments do not hold shows as a
     difference.
 
-    A pattern an engine answers for is put to drawn texts, half of which
-    hold a text the pattern takes, and to the cases a run is given. Its row
-    of ``parameters``, if it has one, states what it is put to instead: a
-    pattern built for a key needs one, which names the text, the key and
-    whatever else the engine builds the pattern from.
+    A pattern an engine answers for is put to drawn texts, two in five of
+    which hold a text the pattern takes and one in four of which is a run
+    of the characters the pattern names, and to the cases a run is given.
+    Its row of ``parameters``, if it has one, states what it is put to
+    instead: a pattern built for a key needs one, which names the text, the
+    key and whatever else the engine builds the pattern from.
 
     Args:
         reference: The v1 side.
@@ -724,6 +773,12 @@ def run(
                 text = inputs.reaching(stated[name].pattern.text, stated[name].flags)
                 drawn[name] = {_TEXT: text}
                 reached.add(name)
+            # a template is built only from the pieces the run knows
+            unknown = stated[name].unknown() if stated[name].built else ''
+            if unknown:
+                drawn.pop(name, None)
+                detail = f'its template holds {{{unknown}}}, which names no piece'
+                findings.add(Finding('template', name, detail))
             continue
         if name not in known:
             continue
@@ -788,7 +843,7 @@ def run(
             # a pattern is held by the operations the engine lists for it
             operations = [
                 operation
-                for operation in OPERATIONS
+                for operation in formatmap.OPERATIONS
                 if operation in (listed[name].get('operations') or ())
             ]
             tally.update(operations=operations, matched=0)
@@ -876,8 +931,8 @@ def _listed(name: str, line: Mapping[str, Any], stated: Stated) -> list[Finding]
     """Hold what an engine lists for a pattern to the pattern's row of the format map.
 
     The text and the flags are the row's: a text the engine builds for a
-    key is listed with its flags alone. The operations are one or more of
-    :data:`OPERATIONS`, each once.
+    key is listed with its flags alone. The operations are those the row
+    states, each once.
     """
     findings = []
     text = None if stated.built else stated.pattern.text
@@ -897,11 +952,13 @@ def _listed(name: str, line: Mapping[str, Any], stated: Stated) -> list[Finding]
     operations = line.get('operations')
     if not (
         isinstance(operations, list)
-        and operations
         and (len(set(operations)) == len(operations))
-        and (set(operations) <= set(OPERATIONS))
+        and (set(operations) == set(stated.home.operations))
     ):
-        detail = f'{operations!r} listed, and the operations are {list(OPERATIONS)}'
+        detail = (
+            f'{operations!r} listed, and the format map states'
+            f' {list(stated.home.operations)}'
+        )
         findings.append(Finding('operations', name, detail))
     return findings
 
@@ -952,10 +1009,10 @@ def _compare(
             batch = batch[: asked[len(given)]]
         answers = iter(given)
         if stated is None:
-            expectations = expecting.ask(batch)
+            referred = [(answer, '') for answer in expecting.ask(batch)]
         else:
-            expectations = _referred(batch, kept, given, expecting, stated)
-        for case, expected, keep in zip(batch, expectations, kept):
+            referred = _referred(batch, kept, expecting, stated)
+        for case, (expected, runs), keep in zip(batch, referred, kept):
             tally['cases'][case.source] += 1
             if not keep:
                 tally['unheld'] += 1
@@ -973,7 +1030,7 @@ def _compare(
             same = _same(got, expected)
             if stated is not None:
                 same, kind, detail, expected = _spans(
-                    stated, tally['operations'], got, expected
+                    stated, tally['operations'], got, expected, runs
                 )
                 tally['matched'] += _matched(expected)
                 if kind:
@@ -1001,39 +1058,84 @@ def _compare(
     return list(found.values()), differences
 
 
+def _built(
+    template: str,
+    args: Mapping[str, Any],
+    spelled: str,
+    pieces: Mapping[str, formatmap.Pattern],
+) -> str:
+    """Return the text v1 builds from ``template`` for the arguments of a case.
+
+    Each brace holds the piece :data:`_PIECES` names for it, itself built
+    where it is a template, and the brace ``spelled`` holds ``spelled``.
+    """
+    parts = []
+    for literal, field, _, _ in string.Formatter().parse(template):
+        parts.append(literal)
+        if field == _SPELLED:
+            parts.append(spelled)
+        elif (field is not None) and _PIECES[field](args):
+            piece = pieces[_PIECES[field](args)]
+            if piece.form == 'template':
+                parts.append(_built(piece.text, args, spelled, pieces))
+            else:
+                parts.append(piece.text)
+    return ''.join(parts)
+
+
 def _referred(
     batch: Sequence[Case],
     kept: Sequence[bool],
-    given: Sequence[Mapping[str, Any]],
     expecting: Probe,
     stated: Stated,
-) -> list[dict[str, Any]]:
-    """Return what ``re`` finds for each case of a pattern, by every operation.
+) -> list[tuple[dict[str, Any], str]]:
+    """Return what ``re`` finds for each case of a pattern by every operation, and the text it runs.
 
-    The reference side runs the text the format map states, or for a
-    pattern built for a key the text the engine's answer states, under the
-    row's flags. A case the engine was not asked has no such answer, and
-    neither has one whose answer states no text.
+    The text is the one the format map states, or for a pattern built for a
+    key the one v1 builds for the arguments of the case, with the key
+    escaped by the reference side as v1 escapes it. The reference side runs
+    it under the row's flags. A case the engine was not asked has no such
+    answer.
 
     Args:
         batch: The cases.
         kept: Whether the engine was asked each case.
-        given: The engine's answers to the cases it was asked, in order.
         expecting: The probe of the reference side.
         stated: The pattern.
 
     """
-    answers = iter(given)
+    # escape each key of the batch as v1 does
+    keys = sorted(
+        {
+            case.args[_KEY]
+            for case, keep in zip(batch, kept)
+            if keep and stated.built and isinstance(case.args.get(_KEY), str)
+        }
+    )
+    spelled = {}
+    if keys:
+        cases = [
+            dataclasses.replace(batch[0], name=_ESCAPE, args={_TEXT: key})
+            for key in keys
+        ]
+        for key, answer in zip(keys, expecting.ask(cases)):
+            spelled[key] = answer.get('returned')
+    # run the text of each case
+    texts = ['' for _ in batch]
     asked, places = [], []
     for place, (case, keep) in enumerate(zip(batch, kept)):
         if not keep:
             continue
-        returned = next(answers).get('returned')
-        pattern: Any = stated.pattern.text
+        pattern = stated.pattern.text
         if stated.built:
-            pattern = returned.get(_BUILT) if isinstance(returned, dict) else None
+            key = case.args.get(_KEY)
+            escaped = spelled.get(key) if isinstance(key, str) else ''
+            if not isinstance(escaped, str):
+                continue
+            pattern = stated.text(case.args, escaped)
+        texts[place] = pattern
         text = case.args.get(_TEXT)
-        if isinstance(pattern, str) and isinstance(text, str):
+        if isinstance(text, str):
             args = {'pattern': pattern, 'flags': stated.flags, 'text': text}
             asked.append(dataclasses.replace(case, name=_SPANS, args=args))
             places.append(place)
@@ -1041,7 +1143,7 @@ def _referred(
     if asked:
         for place, answer in zip(places, expecting.ask(asked)):
             expected[place] = answer
-    return expected
+    return list(zip(expected, texts))
 
 
 def _spans(
@@ -1049,28 +1151,35 @@ def _spans(
     operations: Sequence[str],
     got: Mapping[str, Any],
     expected: Mapping[str, Any],
+    runs: str,
 ) -> tuple[bool, str, str, Mapping[str, Any]]:
-    """Hold an engine's answer for a pattern to what ``re`` finds with the pattern's text.
+    """Hold an engine's answer for a pattern to what ``re`` finds with v1's text.
 
     An answer holds each operation the engine lists for the pattern, and
-    for a pattern built for a key the text it built, which has the form of
-    the row's template. Each operation is held to what ``re`` finds by it.
+    for a pattern built for a key the text it built, which is the one v1
+    builds. Each operation is held to what ``re`` finds by it.
 
     Args:
         stated: The pattern.
         operations: The operations the engine lists.
         got: The engine's answer.
         expected: The reference side's answer, from :func:`_referred`.
+        runs: The text of v1 the reference side ran, from
+            :func:`_referred`.
 
     Returns:
         Whether the answer agrees; the kind and the detail of the finding
         the answer is, each empty where it is none; and what ``re`` finds
-        by the listed operations, which a difference shows as expected.
+        by the listed operations, with the text v1 builds for a key, which
+        a difference shows as expected.
 
     """
-    found: dict[str, Any] = dict(zip(OPERATIONS, expected.get('returned') or ()))
+    found: dict[str, Any] = dict(
+        zip(formatmap.OPERATIONS, expected.get('returned') or ())
+    )
     if found:
-        expected = {'returned': {name: found[name] for name in operations}}
+        held = {name: found[name] for name in operations}
+        expected = {'returned': {**held, _BUILT: runs} if stated.built else held}
     if 'returned' not in got:
         return False, '', '', expected
     value = got['returned']
@@ -1079,11 +1188,8 @@ def _spans(
         held = sorted(value) if isinstance(value, dict) else type(value).__name__
         detail = f'an answer holds {held}, and the pattern is listed with {names}'
         return False, 'operations', detail, expected
-    if stated.built and not stated.shaped(value[_BUILT]):
-        detail = (
-            f'{value[_BUILT]!r} built, and the format map states'
-            f' {stated.pattern.text!r}'
-        )
+    if stated.built and (value[_BUILT] != runs):
+        detail = f'{value[_BUILT]!r} built, and v1 builds {runs!r}'
         return False, 'template', detail, expected
     same = bool(found) and all(_same(value[name], found[name]) for name in operations)
     return same, '', '', expected
@@ -1092,7 +1198,9 @@ def _spans(
 def _matched(expected: Mapping[str, Any]) -> bool:
     """Return whether ``re`` found a match by one of the operations of an answer."""
     returned = expected.get('returned')
-    return isinstance(returned, dict) and any(returned.values())
+    return isinstance(returned, dict) and any(
+        returned[name] for name in formatmap.OPERATIONS if name in returned
+    )
 
 
 def _same(got: Any, expected: Any) -> bool:

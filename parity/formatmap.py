@@ -33,6 +33,9 @@ CRATES = ('wiki_yaml', 'wiki_pytext', 'wiki_format', 'wiki_core', 'wiki_cli')
 #: the two forms of a pattern text: one v1 spells whole, and one it builds
 #: around values it has only at run time
 FORMS = ('literal', 'template')
+#: the operations of ``re`` the probe of a second engine may answer a pattern
+#: by, in the order the reference side answers them
+OPERATIONS = ('search', 'match', 'fullmatch', 'finditer')
 
 # the folder of v1's package in its repository
 _PACKAGE = 'wiki'
@@ -41,6 +44,7 @@ _FUNCTION = 'function'
 _PATTERN = 'pattern'
 _HOME = ('rust', 'probe', 'dropped', 'note')
 _TEXT = ('json', 'flags', 'sites', 'piece')
+_OPERATIONS = 'operations'
 # the functions of ``re`` that take a pattern, each with the position of its
 # flags among the positional arguments, and the one that returns the pattern
 # compiled
@@ -138,6 +142,9 @@ class Home:
             has one.
         note: Why the home is not a function or a static of v1's own
             name; empty if it is.
+        operations: The operations of :data:`OPERATIONS` the probe
+            answers a pattern by; empty for a function and for a pattern
+            the probe does not answer for.
 
     """
 
@@ -145,6 +152,7 @@ class Home:
     probe: str
     dropped: str
     note: str
+    operations: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -265,8 +273,10 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             function whose home has
             another name, more than one path or a path another function
             shares gives no note, if a pattern row states no text or two
-            or names no site, if two rows state one text under the same
-            flags, or if one probe name stands for two homes.
+            or names no site, if a row states operations and no probe or
+            others than one or more of :data:`OPERATIONS`, each once, if
+            two rows state one text under the same flags, or if one probe
+            name stands for two homes.
 
     """
     path = path or PATH
@@ -306,12 +316,13 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
     probes: dict[str, tuple[str, ...]] = {}
     for number, row in enumerate(rows, start=1):
         where = f'{path.name}, {_PATTERN} {number}'
-        home = _home(row, where, fields=(*_HOME, *FORMS, *_TEXT))
+        home = _home(row, where, fields=(*_HOME, *FORMS, *_TEXT, _OPERATIONS))
         pattern = _pattern(row, where)
         if pattern.piece and home.probe:
             raise ValueError(f'{where}: a piece names no probe.')
         if (not home.dropped) and (not pattern.piece) and not home.probe:
             raise ValueError(f'{where}: a pattern with a home names a probe.')
+        home = dataclasses.replace(home, operations=_operations(row, home, where))
         key = (pattern.form, pattern.text, pattern.flags)
         if key in stated:
             raise ValueError(f'{where}: another row states the same text and flags.')
@@ -1052,6 +1063,32 @@ def _home(row: Any, where: str, *, fields: Sequence[str]) -> Home:
     if texts['dropped'] and texts['probe']:
         raise ValueError(f'{where}: a dropped row names no probe.')
     return Home(rust=rust, **texts)
+
+
+def _operations(row: dict[str, Any], home: Home, where: str) -> tuple[str, ...]:
+    """Return the operations the pattern row ``row`` states, all four where it states none.
+
+    Raises:
+        ValueError: If the row states operations and no probe, or others
+            than one or more of :data:`OPERATIONS`, each once.
+
+    """
+    if _OPERATIONS not in row:
+        return OPERATIONS if home.probe else ()
+    operations = row[_OPERATIONS]
+    if not home.probe:
+        raise ValueError(f'{where}: a row with no probe states no operations.')
+    if (
+        (not isinstance(operations, list))
+        or (not operations)
+        or (len(set(operations)) != len(operations))
+        or not set(operations) <= set(OPERATIONS)
+    ):
+        raise ValueError(
+            f'{where}: operations must be one or more of {list(OPERATIONS)}, each'
+            f' once, got {operations!r}.'
+        )
+    return tuple(operation for operation in OPERATIONS if operation in operations)
 
 
 def _paths(value: Union[str, list[Any]], where: str) -> tuple[str, ...]:

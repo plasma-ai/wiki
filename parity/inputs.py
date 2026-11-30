@@ -21,7 +21,7 @@ import random
 import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Optional
 
 from . import formatmap, judge
 
@@ -248,6 +248,10 @@ _FIELD_BELOW = (
     '  more\n', '\tx\n', '\n', '   \n', ' \t\n', '- item\n', '-\n', '-x\n',
     '# note\n', '  # note\n', '  - nested\n', 'next: v\n',
 )  # fmt: skip
+# the characters beside those a pattern names that a scan of it is likeliest
+# to read as one of them: the blanks and the line breaks `[ \t]` and `\n`
+# leave out, and the space of other scripts
+_NEIGHBOURS = ('\t', '\r', '\x0b', '\xa0', '\u3000')
 # the flag of `re` each letter of a pattern's flags names
 _FLAG_BITS = {'i': re.IGNORECASE, 'm': re.MULTILINE, 's': re.DOTALL, 'x': re.VERBOSE}
 # how many lines a drawn field runs below its key line at most, and how many
@@ -474,6 +478,18 @@ def keys(text: str) -> list[str]:
     return found
 
 
+def key_or_none(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw the key of a field, as :func:`key` does, or now and then none."""
+    if generator.random() < 0.25:
+        return None
+    return key(generator, known)
+
+
+def boolean(generator: random.Random, known: Sequence[Any]) -> bool:
+    """Draw ``True`` or ``False``."""
+    return generator.random() < 0.5
+
+
 def matching(generator: random.Random, pattern: str, flags: str = '') -> str:
     """Draw a text ``pattern`` takes whole, from a walk of what ``re`` reads it as.
 
@@ -514,7 +530,8 @@ def reaching(pattern: str, flags: str = '') -> Kind:
     pattern that matches nothing is held to nothing. So two draws in five
     plant a text the pattern takes whole, from :func:`matching`, in the
     passage. One in four is a run of the characters the pattern itself
-    names, with a space, a letter and a newline: what a pattern looks at
+    names, with a space, a letter, a newline and the characters a scan
+    likeliest reads as a blank or a line break: what a pattern looks at
     around a match, before it or after it, is made of those, and a walk
     reads past it.
 
@@ -523,7 +540,7 @@ def reaching(pattern: str, flags: str = '') -> Kind:
         flags: The letters of the flags the pattern is compiled under.
 
     """
-    named = (*_named(pattern, flags), ' ', 'a', _NEWLINE)
+    named = (*_named(pattern, flags), ' ', 'a', _NEWLINE, *_NEIGHBOURS)
 
     def draw(generator: random.Random, known: Sequence[Any]) -> str:
         chance = generator.random()
@@ -560,6 +577,10 @@ TEXTS = Kind(name='texts', draw=texts)
 #: lines, and the key a pattern is built for
 PASSAGE = Kind(name='passage', draw=passage)
 KEY = Kind(name='key', draw=key)
+#: the key a pattern is built for, or none for the pattern of any key, and
+#: a choice between two forms of a pattern
+KEY_OR_NONE = Kind(name='key or none', draw=key_or_none)
+BOOLEAN = Kind(name='boolean', draw=boolean)
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -581,6 +602,13 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     },
     're_escape': {'text': TEXT},
     'regex_verdict': {'pattern': PATTERN, 'flags': FLAGS, 'texts': TEXTS},
+    '_key_pattern': {'key': KEY},
+    'keyed_value': {'text': PASSAGE, 'key': KEY_OR_NONE},
+    'field_extent': {'text': BLOCK, 'key': KEY},
+    'valued_extent': {'text': BLOCK, 'key': KEY},
+    'key_value': {'text': BLOCK, 'key': KEY},
+    'plain_body': {'text': BLOCK, 'key': KEY, 'items': BOOLEAN},
+    'block_body': {'text': BLOCK, 'key': KEY},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -598,6 +626,8 @@ UNPOOLED = frozenset({
     're_sub',
     're_escape',
     'regex_verdict',
+    '_key_pattern',
+    'keyed_value',
 })  # fmt: skip
 
 

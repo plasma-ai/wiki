@@ -55,6 +55,8 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.TEXTS,
         inputs.PASSAGE,
         inputs.KEY,
+        inputs.KEY_OR_NONE,
+        inputs.BOOLEAN,
     ],
     ids=lambda kind: kind.name,
 )
@@ -206,8 +208,8 @@ def test_texts_are_lines_and_page_names() -> None:
 def test_every_pattern_of_the_format_map_is_reached() -> None:
     """The texts a pattern of v1 is put to hold a match of it, for every such pattern.
 
-    A drawn passage alone seldom holds what a pattern looks for, so half
-    the draws plant a text the pattern takes, from a walk of its parse.
+    A drawn passage alone seldom holds what a pattern looks for, so two
+    draws in five plant a text the pattern takes, from a walk of its parse.
     Each pattern the format map states whole is found in a fair share of
     its draws, and a line and a text of several lines are both drawn.
     """
@@ -237,7 +239,10 @@ def test_pattern_is_put_to_what_it_looks_at_around_a_match() -> None:
     A walk of a pattern reads past its lookarounds, so runs of the
     characters the pattern names are drawn too: a bracket before an escaped
     wikilink, which the look-behind refuses, and a backtick on a line below
-    a fence of backticks, which the lookahead reads as far as.
+    a fence of backticks, which the lookahead reads as far as. The runs
+    also hold the characters a scan likeliest takes for a blank or a line
+    break: a carriage return on a line between two of a code span, and a
+    tab before a fence.
     """
     stated = probe.patterns(formatmap.load())
     generator = random.Random('0/f')
@@ -249,6 +254,11 @@ def test_pattern_is_put_to_what_it_looks_at_around_a_match() -> None:
     below = [value.partition('\n')[2] for value in drawn if value.startswith('```')]
     assert any('`' in rest for rest in below)
     assert any(rest and ('`' not in rest) for rest in below)
+    assert any(re.match(r'\t+[ \t]*`{3}', value) for value in drawn)
+    span = inputs.reaching(stated['CODE_SPAN'].pattern.text)
+    drawn = [span.draw(generator, ()) for _ in range(_DRAWS)]
+    blank = re.compile(r'`[^\n]*\n[ \t]*[\r\x0b\xa0\u3000][ \t]*\n')
+    assert any(blank.search(value) for value in drawn)
 
 
 def test_field_of_a_key_is_one_its_key_line_opens() -> None:

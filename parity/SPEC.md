@@ -2286,6 +2286,11 @@ piece = true
   engine's probe answers under: every pattern with a home has one unless it is a
   piece, and so has every function with a home whose name opens with no
   underscore. Two pattern rows share a probe name only where they share a home.
+- **Operations.** `operations` lists the operations of `re` the probe answers a
+  pattern by, one or more of `search`, `match`, `fullmatch` and `finditer`, each
+  once; a row with a probe that states none is put to all four. A hand scanner
+  offers the operations v1 calls on its pattern, and its row names them, so a
+  pattern held by fewer than four is a committed row that says why in its note.
 - **Note.** By default a function's home is one function of v1's name, less the
   underscores it opens with. A home of another name, a home in more than one
   place and a home that two functions share each state why in `note`.
@@ -2294,8 +2299,9 @@ piece = true
   with both `rust` and `dropped` or with neither, a Rust path that opens with no
   crate, a dropped row or a piece with a probe, a row that lacks the probe or
   the note the rules above ask for, a pattern row with no text, with both forms
-  or with no site, two rows that state one text under the same flags, or a probe
-  name that stands for two homes.
+  or with no site, a row that states operations and no probe, or others than one
+  or more of the four, each once, two rows that state one text under the same
+  flags, or a probe name that stands for two homes.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
   row for a function or a text v1 does not have, a row whose sites are not the
   text's, and a row that marks a piece where v1 has none or none where v1 has
@@ -2444,12 +2450,11 @@ turns on something its arguments do not hold shows as a difference.
   returns what `search`, `match` and `fullmatch` find and then every match of
   `finditer`, each match as above. An engine lists a pattern with its `pattern`
   text and its `flags`, as letters in the order `i`, `m`, `s`, `x`, and both
-  must be those of its row (`literal`). It also lists its `operations`: one or
-  more of the four, each once (`operations`). A request gives the `text`, and
-  the answer is an object that holds what each listed operation finds, under the
-  operation's name. Each is held to what `re` finds by it with the row's text
-  under the row's flags. So a hand scanner, which offers the operations an
-  engine calls on its pattern and no others, lists those and is held by them. An
+  must be those of its row (`literal`). It also lists its `operations`, each
+  once, which must be those of its row (`operations`): all four, or the ones a
+  hand scanner offers. A request gives the `text`, and the answer is an object
+  that holds what each listed operation finds, under the operation's name. Each
+  is held to what `re` finds by it with the row's text under the row's flags. An
   answer that does not hold exactly the listed operations is a difference and a
   finding (`operations`). A name the reference side lists as a function is that
   function first, as `regex_verdict` is.
@@ -2459,13 +2464,18 @@ turns on something its arguments do not hold shows as a difference.
   builds the pattern from, as the pattern's row in `parity/inputs.py` states: a
   template with no row is `ungenerated`, and a row that does not name `text` is
   a `parameters` finding. The answer also holds the text the engine built, as
-  `pattern`, and the reference side runs that text under the row's flags. The
-  built text must have the form of the template: each part the template states
-  outside braces, in order, with any text where a brace stands. One that has not
-  is a difference and a finding (`template`). What stands in the braces is held
-  elsewhere: the pattern of a key's line through the function `_key_pattern`,
-  which an engine answers for as for any function of the format map, and the
-  rest by the functions that run the pattern.
+  `pattern`. The harness builds v1's text for the case from the template: each
+  brace holds the piece of the format map that v1 puts there, itself built where
+  it is a template, and the brace `spelled` holds the key as `re.escape` of the
+  reference side spells it. A brace that names a local of v1's names the piece
+  the local holds (`key_line`, the piece of `_key_pattern`), and two turn on the
+  case: `opener` holds the piece of any key where the case gives no key and the
+  piece of one key where it gives one, and `items` holds the arm of a sequence
+  item where the case's `items` is true and nothing where it is false. The
+  reference side runs v1's text under the row's flags, and the engine's text
+  must be that text: an answer that states another, or none, is a difference and
+  a finding (`template`). A template with a brace the harness puts no piece in
+  is a `template` finding, and its pattern is put to no case.
 - **Pattern cases.** A pattern is put to drawn cases and to given ones. Its
   `text` is a passage, one line or a text of several: written from the grammar
   of a text, or changed from a text the recorded calls hand to v1's format
@@ -2478,16 +2488,19 @@ turns on something its arguments do not hold shows as a difference.
   class and, for a reference, the text of its group. The walk reads past what a
   pattern looks at around a match, so one text in four is a run of the
   characters the pattern itself names, its literals and the ends of its ranges,
-  with a space, a letter and a newline: such a run is where a lookaround turns a
-  match into none. And half the cases that name a `key` hold a field of it: a
-  drawn text takes a key line in one of the spellings of a block, with lines
-  below it now and then, and a text of a corpus keeps its bytes and gives the
-  case one of the keys it holds. A drawn key is one the known texts hold, one
-  that holds a character a pattern gives a meaning to, a quote or nothing at
-  all, or one past ASCII. A row of `parity/inputs.py` for a pattern takes the
-  place of these kinds whole. The run counts the cases of each pattern in which
-  `re` finds a match by a listed operation, and a pattern none of whose drawn
-  cases holds one is a finding (`unmatched`): it was held to nothing.
+  with a space, a letter and a newline, and with the characters a scan of it
+  likeliest takes for a blank or a line break: a tab, a carriage return, a
+  vertical tab, a no-break space and an ideographic space. Such a run is where a
+  lookaround turns a match into none. And half the cases that name a `key` hold
+  a field of it: a drawn text takes a key line in one of the spellings of a
+  block, with lines below it now and then, and a text of a corpus keeps its
+  bytes and gives the case one of the keys it holds. A drawn key is one the
+  known texts hold, one that holds a character a pattern gives a meaning to, a
+  quote or nothing at all, or one past ASCII. A row of `parity/inputs.py` for a
+  pattern takes the place of these kinds whole. The run counts the cases of each
+  pattern in which `re` finds a match by a listed operation, and a pattern none
+  of whose drawn cases holds one is a finding (`unmatched`): it was held to
+  nothing.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a
