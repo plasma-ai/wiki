@@ -2,6 +2,7 @@
 //! each family.
 
 pub(super) mod codec;
+pub(super) mod difflib;
 pub(super) mod float;
 pub(super) mod json;
 pub(super) mod path;

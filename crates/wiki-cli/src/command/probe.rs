@@ -184,6 +184,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::float::ENTRIES)
         .chain(pytext::json::ENTRIES)
         .chain(pytext::time::ENTRIES)
+        .chain(pytext::difflib::ENTRIES)
         .chain(pytext::path::ENTRIES)
         .chain(yaml::ENTRIES)
 }

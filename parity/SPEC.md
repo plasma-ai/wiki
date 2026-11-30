@@ -2558,6 +2558,13 @@ turns on something its arguments do not hold shows as a difference.
   `zoneinfo` reads in two ways at once before its first transition, and a format
   whose pattern is past its regex engine's size limit. The judge excuses
   neither: no file of the IANA database and no drawn format is such.
+- **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
+  and `b`, two lists of lines, and returns the lines
+  `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
+  drops among them. The lines repeat, so that a sequence of 200 lines or more
+  leaves its popular lines out of the matcher's index, under each limit of a
+  popular line its length gives from 200 to 400 lines, and the second sequence
+  is most often a changed copy of the first.
 - **Paths.** Python's paths stand behind eight names. `os_path_normpath` takes
   `path` and returns what `os.path.normpath` writes. `os_path_relpath` takes
   `path` and `start`, two absolute paths, as every path v1 hands it is, and
@@ -2609,7 +2616,8 @@ turns on something its arguments do not hold shows as a difference.
   calls and the corpora are the same. A kind may be drawn beside another
   parameter of the case, which it names: it is drawn after the others and handed
   that parameter's value, as a stamp is written in the format the case reads it
-  by. The case still names its parameters in the order of the row.
+  by and the second sequence of a diff is a changed copy of the first. The case
+  still names its parameters in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

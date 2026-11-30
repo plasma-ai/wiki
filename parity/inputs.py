@@ -502,6 +502,26 @@ _JSON_DEPTH = 4
 _JSON_WIDTH = 4
 # the indents a writer is given: none, v1's, and others
 _JSON_INDENTS = (None, None, 2, 2, 0, 4)
+# the lines a diff draws its sequences from, few so that a line repeats: lines
+# that differ in white space alone, empty and blank lines, and lines a page
+# holds; and the white space a line is changed by
+_DIFF_LINES = (
+    '', ' ', '\t', 'a', 'a ', ' a', '\ta', 'a\t', 'a\xa0', 'a b', 'a  b', 'b',
+    '---', '***', '- item', '-  item', '# Title', 'name: a', 'name:  a',
+)  # fmt: skip
+_DIFF_SPACES = (' ', ' ', '\t', '\xa0', '\u3000', '\r')
+# how many lines a short sequence holds at most; the lengths of a long one,
+# from below the length from which a matcher leaves out a line that fills
+# more than one percent of the second sequence to past where that limit has
+# risen twice; and the lengths at the edges, where the rule starts and where
+# the limit first rises
+_DIFF_SHORT = 24
+_DIFF_LONG = (150, 420)
+_DIFF_EDGES = (199, 200, 201, 299, 300, 301)
+# how many edits a changed copy of a sequence takes at most, and how many
+# lines one edit puts in, takes out or moves
+_DIFF_EDITS = 4
+_DIFF_RUN = 8
 
 
 @dataclasses.dataclass(frozen=True)
@@ -528,9 +548,10 @@ class Kind:
             library's text: ``json`` for a JSON text. Empty for a parameter
             whose errors are compared whole.
         beside: The parameter of the same call whose value the draw is
-            written beside, such as the format a stamp is written in. The
-            parameter is drawn first, and the draw is also handed its value.
-            Empty for a parameter drawn by itself.
+            written beside, such as the format a stamp is written in or
+            the sequence a changed copy is made from. The parameter is
+            drawn first, and the draw is also handed its value. Empty for
+            a parameter drawn by itself.
 
     """
 
@@ -1066,6 +1087,73 @@ def stamp(generator: random.Random, known: Sequence[Any], format: str) -> str:
     return text
 
 
+def lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Draw the first sequence of a diff: no line, a few, or many.
+
+    Lines are drawn from a few, so that they repeat. A long sequence holds
+    numbered lines, which do not repeat, among the repeated ones, in a share
+    drawn for the sequence, and its length is often at the edge from which a
+    matcher leaves out the lines that repeat most, so both sides of that rule
+    are met.
+    """
+    drawn = generator.random()
+    if drawn < 0.1:
+        return []
+    if drawn < 0.85:
+        length = generator.randint(1, _DIFF_SHORT)
+        return [_diff_line(generator, known) for _ in range(length)]
+    if drawn < 0.92:
+        length = generator.choice(_DIFF_EDGES)
+    else:
+        length = generator.randint(*_DIFF_LONG)
+    numbered = generator.random()
+    return [
+        f'line {number}'
+        if generator.random() < numbered
+        else generator.choice(_DIFF_LINES)
+        for number in range(length)
+    ]
+
+
+def changed_lines(
+    generator: random.Random, known: Sequence[Any], first: list[str]
+) -> list[str]:
+    """Draw the second sequence of a diff beside the ``first``.
+
+    Most often it is a changed copy of the first: a line given other white
+    space or replaced, lines put in or taken out, and a run of lines
+    repeated or moved; a copy with no edit is the first itself. Now and then
+    it is empty, or a sequence of its own.
+    """
+    drawn = generator.random()
+    if drawn < 0.05:
+        return []
+    if drawn < 0.15:
+        return lines(generator, known)
+    changed = list(first)
+    edits = 0 if generator.random() < 0.1 else generator.randint(1, _DIFF_EDITS)
+    for _ in range(edits):
+        at = generator.randint(0, len(changed))
+        run = generator.randint(1, _DIFF_RUN)
+        edit = generator.randrange(6)
+        if (edit == 0) and (at < len(changed)):
+            changed[at] = _respaced(generator, changed[at])
+        elif (edit == 1) and (at < len(changed)):
+            changed[at] = _diff_line(generator, known)
+        elif edit == 2:
+            changed[at:at] = [_diff_line(generator, known) for _ in range(run)]
+        elif edit == 3:
+            del changed[at : at + run]
+        elif edit == 4:
+            changed[at:at] = changed[at : at + run]
+        else:
+            moved = changed[at : at + run]
+            del changed[at : at + run]
+            to = generator.randint(0, len(changed))
+            changed[to:to] = moved
+    return changed
+
+
 def path(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw a path: names and parts that are none, between separators.
 
@@ -1087,8 +1175,9 @@ def path_start(generator: random.Random, known: Sequence[Any], path: str) -> str
 
     Most share a beginning with ``path``: its parts up to one of them, now
     and then with others after or with one in another case, spelled with
-    other separators and another end. The rest are drawn alone. Each is absolute where ``path`` is, and
-    one drawn alone beside a relative path is now and then absolute.
+    other separators and another end. The rest are drawn alone. Each is
+    absolute where ``path`` is, and one drawn alone beside a relative path
+    is now and then absolute.
     """
     if generator.random() < 0.15:
         drawn = generator.choice(_PATH_ANCHORS) + _path_body(generator)
@@ -1231,6 +1320,10 @@ STAMP_FORMAT = Kind(name='stamp format', draw=stamp_format)
 INSTANT = Kind(name='instant', draw=instant)
 ZONE = Kind(name='zone', draw=zone, judged='zone')
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
+#: the two sequences of lines a diff compares: the first, and the second
+#: drawn beside it, most often a changed copy of it
+LINES = Kind(name='lines', draw=lines)
+CHANGED_LINES = Kind(name='changed lines', draw=changed_lines, beside='a')
 
 #: a path; an absolute one; one a path is read from, which shares a beginning
 #: with it; a name and a suffix a path is given in place of its own; a tree of
@@ -1304,6 +1397,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'strftime': {'format': STAMP_FORMAT, 'instant': INSTANT, 'zone': ZONE},
     'strptime': {'data_string': STAMP, 'format': STAMP_FORMAT},
     'strptime_pattern': {'format': STAMP_FORMAT},
+    'unified_diff': {'a': LINES, 'b': CHANGED_LINES},
     'os_path_normpath': {'path': PATH},
     'os_path_relpath': {'path': ABSOLUTE, 'start': PATH_START},
     'os_path_realpath': {'tree': TREE, 'path': TREE_PATH},
@@ -1361,6 +1455,7 @@ UNPOOLED = frozenset({
     'strftime',
     'strptime',
     'strptime_pattern',
+    'unified_diff',
     'os_path_normpath',
     'os_path_relpath',
     'os_path_realpath',
@@ -1771,6 +1866,24 @@ def _takes(op: Any, value: Any, char: str) -> bool:
     members = [item for item in value if item[0] is not _constants.NEGATE]
     held = any(_takes(kind, item, char) for kind, item in members)
     return held == (len(members) == len(value))
+
+
+def _diff_line(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw one line of a diff: most often one of the few that repeat."""
+    if generator.random() < 0.8:
+        return generator.choice(_DIFF_LINES)
+    return line(generator, known)
+
+
+def _respaced(generator: random.Random, text: str) -> str:
+    """Return ``text`` with white space put at either end or for its first space."""
+    space = generator.choice(_DIFF_SPACES)
+    drawn = generator.randrange(3)
+    if (drawn == 0) and (' ' in text):
+        return text.replace(' ', space, 1)
+    if drawn == 1:
+        return space + text
+    return text + space
 
 
 def _char(generator: random.Random) -> str:

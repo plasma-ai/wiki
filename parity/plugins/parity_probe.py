@@ -35,6 +35,7 @@ form.
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import functools
 import importlib
 import inspect
@@ -357,6 +358,15 @@ def strptime_pattern(format: str) -> str:
         return timere.pattern(format)
 
 
+def unified_diff(a: list[str], b: list[str]) -> list[str]:
+    """Return the lines of the unified diff of ``a`` and ``b``, as v1 writes one.
+
+    v1 writes it with ``lineterm=''``, as lines with no end, and drops the
+    two header lines; the function keeps them, so it is Python's whole.
+    """
+    return list(difflib.unified_diff(a, b, lineterm=''))
+
+
 def os_path_normpath(path: str) -> str:
     """Return ``path`` as ``os.path.normpath`` writes it."""
     return os.path.normpath(path)
@@ -523,6 +533,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'strftime': strftime,
     'strptime': strptime,
     'strptime_pattern': strptime_pattern,
+    'unified_diff': unified_diff,
     'os_path_normpath': os_path_normpath,
     'os_path_relpath': os_path_relpath,
     'os_path_realpath': os_path_realpath,
