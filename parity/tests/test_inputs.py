@@ -56,6 +56,11 @@ __all__ = [
     'test_paths_meet_what_pathlib_and_normpath_read_otherwise',
     'test_starts_share_a_beginning_with_their_path',
     'test_trees_meet_loops_missing_names_and_another_case',
+    'test_block_lines_meet_what_the_line_grammar_reads_on_one_line',
+    'test_fields_meet_key_lines_with_no_colon_and_bodies_of_every_line',
+    'test_quoted_values_and_their_starts_are_mostly_at_a_quote',
+    'test_lines_of_a_block_end_a_document_before_the_fence',
+    'test_block_is_cut_into_its_lines_values_and_fields',
     'test_scalars_meet_each_limit_of_the_loader',
 ]
 
@@ -110,6 +115,16 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.ABSOLUTE,
         inputs.SUFFIX,
         inputs.TREE,
+        inputs.BLOCK_LINE,
+        inputs.QUOTED_VALUE,
+        inputs.KEY_LINE,
+        inputs.FIELD_BODY,
+        inputs.FIELD,
+        inputs.BLOCK_LINES,
+        inputs.DEPTH,
+        inputs.BOUND,
+        inputs.QUOTE,
+        inputs.NULLS,
         inputs.SCALAR,
     ],
     ids=lambda kind: kind.name,
@@ -867,6 +882,126 @@ def test_trees_meet_loops_missing_names_and_another_case(
         errno.ELOOP,
         errno.ENAMETOOLONG,
     } <= reasons
+
+
+def test_block_lines_meet_what_the_line_grammar_reads_on_one_line() -> None:
+    """Drawn lines of a block meet what the line grammar reads, and meet it together.
+
+    A quote opens a value at the start of a line and after a colon, a quoted
+    scalar holds a doubled quote or an escaped one, flow brackets nest, a
+    comment follows text, and an anchor or a tag opens a value. Many lines
+    hold a quote, a bracket and a comment at once, and none a newline.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.block_line(generator, ()) for _ in range(_DRAWS)]
+    assert not any('\n' in value for value in drawn)
+    reached = (
+        r'^[\'"]',
+        r': [\'"]',
+        r"\w''\w",
+        r'\\"',
+        r'[\[{][^\]}]*[\[{]',
+        r'\S[ \t]+#',
+        r'(?:^|\s)[&!]\S',
+    )
+    for pattern in reached:
+        assert any(re.search(pattern, value) for value in drawn), pattern
+    together = [
+        value
+        for value in drawn
+        if all(re.search(part, value) for part in (r'[\'"]', r'[\[{]', r'\s#'))
+    ]
+    assert len(together) > _DRAWS * 0.05
+
+
+def test_fields_meet_key_lines_with_no_colon_and_bodies_of_every_line() -> None:
+    """Drawn key lines mostly hold a colon, and drawn bodies hold every line a field continues with.
+
+    A key line with no colon is one v1 indexes past the parts of. A body is
+    empty, ends with no newline as one at a block's end does, and holds
+    comments at column 0 and indented, indented text and items.
+    """
+    generator = random.Random('0/f')
+    key_lines = [inputs.key_line(generator, ()) for _ in range(_DRAWS)]
+    colons = sum(':' in value for value in key_lines)
+    assert _DRAWS * 0.8 < colons < _DRAWS
+    bodies = [inputs.field_body(generator, ()) for _ in range(_DRAWS)]
+    assert '' in bodies
+    assert any(body and not body.endswith('\n') for body in bodies)
+    for pattern in (r'^#', r'^[ \t]+#', r'^[ \t]+[^\s#]', r'^- '):
+        assert any(re.search(pattern, body, re.MULTILINE) for body in bodies), pattern
+    fields = [inputs.field_text(generator, ()) for _ in range(_DRAWS)]
+    assert all('\n' in value for value in fields)
+
+
+def test_quoted_values_and_their_starts_are_mostly_at_a_quote() -> None:
+    """A drawn value mostly opens with a quote, and a drawn start is mostly at one.
+
+    Seldom a value is empty and a start is the end of its value, where v1
+    indexes past the text. A double-quoted value ends in a quote after an
+    odd run of backslashes, which escapes it, and after an even run, which
+    does not.
+    """
+    generator = random.Random('0/f')
+    values = [inputs.quoted_value(generator, ()) for _ in range(_DRAWS)]
+    assert '' in values
+    assert sum(value[:1] in ('"', "'") for value in values) > _DRAWS * 0.8
+    double = [value for value in values if value.startswith('"')]
+    for run in (r'(?:\\\\)*\\', r'(?:\\\\)+'):
+        ending = rf'(?<!\\){run}"[ \t]*(?:#.*)?$'
+        assert any(re.search(ending, value) for value in double), run
+    lines = [inputs.block_line(generator, ()) for _ in range(_DRAWS)]
+    starts = [(value, inputs.quote_start(generator, (), value)) for value in lines]
+    at_quote = sum(
+        (start < len(value)) and (value[start] in '"\'') for value, start in starts
+    )
+    assert at_quote > _DRAWS * 0.5
+    assert any(start == len(value) for value, start in starts)
+
+
+def test_lines_of_a_block_end_a_document_before_the_fence() -> None:
+    """Drawn lines of a block put the end of a document and comments before the closing fence.
+
+    A known block takes such lines too, and a block now and then has no
+    closing fence. Now and then a block opens with the end of a document or
+    a comment, and only comments stand between it and the last line.
+    """
+    generator = random.Random('0/f')
+    known = [['---', 'a: b', '---']]
+    drawn = [inputs.block_lines(generator, known) for _ in range(_DRAWS)]
+    assert any((lines[-1] == '---') and ('...' in lines[1:-1]) for lines in drawn)
+    assert any(
+        (lines[-1] == '---') and ('...' in lines) and (lines[-2] == '# c')
+        for lines in drawn
+    )
+    assert any(('a: b' in lines) and (len(lines) > 3) for lines in drawn)
+    assert any(lines[-1] != '---' for lines in drawn)
+    for first in (r'\.\.\.', r'[ \t]*#'):
+        assert any(
+            (len(lines) > 1)
+            and re.match(first, lines[0])
+            and all(re.match(r'[ \t]*#', line) for line in lines[1:-1])
+            for lines in drawn
+        ), first
+
+
+def test_block_is_cut_into_its_lines_values_and_fields() -> None:
+    """A block is cut into its lines, the values a quote opens, and its fields.
+
+    A field opens at a column-0 line that holds a colon and is no comment
+    and no item, and runs to the next or to the closing fence.
+    """
+    block = '---\n"t k": \'a\' # c\n  more\n# note\ntags: [a,\n  "b"]\n- x\n  "q"\n---'
+    assert inputs.cut_lines(block) == block.split('\n')
+    assert inputs.cut_block(block) == [block.split('\n')]
+    assert inputs.cut_quoted(block) == ['"t k": \'a\' # c', "'a' # c", '"b"]', '"q"']
+    assert inputs.cut_key_lines(block) == ['"t k": \'a\' # c', 'tags: [a,']
+    bodies = ['  more\n# note\n', '  "b"]\n- x\n  "q"\n']
+    assert inputs.cut_bodies(block) == bodies
+    assert inputs.cut_fields(block) == [
+        '"t k": \'a\' # c\n  more\n# note\n',
+        'tags: [a,\n  "b"]\n- x\n  "q"\n',
+    ]
 
 
 def test_scalars_meet_each_limit_of_the_loader() -> None:

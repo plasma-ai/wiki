@@ -218,8 +218,12 @@ rust = "wiki_format::frontmatter::grammar::properties"
 probe = "_properties"
 
 [function."wiki.core.format._flow_depth"]
-rust = "wiki_format::frontmatter::grammar::flow_depth"
+rust = [
+    "wiki_format::frontmatter::grammar::flow_depth",
+    "wiki_format::frontmatter::grammar::flow_depth_bounded",
+]
 probe = "_flow_depth"
+note = "Split in two at the optional bound, which every caller gives as a fixed value or not at all."
 
 [function."wiki.core.format._nested_too_deep"]
 rust = "wiki_format::frontmatter::block::nested_too_deep"

@@ -13,13 +13,11 @@ use crate::command::probe::PatternEntry;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
+use crate::command::probe::TAG;
 use crate::command::probe::format::patterns::OPERATIONS;
 use crate::command::probe::format::patterns::operated;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-
-/// The tag of a mapping in the form of an answer.
-const TAG: &str = "~";
 
 /// The entries: v1's function under the name its row of the format map
 /// states, then Python's own in the order of the reference side's names.

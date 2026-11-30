@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 mod block;
+mod grammar;
 mod resolve;
 mod scalar;
 
@@ -15,6 +16,25 @@ pub use crate::frontmatter::block::IssueCause;
 pub use crate::frontmatter::block::KeyLine;
 pub use crate::frontmatter::block::Scalar;
 pub use crate::frontmatter::block::ScalarStyle;
+pub use crate::frontmatter::grammar::Comments;
+pub use crate::frontmatter::grammar::FlowDepth;
+pub use crate::frontmatter::grammar::Nulls;
+pub use crate::frontmatter::grammar::Quote;
+pub use crate::frontmatter::grammar::closing_quote;
+pub use crate::frontmatter::grammar::collection_text;
+pub use crate::frontmatter::grammar::comment_lines;
+pub use crate::frontmatter::grammar::end_line;
+pub use crate::frontmatter::grammar::field_comments;
+pub use crate::frontmatter::grammar::flow_close;
+pub use crate::frontmatter::grammar::flow_depth;
+pub use crate::frontmatter::grammar::flow_depth_bounded;
+pub use crate::frontmatter::grammar::fold_lines;
+pub use crate::frontmatter::grammar::is_valueless;
+pub use crate::frontmatter::grammar::key_of;
+pub use crate::frontmatter::grammar::line_value;
+pub use crate::frontmatter::grammar::properties;
+pub use crate::frontmatter::grammar::quote_close;
+pub use crate::frontmatter::grammar::uncommented;
 pub use crate::frontmatter::resolve::ConstructError;
 pub use crate::frontmatter::resolve::ScalarTag;
 pub use crate::frontmatter::scalar::is_plain_safe;
