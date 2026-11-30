@@ -125,6 +125,8 @@ pub fn uncommented(text: &str, quote: Option<Quote>) -> &str {
         let Some(close) = flow_close(&format!("{}{text}", quote.as_char()), 0) else {
             return text::strip(text);
         };
+        // The quote put before the text is one byte, so where it closes the
+        // joined text is where `text` goes on after the close.
         index = close;
         prev = Some(quote.as_char());
     }
@@ -133,7 +135,7 @@ pub fn uncommented(text: &str, quote: Option<Quote>) -> &str {
             let Some(close) = flow_close(text, index) else {
                 break;
             };
-            index = close + 1;
+            index = close + char.len_utf8();
             prev = Some(char);
             continue;
         }
@@ -198,6 +200,7 @@ fn walk(text: &str, from: FlowDepth, bound: Option<usize>) -> FlowDepth {
         let Some(close) = flow_close(&format!("{}{text}", quote.as_char()), 0) else {
             return from;
         };
+        // The quote put before the text is one byte, as in `uncommented`.
         index = close;
         prev = Some(quote.as_char());
     }
@@ -211,7 +214,7 @@ fn walk(text: &str, from: FlowDepth, bound: Option<usize>) -> FlowDepth {
                     quote: Some(quote),
                 };
             };
-            index = close + 1;
+            index = close + char.len_utf8();
             prev = Some(char);
             continue;
         }
