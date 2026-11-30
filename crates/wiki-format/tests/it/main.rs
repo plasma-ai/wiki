@@ -4,7 +4,9 @@
 
 mod frontmatter;
 mod grammar;
+mod index;
 mod link;
+mod page;
 mod patterns;
 mod resolve;
 mod scalar;
