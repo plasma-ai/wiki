@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+thiserror.workspace = true
 wiki-pytext.workspace = true
 
 [dev-dependencies]

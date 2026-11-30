@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 mod block;
+mod resolve;
 
 pub use crate::frontmatter::block::Block;
 pub use crate::frontmatter::block::BlockIssue;
@@ -13,6 +14,8 @@ pub use crate::frontmatter::block::IssueCause;
 pub use crate::frontmatter::block::KeyLine;
 pub use crate::frontmatter::block::Scalar;
 pub use crate::frontmatter::block::ScalarStyle;
+pub use crate::frontmatter::resolve::ConstructError;
+pub use crate::frontmatter::resolve::Tag;
 
 /// A frontmatter block: the text a file holds from its opening fence through
 /// its closing one.
