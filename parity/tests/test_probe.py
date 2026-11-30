@@ -56,6 +56,7 @@ __all__ = [
     'test_pools_hold_every_block_and_every_index',
     'test_every_value_of_a_pool_is_a_case',
     'test_kind_drawn_beside_another_is_handed_its_value',
+    'test_kind_that_cuts_its_pool_is_given_every_distinct_part_once',
     'test_sides_build_their_trees_in_one_folder',
     'test_run_gives_every_side_one_folder_for_temporary_files',
     'test_function_given_no_corpus_case_is_a_finding',
@@ -1548,6 +1549,24 @@ def test_kind_drawn_beside_another_is_handed_its_value() -> None:
         seed=0,
     )
     assert pooled.args == {'loud': '---\nNAME: A\n---', 'text': '---\nname: a\n---'}
+
+
+def test_kind_that_cuts_its_pool_is_given_every_distinct_part_once() -> None:
+    """A parameter whose kind cuts the values of its pool takes each distinct part once.
+
+    The case's origin is the file of the first value that holds the part,
+    and the values a draw changes are the parts of the sample.
+    """
+    pool = [('---\na: b\n---', 'small: a.md'), ('---\nc: d\n---', 'small: c.md')]
+    kinds = {'line': inputs.BLOCK_LINE}
+    pooled = probe._pooled('f', kinds, {'line': []}, {inputs.BLOCKS: pool}, seed=0)
+    assert [(case.args['line'], case.origin) for case in pooled] == [
+        ('---', 'small: a.md'),
+        ('a: b', 'small: a.md'),
+        ('c: d', 'small: c.md'),
+    ]
+    known = probe._seeds((), kinds, {inputs.BLOCKS: pool}, seed=0)
+    assert sorted(known['line']) == ['---', '---', '---', '---', 'a: b', 'c: d']
 
 
 @_needs_git

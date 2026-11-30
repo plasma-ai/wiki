@@ -27,12 +27,7 @@ use crate::command::probe::found;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 use crate::command::probe::spelled;
-
-/// The key that marks a value JSON has no form for, as the spec states.
-const TAG: &str = "~";
-
-/// The mark of a tuple.
-const TUPLE: &str = "tuple";
+use crate::command::probe::tuple;
 
 /// The entries, in the order of the reference side's names.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -121,7 +116,7 @@ fn findall(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
         }
         let tuples: Vec<Value> = found
             .chunks(pattern.groups())
-            .map(|groups| json!({TAG: TUPLE, "items": groups}))
+            .map(|groups| tuple(groups.iter().map(|group| json!(group)).collect()))
             .collect();
         json!(tuples)
     })

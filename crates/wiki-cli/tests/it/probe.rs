@@ -50,6 +50,20 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     assert_snapshot!(sandbox.run(&["_probe", "--list"])?, @r#"
     {"name":"format_link","rust":"wiki_format::index::format_link"}
     {"name":"_key_pattern","rust":"wiki_format::patterns::key_pattern"}
+    {"name":"fold_lines","rust":"wiki_format::frontmatter::grammar::fold_lines"}
+    {"name":"_uncommented","rust":"wiki_format::frontmatter::grammar::uncommented"}
+    {"name":"_properties","rust":"wiki_format::frontmatter::grammar::properties"}
+    {"name":"_flow_depth","rust":"wiki_format::frontmatter::grammar::flow_depth"}
+    {"name":"_collection_text","rust":"wiki_format::frontmatter::grammar::collection_text"}
+    {"name":"_line_value","rust":"wiki_format::frontmatter::grammar::line_value"}
+    {"name":"_is_valueless","rust":"wiki_format::frontmatter::grammar::is_valueless"}
+    {"name":"_comment_lines","rust":"wiki_format::frontmatter::grammar::comment_lines"}
+    {"name":"_field_comments","rust":"wiki_format::frontmatter::grammar::field_comments"}
+    {"name":"_end_line","rust":"wiki_format::frontmatter::grammar::end_line"}
+    {"name":"_key_of","rust":"wiki_format::frontmatter::grammar::key_of"}
+    {"name":"_closing_quote","rust":"wiki_format::frontmatter::grammar::closing_quote"}
+    {"name":"_flow_close","rust":"wiki_format::frontmatter::grammar::flow_close"}
+    {"name":"_quote_close","rust":"wiki_format::frontmatter::grammar::quote_close"}
     {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
     {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
     {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
@@ -256,6 +270,101 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     {"returned":{"finditer":[[[[0,6],[5,5],[6,6]],[]]],"fullmatch":null,"match":[[[0,6],[5,5],[6,6]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
     {"returned":{"finditer":[[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]],"fullmatch":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"match":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?=[ \\t]|$)[^\\S\\n]*(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)","search":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]}}
     "#);
+    Ok(())
+}
+
+/// Checks the answers of the line grammar in the forms the spec states: a
+/// position in code points or -1, a tuple of the depth and the quote and of
+/// the comments, the `IndexError` v1 raises past the end of a text or of a
+/// key line's parts, -1 for no lines, and a refusal of a quote or a tuple of
+/// nulls v1 never gives.
+#[test]
+fn a_grammar_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "fold_lines", "args": {"text": "  a\n b\n\n \nc  \n"}}"##,
+        r##"{"name": "_uncommented", "args": {"text": "a: 'it''s # x' # c", "quote": null}}"##,
+        r##"{"name": "_uncommented", "args": {"text": "s # x\" b # c", "quote": "\""}}"##,
+        r##"{"name": "_uncommented", "args": {"text": "rock 'n roll #c", "quote": null}}"##,
+        r##"{"name": "_properties", "args": {"indicator": "k: &a  !t　v"}}"##,
+        r##"{"name": "_properties", "args": {"indicator": "k v"}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "[{\"a # ]\", b] # ]", "depth": 0, "quote": null, "bound": null}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "x' [[[", "depth": 1, "quote": "'", "bound": 2}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "] 'open", "depth": 0, "quote": null, "bound": null}}"##,
+        r##"{"name": "_collection_text", "args": {"text": "tags: &t [a, \"b #c\n  d\" # e\n# f\n  g]\n"}}"##,
+        r##"{"name": "_collection_text", "args": {"text": "tags:\n"}}"##,
+        r##"{"name": "_collection_text", "args": {"text": "tags\n"}}"##,
+        r##"{"name": "_line_value", "args": {"line": "  - - \"k: x\": v # c"}}"##,
+        r##"{"name": "_line_value", "args": {"line": " # k: v"}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k: &a null # c", "body": "  # c\n", "nulls": {"~": "tuple", "items": ["", "null"]}}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k: !!str ''", "body": "", "nulls": {"~": "tuple", "items": ["", "''", "\"\""]}}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k: | # c", "body": "#x\n", "nulls": {"~": "tuple", "items": ["", "null"]}}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k: !t v", "body": "", "nulls": {"~": "tuple", "items": ["", "null"]}}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k", "body": "", "nulls": {"~": "tuple", "items": ["", "null"]}}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k:", "body": "", "nulls": {"~": "tuple", "items": ["null"]}}}"##,
+        r##"{"name": "_comment_lines", "args": {"body": "# a\n  # b\nc\n", "indented": true}}"##,
+        r##"{"name": "_comment_lines", "args": {"body": "# a\n  # b\nc\n", "indented": false}}"##,
+        r##"{"name": "_field_comments", "args": {"indicator": "k: &a 'x # y' # z", "body": "  # b\n"}}"##,
+        r##"{"name": "_field_comments", "args": {"indicator": "k: é #c", "body": ""}}"##,
+        r##"{"name": "_field_comments", "args": {"indicator": "k", "body": ""}}"##,
+        r##"{"name": "_end_line", "args": {"lines": ["---", "a: b", "... # c", "# d", "---"]}}"##,
+        r##"{"name": "_end_line", "args": {"lines": ["---"]}}"##,
+        r##"{"name": "_end_line", "args": {"lines": []}}"##,
+        r##"{"name": "_key_of", "args": {"line": "&a 'k.é': v"}}"##,
+        r##"{"name": "_key_of", "args": {"line": " k: v"}}"##,
+        r##"{"name": "_closing_quote", "args": {"value": "é'a''b\\'c'", "start": 1}}"##,
+        r##"{"name": "_closing_quote", "args": {"value": "\"é\\\"\"", "start": 0}}"##,
+        r##"{"name": "_closing_quote", "args": {"value": "'a", "start": 2}}"##,
+        r##"{"name": "_flow_close", "args": {"value": "é 'Bob's #1', x", "start": 2}}"##,
+        r##"{"name": "_flow_close", "args": {"value": "'a'b", "start": 0}}"##,
+        r##"{"name": "_quote_close", "args": {"value": "'Bob's Page' # c"}}"##,
+        r##"{"name": "_quote_close", "args": {"value": "\"a\" b"}}"##,
+        r##"{"name": "_quote_close", "args": {"value": ""}}"##,
+        r##"{"name": "_uncommented", "args": {"text": "a", "quote": "ab"}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k:", "body": "", "nulls": ["", "null"]}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":"a b\nc"}
+    {"returned":"a: 'it''s # x'"}
+    {"returned":"s # x\" b"}
+    {"returned":"rock 'n roll"}
+    {"returned":"&a !t "}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":{"items":[1,null],"~":"tuple"}}
+    {"returned":{"items":[3,null],"~":"tuple"}}
+    {"returned":{"items":[0,null],"~":"tuple"}}
+    {"returned":"[a, \"b #c d\" g]"}
+    {"returned":null}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"v # c"}
+    {"returned":""}
+    {"returned":true}
+    {"returned":true}
+    {"returned":true}
+    {"returned":false}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"invalid":"the argument for `nulls` is not one of the two tuples of nulls v1 gives"}
+    {"returned":"# a\n  # b\n"}
+    {"returned":"# a\n"}
+    {"returned":{"items":[" # z","  # b\n"],"~":"tuple"}}
+    {"returned":{"items":[" #c",""],"~":"tuple"}}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":2}
+    {"returned":0}
+    {"returned":-1}
+    {"returned":"k.é"}
+    {"returned":null}
+    {"returned":7}
+    {"returned":4}
+    {"raised":"IndexError","text":"string index out of range"}
+    {"returned":11}
+    {"returned":-1}
+    {"returned":11}
+    {"returned":-1}
+    {"raised":"IndexError","text":"string index out of range"}
+    {"invalid":"the argument for `quote` is not a quote or null"}
+    {"invalid":"the argument for `nulls` is not a tuple of strings"}
+    "##);
     Ok(())
 }
 

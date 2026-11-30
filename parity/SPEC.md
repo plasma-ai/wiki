@@ -2508,6 +2508,16 @@ turns on something its arguments do not hold shows as a difference.
   pattern in which `re` finds a match by a listed operation, and a pattern none
   of whose drawn cases holds one is a finding (`unmatched`): it was held to
   nothing.
+- **Line grammar.** v1's line grammar of a block (`fold_lines` and the thirteen
+  helpers of `_uncommented` to `_quote_close` in the format map) is put to the
+  parts of a block it reads: a line, a value a quote opens and where in a value
+  a quoted scalar opens, the key line of a field, the lines below it and the two
+  together, and the lines of a whole block. A drawn line is a run of the pieces
+  the grammar reads, so one line meets a quote where a value starts and inside
+  one, a scalar left open, nested flow brackets and a comment after text, with
+  anchors and tags. A part of a corpus is cut from each block of the pool: its
+  lines, the values on them a quote opens, and the fields that open at a
+  column-0 line holding a colon, each running to the next.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
@@ -2628,8 +2638,12 @@ turns on something its arguments do not hold shows as a difference.
   whose names open with a dot, that is no link. A parameter whose kind names a
   pool is given every value of the pool once, with the other parameters drawn:
   `blocks` holds the block the reference side cuts from each file, and `indexes`
-  the text of each `_index.md`. A file that is no UTF-8 text is counted and
-  gives nothing. The pools are read only when a function of the run has such a
+  the text of each `_index.md`. A kind may cut each value of its pool into the
+  parts its parameter takes, such as the lines of a block or its fields: the
+  parameter is then given every distinct part of the pool once, with the file of
+  the first value that holds it as its origin, and the values a draw changes are
+  the parts of the sample. A file that is no UTF-8 text is counted and gives
+  nothing. The pools are read only when a function of the run has such a
   parameter. A function with a row that is given no value of a pool is a finding
   (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
   takes no block and no index: a row that states a block as plain text fails the
