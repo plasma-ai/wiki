@@ -703,7 +703,9 @@ full-text table, so a binary whose C code does not work leaves none.
   spec, a position is a count of code points, a sentinel of v1's is that
   sentinel, and an exception v1 raises only on input that none of its callers
   gives, such as an index past the end of a text, is answered as v1 raises it
-  without a call of the function, whose doc comment states the input it takes;
+  without a call of the function, whose doc comment states the input it takes,
+  unless v1 raises only after edits of its own, which no test of the input can
+  foresee, where the function errs at v1's step instead (the repair of a block);
   the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
   and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
   parameter, with a new kind where none draws what a parameter takes. Where one
@@ -714,10 +716,14 @@ full-text table, so a binary whose C code does not work leaves none.
   block it writes and whether that breaks the block it was given, so a write
   that breaks a block shows in the verdict too: its entry sits beside the
   writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's check to
-  v1's writer under the same name. The probe driver holds an engine that answers
-  for a writer to its checked form too (`unchecked`), and gives the checked form
-  the writer's recorded calls. A method lists under the module that holds its
-  `impl`
+  v1's writer under the same name. v1's repair also answers under `repaired`, as
+  its planners check and write what it repairs, and the driver fails a case of a
+  block a planner repairs whose answer on the reference side shows a block
+  written that the strict reader rejects where it accepted the block given and
+  the check held (`unloadable`). The probe driver holds an engine that answers
+  for a writer to each name that checks it too (`unchecked`), and gives those
+  names the writer's recorded calls. A method lists under the module that holds
+  its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A

@@ -129,6 +129,12 @@ _LAST = 0x10FFFF
 _UNCOMPILED = frozenset({'PatternError', 'error', 'OverflowError', 'RecursionError'})
 # the error Python's reader of JSON raises for a syntax error
 _SYNTAX = 'JSONDecodeError'
+# the name of v1's repair as its planners check and write it, whose answer is
+# the block repaired, the check's verdict, the findings of the block given and
+# of the block written, and whether a planner repairs the block given; and the
+# options of the repair, each of which a planner sets
+_REPAIRED = 'repaired'
+_OPTIONS = ('title', 'category', 'order')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -160,7 +166,11 @@ class Finding:
             (an engine answers for a function that nothing of v1 stands
             behind); ``home`` (an engine's function is not where the format
             map sends it); ``unchecked`` (an engine answers for a writer of
-            a block, and not for its checked form); ``unported`` (a
+            a block, and not for a name that checks it); ``unloadable`` (the
+            reference side's own repair, of a block a planner repairs under
+            the planner's options, writes a block the strict reader rejects
+            where it accepts the block given and its check of the repair
+            holds); ``unported`` (a
             function the format map or the routing table names is not
             answered, under ``every``); ``routed`` (the routing table sends
             a test to a function the engine does not answer for);
@@ -619,8 +629,9 @@ def hold(
     map must be where their rows send them. A pattern is listed with the
     text and the flags its row states, or with the flags alone where the
     engine builds the text for a key, and with the operations its row
-    states. A writer of a block the engine answers for is answered checked
-    too, and the checked form is held to the writer's row. A name of the map
+    states. A writer of a block the engine answers for is answered under
+    each name that checks it too, which is held to the writer's row. A name
+    of the map
     that the engine does not answer for waits, and so does a row of the
     routing table that sends its tests to the probe and names no function.
 
@@ -640,7 +651,7 @@ def hold(
     findings = []
     homes = {home.probe: home for home in named.functions.values() if home.probe}
     stated = patterns(named)
-    checked = {line['checks']: name for name, line in known.items() if 'checks' in line}
+    checked = _checks(known)
     for name, line in listed.items():
         if (name in known) or (name in _charts()):
             home = homes.get(known.get(name, {}).get('checks', name))
@@ -657,10 +668,11 @@ def hold(
                 f'at {line.get("rust")}, and the format map names {list(home.rust)}'
             )
             findings.append(Finding('home', name, detail))
-    for writer, name in checked.items():
-        if (writer in listed) and (name not in listed):
-            detail = f'the probe does not answer for {name}'
-            findings.append(Finding('unchecked', writer, detail))
+    for writer, names in checked.items():
+        for name in names:
+            if (writer in listed) and (name not in listed):
+                detail = f'the probe does not answer for {name}'
+                findings.append(Finding('unchecked', writer, detail))
     waiting = {
         'functions': sorted(set(homes) - set(listed)),
         'patterns': sorted(
@@ -892,7 +904,7 @@ def run(
         else:
             drawn[name] = parameters[name]
     # read the calls of the tests, the pools of the corpora and the tables
-    checked = {line['checks']: name for name, line in known.items() if 'checks' in line}
+    checked = _checks(known)
     recorded, found = _recorded(
         formats,
         named,
@@ -1023,6 +1035,30 @@ def run(
 # ------ helper functions
 
 
+def _checks(known: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
+    """Return the names that check each writer, from what the reference side lists."""
+    checked: dict[str, list[str]] = {}
+    for name, line in known.items():
+        if 'checks' in line:
+            checked.setdefault(line['checks'], []).append(name)
+    return checked
+
+
+def _unloadable(case: Case, expected: Mapping[str, Any]) -> bool:
+    """Return whether the reference side's answer to a case of :data:`_REPAIRED` breaks the guarantee of a write.
+
+    The guarantee: where a planner repairs a block under its options, the
+    strict reader accepts the block given and the check of the repair holds,
+    the reader accepts the block written too.
+    """
+    returned = expected.get('returned')
+    if not isinstance(returned, list):
+        return False
+    _, breaks, before, written, planned = returned
+    options = all(case.args.get(option) is True for option in _OPTIONS)
+    return planned and options and (breaks is False) and (not before) and bool(written)
+
+
 def _charts() -> frozenset[str]:
     """Return the names of the character tables an engine holds."""
     return frozenset(table.name for table in tables.TABLES if table.engine)
@@ -1128,6 +1164,9 @@ def _compare(
             referred = _referred(batch, kept, expecting, stated)
         for case, (expected, runs), keep in zip(batch, referred, kept):
             tally['cases'][case.source] += 1
+            if (case.name == _REPAIRED) and _unloadable(case, expected):
+                detail = f'{case.origin}: {json.dumps(case.args, sort_keys=True)}'
+                found.setdefault('unloadable', Finding('unloadable', case.name, detail))
             if not keep:
                 tally['unheld'] += 1
                 continue
@@ -1347,7 +1386,7 @@ def _recorded(
     reference: Probe,
     chosen: Sequence[str],
     *,
-    checked: Mapping[str, str],
+    checked: Mapping[str, Sequence[str]],
     routed: frozenset[str],
     text: bool,
 ) -> tuple[dict[str, list[Case]], list[Finding]]:
@@ -1355,8 +1394,9 @@ def _recorded(
 
     A call is bound by v1's own signature, so a case names every parameter,
     the ones the test left to their defaults among them. A call of a writer
-    of a block is a case of its checked form too, the name ``checked`` gives
-    it. A call the signature does not take, one with no JSON form and,
+    of a block is a case of each name that checks it too, the names
+    ``checked`` gives it. A call the signature does not take, one with no
+    JSON form and,
     where ``text`` says the other side is an engine, one whose arguments
     hold a text the engine cannot hold are findings unless every test that
     made the call is routed.
@@ -1367,7 +1407,9 @@ def _recorded(
         if home is None:
             continue
         names = [
-            name for name in (home.probe, checked.get(home.probe)) if name in chosen
+            name
+            for name in (home.probe, *checked.get(home.probe, ()))
+            if name in chosen
         ]
         if names:
             calls.append((home.probe, names, entry))
