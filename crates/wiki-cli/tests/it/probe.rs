@@ -584,8 +584,8 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
 
 /// Checks that the diff function answers as CPython 3.14 does: a diff of two
 /// hunks with the header lines, one of lines that differ in white space
-/// alone, one from an empty sequence, none for equal sequences, and a
-/// refusal of a sequence that is not a list.
+/// alone, one from an empty sequence, none for equal sequences or for two
+/// empty ones, and a refusal of a sequence that is not a list.
 #[test]
 fn a_diff_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -594,12 +594,14 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
         r#"{"name": "unified_diff", "args": {"a": ["x", " x", "x\t", ""], "b": ["x", "x ", "", "x\t"]}}"#,
         r#"{"name": "unified_diff", "args": {"a": [], "b": ["one"]}}"#,
         r#"{"name": "unified_diff", "args": {"a": ["same", "same"], "b": ["same", "same"]}}"#,
+        r#"{"name": "unified_diff", "args": {"a": [], "b": []}}"#,
         r#"{"name": "unified_diff", "args": {"a": [], "b": "one"}}"#,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":["--- ","+++ ","@@ -1,5 +1,5 @@"," 1","-2","+two"," 3"," 4"," 5","@@ -12,7 +12,6 @@"," 12"," 13"," 14","-15"," 16"," 17"," 18"]}
     {"returned":["--- ","+++ ","@@ -1,4 +1,4 @@"," x","- x","+x ","+"," x\t","-"]}
     {"returned":["--- ","+++ ","@@ -0,0 +1 @@","+one"]}
+    {"returned":[]}
     {"returned":[]}
     {"invalid":"the argument for `b` is not a list of strings"}
     "#);
