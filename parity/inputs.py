@@ -596,7 +596,8 @@ _BLOCK_BREAKS = (
 # bodies that are no block mapping of plain keys: flow collections, scalars,
 # sequences, nothing, more than one document, directives, mappings indented
 # as a whole or opened by an explicit key, a merge key or a node property,
-# and text no document opens with
+# text no document opens with, and a bracket left open above lines of white
+# space alone, where a finding names the last line that holds content
 _BLOCK_ROOTS = (
     '{name: a, desc: b}', '{name: a,\n desc: b}', '{name: a, name: b}',
     '{name: a}\ndesc: b', '[a, b]', '- a\n- b', '- name: a\n  name: b',
@@ -620,6 +621,8 @@ _BLOCK_ROOTS = (
     '\ufeff\ufeffname: a\nname: b', '\ufeff\ufeffname: a\ndesc: [a\n',
     '\ufeff\ufeff# c\nname: &a b\n*a : c\nd:\n  e: 1\n  e: 2',
     '\ufeff\ufeffname: a\ntext\n\nmore\ndesc: b', '\ufeff\ufeffname: &a b\ndesc: &a c',
+    'name: [\n   \n \n', 'k: {a: [\n \t\n', '[a,\n  \n\n \n', '%YAML 1.2\n  \n \n',
+    'name: a\nj: {\n\xa0\n\n', 'name: a\nj: [[\n \n\t\n \n',
 )  # fmt: skip
 # the lines that open and close a block: the fence most often, one after a
 # byte order mark or two, one with white space around it, none, and lines
