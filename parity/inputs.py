@@ -1086,8 +1086,8 @@ def path_start(generator: random.Random, known: Sequence[Any], path: str) -> str
     """Draw a path that the path ``path`` is read from, written beside it.
 
     Most share a beginning with ``path``: its parts up to one of them, now
-    and then with others after, spelled with other separators and another
-    end. The rest are drawn alone. Each is absolute where ``path`` is, and
+    and then with others after or with one in another case, spelled with
+    other separators and another end. The rest are drawn alone. Each is absolute where ``path`` is, and
     one drawn alone beside a relative path is now and then absolute.
     """
     if generator.random() < 0.15:
@@ -1097,6 +1097,10 @@ def path_start(generator: random.Random, known: Sequence[Any], path: str) -> str
         kept = parts[: generator.randint(0, len(parts))]
         for _ in range(generator.choice((0, 0, 0, 1, 2))):
             kept.append(generator.choice(_PATH_PARTS))
+        if kept and (generator.random() < 0.1):
+            # a part in another case, which names another path
+            at = generator.randrange(len(kept))
+            kept[at] = kept[at].swapcase()
         drawn = generator.choice(_PATH_SEPARATORS).join(kept)
         drawn += generator.choice(_PATH_ENDS)
     if path.startswith('/') and not drawn.startswith('/'):

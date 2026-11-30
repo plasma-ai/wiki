@@ -719,7 +719,7 @@ def test_starts_share_a_beginning_with_their_path() -> None:
     Beside an absolute path each is absolute, and some lead to the path in
     no step, some climb out of it and some come down into it; beside a
     relative one the path is now and then relative to it and now and then
-    not.
+    not, at times only for a part in another case.
     """
     generator = random.Random('0/f')
     kinds = inputs.PARAMETERS['os_path_relpath']
@@ -735,8 +735,12 @@ def test_starts_share_a_beginning_with_their_path() -> None:
     for _ in range(_DRAWS):
         args = probe._drawn(generator, kinds, {'path': [], 'other': []}, {})
         parsed = pathlib.PurePosixPath(args['path'])
-        verdicts.add(parsed.is_relative_to(args['other']))
-    assert verdicts == {True, False}
+        verdict = parsed.is_relative_to(args['other'])
+        folded = pathlib.PurePosixPath(args['path'].lower())
+        if (not verdict) and folded.is_relative_to(args['other'].lower()):
+            verdict = 'case'
+        verdicts.add(verdict)
+    assert verdicts == {True, False, 'case'}
 
 
 def test_trees_meet_loops_missing_names_and_another_case(
