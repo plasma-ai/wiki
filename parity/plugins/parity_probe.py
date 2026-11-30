@@ -701,7 +701,6 @@ def _mark(mark: Any) -> Any:
     return None if mark is None else [mark.index, mark.line, mark.column]
 
 
-@functools.cache
 def _rooted(resolved: str, real: str) -> str:
     """Return ``resolved`` with ``<root>`` in place of the folder ``real`` where it opens with it."""
     if (resolved == real) or resolved.startswith(f'{real}/'):
@@ -709,6 +708,7 @@ def _rooted(resolved: str, real: str) -> str:
     return resolved
 
 
+@functools.cache
 def _signature(function: Callable[..., Any]) -> inspect.Signature:
     """Return the signature of ``function``, read once."""
     return inspect.signature(function)

@@ -6,12 +6,16 @@
 //! link to a missing target, a missing name below a link, and a name typed
 //! in another case than the file's, on a file system that folds case or
 //! not. They also pin a relative path, which the differential never gives,
-//! and what the Rust shape adds: a parsed path parses to itself. Each answer
-//! of Python's is CPython 3.14.6's.
+//! a `..` past the root, which no drawn tree climbs to, a link target that is
+//! not UTF-8, which the probe's JSON cannot carry, and what the Rust shape
+//! adds: a parsed path parses to itself. Each answer of Python's is CPython
+//! 3.14.6's.
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::fs::File;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
@@ -151,6 +155,29 @@ fn a_path_that_holds_a_nul_is_refused() {
         RealpathError::EmbeddedNull.to_string(),
         "lstat: embedded null character in path"
     );
+}
+
+/// Checks that a `..` that climbs past the root of the file system stays at
+/// the root, as Python's does.
+#[test]
+fn a_climb_past_the_root_stays_at_the_root() -> TestResult {
+    assert_eq!(path::realpath(Path::new("/.."))?, Path::new("/"));
+    assert_eq!(path::realpath(Path::new("/../../"))?, Path::new("/"));
+    Ok(())
+}
+
+/// Checks that a link whose target is not UTF-8 resolves to the target's
+/// bytes, as Python's does.
+#[test]
+fn a_link_to_a_target_that_is_not_utf8_resolves_to_its_bytes() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    symlink(OsStr::from_bytes(b"\xffdir/x"), folder.path().join("l"))?;
+    let resolved = path::realpath(&folder.path().join("l/y"))?;
+    assert!(
+        resolved.as_os_str().as_bytes().ends_with(b"/\xffdir/x/y"),
+        "{resolved:?}"
+    );
+    Ok(())
 }
 
 /// Checks that a relative path is read from the working folder.

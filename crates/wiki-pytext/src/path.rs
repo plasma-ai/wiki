@@ -4,10 +4,13 @@
 //!
 //! Rust's own paths read a text otherwise: `std::path::Path` keeps a `.` that
 //! opens a path, reads `//` as `/`, keeps the separators it was given when it
-//! is written out, and splits a name such as `..md` at another dot. And
-//! `std::fs::canonicalize` fails where a part of the path is missing and
-//! gives a name the case it has on the disk, where Python resolves what is
-//! there and keeps the rest as it is typed.
+//! is written out, and splits a name such as `..md` at another dot. Its
+//! `parent` of one name is empty and of `/` is `None`, its `strip_prefix` of
+//! a path by itself is empty, and its `join("")` adds a separator, where
+//! `pathlib` gives `.`, `/`, `.` and nothing, so the spelling of a page path
+//! goes through [`PurePath`]. And `std::fs::canonicalize` fails where a part
+//! of the path is missing and gives a name the case it has on the disk,
+//! where Python resolves what is there and keeps the rest as it is typed.
 
 use std::collections::HashMap;
 use std::env;

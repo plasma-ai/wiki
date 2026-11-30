@@ -835,7 +835,12 @@ full-text table, so a binary whose C code does not work leaves none.
   calls. Rust's own paths read a text otherwise: `Path` keeps a `.` that opens a
   path, reads `//` as `/`, writes back the separators it was given, and splits a
   name that opens with dots at another dot, so `clippy.toml` disallows
-  `Path::extension` and `Path::file_stem`. `canonicalize` fails where a part is
+  `Path::extension`, `Path::file_stem`, `Path::with_extension` and
+  `PathBuf::set_extension`. `Path::parent` of one name is empty and of `/` is
+  `None`, `Path::strip_prefix` of a path by itself is empty, and
+  `Path::join("")` adds a separator, where `pathlib` gives `.`, `/`, `.` and
+  nothing; file I/O needs those three, so they stay allowed, and the spelling of
+  a page path goes through `PurePath`. `canonicalize` fails where a part is
   missing and gives a name the case it has on the disk, where `realpath` keeps
   what it cannot read and the case it is typed in. `Path.resolve` is `realpath`
   in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
