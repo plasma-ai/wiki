@@ -753,6 +753,19 @@ full-text table, so a binary whose C code does not work leaves none.
   multiline flag states at its site what text it is given (one line, or a whole
   block or page), and a site that gives unbounded text of several lines takes
   the fallible form or a hand scanner.
+- **A pattern a user wrote enters at three places, through one gateway.**
+  `wiki match` compiles its pattern with `Pattern::new`, under `i` where
+  `--ignore-case` asks, and asks `try_is_match` of each line; `naming.pattern`
+  of the settings is compiled under no flag and asks `try_fullmatch` of each
+  page name; and the hint lines `match` prints come from `re::hints`, which
+  reads the warnings of the same parse under no flag. Both searches are the
+  fallible ones, since the pattern and the text are the user's. The probe
+  answers for the three under one name, `regex_verdict`, which the three rows of
+  the format map share. A pattern nested deeper than `NESTING_LIMIT` (20 levels)
+  is refused, since one level more would not compile in every form on the
+  backtracking engine, and the parser reads no deeper than `PARSE_LIMIT` (100
+  levels), its stack bound; a change to either moves the judge's constants and
+  the tests that pin both sides of each in the same commit.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
@@ -879,11 +892,14 @@ the reference side raised an error of `re`'s own on a pattern (`re.error`,
 `OverflowError`, `RecursionError`), an engine that raised agrees whatever type
 and text it gives, since the words are the library's; any other exception, such
 as the `IndexError` of a replacement that names no group, is compared whole. The
-pattern functions draw from the kinds `pattern`, `flags`, `subject` and
-`replacement`, which keep a drawn pattern and its text small enough that
-Python's backtracking ends at once. A change to a rule of the differential
-changes the spec and its test in `parity/tests/test_probe.py` in the same
-commit.
+pattern functions draw from the kinds `pattern`, `flags`, `subject`,
+`replacement` and `texts`, which keep a drawn pattern and its text small enough
+that Python's backtracking ends at once; now and then a drawn pattern nests a
+level either side of a limit the judge holds (`NESTING_LIMIT` and `PARSE_LIMIT`
+of `parity/judge.py`, the gateway's constants of the same names), so the
+differential meets both sides of each on every pull request. A change to a rule
+of the differential changes the spec and its test in
+`parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal
