@@ -4,6 +4,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use wiki_pytext::text;
+
 mod block;
 mod compose;
 mod grammar;
@@ -132,6 +134,30 @@ impl PartialEq for Frontmatter {
 }
 
 impl Eq for Frontmatter {}
+
+/// Finds the frontmatter block of a file, from its lines.
+///
+/// A block opens at the first line, which is `---` with any white space
+/// around it, after any byte order marks. It closes at the next line that is
+/// `---` at column 0, with any white space after it: an indented `---` is
+/// content of a block scalar. A block that never closes is none, so the body
+/// of its file is kept whole. Returns the block, its lines joined with line
+/// breaks, and the block line after its closing fence, which is the count of
+/// its lines and the index in `lines` of the first line of the body.
+pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
+    let first = lines.first()?;
+    if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {
+        return None;
+    }
+    let closing = lines[1..]
+        .iter()
+        .position(|line| text::rstrip(line) == "---")?;
+    let line_number = closing + 2;
+    Some((
+        Frontmatter::new(&lines[..line_number].join("\n")),
+        line_number,
+    ))
+}
 
 #[cfg(test)]
 mod tests {

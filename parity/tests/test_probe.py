@@ -1729,6 +1729,42 @@ def test_joint_row_asks_an_engine_the_same_requests_on_every_run(
     assert len(asked[0]) == 40
 
 
+@pytest.mark.parametrize(
+    ('name', 'parameter', 'value'),
+    [
+        ('parse_index', 'delimiter', '***'),
+        ('escape_desc', 'delimiter', '***'),
+        ('render_index', 'delimiter', '***'),
+        ('match_link_row', 'repair', True),
+    ],
+)
+def test_corpus_case_gives_the_value_v1_callers_give(
+    name: str,
+    parameter: str,
+    value: Any,
+) -> None:
+    """A corpus case gives a parameter whose kind fixes its value that value, and a drawn case draws it.
+
+    So every index of a pool is read with v1's delimiter, and every line of
+    one by the reader that repairs it.
+    """
+    kinds = inputs.PARAMETERS[name]
+    pool = [
+        (
+            f'# A\n\n[[a/|a]]: The a.\n[[b|b]]: The {number}.\n\n***\n',
+            f'small: {number}.md',
+        )
+        for number in range(40)
+    ]
+    held = {inputs.INDEXES: pool, inputs.BLOCKS: [('---\nname: a\n---', 'small: a.md')]}
+    known = probe._seeds((), kinds, held, seed=0)
+    pooled = list(probe._pooled(name, kinds, known, held, seed=0))
+    assert len(pooled) >= len(pool)
+    assert all(case.args[parameter] == value for case in pooled)
+    drawn = probe._generated(name, kinds, known, count=200, seed=0)
+    assert any(case.args[parameter] != value for case in drawn)
+
+
 @_needs_git
 def test_function_given_no_corpus_case_is_a_finding(
     tmp_path: pathlib.Path,

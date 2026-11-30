@@ -1504,15 +1504,16 @@ def _pooled(
 ) -> Iterator[Case]:
     """Yield a case for every value of the pool of each parameter that has one.
 
-    The parameter takes the value, and every other parameter is drawn. A
-    parameter whose kind cuts the values takes each distinct part once,
-    with the first value that holds it as the case's origin. The draws of
-    a joint row ask ``reference``, the probe of the reference side.
+    The parameter takes the value, every other parameter whose kind fixes
+    its value takes that one, and the rest are drawn. A parameter whose kind
+    cuts the values takes each distinct part once, with the first value that
+    holds it as the case's origin. The draws of a joint row ask
+    ``reference``, the probe of the reference side.
     """
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
     unjoined = (
-        Case(name=name, args={taking: part}, source=CORPUS, origin=origin)
-        for taking, part, origin in _pool_values(kinds, held)
+        Case(name=name, args=args, source=CORPUS, origin=origin)
+        for args, origin in _pool_values(kinds, held)
     )
     if isinstance(kinds, inputs.Joint):
         yield from _joined(kinds, unjoined, known, generator, reference)
@@ -1525,9 +1526,18 @@ def _pooled(
 def _pool_values(
     kinds: Mapping[str, Kind],
     held: Mapping[str, Sequence[tuple[str, str]]],
-) -> Iterator[tuple[str, Any, str]]:
-    """Yield each value of a pool a parameter is given: the parameter, the value or its part, and the file it comes from."""
+) -> Iterator[tuple[dict[str, Any], str]]:
+    """Yield the arguments each value of a pool gives a case, with the file the value comes from.
+
+    The parameter whose kind names the pool takes the value or its part,
+    and every other parameter whose kind fixes its value takes that one.
+    """
     for taking, kind in kinds.items():
+        fixed = {
+            parameter: other.fixed
+            for parameter, other in kinds.items()
+            if (parameter != taking) and (other.fixed is not None)
+        }
         given: set[str] = set()
         for value, origin in held.get(kind.pool, ()):
             for part in _parts(kind, value):
@@ -1536,7 +1546,7 @@ def _pool_values(
                     if spelled in given:
                         continue
                     given.add(spelled)
-                yield taking, part, origin
+                yield {**fixed, taking: part}, origin
 
 
 def _joined(

@@ -2586,6 +2586,27 @@ turns on something its arguments do not hold shows as a difference.
   raises it. A search of the line grammar runs out of a backtracking engine's
   stack on a line of some hundred thousand node properties, where Python's does
   not: an engine refuses such a block, and the refusal is a difference.
+- **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
+  in the format map) and its split of a page (`extract_frontmatter`,
+  `parse_page`, `body_words` and `render_page`) are put to the text of an index
+  and of a page and to the parts of an index they read. A drawn index opens with
+  a frontmatter block, closed or left open, behind fences with and without white
+  space and byte order marks, then a heading and prose, and goes on with rows:
+  with a description and with none, a category before a label, escaped as a
+  formatter escapes them, with white space and the unit separator around them,
+  rows out of form, and lines that go on with a description, a line that opens
+  with a thematic break and goes on among them, with blank lines between them. A
+  delimiter, what a formatter leaves in its place or none ends the rows, and
+  user content follows. A drawn page is an index, or a block and a text that may
+  hold a line that only looks like a fence, and a page of a corpus is an index
+  of the pool, which holds no other page whole. A part of a corpus is cut from
+  each index: its lines, all of them as the lines of a file, the lines below its
+  block and its heading, the description of each row with the lines that go on
+  with it, and its rows as a writer is given them. The delimiter a reader or a
+  writer is given is most often v1's `***`, and now and then another, which a
+  port that holds none of its own reads alike; v1's flag `repair` is drawn
+  either way. A corpus case gives each the value v1's callers give, `***` and
+  `repair` set, so every part of the pool is read as the tool reads it.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
@@ -2724,15 +2745,17 @@ turns on something its arguments do not hold shows as a difference.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a
-  pool is given every value of the pool once, with the other parameters drawn:
-  `blocks` holds the block the reference side cuts from each file, and `indexes`
-  the text of each `_index.md`. A kind may cut each value of its pool into the
-  parts its parameter takes, such as the lines of a block or its fields: the
-  parameter is then given every distinct part of the pool once, with the file of
-  the first value that holds it as its origin, and the values a draw changes are
-  the parts of the sample. A file that is no UTF-8 text is counted and gives
-  nothing. The pools are read only when a function of the run has such a
-  parameter. A function with a row that is given no value of a pool is a finding
+  pool is given every value of the pool once, with the other parameters drawn,
+  except one whose kind fixes the value it takes there (`fixed`), such as the
+  delimiter of an index, which takes the one v1's callers give: `blocks` holds
+  the block the reference side cuts from each file, and `indexes` the text of
+  each `_index.md`. A kind may cut each value of its pool into the parts its
+  parameter takes, such as the lines of a block or its fields: the parameter is
+  then given every distinct part of the pool once, with the file of the first
+  value that holds it as its origin, and the values a draw changes are the parts
+  of the sample. A file that is no UTF-8 text is counted and gives nothing. The
+  pools are read only when a function of the run has such a parameter. A
+  function with a row that is given no value of a pool is a finding
   (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
   takes no block and no index: a row that states a block as plain text fails the
   run and does not pass with no corpus case.
