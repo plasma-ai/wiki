@@ -9,6 +9,12 @@
 //! inside other patterns, is a `const` text or a function that builds one for
 //! a key.
 //!
+//! The last statics are a strict YAML reader's own. The Python tool reads a
+//! block through PyYAML, and these hold that loader's texts: the patterns
+//! that resolve a scalar with no tag to one, [`IMPLICIT_BOOL`] to
+//! [`IMPLICIT_YAML`] in the loader's order, and [`TIMESTAMP_REGEXP`], by
+//! which it builds a timestamp.
+//!
 //! A pattern that holds a lookaround or a `$` outside the multiline flag
 //! states which text v1 runs it on: the gateway runs it on the backtracking
 //! engine where the text has more than one line.
@@ -39,6 +45,15 @@ const MULTILINE: Flags = Flags {
     multiline: true,
     dot_all: false,
     verbose: false,
+};
+
+/// The flags of the patterns the strict reader's loader writes across lines,
+/// with white space that stands for nothing.
+const VERBOSE: Flags = Flags {
+    ignore_case: false,
+    multiline: false,
+    dot_all: false,
+    verbose: true,
 };
 
 /// A link row of an index: its target, its label and its description. v1
@@ -372,13 +387,117 @@ pub static HTML_COMMENT: LazyLock<Pattern> = LazyLock::new(|| {
     )
 });
 
+/// A plain scalar a strict reader resolves to a boolean: `yes`, `no`, `true`,
+/// `false`, `on` or `off`, in lower case, capitalized or in upper case. The
+/// resolver runs it on a text with no line break but a last one.
+pub static IMPLICIT_BOOL: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^(?:yes|Yes|YES|no|No|NO
+                    |true|True|TRUE|false|False|FALSE
+                    |on|On|ON|off|Off|OFF)$",
+        VERBOSE,
+    )
+});
+
+/// A plain scalar a strict reader resolves to a float: digits around a dot,
+/// with underscores and a signed exponent, a sexagesimal number that ends in
+/// a fraction, an infinity or a NaN. The resolver runs it on a text with no
+/// line break but a last one.
+pub static IMPLICIT_FLOAT: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?
+                    |\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?
+                    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*
+                    |[-+]?\.(?:inf|Inf|INF)
+                    |\.(?:nan|NaN|NAN))$",
+        VERBOSE,
+    )
+});
+
+/// A plain scalar a strict reader resolves to an integer: binary, octal,
+/// decimal, hexadecimal or sexagesimal digits, with underscores. The resolver
+/// runs it on a text with no line break but a last one.
+pub static IMPLICIT_INT: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^(?:[-+]?0b[0-1_]+
+                    |[-+]?0[0-7_]+
+                    |[-+]?(?:0|[1-9][0-9_]*)
+                    |[-+]?0x[0-9a-fA-F_]+
+                    |[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$",
+        VERBOSE,
+    )
+});
+
+/// A plain scalar a strict reader resolves to the merge key, `<<`. The
+/// resolver runs it on a text with no line break but a last one.
+pub static IMPLICIT_MERGE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:<<)$", Flags::default()));
+
+/// A plain scalar a strict reader resolves to null: a tilde, `null` in lower
+/// case, capitalized or in upper case, or nothing. The resolver runs it on a
+/// text with no line break but a last one.
+pub static IMPLICIT_NULL: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^(?: ~
+                    |null|Null|NULL
+                    | )$",
+        VERBOSE,
+    )
+});
+
+/// A plain scalar a strict reader resolves to a timestamp: a date of four,
+/// two and two digits, or a date and a time, with a fraction and an offset
+/// from UTC. The resolver runs it on a text with no line break but a last
+/// one.
+pub static IMPLICIT_TIMESTAMP: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]
+                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?
+                     (?:[Tt]|[ \t]+)[0-9][0-9]?
+                     :[0-9][0-9] :[0-9][0-9] (?:\.[0-9]*)?
+                     (?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$",
+        VERBOSE,
+    )
+});
+
+/// A plain scalar a strict reader resolves to the value key, `=`. The
+/// resolver runs it on a text with no line break but a last one.
+pub static IMPLICIT_VALUE: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:=)$", Flags::default()));
+
+/// A scalar a strict reader resolves to a key of YAML itself: `!`, `&` or `*`,
+/// which only a quoted scalar under the non-specific tag `!` can hold. The
+/// resolver runs it on a text with no line break but a last one.
+pub static IMPLICIT_YAML: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(?:!|&|\*)$", Flags::default()));
+
+/// The parts of a timestamp, each a named group: the year, the month and the
+/// day, and where a time follows, its hour, minute and second, the digits of
+/// its fraction, and its offset from UTC as `Z` or a sign, hours and minutes.
+/// The loader runs it on a text [`IMPLICIT_TIMESTAMP`] takes.
+pub static TIMESTAMP_REGEXP: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^(?P<year>[0-9][0-9][0-9][0-9])
+                -(?P<month>[0-9][0-9]?)
+                -(?P<day>[0-9][0-9]?)
+                (?:(?:[Tt]|[ \t]+)
+                (?P<hour>[0-9][0-9]?)
+                :(?P<minute>[0-9][0-9])
+                :(?P<second>[0-9][0-9])
+                (?:\.(?P<fraction>[0-9]*))?
+                (?:[ \t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)
+                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$",
+        VERBOSE,
+    )
+});
+
 /// Compiles a pattern of the page format.
 ///
 /// # Panics
 ///
-/// Panics where the gateway does not compile `text`. A static's text is v1's,
-/// which the function differential holds the gateway to, and a key enters a
-/// pattern only through [`re::escape`], as literal text.
+/// Panics where the gateway does not compile `text`. A static's text is v1's
+/// or its loader's, which the function differential holds the gateway to, and
+/// a key enters a pattern only through [`re::escape`], as literal text.
 fn compiled(text: &str, flags: Flags) -> Pattern {
     Pattern::new(text, flags).expect("the gateway should compile a pattern of the page format")
 }

@@ -108,6 +108,9 @@ enum PythonException {
     /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
     /// error.
     JSONDecodeError,
+    /// `OverflowError`, which the strict reader's constructor raises for a
+    /// sexagesimal float whose places are past the range of a double.
+    OverflowError,
 }
 
 impl PythonException {
@@ -119,6 +122,7 @@ impl PythonException {
             Self::UnicodeDecodeError => "UnicodeDecodeError",
             Self::ValueError => "ValueError",
             Self::JSONDecodeError => "JSONDecodeError",
+            Self::OverflowError => "OverflowError",
         }
     }
 }
@@ -176,6 +180,7 @@ pub(crate) fn run(
 fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
     format::ENTRIES
         .iter()
+        .chain(format::scalar::ENTRIES)
         .chain(pytext::unicode::ENTRIES)
         .chain(pytext::re::ENTRIES)
         .chain(pytext::text::ENTRIES)

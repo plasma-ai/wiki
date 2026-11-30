@@ -767,6 +767,7 @@ name = "wiki-format"
 version = "2.0.0-dev.1"
 dependencies = [
  "proptest",
+ "thiserror",
  "wiki-pytext",
 ]
 
