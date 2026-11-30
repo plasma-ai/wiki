@@ -238,6 +238,83 @@ fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
     Ok(())
 }
 
+/// Checks the answers of Python's `str`, `repr` and codec in the forms the
+/// spec states: a text, a list or a truth value as Python returns it, the
+/// slice of a text in code points, the text of a read of bytes given as
+/// integers, Python's error where a read raises, and a refusal of each
+/// argument of the wrong type.
+#[test]
+fn a_text_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "split_lines", "args": {"text": "a\r\nb\fc\n"}}"#,
+        r#"{"name": "str_strip", "args": {"text": " \u00a0a b\u3000", "chars": null}}"#,
+        r#"{"name": "str_strip", "args": {"text": "xyaxy", "chars": "yx"}}"#,
+        r#"{"name": "str_lstrip", "args": {"text": "\u001fa ", "chars": null}}"#,
+        r#"{"name": "str_rstrip", "args": {"text": "/a//", "chars": "/"}}"#,
+        r#"{"name": "str_split", "args": {"text": " a\u001cb\u0085 c "}}"#,
+        r#"{"name": "str_splitlines", "args": {"text": "a\u000bb\r\n\u001dc"}}"#,
+        r#"{"name": "str_expandtabs", "args": {"text": "a\tb\n\tc", "tabsize": 4}}"#,
+        r#"{"name": "str_lower", "args": {"text": "ΑΣ ΣΑ Σ"}}"#,
+        r#"{"name": "str_casefold", "args": {"text": "Straße"}}"#,
+        r#"{"name": "str_isalpha", "args": {"text": "é²"}}"#,
+        r#"{"name": "str_isalnum", "args": {"text": "é²"}}"#,
+        r#"{"name": "str_isidentifier", "args": {"text": "_é1"}}"#,
+        r#"{"name": "str_isprintable", "args": {"text": "a\u00a0"}}"#,
+        r#"{"name": "textwrap_dedent", "args": {"text": "  a\n \u000b\n  b\n"}}"#,
+        r#"{"name": "str_len", "args": {"text": "héllo"}}"#,
+        r#"{"name": "str_slice", "args": {"text": "héllo", "start": 1, "stop": 3}}"#,
+        r#"{"name": "str_slice", "args": {"text": "héllo", "start": 3, "stop": 1}}"#,
+        r#"{"name": "py_repr", "args": {"text": "it's \"q\" \\ \u0007 \u00ad \udbc0\udc00"}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 13, 10, 195, 169, 13]}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 255]}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 240, 159, 65]}}"#,
+        r#"{"name": "read_text", "args": {"data": [97, 240, 159, 152]}}"#,
+        r#"{"name": "decode_replace", "args": {"data": [97, 240, 159, 65, 255]}}"#,
+        r#"{"name": "os_strerror", "args": {"errno": 2}}"#,
+        r#"{"name": "os_error", "args": {"errno": 2, "filename": "a b"}}"#,
+        r#"{"name": "str_strip", "args": {"text": "a", "chars": 1}}"#,
+        r#"{"name": "read_text", "args": {"data": [256]}}"#,
+        r#"{"name": "read_text", "args": {"data": 1}}"#,
+        r#"{"name": "os_strerror", "args": {"errno": 2147483648}}"#,
+        r#"{"name": "str_expandtabs", "args": {"text": "a", "tabsize": -1}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":["a\r","b\fc"]}
+    {"returned":"a b"}
+    {"returned":"a"}
+    {"returned":"a "}
+    {"returned":"/a"}
+    {"returned":["a","b","c"]}
+    {"returned":["a","b","","c"]}
+    {"returned":"a   b\n    c"}
+    {"returned":"ας σα σ"}
+    {"returned":"strasse"}
+    {"returned":false}
+    {"returned":true}
+    {"returned":true}
+    {"returned":false}
+    {"returned":"a\n\nb\n"}
+    {"returned":5}
+    {"returned":"él"}
+    {"returned":""}
+    {"returned":"'it\\'s \"q\" \\\\ \\x07 \\xad \\U00100000'"}
+    {"returned":"a\né\n"}
+    {"raised":"UnicodeDecodeError","text":"'utf-8' codec can't decode byte 0xff in position 1: invalid start byte"}
+    {"raised":"UnicodeDecodeError","text":"'utf-8' codec can't decode bytes in position 1-2: invalid continuation byte"}
+    {"raised":"UnicodeDecodeError","text":"'utf-8' codec can't decode bytes in position 1-3: unexpected end of data"}
+    {"returned":"a�A�"}
+    {"returned":"No such file or directory"}
+    {"returned":"[Errno 2] No such file or directory: 'a b'"}
+    {"invalid":"the argument for `chars` is not a string or null"}
+    {"invalid":"the argument for `data` is not a list of bytes"}
+    {"invalid":"the argument for `data` is not a list of bytes"}
+    {"invalid":"the argument for `errno` is not an integer of 32 bits"}
+    {"invalid":"the argument for `tabsize` is not a count"}
+    "#);
+    Ok(())
+}
+
 /// Checks that a surrogate, which no character has, is in no table: a span
 /// from the last character before the surrogates through the first one after
 /// them answers for no code point between the two.

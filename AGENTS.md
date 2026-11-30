@@ -583,7 +583,10 @@ full-text table, so a binary whose C code does not work leaves none.
   does, by the words, through named constants of the one module that ports v1's
   reading of a parser error. A type that mirrors a Python class keeps the
   class's name (`re::Pattern`, `re::Match`), and a module that uses two such
-  names of different crates names each by its module.
+  names of different crates names each by its module. A function that ports a
+  method of Python's `str` keeps the method's name (`text::isalpha`,
+  `text::splitlines`), as the gateway's operations keep `re`'s
+  (`Pattern::findall`), so a call reads as the call it ports.
 - **The format map names every home.** `parity/format_map.toml` gives each
   function of v1's `wiki.core.format` and `wiki.util.markdown`, and of its
   helpers of text in `wiki.util` (`str`, `json`, `re` and `glob`), and each

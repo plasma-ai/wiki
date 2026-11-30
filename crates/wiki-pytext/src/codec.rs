@@ -14,17 +14,38 @@ use crate::repr::py_repr;
 /// Its message is the codec's: `'utf-8' codec can't decode byte 0xff in
 /// position 3: invalid start byte` for one byte, and `'utf-8' codec can't
 /// decode bytes in position 3-4: invalid continuation byte` for more.
+///
+/// Only [`decode_utf8`] makes one, so the bytes it names are never empty and
+/// its byte is the first of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("'utf-8' codec can't decode {}: {reason}", place(*.start, *.end, *.byte))]
 pub struct UnicodeDecodeError {
-    /// The byte offset of the first byte that does not decode.
-    pub start: usize,
-    /// The byte offset just past the bytes that do not decode.
-    pub end: usize,
-    /// The byte at `start`.
-    pub byte: u8,
-    /// Why the bytes do not decode.
-    pub reason: DecodeReason,
+    start: usize,
+    end: usize,
+    byte: u8,
+    reason: DecodeReason,
+}
+
+impl UnicodeDecodeError {
+    /// Returns the byte offset of the first byte that does not decode.
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    /// Returns the byte offset just past the bytes that do not decode.
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    /// Returns the first byte that does not decode.
+    pub fn byte(&self) -> u8 {
+        self.byte
+    }
+
+    /// Returns why the bytes do not decode.
+    pub fn reason(&self) -> DecodeReason {
+        self.reason
+    }
 }
 
 /// Why bytes do not decode as UTF-8, in the words of Python's codec.
@@ -73,6 +94,10 @@ pub struct OSError {
 /// Python's codec and the standard library's read the same bytes as one bad
 /// sequence: a byte that starts none, or the start of a sequence up to the
 /// first byte that does not continue it, or that the text ends before.
+///
+/// # Errors
+///
+/// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
 pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
     str::from_utf8(bytes).map_err(|error| {
         let start = error.valid_up_to();

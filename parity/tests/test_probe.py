@@ -248,6 +248,18 @@ def named() -> formatmap.Map:
     return formatmap.load()
 
 
+@pytest.fixture
+def unrouted(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the routing table empty, so a run sends no test to the probe.
+
+    A stand-in answers for a few functions; a function the committed table
+    sends tests to would be a finding of every run of the command.
+    """
+    table = tmp_path / 'routing.toml'
+    table.write_text('', encoding='utf-8')
+    monkeypatch.setattr(routing, 'PATH', table)
+
+
 @_needs_git
 def test_v1_answers_its_recorded_and_drawn_cases_alike_under_two_seeds(
     tmp_path: pathlib.Path,
@@ -1165,6 +1177,7 @@ def test_probe_command_fails_on_an_engine_that_differs(
     capsys: pytest.CaptureFixture[str],
     engine: side.Side,
     named: formatmap.Map,
+    unrouted: None,
 ) -> None:
     """The command exits 1 on a difference, prints it and keeps its work folder.
 
@@ -1190,6 +1203,7 @@ def test_probe_command_fails_on_an_engine_that_differs(
     assert '  tables: U+3000, the first of 1 code points\n' in printed
     assert 'probe: 1 difference\n' in printed
     document = json.loads((out / 'probe.json').read_text(encoding='utf-8'))
+    assert document['findings'] == []
     (item,) = document['differences']
     assert item['case']['name'] == 'WHITESPACE'
     assert (tmp_path / 'work' / 'probe').is_dir()
@@ -1202,19 +1216,17 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     capsys: pytest.CaptureFixture[str],
     engine: side.Side,
     named: formatmap.Map,
+    unrouted: None,
 ) -> None:
     """Two runs of the command from one seed ask an engine the same requests.
 
     The calls v1's format tests make of the function hold stamps v1 wrote
     during the tests, and a draw changes the values of those calls. Each
     run records the tests under one fixed clock, so the second run, a
-    moment later, records the same calls and draws the same cases. The
-    routing table sends no test to the probe, since the engine answers for
-    one function alone.
+    moment later, records the same calls and draws the same cases.
     """
     rows = {'restamp_updated': {'frontmatter': inputs.BLOCK, 'now': inputs.LINE}}
     monkeypatch.setattr(inputs, 'PARAMETERS', rows)
-    monkeypatch.setattr(routing, 'load', lambda **_: {})
     asked = []
     for number in (1, 2):
         folder = tmp_path / f'run {number}'
