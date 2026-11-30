@@ -291,6 +291,15 @@ may include breaking changes, each listed under a Breaking heading.
   as is any other value a strict YAML reader cannot read plain. Before,
   `wiki update`, `wiki lint` and `wiki new` stopped on it with
   `Error: int too large to convert to float`.
+- A frontmatter collection counts toward the 100-level nesting bound wherever a
+  line opens it, such as a flow collection that opens its line (`{a: ` on a line
+  of its own), one under a key that holds a colon or quotes, under a flow
+  collection used as a key, under an explicit `: ` value, under an empty `-`
+  item, or under a later key of a `- k: v` item. `wiki lint` reports
+  `collections nested deeper than 100 levels` on the line that passes the bound.
+  Before, these collections were not counted: the YAML reader read the block
+  down to its own limit, which differs by Python and PyYAML build, and on some
+  builds the process crashed.
 
 ## [1.10.0] - 2026-11-27
 

@@ -73,6 +73,16 @@ _RUN_MEMO = contextvars.ContextVar('_RUN_MEMO', default=None)
 # interpreters -- far past any authored block either way
 _MAX_NESTING = 100
 
+# what the nesting guard steps past before a node on a line: a `- `, `? ` or
+# `: ` indicator (group 1) or an `&anchor`/`!tag` property, with the
+# whitespace after it
+_NODE_PREFIX = re.compile(r'([-?:])(?:\s+|$)|[&!]\S*(?:\s+|$)')
+# where a plain scalar ends on its line: the colon making it a key, or the
+# whitespace opening a comment
+_PLAIN_END = re.compile(r':(?=\s|$)|\s#')
+# the colon after a quoted or flow key, the whitespace around it included
+_KEY_SEPARATOR = re.compile(r'\s*:(?:\s+|$)')
+
 # characters that open a YAML indicator (flow collection, comment, node
 # property, block scalar, quote, directive, reserved) when they lead a value
 _INDICATOR_CHARS = ',[]{}#&*!|>\'"%@`'
@@ -1824,14 +1834,48 @@ def _flow_depth(
     return depth, None
 
 
+def _flow_end(text: str, start: int) -> int:
+    """Return the index past the flow collection opening at ``start``, or ``-1`` when the line leaves it open.
+
+    Quoted spans and comments are read as :func:`_flow_depth` reads them.
+    """
+    depth = 0
+    index = start
+    prev = None  # the last non-whitespace character; None where a value starts
+    while index < len(text):
+        char = text[index]
+        if (char in ('"', "'")) and ((prev is None) or (prev in '[{,:-?')):
+            close = _flow_close(text, index)
+            if close == -1:
+                return -1
+            index = close + 1
+            prev = char
+            continue
+        if (char == '#') and text[index - 1].isspace():
+            return -1
+        if char in ('[', '{'):
+            depth += 1
+        elif char in (']', '}'):
+            depth -= 1
+            if not depth:
+                return index + 1
+        if not char.isspace():
+            prev = char
+        index += 1
+    return -1
+
+
 def _nested_too_deep(body: str) -> Optional[int]:
     """Return the body line where collections nest past :data:`_MAX_NESTING`, or ``None``.
 
-    Flow brackets nest from a value opening with one, across the lines
-    that continue it (quoted spans and comments skipped); a run of
-    ``- ``/``? `` indicators opening a line nests within it. A block
-    scalar's body and the continuation lines of a plain or quoted value
-    are text, whatever they hold.
+    A line is read through every node it opens: past each ``- ``/``? ``/
+    ``: `` indicator, node property and key -- plain, quoted, or a flow
+    collection closed on the line. Flow brackets nest from a node opening
+    with one, across the lines that continue it (quoted spans and
+    comments skipped); a run of ``- ``/``? `` indicators nests within the
+    line. A block scalar's body and the continuation lines of a plain or
+    quoted value -- the lines indented past the indicator or key the
+    value hangs from -- are text, whatever they hold.
     """
     # a level opens only on a bracket or on a `- `/`? ` indicator, so a body
     # holding no more of those characters than the bound cannot nest past it
@@ -1839,8 +1883,8 @@ def _nested_too_deep(body: str) -> Optional[int]:
         return None
     depth = 0
     quote = None
-    body_indent = None  # the header indentation of an open block scalar
-    value_indent = None  # the indentation of a key whose value continues below
+    body_indent = None  # the column an open block scalar's body is indented past
+    value_indent = None  # the column a value's continuation lines are indented past
     for lineno, line in enumerate(body.split('\n')):
         if not line.strip():
             continue
@@ -1857,18 +1901,62 @@ def _nested_too_deep(body: str) -> Optional[int]:
             if depth > _MAX_NESTING:
                 return lineno
             continue
-        chain = re.match(r'\s*((?:[-?]\s+)*)', line)
-        if len(chain.group(1).split()) > _MAX_NESTING:
-            return lineno
-        value = re.sub(r'^(?:[&!]\S*(?:\s+|$))+', '', _line_value(line))
-        if re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', value):
-            body_indent = indent
-        elif value[:1] in ('[', '{'):
-            depth, quote = _flow_depth(value, 0, bound=_MAX_NESTING)
-            if depth > _MAX_NESTING:
-                return lineno
-        elif value:
-            value_indent = indent
+        # walk the nodes the line opens: a value hangs from the indicator or
+        # key before it, so a sibling key at that key's column (`  l:` below
+        # `- k: v`) opens a node of its own
+        owner = indent  # the column of the indicator or key the next node hangs from
+        start = None  # the column of the next node, its properties included
+        chain = 0
+        position = indent
+        while position < len(line):
+            prefix = _NODE_PREFIX.match(line, position)
+            if prefix is not None:
+                if prefix.group(1) is not None:
+                    owner = position
+                    start = None
+                    chain += prefix.group(1) != ':'
+                    if chain > _MAX_NESTING:
+                        return lineno
+                elif start is None:
+                    start = position
+                position = prefix.end()
+                continue
+            if start is None:
+                start = position
+            if line[position] == '#':
+                break
+            # a node runs to `end`, where a key separator hands the line to
+            # the key's value
+            if line[position] in ('[', '{'):
+                end = _flow_end(line, position)
+                node = line[position:] if end == -1 else line[position:end]
+                depth, quote = _flow_depth(node, 0, bound=_MAX_NESTING)
+                if depth > _MAX_NESTING:
+                    return lineno
+                if end == -1:
+                    break
+            elif line[position] in ('"', "'"):
+                end = _closing_quote(line, position)
+                if end == -1:
+                    value_indent = owner
+                    break
+                end += 1
+            elif re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', line[position:].rstrip()):
+                body_indent = owner
+                break
+            else:
+                plain = _PLAIN_END.search(line, position)
+                if (plain is None) or (plain.group() != ':'):
+                    value_indent = owner
+                    break
+                end = plain.start()
+            key = _KEY_SEPARATOR.match(line, end)
+            if key is None:
+                value_indent = owner
+                break
+            owner = start
+            start = None
+            position = key.end()
     return None
 
 
