@@ -508,22 +508,30 @@ def planted(generator: random.Random, text: str, piece: str) -> str:
 
 
 def reaching(pattern: str, flags: str = '') -> Kind:
-    """Return the kind of the texts ``pattern`` is put to: half of them hold a text it takes.
+    """Return the kind of the texts ``pattern`` is put to, most of which reach it.
 
     A drawn passage alone seldom holds what a pattern looks for, and a
-    pattern that matches nothing is held to nothing. So half the draws
+    pattern that matches nothing is held to nothing. So two draws in five
     plant a text the pattern takes whole, from :func:`matching`, in the
-    passage.
+    passage. One in four is a run of the characters the pattern itself
+    names, with a space, a letter and a newline: what a pattern looks at
+    around a match, before it or after it, is made of those, and a walk
+    reads past it.
 
     Args:
         pattern: The pattern, which ``re`` compiles.
         flags: The letters of the flags the pattern is compiled under.
 
     """
+    named = (*_named(pattern, flags), ' ', 'a', _NEWLINE)
 
     def draw(generator: random.Random, known: Sequence[Any]) -> str:
+        chance = generator.random()
+        if chance < 0.25:
+            count = generator.randint(0, _TOKENS * 2)
+            return ''.join(generator.choice(named) for _ in range(count))
         drawn = passage(generator, known)
-        if generator.random() < 0.5:
+        if chance < 0.65:
             return planted(generator, drawn, matching(generator, pattern, flags))
         return drawn
 
@@ -881,6 +889,44 @@ def _parsed(pattern: str, flags: str) -> Any:
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', FutureWarning)
         return _parser.parse(pattern, bits)
+
+
+@functools.cache
+def _named(pattern: str, flags: str) -> tuple[str, ...]:
+    """Return the characters ``pattern`` names, each as often as it names it.
+
+    They are its literals, the ends of the ranges of its classes and, where
+    it runs one twice or more, a run of two and of three of it.
+    """
+    found: list[str] = []
+
+    def collect(items: Any) -> None:
+        for op, value in items:
+            if op in (_constants.LITERAL, _constants.NOT_LITERAL):
+                found.append(chr(value))
+            elif op is _constants.RANGE:
+                found.extend(chr(point) for point in value)
+            elif op is _constants.IN:
+                collect(value)
+            elif op is _constants.BRANCH:
+                for arm in value[1]:
+                    collect(arm)
+            elif op in (_constants.ASSERT, _constants.ASSERT_NOT):
+                collect(value[1])
+            elif op is _constants.SUBPATTERN:
+                collect(value[3])
+            elif op in (_constants.MAX_REPEAT, _constants.MIN_REPEAT):
+                body = list(value[2])
+                collect(body)
+                if (
+                    (int(value[1]) > 1)
+                    and (len(body) == 1)
+                    and (body[0][0] is _constants.LITERAL)
+                ):
+                    found.extend(chr(body[0][1]) * count for count in (2, 3))
+
+    collect(_parsed(pattern, flags))
+    return tuple(char for char in found if held(char))
 
 
 def _walked(generator: random.Random, items: Any, groups: dict[int, str]) -> str:

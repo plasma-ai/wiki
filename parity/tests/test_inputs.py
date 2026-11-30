@@ -23,6 +23,7 @@ __all__ = [
     'test_deep_patterns_nest_either_side_of_each_limit',
     'test_texts_are_lines_and_page_names',
     'test_every_pattern_of_the_format_map_is_reached',
+    'test_pattern_is_put_to_what_it_looks_at_around_a_match',
     'test_field_of_a_key_is_one_its_key_line_opens',
     'test_yaml_meets_the_limits_of_libyaml',
     'test_held_names_the_text_an_engine_cannot_hold',
@@ -228,6 +229,26 @@ def test_every_pattern_of_the_format_map_is_reached() -> None:
     assert len(reached) > 50
     seldom = {name: count for name, count in reached.items() if count < _DRAWS // 80}
     assert seldom == {}
+
+
+def test_pattern_is_put_to_what_it_looks_at_around_a_match() -> None:
+    """The texts of a pattern hold what a lookaround of it refuses, beside a match.
+
+    A walk of a pattern reads past its lookarounds, so runs of the
+    characters the pattern names are drawn too: a bracket before an escaped
+    wikilink, which the look-behind refuses, and a backtick on a line below
+    a fence of backticks, which the lookahead reads as far as.
+    """
+    stated = probe.patterns(formatmap.load())
+    generator = random.Random('0/f')
+    wikilink = inputs.reaching(stated['ESCAPED_WIKILINK'].pattern.text)
+    drawn = [wikilink.draw(generator, ()) for _ in range(_DRAWS)]
+    assert any('[\\[[' in value for value in drawn)
+    fence = inputs.reaching(stated['FENCE_OPEN'].pattern.text)
+    drawn = [fence.draw(generator, ()) for _ in range(_DRAWS)]
+    below = [value.partition('\n')[2] for value in drawn if value.startswith('```')]
+    assert any('`' in rest for rest in below)
+    assert any(rest and ('`' not in rest) for rest in below)
 
 
 def test_field_of_a_key_is_one_its_key_line_opens() -> None:

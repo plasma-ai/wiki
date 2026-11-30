@@ -2470,21 +2470,24 @@ turns on something its arguments do not hold shows as a difference.
   `text` is a passage, one line or a text of several: written from the grammar
   of a text, or changed from a text the recorded calls hand to v1's format
   functions or, where the run reads the pools, from one of a sample of each
-  pool. A passage alone seldom holds what a pattern looks for. So half the texts
-  of a pattern the row states whole also hold a text the pattern takes, put in
-  the passage's place, at its start, at the start of one of its lines or
-  anywhere: it comes from a walk of the pattern as `re` parses it, with one arm
-  of each choice, a few rounds of each repeat, one character of each class and,
-  for a reference, the text of its group. And half the cases that name a `key`
-  hold a field of it: a drawn text takes a key line in one of the spellings of a
-  block, with lines below it now and then, and a text of a corpus keeps its
-  bytes and gives the case one of the keys it holds. A drawn key is one the
-  known texts hold, one that holds a character a pattern gives a meaning to, a
-  quote or nothing at all, or one past ASCII. A row of `parity/inputs.py` for a
-  pattern takes the place of these kinds whole. The run counts the cases of each
-  pattern in which `re` finds a match by a listed operation, and a pattern none
-  of whose drawn cases holds one is a finding (`unmatched`): it was held to
-  nothing.
+  pool. A passage alone seldom holds what a pattern looks for. So two in five of
+  the texts of a pattern the row states whole also hold a text the pattern
+  takes, put in the passage's place, at its start, at the start of one of its
+  lines or anywhere: it comes from a walk of the pattern as `re` parses it, with
+  one arm of each choice, a few rounds of each repeat, one character of each
+  class and, for a reference, the text of its group. The walk reads past what a
+  pattern looks at around a match, so one text in four is a run of the
+  characters the pattern itself names, its literals and the ends of its ranges,
+  with a space, a letter and a newline: such a run is where a lookaround turns a
+  match into none. And half the cases that name a `key` hold a field of it: a
+  drawn text takes a key line in one of the spellings of a block, with lines
+  below it now and then, and a text of a corpus keeps its bytes and gives the
+  case one of the keys it holds. A drawn key is one the known texts hold, one
+  that holds a character a pattern gives a meaning to, a quote or nothing at
+  all, or one past ASCII. A row of `parity/inputs.py` for a pattern takes the
+  place of these kinds whole. The run counts the cases of each pattern in which
+  `re` finds a match by a listed operation, and a pattern none of whose drawn
+  cases holds one is a finding (`unmatched`): it was held to nothing.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a
