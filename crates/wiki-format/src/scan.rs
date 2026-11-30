@@ -240,11 +240,10 @@ pub fn hyphen_dangle_lines(masked: &str) -> Vec<usize> {
 ///
 /// `masked` is the page as [`parse_regions`] takes it, and `text` the page
 /// it was masked from, with as many lines; a line `text` lacks reads as a
-/// blank one. A marker counts only where it
-/// also opens the line of `text`, since a blanked code span before it leaves
-/// a marker no reader shows; and only a blank line of `text` closes a list,
-/// since a line that is a code span alone is blanked and goes on with an
-/// item.
+/// blank one. A marker counts only where it also opens the line of `text`,
+/// since a blanked code span before it leaves a marker no reader shows; and
+/// only a blank line of `text` closes a list, since a line that is a code
+/// span alone is blanked and goes on with an item.
 pub fn wrapped_marker_lines(masked: &str, text: &str) -> Vec<usize> {
     let lines: Vec<&str> = masked.split('\n').collect();
     let raw: Vec<&str> = text.split('\n').collect();
