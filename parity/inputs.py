@@ -654,6 +654,33 @@ _STAMPS = (
     '2026-01-02T03:04:05Z', '2026-11-30T12:00:00+01:00', '2026-01-02', '2026-01-02 03:04',
 )  # fmt: skip
 _PROPERTIES = re.compile(r'^(?:[&!]\S*\s+)+')
+# the keys whose values v1 reads, and the values that each reader of a field
+# tells apart: double-quoted ones whose escapes decode to controls or to
+# text, a carriage return and a NUL among them, plain ones a comment cuts
+# on the key line or below it, the spellings that unset a field and the
+# ones that are text, block scalars with their indicators, collections in
+# flow and in blocks, and values over several lines, a bare key over a
+# quoted body among them
+_READ_KEYS = ('name', 'title', 'desc', 'desc', 'category', 'tags', 'created', 'updated')
+_READ_VALUES = (
+    '"a\\tb"', '"\\f\\x01\\x7f"', '"x\\N\\L\\P"', '"\\0\\e\\a\\b\\v"',
+    '"a\\rb\\r\\nc\\0d"', '"a\\u0007\\x1f"', '"\\x41\\u00e9"', '"t\\tt\\t"',
+    'v # c', 'a #b', 'a\t# c', 'text # c\n  more', 'one\n  two # c\n  three',
+    'a\n  # c\n  b', '"a" # c', "'b' # c",
+    'null', 'null # c', '~', 'Null', '"null"', "'null'", '!!str null', '', '""',
+    '|\n  null', '&a null', '!t',
+    '|\n  lit\n  eral\n', '>-\n  fold\n  ed', '|2\n   x\n  y', '>\n  a\n\n  b',
+    '| # c\n  x', '>+ text', '|',
+    '[a, b]', '\n  - a\n  - b # c', '{a: 1}', '[a,\n  b]', '\n- x\n- y',
+    '"two\n  lines"', "'it''s'", 'plain\n  continued', '\n  "two\n  lines"',
+    "\n  'q' # c", '&a v', '!t v',
+)  # fmt: skip
+# the key line of a block scalar that ends a block with no closing fence, the
+# lines between two fields, and the marks that open a body
+_READ_HEADERS = ('|', '>-', '|2 # c')
+_READ_BETWEEN = ('# c', '', '  # c')
+_READ_MARKS = '\ufeff\ufeff'
+
 # how many parts a drawn block holds at most, the depths a drawn nest
 # reaches, either side of the deepest v1 reads, and how many lines of a nest
 # by indentation a drawn block holds
@@ -2262,6 +2289,99 @@ def repair(
     return {'before': before, 'after': after}
 
 
+def read_block(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a block as a reader of its fields meets it: one drawn as a reader of one field meets it, or fields of the keys v1 reads.
+
+    Half the blocks are drawn as :func:`fielded` draws one. The others hold
+    a few fields of the keys v1 reads, in the spellings each reader tells
+    apart, with a comment or a blank line between two now and then, so most
+    of them compose. One in twenty opens its body with two byte order marks,
+    after which v1 names each key line a line early. One in four also takes
+    a part a strict reader rejects, so that the line grammar reads the same
+    fields, and one in twenty ends with the header of a block scalar and no
+    closing fence.
+    """
+    if generator.random() < 0.5:
+        return fielded(generator, known)
+    lines = ['---']
+    for _ in range(generator.randint(1, 5)):
+        if generator.random() < 0.2:
+            lines.append(generator.choice(_READ_BETWEEN))
+        key = generator.choice(_READ_KEYS)
+        lines.append(f'{key}: {generator.choice(_READ_VALUES)}')
+    if generator.random() < 0.05:
+        lines[1] = _READ_MARKS + lines[1]
+    if generator.random() < 0.25:
+        faulty = f'{generator.choice(_BLOCK_KEYS)}: {generator.choice(_BLOCK_FAULTY)}'
+        lines.insert(generator.randint(1, len(lines)), faulty)
+    if generator.random() < 0.05:
+        key = generator.choice(_READ_KEYS)
+        lines.append(f'{key}: {generator.choice(_READ_HEADERS)}')
+    else:
+        lines.append('---')
+    return _NEWLINE.join(lines)
+
+
+def line_key(
+    generator: random.Random, known: Sequence[Any], line: str
+) -> Optional[str]:
+    """Draw what a search of one line of a block knows of the key the line opens.
+
+    Most often it is what the line holds before its first colon, without
+    the node properties and the quotes around it, as a strict reader names
+    the key a line opens; now and then nothing, which leaves the key to the
+    line grammar, the empty text, which says the line opens no key, or a key
+    drawn as the key of a pattern is.
+    """
+    drawn = generator.random()
+    if drawn < 0.25:
+        return None
+    if drawn < 0.4:
+        return ''
+    held = [_PROPERTIES.sub('', opening) for opening in keys(line)]
+    if held and (drawn < 0.85):
+        opening = held[0]
+        if (len(opening) > 1) and (opening[0] == opening[-1]) and (opening[0] in '"\''):
+            opening = opening[1:-1]
+        return opening
+    return key(generator, known)
+
+
+def page_lines(
+    generator: random.Random, known: Sequence[Any], frontmatter: str
+) -> list[str]:
+    """Draw the lines of the file ``frontmatter`` opens, as a search splits it or lint masks it.
+
+    The lines are those of the block and most often those of a body below
+    it. Now and then a line of the block is blanked or written otherwise, as
+    a mask blanks a fence inside a block scalar, and now and then the lines
+    end above the end of the block, which v1 reads past.
+    """
+    lines = frontmatter.split(_NEWLINE)
+    if generator.random() < 0.7:
+        lines.extend(text(generator, ()).split(_NEWLINE))
+    drawn = generator.random()
+    if (drawn < 0.15) and (len(lines) > 1):
+        at = generator.randint(1, len(lines) - 1)
+        lines[at] = '' if generator.random() < 0.5 else block_line(generator, ())
+    elif drawn < 0.2:
+        lines = lines[: generator.randint(0, len(lines))]
+    return lines
+
+
+def field_keys(
+    generator: random.Random, known: Sequence[Any], frontmatter: str
+) -> list[str]:
+    """Draw the keys whose fields a search or lint reads lines of: none, ``desc`` alone, or a few keys of ``frontmatter`` as :func:`block_key` draws one."""
+    drawn = generator.random()
+    if drawn < 0.1:
+        return []
+    if drawn < 0.3:
+        return ['desc']
+    count = generator.randint(1, 3)
+    return [block_key(generator, (), frontmatter) for _ in range(count)]
+
+
 def index(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw the text of an index: a known one with lines put in, or one written from its parts.
 
@@ -2559,6 +2679,14 @@ BODY = Kind(name='body', draw=body, pool=BLOCKS, cut=cut_body)
 FIELDED = Kind(name='fielded block', draw=fielded, pool=BLOCKS)
 BLOCK_KEY = Kind(name='block key', draw=block_key, beside='frontmatter')
 WRITTEN = Kind(name='written block', draw=block)
+#: a block the readers of its fields are given, which also takes every one
+#: a corpus holds; what a search knows of the key a line of a block opens,
+#: drawn beside the line; and the lines of the file a block opens and the
+#: keys whose lines are read, each drawn beside the block
+READ = Kind(name='read block', draw=read_block, pool=BLOCKS)
+LINE_KEY = Kind(name='line key', draw=line_key, beside='line')
+PAGE_LINES = Kind(name='page lines', draw=page_lines, beside='frontmatter')
+FIELD_KEYS = Kind(name='field keys', draw=field_keys, beside='frontmatter')
 #: the depth of flow collections a walk starts at, the depth it stops past,
 #: the quote a line above leaves open, and v1's tuples of the spellings of no
 #: value
@@ -2685,6 +2813,25 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     '_key_at': {'frontmatter': BLOCK},
     '_block_end': {'frontmatter': BLOCK},
     '_field_span': {'frontmatter': FIELDED, 'key': BLOCK_KEY},
+    'is_collection_field': {'frontmatter': READ, 'key': BLOCK_KEY},
+    'quoted_controls': {'frontmatter': READ, 'key': BLOCK_KEY},
+    'comment_cuts_desc': {'frontmatter': READ},
+    'read_frontmatter_field': {'frontmatter': READ, 'key': BLOCK_KEY},
+    'read_frontmatter_name': {'frontmatter': READ},
+    'read_frontmatter_title': {'frontmatter': READ},
+    'read_frontmatter_desc': {'frontmatter': READ},
+    'read_frontmatter_category': {'frontmatter': READ},
+    'field_value': {'line': BLOCK_LINE, 'key': LINE_KEY},
+    'line_keys': {'frontmatter': READ},
+    'field_line_ranges': {
+        'frontmatter': READ,
+        'lines': PAGE_LINES,
+        'fields': FIELD_KEYS,
+    },
+    'join_lines': {'text': TEXT},
+    '_scalar_fields': {'frontmatter': READ},
+    '_read_field_lines': {'frontmatter': READ, 'key': BLOCK_KEY},
+    '_is_unset_field': {'frontmatter': READ, 'key': BLOCK_KEY},
     'split_lines': {'text': TEXT},
     'str_strip': {'text': TEXT, 'chars': CHARS},
     'str_lstrip': {'text': TEXT, 'chars': CHARS},
@@ -2779,6 +2926,7 @@ UNPOOLED = frozenset({
     'regex_verdict',
     '_key_pattern',
     'keyed_value',
+    'join_lines',
     'split_lines',
     'str_strip',
     'str_lstrip',

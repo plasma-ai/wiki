@@ -97,6 +97,21 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_key_at","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::key_at"}
     {"name":"_block_end","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::block_end"}
     {"name":"_field_span","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_span"}
+    {"name":"is_collection_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_collection_field"}
+    {"name":"quoted_controls","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::quoted_controls"}
+    {"name":"comment_cuts_desc","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::comment_cuts_desc"}
+    {"name":"read_frontmatter_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::read_field"}
+    {"name":"read_frontmatter_name","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::name"}
+    {"name":"read_frontmatter_title","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::title"}
+    {"name":"read_frontmatter_desc","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::desc"}
+    {"name":"read_frontmatter_category","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::category"}
+    {"name":"field_value","rust":"wiki_format::frontmatter::read::field_value"}
+    {"name":"line_keys","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::line_keys"}
+    {"name":"field_line_ranges","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::field_line_ranges"}
+    {"name":"join_lines","rust":"wiki_format::frontmatter::read::join_lines"}
+    {"name":"_scalar_fields","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::scalar_fields"}
+    {"name":"_read_field_lines","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::read_field_lines"}
+    {"name":"_is_unset_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_unset_field"}
     {"name":"mask_code","rust":"wiki_format::markdown::mask_code"}
     {"name":"mask_comments","rust":"wiki_format::markdown::mask_comments"}
     {"name":"mask_indented_code","rust":"wiki_format::markdown::mask_indented_code"}
@@ -564,6 +579,84 @@ fn a_span_function_answers_as_python_does() -> TestResult {
     {"returned":"name: \"v\"\n"}
     {"returned":true}
     "#);
+    Ok(())
+}
+
+/// Checks that a reader of a block's fields answers as Python holds it,
+/// through the composed block and through the line grammar: a block scalar
+/// with an indentation indicator, a carriage return and a NUL read away, a
+/// collection's lines, a bare key, v1's `IndexError` where a body two byte
+/// order marks open names a key line a line early, the unset and the authored
+/// `null`, a quoted value and a flow collection over lines, a block scalar
+/// cut short or with no body, the controls of a quoted value, a search of a
+/// line under each of the three states of its key, the lines of fields and
+/// v1's `IndexError` where the lines end above the block, and a text joined
+/// into one line. Each answer was checked against v1.
+#[test]
+fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\ndesc: |2\n   x\n  y\n\n---", "key": "desc"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\ndesc: \"a\\rb\\0c\"\n---", "key": "desc"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\ntags:\n  - a # c\n  - b\n---", "key": "tags"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\nname:\n---", "key": "name"}}"##,
+        r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\n\ufeff\ufeffname: a\n# c\ntags: [x]\n---", "key": "tags"}}"##,
+        r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\nname: >\n  one\n  two\n---"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: null # c\n---"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: 'null'\n---"}}"##,
+        r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\ndesc: Text with: a colon\n  more\n---"}}"##,
+        r##"{"name": "read_frontmatter_category", "args": {"frontmatter": "---\ncategory: !!str null\n---"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: \"two\n  lines\" # c\nname: a\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc:\n  \"\u00e9 it's\n  done\" # c\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ntags: [a, \"b # c\",\n  d] # e\n---", "key": "tags"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: &a |-\n    x\n   y\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: > # c\n---", "key": "desc"}}"##,
+        r##"{"name": "_read_field_lines", "args": {"frontmatter": "---\ndesc: |", "key": "desc"}}"##,
+        r##"{"name": "_is_unset_field", "args": {"frontmatter": "---\ntitle: null\nx: [\n---", "key": "title"}}"##,
+        r##"{"name": "_scalar_fields", "args": {"frontmatter": "---\nname: a\ntags: [b]\ndesc: |\n  c\n---"}}"##,
+        r##"{"name": "is_collection_field", "args": {"frontmatter": "---\ntags: [b]\n---", "key": "tags"}}"##,
+        r##"{"name": "quoted_controls", "args": {"frontmatter": "---\ndesc: \"a\\tb\\x01\\t\\N\\u2028\"\n---", "key": "desc"}}"##,
+        r##"{"name": "comment_cuts_desc", "args": {"frontmatter": "---\ndesc: one\n  # whole line\n  two # c\n---"}}"##,
+        r##"{"name": "field_value", "args": {"line": "&a \"na me\": \"v\" # c", "key": "na me"}}"##,
+        r##"{"name": "field_value", "args": {"line": "\"na me\": v", "key": null}}"##,
+        r##"{"name": "field_value", "args": {"line": "  \"x\" # c", "key": ""}}"##,
+        r##"{"name": "field_value", "args": {"line": "name: 'open", "key": null}}"##,
+        r##"{"name": "line_keys", "args": {"frontmatter": "---\nname: a\n\"k k\": b\n---"}}"##,
+        r##"{"name": "field_line_ranges", "args": {"frontmatter": "---\ndesc: a\n  b\nk k: c\n- d\nname: e\n---", "lines": ["---", "desc: a", "  b", "k k: c", "- d", "name: e", "---", "body"], "fields": ["desc", "name"]}}"##,
+        r##"{"name": "field_line_ranges", "args": {"frontmatter": "---\ndesc: a\n---", "lines": ["---"], "fields": ["desc"]}}"##,
+        r##"{"name": "join_lines", "args": {"text": " a\n\u3000b \n\nc "}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":" x\ny"}
+    {"returned":"a\nbc"}
+    {"returned":"- a - b"}
+    {"returned":null}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"one two"}
+    {"returned":""}
+    {"returned":"null"}
+    {"returned":"Text with: a colon more"}
+    {"returned":"null"}
+    {"returned":"two lines"}
+    {"returned":"é it's done"}
+    {"returned":"[a, \"b # c\", d]"}
+    {"returned":"x"}
+    {"returned":""}
+    {"returned":null}
+    {"returned":true}
+    {"returned":{"items":[["name",{"items":["a",null,"tag:yaml.org,2002:str"],"~":"tuple"}],["tags",null],["desc",{"items":["c\n","|","tag:yaml.org,2002:str"],"~":"tuple"}]],"~":"map"}}
+    {"returned":true}
+    {"returned":[{"items":["U+0009","\\t"],"~":"tuple"},{"items":["U+0001",null],"~":"tuple"},{"items":["U+0085","\\N"],"~":"tuple"},{"items":["U+2028","\\L"],"~":"tuple"}]}
+    {"returned":false}
+    {"returned":"v"}
+    {"returned":"v"}
+    {"returned":"\"x\" # c"}
+    {"returned":"open"}
+    {"returned":{"items":[[2,"name"],[3,"k k"]],"~":"map"}}
+    {"returned":{"items":[2,3,6],"~":"set"}}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"a b  c"}
+    "##);
     Ok(())
 }
 
