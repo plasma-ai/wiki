@@ -66,6 +66,11 @@ __all__ = [
     'test_blocks_meet_what_a_strict_reader_finds_in_one',
     'test_bodies_nest_either_side_of_the_deepest_v1_reads',
     'test_most_bodies_of_parts_hold_none_a_strict_reader_rejects',
+    'test_fielded_blocks_take_fields_and_end_their_document_early',
+    'test_key_of_a_block_is_most_often_one_it_holds',
+    'test_repair_draws_one_sequence_from_one_seed_and_v1s_answers',
+    'test_repair_meets_each_form_of_a_written_block',
+    'test_swallowed_quote_opens_where_a_value_starts',
     'test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator',
     'test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart',
     'test_index_is_cut_into_its_lines_body_descriptions_and_rows',
@@ -136,6 +141,8 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.QUOTE,
         inputs.NULLS,
         inputs.SCALAR,
+        inputs.FIELDED,
+        inputs.WRITTEN,
         inputs.INDEX_LINE,
         inputs.INDEX_BODY,
         inputs.DESC,
@@ -1149,6 +1156,176 @@ def test_most_bodies_of_parts_hold_none_a_strict_reader_rejects() -> None:
     assert len(aliased) > _DRAWS // 4
     unnamed = sum(1 for value in drawn if '*none' in value)
     assert 0 < unnamed < _DRAWS // 4
+
+
+def test_fielded_blocks_take_fields_and_end_their_document_early() -> None:
+    """A block a reader of one field is given holds the fields that reader tells apart.
+
+    Among them a key line behind node properties, a value of a comment
+    alone, a sequence item below a key line, and a document that ends above
+    the closing fence, with a comment after the end.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.fielded(generator, ()) for _ in range(_DRAWS)]
+    lines = [line for value in drawn for line in value.split('\n')]
+    assert any(re.match(r'(?:&a|!t) \S+:', line) for line in lines)
+    assert any(re.match(r'\S+:\s*# c$', line) for line in lines)
+    assert any(re.search(r'\n\S+:[^\n]*\n- item\n', value) for value in drawn)
+    assert any(re.search(r'\n\.\.\.[^\n]*\n#[^\n]*\n[^\n]*$', value) for value in drawn)
+
+
+def test_key_of_a_block_is_most_often_one_it_holds() -> None:
+    """A key drawn beside a block is most often one it holds, read without its properties and quotes.
+
+    The others are keys of the grammar of a block, those a repair writes
+    among them, or keys drawn as a pattern's are.
+    """
+    generator = random.Random('0/f')
+    block = '---\n&a "name": x\n!t \'desc\': y\nplain\n---'
+    drawn = [inputs.block_key(generator, ['k*'], block) for _ in range(_DRAWS)]
+    held = sum(key in ('name', 'desc') for key in drawn)
+    assert _DRAWS * 0.6 < held < _DRAWS * 0.9
+    assert {'created', 'updated', 'k*'} <= set(drawn)
+    assert '&a "name"' not in drawn
+
+
+def _drive(
+    generator: random.Random,
+    known: dict[str, list[str]],
+    given: dict[str, str],
+    answer: Any,
+) -> tuple[list[inputs.Asked], dict[str, Any]]:
+    """Return what one draw of the repair asks v1, and the case it draws, with ``answer`` standing for v1."""
+    drawing = inputs.repair(generator, known, given)
+    asked = []
+    sent = None
+    while True:
+        try:
+            question = drawing.send(sent)
+        except StopIteration as stop:
+            return asked, stop.value
+        asked.append(question)
+        sent = answer(question)
+
+
+def _repaired(question: inputs.Asked) -> dict[str, Any]:
+    """Answer a question of a drawn repair as v1 would in form: a block with a mark of the call."""
+    return {'returned': f'{question.args["frontmatter"]}\n# {question.name}'}
+
+
+def test_repair_draws_one_sequence_from_one_seed_and_v1s_answers() -> None:
+    """A repair draws the same cases from one seed and the same answers, and others from another.
+
+    A case names its block as read and its block as written. A block a pool
+    gives is kept as it is, and written as a planner writes it: v1's repair
+    under the planner's options, restamped, and no more.
+    """
+    known = {'before': ['---\nname: a\n---'], 'after': ['---\nb: c\n---']}
+    runs = []
+    for seed in ('1/f', '1/f', '2/f'):
+        generator = random.Random(seed)
+        runs.append([_drive(generator, known, {}, _repaired) for _ in range(200)])
+    assert runs[0] == runs[1]
+    assert runs[0] != runs[2]
+    for _, case in runs[0]:
+        assert list(case) == ['before', 'after']
+        assert inputs.held(case)
+    given = {'before': '---\nname: corpus\n---'}
+    generator = random.Random('1/f')
+    for _ in range(50):
+        asked, case = _drive(generator, known, given, _repaired)
+        assert case['before'] == given['before']
+        assert [question.name for question in asked] == [
+            'repair_frontmatter',
+            'restamp_updated',
+        ]
+        args = asked[0].args
+        assert (args['title'], args['category'], args['order']) == (True, True, True)
+        written = f'{given["before"]}\n# repair_frontmatter\n# restamp_updated'
+        assert case['after'] == written
+
+
+def test_repair_meets_each_form_of_a_written_block() -> None:
+    """A written block is v1's repair, restamped or not, a changed copy of it, the block as read or another.
+
+    v1 is asked for the repair under the options a planner gives most often
+    and others now and then, and for the stamp after it; where v1 raises on
+    the repair, the written block is the one read. Some blocks as read fold
+    the lines below a value of a key the tool owns into a quote, some hold a
+    title or a category with no value, and some are blocks no planner
+    repairs, which end in such a value.
+    """
+    known = {'before': ['---\nname: a\n---'], 'after': ['---\nb: c\n---']}
+    generator = random.Random('0/f')
+    forms = collections.Counter()
+    for _ in range(_DRAWS):
+        asked, case = _drive(generator, known, {}, _repaired)
+        names = [question.name for question in asked]
+        assert names in (
+            [],
+            ['repair_frontmatter'],
+            ['repair_frontmatter', 'restamp_updated'],
+        )
+        if asked:
+            args = asked[0].args
+            assert args['frontmatter'] == case['before']
+            options = (args['title'], args['category'], args['order'])
+            forms['planned' if all(options) else 'other options'] += 1
+        written = case['after']
+        if written == case['before']:
+            forms['as read'] += 1
+        elif not asked:
+            forms['another'] += 1
+        elif written.endswith('# restamp_updated'):
+            forms['restamped'] += 1
+        elif written.endswith('# repair_frontmatter'):
+            forms['repaired'] += 1
+        else:
+            forms['changed'] += 1
+        before = case['before']
+        if re.search(
+            r'^(?:name|created|updated): ["\'][^\n"\']*$', before, re.MULTILINE
+        ):
+            forms['folded'] += 1
+        if re.search(
+            r'\n  (?:name|created|updated): ([\'"])v\1\n', before
+        ) or re.search(r'\n(?:name|created|updated): ([\'"])v\1$', before):
+            forms['unplanned'] += 1
+        if re.search(r'^(?:title|category):(?: null)?$', before, re.MULTILINE):
+            forms['unset'] += 1
+    assert set(forms) == {
+        'planned', 'other options', 'as read', 'another', 'restamped', 'repaired',
+        'changed', 'folded', 'unplanned', 'unset',
+    }  # fmt: skip
+    assert forms['planned'] > forms['other options']
+    raised = {'raised': 'OverflowError', 'text': 'int too large to convert to float'}
+    for _ in range(50):
+        asked, case = _drive(generator, known, {}, lambda question: raised)
+        if asked:
+            assert case['after'] == case['before']
+
+
+def test_swallowed_quote_opens_where_a_value_starts() -> None:
+    """A swallowing quote opens the value of a key line and closes at the end of a later line, or never.
+
+    Now and then node properties stand before the quote, an item, a key line
+    or a comment goes right below the key line, the quote closing on it or
+    later, and a comment shaped as a key right below the line the quote
+    closes on. Where keys are named, the key line is one of theirs; a text with
+    no such line is kept as it is.
+    """
+    generator = random.Random('0/f')
+    text = '---\nname: a\ndesc: b\nnote: c\n---'
+    drawn = [inputs._swallowed(generator, text, ('name',)) for _ in range(_DRAWS)]
+    opened = {value.split('\n')[1] for value in drawn}
+    assert {'name: "a', "name: 'a", 'name: !t "a', "name: !!str &q 'a"} <= opened
+    assert all(re.fullmatch(r'name: (?:[&!]\S* )*["\']a', line) for line in opened)
+    assert any(value.split('\n')[3].endswith(('"', "'")) for value in drawn)
+    assert any(value.split('\n')[2] in ('- item', '#k: v') for value in drawn)
+    assert any(value.split('\n')[2] in ('- item"', "- item'") for value in drawn)
+    assert any(re.search('["\']\n#k: v\n', value) for value in drawn)
+    assert any(value.count('"') + value.count("'") == 1 for value in drawn)
+    assert inputs._swallowed(generator, text, ('created',)) == text
 
 
 def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:

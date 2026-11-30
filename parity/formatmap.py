@@ -52,6 +52,7 @@ _PATTERN = 'pattern'
 _HOME = ('rust', 'probe', 'dropped', 'note')
 _TEXT = ('json', 'flags', 'sites', 'library', 'piece')
 _OPERATIONS = 'operations'
+_REWRITE = 'rewrite'
 # the functions of ``re`` that take a pattern, each with the position of its
 # flags among the positional arguments, and the one that returns the pattern
 # compiled
@@ -156,6 +157,9 @@ class Home:
         operations: The operations of :data:`OPERATIONS` the probe
             answers a pattern by; empty for a function and for a pattern
             the probe does not answer for.
+        rewrite: A piece of v1's text and the piece the engine's text
+            holds in its place, which matches what v1's piece matches;
+            empty where the engine's text is v1's.
 
     """
 
@@ -164,6 +168,7 @@ class Home:
     dropped: str
     note: str
     operations: tuple[str, ...] = ()
+    rewrite: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -286,6 +291,8 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             shares gives no note, if a pattern row states no text or two
             or names no site, if a row states operations and no probe or
             others than one or more of :data:`OPERATIONS`, each once, if
+            a row states a rewrite and no probe, or one that is not two
+            texts that differ, the first of them not empty, if
             two rows state one text under the same flags, if one probe
             name stands for two homes, or if a row names both sites and a
             place of the loader, or a template, a piece or a dropped home
@@ -329,7 +336,7 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
     probes: dict[str, tuple[str, ...]] = {}
     for number, row in enumerate(rows, start=1):
         where = f'{path.name}, {_PATTERN} {number}'
-        home = _home(row, where, fields=(*_HOME, *FORMS, *_TEXT, _OPERATIONS))
+        home = _home(row, where, fields=(*_HOME, *FORMS, *_TEXT, _OPERATIONS, _REWRITE))
         pattern = _pattern(row, where)
         if pattern.piece and home.probe:
             raise ValueError(f'{where}: a piece names no probe.')
@@ -341,7 +348,11 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             )
         if (not home.dropped) and (not pattern.piece) and not home.probe:
             raise ValueError(f'{where}: a pattern with a home names a probe.')
-        home = dataclasses.replace(home, operations=_operations(row, home, where))
+        home = dataclasses.replace(
+            home,
+            operations=_operations(row, home, where),
+            rewrite=_rewrite(row, home, where),
+        )
         key = (pattern.form, pattern.text, pattern.flags)
         if key in stated:
             raise ValueError(f'{where}: another row states the same text and flags.')
@@ -1114,6 +1125,33 @@ def _operations(row: dict[str, Any], home: Home, where: str) -> tuple[str, ...]:
             f' once, got {operations!r}.'
         )
     return tuple(operation for operation in OPERATIONS if operation in operations)
+
+
+def _rewrite(row: dict[str, Any], home: Home, where: str) -> tuple[str, ...]:
+    """Return the rewrite the pattern row ``row`` states, empty where it states none.
+
+    Raises:
+        ValueError: If the row states a rewrite and no probe, or one that
+            is not two texts that differ, the first of them not empty.
+
+    """
+    if _REWRITE not in row:
+        return ()
+    rewrite = row[_REWRITE]
+    if not home.probe:
+        raise ValueError(f'{where}: a row with no probe states no rewrite.')
+    if not (
+        isinstance(rewrite, list)
+        and (len(rewrite) == 2)
+        and all(isinstance(piece, str) for piece in rewrite)
+        and rewrite[0]
+        and (rewrite[0] != rewrite[1])
+    ):
+        raise ValueError(
+            f"{where}: rewrite must be a piece of v1's text and another in its"
+            f' place, got {rewrite!r}.'
+        )
+    return tuple(rewrite)
 
 
 def _paths(value: Union[str, list[Any]], where: str) -> tuple[str, ...]:

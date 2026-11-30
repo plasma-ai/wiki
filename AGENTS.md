@@ -668,21 +668,23 @@ full-text table, so a binary whose C code does not work leaves none.
   of `wiki-format`, in the order of the format map, compiled through the regex
   gateway when it is first used from the text its row states, byte for byte,
   under the row's flags. A pattern built for a key is a function of that module
-  that builds it from the pieces and keeps it in a store of its own: a map under
-  a mutex, shared by every thread, that holds at most 64 patterns and is emptied
-  when full (a wiki's blocks hold a few dozen keys, and a kept pattern holds 30
-  to 50 KB once it has run). A piece, which a row marks with `piece = true`, is
-  a text v1 runs only inside other patterns: it is a `const` text of the module,
-  or a function that builds one for a key, and it has no compiled static and no
-  probe. A hand scanner that stands for a pattern carries the pattern's name,
-  its doc comment states the text, and it offers the operations v1 calls on the
-  pattern, which its row lists as `operations`. A static that the gateway runs
-  on the backtracking engine, or whose `$` is outside the multiline flag, says
-  in its doc comment which text v1 runs it on. The patterns of the loader v1
-  reads a block with, which v1's sources never name, are statics of the module
-  too, after v1's, under the texts the oracle's PyYAML holds: their rows of the
-  format map name where the loader holds each (`library`) in place of sites, and
-  every run of the probe holds those rows to the installed package.
+  that builds it from the pieces, or with the one piece its row's `rewrite`
+  replaces, which its doc comment states with the reason, and keeps it in a
+  store of its own: a map under a mutex, shared by every thread, that holds at
+  most 64 patterns and is emptied when full (a wiki's blocks hold a few dozen
+  keys, and a kept pattern holds 30 to 50 KB once it has run). A piece, which a
+  row marks with `piece = true`, is a text v1 runs only inside other patterns:
+  it is a `const` text of the module, or a function that builds one for a key,
+  and it has no compiled static and no probe. A hand scanner that stands for a
+  pattern carries the pattern's name, its doc comment states the text, and it
+  offers the operations v1 calls on the pattern, which its row lists as
+  `operations`. A static that the gateway runs on the backtracking engine, or
+  whose `$` is outside the multiline flag, says in its doc comment which text v1
+  runs it on. The patterns of the loader v1 reads a block with, which v1's
+  sources never name, are statics of the module too, after v1's, under the texts
+  the oracle's PyYAML holds: their rows of the format map name where the loader
+  holds each (`library`) in place of sites, and every run of the probe holds
+  those rows to the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
@@ -704,8 +706,11 @@ full-text table, so a binary whose C code does not work leaves none.
   without a call of the function, whose doc comment states the input it takes;
   the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
   and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
-  parameter, with a new kind where none draws what a parameter takes. A method
-  lists under the module that holds its `impl`
+  parameter, with a new kind where none draws what a parameter takes. Where one
+  argument is what v1 makes of another, such as the block a repair writes of the
+  block it read, the row is a joint row (`inputs.Joint`), whose draw makes the
+  whole case and asks the reference side for v1's part of it. A method lists
+  under the module that holds its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A
@@ -836,8 +841,11 @@ full-text table, so a binary whose C code does not work leaves none.
   takes them. The proof is by call site, not by pattern: a static that holds a
   lookaround, a backreference, `\b` or a `$` outside the multiline flag states
   at its site what text it is given (one line, or a whole block or page), and a
-  site that gives unbounded text of several lines takes the fallible form or a
-  hand scanner.
+  site that gives unbounded text of several lines takes the fallible form, a
+  hand scanner, or a text with no lookaround that matches what v1's matches (a
+  row's `rewrite`). `field_extent` and `valued_extent`, which the readers of a
+  field run over a whole block, are such texts, so the readers and the check of
+  a repair run on the automaton and return no error.
 - **A pattern a user wrote enters at three places, through one gateway.**
   `wiki match` compiles its pattern with `Pattern::new`, under `i` where
   `--ignore-case` asks, and asks `LineSearch::try_is_match` of each line;

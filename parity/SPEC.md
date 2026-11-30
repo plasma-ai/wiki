@@ -2302,6 +2302,13 @@ piece = true
   once; a row with a probe that states none is put to all four. A hand scanner
   offers the operations v1 calls on its pattern, and its row names them, so a
   pattern held by fewer than four is a committed row that says why in its note.
+- **Rewrite.** `rewrite` is a pair: a piece of v1's text, and the piece the
+  engine's text holds in its place, which matches what v1's piece matches, with
+  the same groups. A row states one where v1's form would run the engine on a
+  path it cannot finish, such as a lookaround the backtracking engine runs over
+  a whole block, and its note says why. The engine's text is v1's with the piece
+  replaced, and the probe still holds every operation to what `re` finds with
+  v1's text. A row with no probe states none.
 - **Note.** By default a function's home is one function of v1's name, less the
   underscores it opens with. A home of another name, a home in more than one
   place and a home that two functions share each state why in `note`.
@@ -2311,10 +2318,11 @@ piece = true
   crate, a dropped row or a piece with a probe, a row that lacks the probe or
   the note the rules above ask for, a pattern row with no text, with both forms
   or with no site, a row that states operations and no probe, or others than one
-  or more of the four, each once, two rows that state one text under the same
-  flags, a probe name that stands for two homes, or a row that names both sites
-  and a place of the loader, or a place of the loader on a template, a piece or
-  a dropped row.
+  or more of the four, each once, a row that states a rewrite and no probe, or
+  one that is not two texts that differ, the first of them not empty, two rows
+  that state one text under the same flags, a probe name that stands for two
+  homes, or a row that names both sites and a place of the loader, or a place of
+  the loader on a template, a piece or a dropped row.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
   row for a function or a text v1 does not have, a row whose sites are not the
   text's, and a row that marks a piece where v1 has none or none where v1 has
@@ -2494,9 +2502,10 @@ turns on something its arguments do not hold shows as a difference.
   piece of one key where it gives one, and `items` holds the arm of a sequence
   item where the case's `items` is true and nothing where it is false. The
   reference side runs v1's text under the row's flags, and the engine's text
-  must be that text: an answer that states another, or none, is a difference and
-  a finding (`template`). A template with a brace the harness puts no piece in
-  is a `template` finding, and its pattern is put to no case.
+  must be that text, with the piece its row rewrites (`rewrite`) put the row's
+  way: an answer that states another, or none, is a difference and a finding
+  (`template`). A template with a brace the harness puts no piece in is a
+  `template` finding, and its pattern is put to no case.
 - **Pattern cases.** A pattern is put to drawn cases and to given ones. Its
   `text` is a passage, one line or a text of several: written from the grammar
   of a text, or changed from a text the recorded calls hand to v1's format
@@ -2560,6 +2569,31 @@ turns on something its arguments do not hold shows as a difference.
   mark, or a body a second mark opens. `_nested_too_deep` takes the body of a
   block: a drawn one, and the lines between the fences of each block of the
   pool.
+- **Fields and repairs.** v1's span of a field (`_field_span`, and `field_text`
+  and `field_line`, which read it), its key lines (`_key_at`) and the end of a
+  block (`_block_end`) take a block, and the three that take a `key` are given
+  one the block holds most often: what a line holds before its first colon,
+  without node properties and quotes. The others are keys of the grammar of a
+  block or keys drawn as a pattern's are. A span is v1's tuple of two positions,
+  and the key lines are v1's mapping of each block line to its key. Half the
+  drawn blocks of a reader of one field hold a field of the grammar of a line,
+  behind node properties now and then, with a value, none or a comment alone on
+  its key line, and items and comments below it, and one in five ends its
+  document above the closing fence. `repair_breaks_frontmatter` takes `before`
+  and `after` from a joint row. A block of a corpus is `before` with the `after`
+  a planner passes: what v1's `repair_frontmatter` writes of it under the
+  options a planner gives, with its stamp written again by `restamp_updated`. A
+  drawn `before` takes such an `after` most often, under the planner's options
+  or others, restamped or not; one in four of those is changed, by a quote that
+  opens a value and swallows the key lines below it, closed some lines down or
+  never, or in a few characters, and the rest are `before` itself or an
+  unrelated block. One drawn `before` in five folds the lines below a quoted
+  value of a key the tool owns into it, behind node properties now and then, an
+  item, a key line or a comment at column 0 among them, and a comment shaped as
+  a key after it; some hold a title or a category with no value, which a repair
+  removes; and one in twenty is one no planner repairs, in which v1 may split
+  the key line of such a field past its end and raise `IndexError`, which an
+  engine answers as v1 raises it.
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index
@@ -2733,7 +2767,15 @@ turns on something its arguments do not hold shows as a difference.
   parameter of the case, which it names: it is drawn after the others and handed
   that parameter's value, as a stamp is written in the format the case reads it
   by and the second sequence of a diff is a changed copy of the first. The case
-  still names its parameters in the order of the row.
+  still names its parameters in the order of the row. A row may instead be a
+  joint row, which draws all the arguments of a case at once, so that one
+  argument is what v1 makes of another: its draw may ask the reference side what
+  a function of v1's returns, and goes on from the answer. The draws of a batch
+  of cases run side by side, and their questions go to the reference side
+  together, in a run for each round of them, so one seed still gives one
+  sequence of cases. Each parameter of a joint row still has a kind, which names
+  its pool and the values it is known to take, and the case names its parameters
+  in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

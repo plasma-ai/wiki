@@ -199,6 +199,7 @@ sites = ["wiki.core.format._key_line"]
 rust = "wiki_format::patterns::key_line"
 probe = "key_line"
 operations = ["match", "search"]
+rewrite = ['{2}', '{2,2}']
 
 [[pattern]]
 literal = '"[\\ud800]"'
@@ -410,6 +411,10 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         ('["match", "search"]', '["match", "scan"]', 'operations must be one or more'),
         ('["match", "search"]', '["match", "match"]', 'operations must be one or more'),
         ('["match", "search"]', '"match"', 'operations must be one or more'),
+        ('piece = true', "piece = true\nrewrite = ['x', 'y']", 'states no rewrite'),
+        ("['{2}', '{2,2}']", "['{2}', '{2}']", 'rewrite must be'),
+        ("['{2}', '{2,2}']", "['', 'x']", 'rewrite must be'),
+        ("['{2}', '{2,2}']", "'{2}'", 'rewrite must be'),
         (
             "template = '^{spelled}:{{2}}'",
             'literal = \'^x\'\nflags = "DOTALL|MULTILINE"',
@@ -450,6 +455,10 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         'unknown operation',
         'operation twice',
         'operation alone',
+        'unprobed rewrite',
+        'rewrite unchanged',
+        'rewrite of nothing',
+        'rewrite alone',
         'twice',
         'shared probe',
     ],
@@ -468,7 +477,8 @@ def test_map_that_breaks_a_rule_is_refused(
     says why. A public function and a pattern are what the differential
     runs, so each names its probe; a piece is run inside other patterns
     alone, so it names none. A pattern the probe answers for is put to
-    the four operations of ``re``, or to those its row states. A pattern
+    the four operations of ``re``, or to those its row states, and a
+    rewrite of a piece of its text is a pair of texts that differ. A pattern
     row states one text, where v1 names it, and no text twice. A map that
     keeps the rules comes back row by row, with a text marked as JSON
     decoded.
@@ -521,6 +531,7 @@ def test_map_that_breaks_a_rule_is_refused(
         (),
         (),
     ]
+    assert [home.rewrite for _, home in held.patterns] == [(), ('{2}', '{2,2}'), (), ()]
 
 
 def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) -> None:

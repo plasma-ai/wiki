@@ -287,6 +287,13 @@ class Stated:
         """
         return _built(self.pattern.text, args, spelled, self.pieces)
 
+    def rewritten(self: Stated, text: str) -> str:
+        """Return the text the engine runs where v1 runs ``text``: with the piece the row rewrites put the row's way."""
+        if not self.home.rewrite:
+            return text
+        piece, replacement = self.home.rewrite
+        return text.replace(piece, replacement)
+
 
 class Probe:
     """The probe of one side, ready to be asked."""
@@ -962,8 +969,10 @@ def run(
             seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
             stream = itertools.chain(
                 recorded.get(name, ()),
-                _generated(name, kinds, seeds, count=cases, seed=seed),
-                _pooled(name, kinds, seeds, held, seed=seed),
+                _generated(
+                    name, kinds, seeds, count=cases, seed=seed, reference=expecting
+                ),
+                _pooled(name, kinds, seeds, held, seed=seed, reference=expecting),
                 (case for case in given if case.name == name),
             )
             found, shown = _compare(
@@ -1030,7 +1039,7 @@ def _listed(name: str, line: Mapping[str, Any], stated: Stated) -> list[Finding]
     states, each once.
     """
     findings = []
-    text = None if stated.built else stated.pattern.text
+    text = None if stated.built else stated.rewritten(stated.pattern.text)
     if line.get('pattern') != text:
         detail = f'{line.get("pattern")!r} listed, and the format map states {text!r}'
         if stated.built:
@@ -1255,7 +1264,8 @@ def _spans(
 
     An answer holds each operation the engine lists for the pattern, and
     for a pattern built for a key the text it built, which is the one v1
-    builds. Each operation is held to what ``re`` finds by it.
+    builds, with the piece its row rewrites put the row's way. Each
+    operation is held to what ``re`` finds by it with v1's text.
 
     Args:
         stated: The pattern.
@@ -1268,16 +1278,17 @@ def _spans(
     Returns:
         Whether the answer agrees; the kind and the detail of the finding
         the answer is, each empty where it is none; and what ``re`` finds
-        by the listed operations, with the text v1 builds for a key, which
-        a difference shows as expected.
+        by the listed operations, with the text the engine should build for
+        a key, which a difference shows as expected.
 
     """
     found: dict[str, Any] = dict(
         zip(formatmap.OPERATIONS, expected.get('returned') or ())
     )
+    builds = stated.rewritten(runs)
     if found:
         held = {name: found[name] for name in operations}
-        expected = {'returned': {**held, _BUILT: runs} if stated.built else held}
+        expected = {'returned': {**held, _BUILT: builds} if stated.built else held}
     if 'returned' not in got:
         return False, '', '', expected
     value = got['returned']
@@ -1286,8 +1297,10 @@ def _spans(
         held = sorted(value) if isinstance(value, dict) else type(value).__name__
         detail = f'an answer holds {held}, and the pattern is listed with {names}'
         return False, 'operations', detail, expected
-    if stated.built and (value[_BUILT] != runs):
+    if stated.built and (value[_BUILT] != builds):
         detail = f'{value[_BUILT]!r} built, and v1 builds {runs!r}'
+        if builds != runs:
+            detail += f', which its row rewrites as {builds!r}'
         return False, 'template', detail, expected
     same = bool(found) and all(_same(value[name], found[name]) for name in operations)
     return same, '', '', expected
@@ -1469,11 +1482,23 @@ def _generated(
     *,
     count: int,
     seed: int,
+    reference: Optional[Probe] = None,
 ) -> Iterator[Case]:
-    """Yield ``count`` cases drawn for the function ``name`` from ``seed``."""
+    """Yield ``count`` cases drawn for the function ``name`` from ``seed``.
+
+    The draws of a joint row ask ``reference``, the probe of the reference
+    side.
+    """
     if not kinds:
         return
     generator = random.Random(f'{seed}/{name}')
+    if isinstance(kinds, inputs.Joint):
+        unjoined = (
+            Case(name=name, args={}, source=GENERATED, origin=f'draw {number}')
+            for number in range(count)
+        )
+        yield from _joined(kinds, unjoined, known, generator, reference)
+        return
     for number in range(count):
         args = _drawn(generator, kinds, known, {})
         yield Case(name=name, args=args, source=GENERATED, origin=f'draw {number}')
@@ -1486,6 +1511,7 @@ def _pooled(
     held: Mapping[str, Sequence[tuple[str, str]]],
     *,
     seed: int,
+    reference: Optional[Probe] = None,
 ) -> Iterator[Case]:
     """Yield a case for every value of the pool of each parameter that has one.
 
@@ -1493,9 +1519,32 @@ def _pooled(
     its value takes that one, one whose kind copies the parameter it is
     drawn beside takes the value too, and the rest are drawn. A parameter
     whose kind cuts the values takes each distinct part once, with the first
-    value that holds it as the case's origin.
+    value that holds it as the case's origin. The draws of a joint row ask
+    ``reference``, the probe of the reference side.
     """
     generator = random.Random(f'{seed}/{name}/{CORPUS}')
+    unjoined = (
+        Case(name=name, args=args, source=CORPUS, origin=origin)
+        for args, origin in _pool_values(kinds, held)
+    )
+    if isinstance(kinds, inputs.Joint):
+        yield from _joined(kinds, unjoined, known, generator, reference)
+        return
+    for case in unjoined:
+        args = _drawn(generator, kinds, known, case.args)
+        yield dataclasses.replace(case, args=args)
+
+
+def _pool_values(
+    kinds: Mapping[str, Kind],
+    held: Mapping[str, Sequence[tuple[str, str]]],
+) -> Iterator[tuple[dict[str, Any], str]]:
+    """Yield the arguments each value of a pool gives a case, with the file the value comes from.
+
+    The parameter whose kind names the pool takes the value or its part,
+    every other parameter whose kind fixes its value takes that one, and one
+    whose kind copies the parameter it is drawn beside takes the value too.
+    """
     for taking, kind in kinds.items():
         fixed = {
             parameter: other.fixed
@@ -1515,13 +1564,58 @@ def _pooled(
                     if spelled in given:
                         continue
                     given.add(spelled)
-                args = _drawn(
-                    generator,
-                    kinds,
-                    known,
-                    {**fixed, **dict.fromkeys(copied, part), taking: part},
-                )
-                yield Case(name=name, args=args, source=CORPUS, origin=origin)
+                yield {**fixed, **dict.fromkeys(copied, part), taking: part}, origin
+
+
+def _joined(
+    row: inputs.Joint,
+    cases: Iterable[Case],
+    known: Mapping[str, Sequence[Any]],
+    generator: random.Random,
+    reference: Optional[Probe],
+) -> Iterator[Case]:
+    """Yield each case with the arguments a joint row draws for it beside those it is given.
+
+    The draws of a batch of cases run side by side: each runs until it asks
+    v1 something or returns, the questions of the batch go to ``reference``,
+    the probe of the reference side, in one run, and each draw is sent its
+    answer. So the reference side runs once for each round of questions of
+    a batch, and a seed gives one sequence of cases, since v1 answers a
+    question alike every time.
+
+    Raises:
+        ValueError: If a draw asks a question and no reference is given.
+
+    """
+    for batch in _batches(cases):
+        drawing = [row.draw(generator, known, case.args) for case in batch]
+        drawn: list[dict[str, Any]] = [{} for _ in batch]
+        answers: list[Any] = [None for _ in batch]
+        waiting = list(range(len(batch)))
+        while waiting:
+            asked = []
+            for index in waiting:
+                try:
+                    question = drawing[index].send(answers[index])
+                except StopIteration as stop:
+                    drawn[index] = stop.value
+                else:
+                    asked.append((index, question))
+            if asked:
+                if reference is None:
+                    raise ValueError(
+                        f'A draw of {batch[0].name!r} asks v1, and no side answers.'
+                    )
+                questions = [
+                    Case(name=question.name, args=question.args, source=GENERATED)
+                    for _, question in asked
+                ]
+                for (index, _), answer in zip(asked, reference.ask(questions)):
+                    answers[index] = answer
+            waiting = [index for index, _ in asked]
+        for case, args in zip(batch, drawn):
+            ordered = {parameter: args[parameter] for parameter in row}
+            yield dataclasses.replace(case, args=ordered)
 
 
 def _parts(kind: Kind, value: str) -> Sequence[Any]:

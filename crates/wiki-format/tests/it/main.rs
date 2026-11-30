@@ -13,3 +13,4 @@ mod patterns;
 mod resolve;
 mod scalar;
 mod scan;
+mod span;
