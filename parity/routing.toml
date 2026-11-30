@@ -256,6 +256,7 @@ tests = [
     "tests/test_core/test_wiki.py::test_timestamp_timezone_configurable",
 ]
 to = "probe"
+target = "strftime"
 reason = "The test reads a stamp from the engine's private clock method. A command writes the same stamp into a page, and the probe renders it by itself."
 
 [[route]]

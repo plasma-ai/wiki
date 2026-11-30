@@ -818,6 +818,18 @@ full-text table, so a binary whose C code does not work leaves none.
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
   that brings one in is a change to the gateway's proof.
+- **A timestamp is written and read as Python's `datetime` does.**
+  `wiki_pytext::time` holds a format of the eight directives v1 takes, writes a
+  datetime in it as `strftime` does, and reads one as `strptime` does: by the
+  pattern CPython's `_strptime` builds from the format, run through the regex
+  gateway, so the probe holds that pattern's text to CPython's as well. A named
+  zone is the TZif file of its key on the folders `PYTHONTZPATH` names, or on
+  the interpreter's own folders where it is not set, as `zoneinfo` finds it; the
+  configuration module reads the variable, and a key no folder holds a file of
+  is a refusal under registry entry D3. `jiff` builds the zone from the file's
+  bytes and gives its offsets, and is taken without its default features, so
+  neither its own lookup of a zone nor a database of zones is compiled;
+  `clippy.toml` disallows the calls that would look one up.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

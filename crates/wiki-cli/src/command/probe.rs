@@ -16,6 +16,7 @@ use crate::command::CommandOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 use crate::command::probe::request::Request;
+use crate::config::Config;
 use crate::output::Output;
 
 mod format;
@@ -111,7 +112,11 @@ impl PythonException {
 }
 
 /// Runs the `_probe` command.
-pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcome, CommandError> {
+pub(crate) fn run(
+    output: &mut Output,
+    args: &ProbeArgs,
+    config: &Config,
+) -> Result<CommandOutcome, CommandError> {
     if args.list {
         for entry in entries() {
             let line = json!({"name": entry.name, "rust": (entry.home)()});
@@ -138,7 +143,7 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
         if stdin.read_until(b'\n', &mut line).map_err(ReadStdinError)? == 0 {
             return Ok(CommandOutcome::Success);
         }
-        let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line)) {
+        let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config) {
             Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}),
             Ok(ProbeOutcome::Raised { exception, text }) => {
                 json!({"raised": exception.name(), "text": text})
@@ -163,12 +168,13 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::text::ENTRIES)
         .chain(pytext::repr::ENTRIES)
         .chain(pytext::codec::ENTRIES)
+        .chain(pytext::time::ENTRIES)
         .chain(yaml::ENTRIES)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a
 /// pattern.
-fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
+fn answer(line: &[u8], config: &Config) -> Result<ProbeOutcome, InvalidRequestError> {
     let request = Request::parse(line)?;
     let function = entries()
         .find(|entry| entry.name == request.name())
@@ -180,7 +186,7 @@ fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
     let answer = function
         .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
-    let mut arguments = request.arguments();
+    let mut arguments = request.arguments(&config.tzpath);
     let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)

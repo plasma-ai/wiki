@@ -34,6 +34,7 @@ form.
 
 from __future__ import annotations
 
+import datetime as dt
 import functools
 import importlib
 import inspect
@@ -46,6 +47,7 @@ import sys
 import textwrap
 import unicodedata
 import warnings
+import zoneinfo
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
@@ -267,6 +269,63 @@ def os_error(errno: int, filename: str) -> str:
     return f'{OSError(errno, os.strerror(errno), filename)}'
 
 
+def strftime(format: str, instant: int, zone: Optional[str]) -> Optional[str]:
+    """Return the instant ``instant`` written in ``format`` in ``zone``, as v1 writes a stamp.
+
+    ``instant`` is in seconds since the epoch, and ``zone`` is a key of
+    ``zoneinfo`` or ``None`` for UTC. ``None`` where ``zoneinfo`` gives no
+    zone for the key, or where the instant falls outside the years
+    ``datetime`` holds: v1 reads each as a failure.
+    """
+    try:
+        tz = dt.UTC if zone is None else zoneinfo.ZoneInfo(zone)
+        moment = dt.datetime.fromtimestamp(instant, tz)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OverflowError):
+        return None
+    return moment.strftime(format)
+
+
+def strptime(data_string: str, format: str) -> Optional[list[Any]]:
+    """Return what ``datetime.strptime`` reads from ``data_string`` in ``format``.
+
+    The value lists the year, the month, the day, the hour, the minute and
+    the second; the offset from UTC in microseconds, or ``None`` for a naive
+    datetime; and the text ``strftime`` writes the datetime in ``format``
+    again, as v1's check that a format reads back its stamps does. ``None``
+    where the text does not read: v1 reads the ``ValueError`` of a text and
+    the ``re.error`` of a format that names a directive twice alike.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        try:
+            moment = dt.datetime.strptime(data_string, format)
+        except (ValueError, re.error):
+            return None
+    offset = moment.utcoffset()
+    return [
+        [
+            moment.year,
+            moment.month,
+            moment.day,
+            moment.hour,
+            moment.minute,
+            moment.second,
+        ],
+        None if offset is None else offset // dt.timedelta(microseconds=1),
+        moment.strftime(format),
+    ]
+
+
+def strptime_pattern(format: str) -> str:
+    """Return the pattern ``datetime.strptime`` reads a text in ``format`` by."""
+    # NOTE: `_strptime` is the private module behind `strptime`, and its
+    #   cache of the patterns of each directive is the one `strptime` reads
+    timere = importlib.import_module('_strptime')._TimeRE_cache
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        return timere.pattern(format)
+
+
 def yaml_events(text: str) -> list[list[Any]]:
     """Return the events the C parser v1 loads with reads from ``text``.
 
@@ -330,6 +389,9 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'decode_replace': decode_replace,
     'os_strerror': os_strerror,
     'os_error': os_error,
+    'strftime': strftime,
+    'strptime': strptime,
+    'strptime_pattern': strptime_pattern,
     'yaml_events': yaml_events,
 }
 

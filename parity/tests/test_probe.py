@@ -54,6 +54,7 @@ __all__ = [
     'test_template_is_built_from_the_pieces_of_the_format_map',
     'test_pools_hold_every_block_and_every_index',
     'test_every_value_of_a_pool_is_a_case',
+    'test_kind_drawn_beside_another_is_handed_its_value',
     'test_function_given_no_corpus_case_is_a_finding',
     'test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus',
     'test_character_table_is_held_at_every_code_point',
@@ -1397,6 +1398,35 @@ def test_every_value_of_a_pool_is_a_case(
     (item,) = result.differences
     assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: page.md')
     assert item.expected == {'returned': 'page'}
+
+
+def test_kind_drawn_beside_another_is_handed_its_value() -> None:
+    """A kind drawn beside another parameter is drawn after it and handed its value.
+
+    It is so in a drawn case and in a case given a value of a pool, and the
+    case names its parameters in the order of the row all the same.
+    """
+    shout = inputs.Kind(
+        name='shout',
+        draw=lambda generator, known, text: text.upper(),
+        beside='text',
+    )
+    known = {'loud': [], 'text': ['a']}
+    drawn = list(
+        probe._generated(
+            'f', {'loud': shout, 'text': inputs.LINE}, known, count=50, seed=0
+        )
+    )
+    assert all(list(case.args) == ['loud', 'text'] for case in drawn)
+    assert all(case.args['loud'] == case.args['text'].upper() for case in drawn)
+    (pooled,) = probe._pooled(
+        'f',
+        {'loud': shout, 'text': inputs.BLOCK},
+        known,
+        {inputs.BLOCKS: [('---\nname: a\n---', 'small: a.md')]},
+        seed=0,
+    )
+    assert pooled.args == {'loud': '---\nNAME: A\n---', 'text': '---\nname: a\n---'}
 
 
 @_needs_git

@@ -97,6 +97,9 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"decode_replace","rust":"alloc::string::String::from_utf8_lossy"}
     {"name":"os_strerror","rust":"wiki_pytext::codec::strerror"}
     {"name":"os_error","rust":"wiki_pytext::codec::OSError"}
+    {"name":"strftime","rust":"wiki_pytext::time::datetime::DateTime::strftime"}
+    {"name":"strptime","rust":"wiki_pytext::time::datetime::DateTime::strptime"}
+    {"name":"strptime_pattern","rust":"wiki_pytext::time::format::Format::pattern"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
     {"flags":"","name":"LINK_ROW","operations":["search","match","fullmatch","finditer"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["search","match","fullmatch","finditer"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
@@ -421,6 +424,65 @@ fn a_text_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `data` is not a list of bytes"}
     {"invalid":"the argument for `errno` is not an integer of 32 bits"}
     {"invalid":"the argument for `tabsize` is not a count"}
+    "#);
+    Ok(())
+}
+
+/// Checks one answer of each timestamp function, each checked against
+/// CPython 3.14.6 under the same search path: a zone read from the folder
+/// `PYTHONTZPATH` names, a refusal of a key no folder holds a file of, the
+/// failures of a key `zoneinfo` refuses, of a file that holds no zone and of
+/// an instant past the years Python holds, a stamp of digits of two scripts,
+/// and the refusal of a format v1 does not take.
+#[test]
+fn a_timestamp_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let zones = sandbox.work().join("zones");
+    fs::create_dir_all(zones.join("Parity"))?;
+    // A zone of TZif data with no transition and one type, five hours and
+    // three quarters east of UTC.
+    let mut zone = b"TZif".to_vec();
+    zone.extend([0; 16]);
+    for count in [0_u32, 0, 0, 0, 1, 4] {
+        zone.extend(count.to_be_bytes());
+    }
+    zone.extend(20_700_i32.to_be_bytes());
+    zone.extend(b"\x00\x00ABC\x00");
+    fs::write(zones.join("Parity/Zone"), zone)?;
+    fs::write(zones.join("Parity/Text"), "no zone")?;
+    let requests = [
+        r#"{"name": "strftime", "args": {"format": "%Y-%m-%dT%H:%M:%S%z", "instant": 0, "zone": "Parity/Zone"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y-%m-%d %z %%", "instant": 253402300799, "zone": null}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": 253402300799, "zone": "Parity/Zone"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": -62135596800, "zone": null}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/None"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/../Parity/Zone"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/Text"}}"#,
+        r#"{"name": "strptime", "args": {"data_string": "٢٠٢٣-11-25t22:14 +05:30:15.5", "format": "%Y-%m-%dT%H:%M %z"}}"#,
+        r#"{"name": "strptime", "args": {"data_string": "02-29", "format": "%m-%d"}}"#,
+        r#"{"name": "strptime", "args": {"data_string": "19991999", "format": "%Y%Y"}}"#,
+        r#"{"name": "strptime_pattern", "args": {"format": "%Y '%% %z"}}"#,
+        r#"{"name": "strptime_pattern", "args": {"format": "%j"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": "0", "zone": null}}"#,
+    ];
+    let path = sandbox.work().join("requests");
+    fs::write(&path, requests.join("\n") + "\n")?;
+    let mut command = sandbox.command(&["_probe"]);
+    command.env("PYTHONTZPATH", &zones).stdin(File::open(path)?);
+    assert_snapshot!(sandbox.observe(command)?, @r#"
+    {"returned":"1970-01-01T05:45:00+0545"}
+    {"returned":"9999-12-31 +0000 %"}
+    {"returned":null}
+    {"returned":"0001"}
+    {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
+    {"returned":null}
+    {"returned":null}
+    {"returned":[[2023,11,25,22,14,0],19815500000,"2023-11-25T22:14 +053015.500000"]}
+    {"returned":null}
+    {"returned":null}
+    {"returned":"(?P<Y>\\d\\d\\d\\d)\\s+['ʼ]%\\s+(?P<z>[+-]\\d\\d:?[0-5]\\d(:?[0-5]\\d(\\.\\d{1,6})?)?|(?-i:Z))"}
+    {"invalid":"the argument for `format` is not a format of the directives v1 takes"}
+    {"invalid":"the argument for `instant` is not an integer of 64 bits"}
     "#);
     Ok(())
 }

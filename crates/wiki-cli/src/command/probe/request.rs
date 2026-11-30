@@ -1,5 +1,7 @@
 //! A request of the probe: the function it names and the arguments it gives.
 
+use std::path::PathBuf;
+
 use serde_json::Map;
 use serde_json::Value;
 
@@ -34,11 +36,13 @@ impl Request {
         &self.name
     }
 
-    /// Returns the arguments of the request, none of them read yet.
-    pub(super) fn arguments(&self) -> Arguments<'_> {
+    /// Returns the arguments of the request, none of them read yet, with
+    /// the search path `tzpath` that a function given a zone finds it on.
+    pub(super) fn arguments<'a>(&'a self, tzpath: &'a [PathBuf]) -> Arguments<'a> {
         Arguments {
             given: &self.arguments,
             read: 0,
+            tzpath,
         }
     }
 }
@@ -49,6 +53,9 @@ pub(super) struct Arguments<'a> {
     /// How many parameters the function has read. A function reads each of
     /// its parameters once, so this is how many of the arguments it took.
     read: usize,
+    /// The folders a zone's file is looked for in, which v1 reads from its
+    /// environment and not from its arguments.
+    tzpath: &'a [PathBuf],
 }
 
 impl<'a> Arguments<'a> {
@@ -116,6 +123,17 @@ impl<'a> Arguments<'a> {
             })
     }
 
+    /// Returns the argument of the parameter `name`, an integer that fits
+    /// 64 bits.
+    pub(super) fn wide_integer(&mut self, name: &'static str) -> Result<i64, InvalidRequestError> {
+        self.argument(name)?
+            .as_i64()
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "an integer of 64 bits",
+            })
+    }
+
     /// Returns the argument of the parameter `name`, a count: an integer
     /// that is not negative.
     pub(super) fn count(&mut self, name: &'static str) -> Result<usize, InvalidRequestError> {
@@ -154,6 +172,11 @@ impl<'a> Arguments<'a> {
                 name,
                 expected: "a code point",
             })
+    }
+
+    /// Returns the folders a zone's file is looked for in.
+    pub(super) fn tzpath(&self) -> &'a [PathBuf] {
+        self.tzpath
     }
 
     /// Checks that the function read every argument the request gives.

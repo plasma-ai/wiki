@@ -15,8 +15,10 @@ sequence of cases wherever those calls and those corpora are the same.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import functools
 import importlib
+import pathlib
 import random
 import re
 import warnings
@@ -256,6 +258,87 @@ _ERRNO_PAST = range(108, 141)
 _ERRNO_ODD = (0, -1, 255, 1_000, 2**31 - 1)
 # the sizes of a tab, the one v1 gives most often
 _TABSIZES = (4, 4, 4, 0, 1, 2, 3, 8)
+# the directives of a timestamp format, those that write a number first, and
+# literal text: what a format holds, what `re` takes for syntax, white space
+# of each kind, the apostrophe and the letter `strptime` reads as one, digits,
+# and letters whose case Python folds in other ways
+_STAMP_DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
+_STAMP_NUMBERS = ('%Y', '%m', '%d', '%H', '%M', '%S')
+_STAMP_LITERALS = (
+    '-', ':', 'T', 'Z', 'z', ' ', '.', '/', ',', '_', 'at', 'UTC', '0', '5', '9',
+    '\t', '  ', ' \t', '\u3000', '\xa0', '\x1c', '\x85', '\u2028', "'", '\u02bc',
+    '(', ')', '[', ']', '{', '}', '|', '\\', '^', '$', '*', '+', '?', '#', '\xe9',
+    '\xdf', '\u017f', '\u212a', 'k', '\u0130', '\u0131', 'i', '\u03c3', '\u03a3',
+    '\u03c2', '\u4e2d',
+)  # fmt: skip
+# the default formats, and those of the fixtures and the tests
+_STAMP_FORMATS = (
+    '%Y-%m-%dT%H:%M:%SZ',
+    '%Y-%m-%dT%H:%M:%S%z',
+    '%Y%m%d at %H.%M.%S (100%%)',
+    '%Y',
+    '%z',
+    '%Y-%m-%d',
+    '%d/%m/%Y %H:%M:%S',
+    '%H%M%S',
+    '%Y%m%d%H%M%S%z',
+)
+# the spellings of an offset `strptime` reads, colons that do not agree among
+# them, by its hours, minutes, seconds and microseconds
+_OFFSET_FORMS = (
+    '{h}{m}', '{h}:{m}', '{h}{m}{s}', '{h}:{m}:{s}', '{h}{m}:{s}', '{h}:{m}{s}',
+    '{h}{m}{s}.{f}', '{h}:{m}:{s}.{f}',
+)  # fmt: skip
+# the zero of a run of decimal digits of each of some scripts, which `int`
+# reads as it reads ASCII ones
+_DIGIT_ZEROS = (
+    0x660,
+    0x6F0,
+    0x7C0,
+    0x966,
+    0x9E6,
+    0xE50,
+    0xF20,
+    0x1040,
+    0xFF10,
+    0x1D7CE,
+)
+# the first and the last second Python's `datetime` holds, v1's own instants
+# for the check that a format reads back, and the years most zones change
+# their offset in
+_FIRST_INSTANT = -62_135_596_800
+_LAST_INSTANT = 253_402_300_799
+_PROBE_INSTANTS = (1_700_950_496, 1_702_462_354)
+_CHANGING_YEARS = (1850, 2100)
+# the numbers a directive of a stamp writes, from the least to the most a
+# date in the calendar holds, and numbers past them that `strptime` still
+# reads; the years a stamp most often holds
+_STAMP_VALUES = {
+    '%Y': (1, 9999, (0,)),
+    '%m': (1, 12, (0, 13)),
+    '%d': (1, 31, (0, 32)),
+    '%H': (0, 23, (24,)),
+    '%M': (0, 59, (60,)),
+    '%S': (0, 59, (60, 61, 62)),
+}
+_STAMP_YEARS = (1900, 2100)
+# the days some months do not have
+_LAST_DAYS = (29, 30, 31)
+# the white space a stamp's own may be changed to, and what may be put into
+# a stamp or after it
+_STAMP_SPACES = ('\t', '  ', '\u3000', '\xa0\x1c', '\x85')
+_STAMP_INSERTS = ('0', '5', ' ', 'T', ':', '+', '\u0665')
+_STAMP_TAILS = ('Z', '0', ' ', 'x', '\n', '+0000')
+# the keys of zones: the file that lists those of the IANA database, and keys
+# that hold no zone, refer to a file that holds none, or take a form
+# `zoneinfo` refuses
+_ZONES = pathlib.Path(__file__).with_name('zones.txt')
+_ODD_ZONES = (
+    '', '.', '..', '/', '/etc/localtime', 'Europe', 'Europe/', 'Europe//Paris',
+    './UTC', 'UTC/', 'Europe/../Europe/Paris', '../UTC', '../_/UTC', 'zone.tab',
+    'zone1970.tab', 'tzdata.zi', 'iso3166.tab', 'leapseconds', '+VERSION', 'localtime',
+    'Nope/Zone', 'UTC\x00', ' UTC', 'utc', 'europe/paris',
+)  # fmt: skip
 # how many tokens a drawn text may hold, how many changes a changed one, how
 # many pieces a YAML text, how deep the groups of a drawn pattern nest and how
 # many characters a text a pattern runs over may hold: a pattern runs as Python
@@ -338,13 +421,18 @@ class Kind:
             ``flags`` for a parameter that gives the flag letters a pattern
             of the same call is judged under. Empty for any other
             parameter, which no engine may refuse.
+        beside: The parameter of the same call whose value the draw is
+            written beside, such as the format a stamp is written in. The
+            parameter is drawn first, and the draw is also handed its value.
+            Empty for a parameter drawn by itself.
 
     """
 
     name: str
-    draw: Callable[[random.Random, Sequence[Any]], Any]
+    draw: Callable[..., Any]
     pool: str = ''
     judged: str = ''
+    beside: str = ''
 
 
 def line(generator: random.Random, known: Sequence[Any]) -> str:
@@ -700,6 +788,108 @@ def position(generator: random.Random, known: Sequence[Any]) -> int:
     return generator.randint(0, _POSITION)
 
 
+def stamp_format(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a timestamp format: a default or a test's, or directives among literal text.
+
+    Now and then a directive is named twice, which ``strptime`` does not
+    read, or a number follows ``%z``, which ``strptime`` may read as part of
+    the offset.
+    """
+    if generator.random() < 0.4:
+        parts = _stamp_parts(generator.choice(_STAMP_FORMATS))
+    else:
+        parts = []
+        count = generator.randint(1, len(_STAMP_DIRECTIVES))
+        for directive in generator.sample(_STAMP_DIRECTIVES, count):
+            if generator.random() < 0.6:
+                parts.append(generator.choice(_STAMP_LITERALS))
+            parts.append(directive)
+    if generator.random() < 0.3:
+        parts.insert(
+            generator.randint(0, len(parts)), generator.choice(_STAMP_LITERALS)
+        )
+    if generator.random() < 0.1:
+        parts.insert(generator.randint(0, len(parts)), generator.choice(_STAMP_NUMBERS))
+    if generator.random() < 0.15:
+        follower = generator.choice((*'0123456789', *_STAMP_NUMBERS))
+        parts.insert(generator.randint(0, len(parts)), '%z' + follower)
+    return ''.join(parts)
+
+
+def instant(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw an instant, in seconds since the epoch.
+
+    It falls anywhere in the years Python's ``datetime`` holds, in the years
+    most zones change their offset in, or a second either side of a whole or
+    a half hour of a month most changes fall in; or it is one of v1's own,
+    or one of the first and the last instants ``datetime`` holds, a second
+    or a day either side.
+    """
+    drawn = generator.random()
+    if drawn < 0.05:
+        edge = generator.choice((_FIRST_INSTANT, _LAST_INSTANT))
+        return edge + generator.choice((-86_401, -86_400, -1, 0, 1, 86_400, 86_401))
+    if drawn < 0.1:
+        return generator.choice(_PROBE_INSTANTS)
+    if drawn < 0.35:
+        return generator.randint(_FIRST_INSTANT, _LAST_INSTANT)
+    first, last = (_instant(year, 1, 1, 0, 0) for year in _CHANGING_YEARS)
+    if drawn < 0.65:
+        return generator.randint(first, last)
+    moment = _instant(
+        generator.randrange(*_CHANGING_YEARS),
+        generator.choice((3, 4, 9, 10, 11)),
+        generator.randint(1, 28),
+        generator.randrange(24),
+        generator.choice((0, 0, 30, 45)),
+    )
+    return moment + generator.choice((-1, 0, 1))
+
+
+def zone(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw the key of a zone, or ``None`` for UTC.
+
+    A key is one of the IANA database, one changed in its case or its
+    folder, or one that holds no zone or that ``zoneinfo`` refuses.
+    """
+    drawn = generator.random()
+    if drawn < 0.25:
+        return None
+    key = generator.choice(_zone_keys())
+    if drawn < 0.8:
+        return key
+    if drawn < 0.9:
+        change = generator.randrange(4)
+        if change == 0:
+            return key.lower()
+        if change == 1:
+            return key.upper()
+        if change == 2:
+            at = generator.randrange(len(key))
+            return key[:at] + key[at + 1 :]
+        return generator.choice(('posix/', 'right/')) + key
+    return generator.choice(_ODD_ZONES)
+
+
+def stamp(generator: random.Random, known: Sequence[Any], format: str) -> str:
+    """Draw a stamp in the timestamp format ``format``.
+
+    A stamp is written as ``strftime`` writes one, of a date that may not
+    be in the calendar and an offset in any spelling ``strptime`` reads,
+    and then changed in a few places: a digit in another script, a number
+    written short, a letter in the other case, white space of another kind,
+    a character put in or taken out, or text after it. Now and then it is
+    literal text of the format alone.
+    """
+    if generator.random() < 0.05:
+        count = generator.randint(0, 3)
+        return ''.join(generator.choice(_STAMP_LITERALS) for _ in range(count))
+    text = ''.join(_stamp_piece(generator, part) for part in _stamp_parts(format))
+    for _ in range(generator.choice((0, 0, 1, 1, 2, 3))):
+        text = _stamp_changed(generator, text)
+    return text
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -738,6 +928,13 @@ BYTES = Kind(name='bytes', draw=utf8)
 ERRNO = Kind(name='errno', draw=errno)
 TABSIZE = Kind(name='tabsize', draw=tabsize)
 POSITION = Kind(name='position', draw=position)
+#: a timestamp format, an instant in seconds since the epoch, the key of a
+#: zone, which an engine may refuse where the judge finds no file of it on
+#: the search path, and a stamp written beside the format it is in
+STAMP_FORMAT = Kind(name='stamp format', draw=stamp_format)
+INSTANT = Kind(name='instant', draw=instant)
+ZONE = Kind(name='zone', draw=zone, judged='zone')
+STAMP = Kind(name='stamp', draw=stamp, beside='format')
 
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
@@ -787,6 +984,9 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'decode_replace': {'data': BYTES},
     'os_strerror': {'errno': ERRNO},
     'os_error': {'errno': ERRNO, 'filename': LINE},
+    'strftime': {'format': STAMP_FORMAT, 'instant': INSTANT, 'zone': ZONE},
+    'strptime': {'data_string': STAMP, 'format': STAMP_FORMAT},
+    'strptime_pattern': {'format': STAMP_FORMAT},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -827,6 +1027,9 @@ UNPOOLED = frozenset({
     'decode_replace',
     'os_strerror',
     'os_error',
+    'strftime',
+    'strptime',
+    'strptime_pattern',
 })  # fmt: skip
 
 
@@ -1270,3 +1473,102 @@ def _changed(generator: random.Random, known: Sequence[Any], *, breaks: bool) ->
     if not breaks:
         value = value.replace(_NEWLINE, ' ')
     return value
+
+
+def _stamp_parts(format: str) -> list[str]:
+    """Return the directives and the runs of literal text of a timestamp format, in order."""
+    return re.findall(r'%.|[^%]+', format, re.DOTALL)
+
+
+def _stamp_piece(generator: random.Random, part: str) -> str:
+    """Draw what a stamp holds for ``part`` of its format.
+
+    A number is written in its width, now and then without its leading zero
+    or with a space for it, and is most often one the calendar holds; a day
+    is often one that some months do not have.
+    """
+    if part == '%%':
+        return '%'
+    if part == '%z':
+        return _offset(generator)
+    if part not in _STAMP_VALUES:
+        return part
+    low, high, past = _STAMP_VALUES[part]
+    if (part == '%Y') and (generator.random() < 0.6):
+        number = generator.randint(*_STAMP_YEARS)
+    elif (part == '%d') and (generator.random() < 0.3):
+        number = generator.choice(_LAST_DAYS)
+    elif generator.random() < 0.9:
+        number = generator.randint(low, high)
+    else:
+        number = generator.choice(past)
+    width = 4 if part == '%Y' else 2
+    drawn = generator.random()
+    if drawn < 0.1:
+        return f'{number}'
+    if (drawn < 0.15) and (number < 10):
+        return f' {number}'
+    return f'{number:0{width}d}'
+
+
+def _offset(generator: random.Random) -> str:
+    """Draw an offset from UTC in a spelling ``strptime`` reads, or one close to it.
+
+    The hours may pass a day, the colons may not agree, and the
+    microseconds may run a digit too long.
+    """
+    if generator.random() < 0.1:
+        return generator.choice(('Z', 'z', '+', 'UTC'))
+    hours = (
+        generator.randint(0, 14)
+        if generator.random() < 0.8
+        else generator.randint(15, 99)
+    )
+    minutes = generator.choice((0, 0, 30, 45, generator.randrange(60)))
+    fields = {
+        'h': f'{hours:02d}',
+        'm': f'{minutes:02d}',
+        's': f'{generator.randrange(60):02d}',
+        'f': ''.join(
+            generator.choice('0123456789') for _ in range(generator.randint(1, 7))
+        ),
+    }
+    return generator.choice('+-') + generator.choice(_OFFSET_FORMS).format(**fields)
+
+
+def _stamp_changed(generator: random.Random, text: str) -> str:
+    """Change the stamp ``text`` in one place, as a stamp written by hand may differ."""
+    at = generator.randint(0, len(text))
+    change = generator.randrange(6)
+    if change == 0:
+        # write a digit in another script
+        digits = [index for index, char in enumerate(text) if '0' <= char <= '9']
+        if not digits:
+            return text
+        index = generator.choice(digits)
+        digit = chr(generator.choice(_DIGIT_ZEROS) + int(text[index]))
+        return text[:index] + digit + text[index + 1 :]
+    if change == 1:
+        # write a letter in the other case
+        return text[:at] + text[at : at + 1].swapcase() + text[at + 1 :]
+    if change == 2:
+        # write a run of white space as another
+        return re.sub(r'\s+', generator.choice(_STAMP_SPACES), text, count=1)
+    if change == 3:
+        # take a character out
+        return text[:at] + text[at + 1 :]
+    if change == 4:
+        # put a character in
+        return text[:at] + generator.choice(_STAMP_INSERTS) + text[at:]
+    return text + generator.choice(_STAMP_TAILS)
+
+
+def _instant(year: int, month: int, day: int, hour: int, minute: int) -> int:
+    """Return the instant of a moment of UTC, in seconds since the epoch."""
+    return int(dt.datetime(year, month, day, hour, minute, tzinfo=dt.UTC).timestamp())
+
+
+@functools.cache
+def _zone_keys() -> tuple[str, ...]:
+    """Return the keys of the zones of the IANA database, as the committed list names them."""
+    return tuple(_ZONES.read_text(encoding='utf-8').splitlines())
