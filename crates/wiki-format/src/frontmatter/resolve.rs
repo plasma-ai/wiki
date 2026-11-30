@@ -4,10 +4,11 @@
 //! resolver gives a scalar with no tag the tag of the first pattern its text
 //! matches, or a string's, and its constructor then builds a value under
 //! that tag, or raises. The engine keeps a scalar as its text and builds
-//! nothing: [`Tag::resolve`] is the resolver, and [`Tag::construct`] answers
+//! nothing: [`ScalarTag::resolve`] is the resolver, and [`ScalarTag::construct`] answers
 //! whether the constructor would raise.
 
 use wiki_pytext::re::Match;
+use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
 
 use crate::patterns;
@@ -27,7 +28,7 @@ const SEXAGESIMAL_FLOAT_LIMIT: usize = 174;
 /// The variants are the loader's eight implicit resolvers, in its order, and
 /// the tag of every other scalar, a string's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tag {
+pub enum ScalarTag {
     /// A boolean, `tag:yaml.org,2002:bool`.
     Bool,
     /// A float, `tag:yaml.org,2002:float`.
@@ -50,7 +51,7 @@ pub enum Tag {
     Str,
 }
 
-impl Tag {
+impl ScalarTag {
     /// Resolves the text of a scalar whose tag the loader reads from the text.
     ///
     /// This is `Resolver.resolve` of the loader for a scalar node whose tag
@@ -87,7 +88,10 @@ impl Tag {
         resolvers
             .iter()
             .copied()
-            .find(|tag| tag.matches(value))
+            .find(|tag| {
+                tag.pattern()
+                    .is_some_and(|pattern| pattern.match_start(value).is_some())
+            })
             .unwrap_or(Self::Str)
     }
 
@@ -145,10 +149,10 @@ impl Tag {
         }
     }
 
-    /// Returns whether the pattern of the tag matches at the start of
-    /// `value`, as the loader's `regexp.match(value)` asks. A string has no
-    /// pattern: it is the tag of what no pattern takes.
-    fn matches(self, value: &str) -> bool {
+    /// Returns the pattern of the tag, which the loader asks
+    /// `regexp.match(value)` of; `None` for a string, the tag of what no
+    /// pattern takes.
+    fn pattern(self) -> Option<&'static Pattern> {
         let pattern = match self {
             Self::Bool => &patterns::IMPLICIT_BOOL,
             Self::Float => &patterns::IMPLICIT_FLOAT,
@@ -158,9 +162,9 @@ impl Tag {
             Self::Timestamp => &patterns::IMPLICIT_TIMESTAMP,
             Self::Value => &patterns::IMPLICIT_VALUE,
             Self::Yaml => &patterns::IMPLICIT_YAML,
-            Self::Str => return true,
+            Self::Str => return None,
         };
-        pattern.match_start(value).is_some()
+        Some(pattern)
     }
 }
 
