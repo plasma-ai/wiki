@@ -62,6 +62,9 @@ __all__ = [
     'test_lines_of_a_block_end_a_document_before_the_fence',
     'test_block_is_cut_into_its_lines_values_and_fields',
     'test_scalars_meet_each_limit_of_the_loader',
+    'test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator',
+    'test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart',
+    'test_index_is_cut_into_its_lines_body_descriptions_and_rows',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -126,6 +129,13 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.QUOTE,
         inputs.NULLS,
         inputs.SCALAR,
+        inputs.INDEX_LINE,
+        inputs.INDEX_BODY,
+        inputs.DESC,
+        inputs.LINKS,
+        inputs.DELIMITER,
+        inputs.PAGE,
+        inputs.FILE_LINES,
     ],
     ids=lambda kind: kind.name,
 )
@@ -1027,3 +1037,117 @@ def test_scalars_meet_each_limit_of_the_loader() -> None:
     assert any(re.fullmatch(r'"[^"]*\\U[0-9A-F]{8}[^"]*"', value) for value in drawn)
     assert any(value.startswith("'") and ("''" in value[1:-1]) for value in drawn)
     assert any(value != value.strip() for value in drawn)
+
+
+def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:
+    """Drawn indexes meet what a reader of an index tells apart.
+
+    A block opens behind a byte order mark and is left open, rows have a
+    description or none and a category before a label, a formatter's escapes
+    open a row both ways and escape an underscore, a unit separator stands
+    around a row and after its colon, a description goes on below a row and
+    across blank lines, a heading stands above the rows, and the delimiter
+    stands bare, with white space after it, indented, as a thematic break, or
+    not at all. A known index takes drawn lines and keeps its own.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.index(generator, ()) for _ in range(_DRAWS)]
+    reached = (
+        r'\A﻿+---\n',
+        r'\A---\n(?:(?!^---).*\n?)*\Z',
+        r'^\[\[[^\]\n]*\|[^\]\n]*\]\]: \S',
+        r'^\[\[[^\]\n]*\|[^\]\n]*\]\]$',
+        r'^\[\[[^\]\n]*\|\[cat\] ',
+        r'^\\\[\\\[',
+        r'^\\\[\[',
+        r'\\_',
+        r'^\x1f\S|\]\]\x1f|\]\]:\x1f',
+        r'^\[\[.*\n[^\n\[#*]\S.*$',
+        r'^\[\[.*\n[ \t\x1f　]*\n.*\S',
+        r'^# \S',
+        r'^\*\*\*$',
+        r'^\*\*\*[ \t\x1f\x85]+$',
+        r'^ \*\*\*$',
+        r'^(?:---|___|\* \* \*)$',
+    )
+    for pattern in reached:
+        assert any(re.search(pattern, value, re.MULTILINE) for value in drawn), pattern
+    assert any('***' not in value for value in drawn)
+    assert any('\r\n' in value for value in drawn)
+    known = ['---\nname: zebra\n---\n\n# Z\n\n[[a|b]]: c\n\n***\n']
+    changed = [inputs.index(generator, known) for _ in range(_DRAWS)]
+    kept = [value for value in changed if 'zebra' in value]
+    assert _DRAWS * 0.3 < len(kept) < _DRAWS * 0.5
+    assert all(value != known[0] for value in kept)
+
+
+def test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart() -> None:
+    """Drawn parts of an index meet what the readers and the writers of one tell apart.
+
+    A line is a row, escaped or out of form, a delimiter or a blank line. A
+    body opens with rows and goes on with a thematic break, the delimiter or
+    prose, and some open with prose. A description goes on with lines a
+    reader would take for a delimiter or a row, escaped or not, with white
+    space around them. The rows a writer is given hold a parent link, an
+    empty description, one that opens with a line break and one of several
+    lines. A delimiter is most often v1's. A page opens with a block or not,
+    and the lines of a file are a page's.
+    """
+    generator = random.Random('0/f')
+    lines = [inputs.index_line(generator, ()) for _ in range(_DRAWS)]
+    assert not any('\n' in value for value in lines)
+    for pattern in (r'^\[\[', r'^\\\[', r'^\[\\\[', r'^\*\*\*', r'^\s*$'):
+        assert any(re.search(pattern, value) for value in lines), pattern
+    bodies = [inputs.index_body(generator, ()) for _ in range(_DRAWS)]
+    assert any(body and body[0].startswith('[[') for body in bodies)
+    assert any(body and not body[0].startswith(('[', '\\')) for body in bodies)
+    for ending in ('***', '---', '___'):
+        assert any(ending in body for body in bodies), ending
+    descriptions = [inputs.desc(generator, ()) for _ in range(_DRAWS)]
+    for pattern in (
+        r'\n\s*\*\*\*\s*(?:\n|$)',
+        r'\n\s*\[\[',
+        r'\n\s*\\\[',
+        r'\n[\x1f　 \t]',
+    ):
+        assert any(re.search(pattern, value) for value in descriptions), pattern
+    rows = [
+        row['items']
+        for value in (inputs.links(generator, ()) for _ in range(_DRAWS))
+        for row in value
+    ]
+    assert any(label == '..' for _, label, _ in rows)
+    assert any(desc == '' for _, _, desc in rows)
+    assert any(desc.startswith('\n') for _, _, desc in rows)
+    assert any('\n' in desc[1:] for _, _, desc in rows)
+    delimiters = collections.Counter(
+        inputs.delimiter(generator, ()) for _ in range(_DRAWS)
+    )
+    assert delimiters['***'] > _DRAWS * 0.5
+    assert len(delimiters) > 3
+    pages = [inputs.page(generator, ()) for _ in range(_DRAWS)]
+    assert any(value.startswith('---\n') for value in pages)
+    assert any(not value.startswith(('-', '﻿', ' ')) for value in pages)
+    files = [inputs.file_lines(generator, ()) for _ in range(_DRAWS)]
+    assert all(isinstance(value, list) for value in files)
+
+
+def test_index_is_cut_into_its_lines_body_descriptions_and_rows() -> None:
+    """An index is cut into its lines, the lines below its block and heading, its descriptions and its rows.
+
+    A description takes the lines below its row, up to the delimiter, and a
+    row is a tuple in its marked form.
+    """
+    index = '---\nname: a\n---\n\n# A\n\n[[a|b]]: c\nmore\n\n[[d|e]]\n***\n\nuser\n[[f|g]]: h'
+    assert inputs.cut_lines(index) == index.split('\n')
+    assert inputs.cut_file(index) == [index.split('\n')]
+    body = ['[[a|b]]: c', 'more', '', '[[d|e]]', '***', '', 'user', '[[f|g]]: h']
+    assert inputs.cut_index_body(index) == [body]
+    assert inputs.cut_index_body('prose\n[[a|b]]') == [['prose', '[[a|b]]']]
+    assert inputs.cut_descs(index) == ['c\nmore', '']
+    assert inputs.cut_links(index) == [
+        [
+            {'~': 'tuple', 'items': ['a', 'b', 'c\nmore']},
+            {'~': 'tuple', 'items': ['d', 'e', '']},
+        ]
+    ]

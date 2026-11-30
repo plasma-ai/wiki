@@ -679,6 +679,75 @@ _HEXADECIMALS = '0123456789abcdefABCDEF'
 # the characters a drawn value is made of, and how many a short one holds
 _SCALAR_ALPHABET = '0123456789_:.-+eExXbBoOinfINFaAnNyYsStTrRuUlL~<=!&* \t\nZz'
 _SCALAR_LENGTH = 12
+# the parts of a file a frontmatter block opens: the lines that open a block,
+# past byte order marks and white space, the lines that close one, and what
+# only looks like either; an empty closing line stands for none, a block left
+# open
+_FENCE_OPENINGS = (
+    '---', '---', '---', '---', '\ufeff---', '\ufeff\ufeff---', ' ---', '--- ',
+    '\x1f---\x85', '----', '-- -', '\ufeff ---',
+)  # fmt: skip
+_FENCE_CLOSINGS = (
+    '---', '---', '---', '---', '---  ', '---\t', '---\x1f', '---\u3000', ' ---',
+    '\t---', '--- #', '...', '',
+)  # fmt: skip
+# the parts of an index: its heading and what only looks like one; the
+# targets and labels of a row, a category before a label among them, and what
+# stands between a row and its description; descriptions; the rows a reader
+# reads as no row; the lines a description goes on with, which a reader must
+# not take for a row or the delimiter; the delimiters and what a formatter
+# leaves in place of one; blank lines and prose
+_HEADINGS = (
+    '# Title', '# Title', '# Title', '#\tTitle', '# ', '#', '#Title', '## Sub',
+    ' # Title', '#\x1fTitle', '#\u3000x', '\\# Title',
+)  # fmt: skip
+_TARGETS = (
+    'a', 'a', 'a/b', 'a/b/', '..', '../a', 'a.md', 'a_b', 'a__b_', 'a b', '\xe9',
+    'a|b', '[a]', 'a]', 'a\\b', '\x1f', ' a ', '',
+)  # fmt: skip
+_LABELS = (
+    'a', 'a', 'a/', '..', '..', '[cat] a', '[store] db/', '[a b] c/', '[] a',
+    '[cat]a', 'a_b', '_a_', 'a|b', 'a]', '[a', '\xe9/', ' a', '',
+)  # fmt: skip
+_DESC_STARTS = (
+    ': ', ': ', ': ', ': ', ':', ':  ', ':\t', ':\x1f', ': \x1f', ':\u3000',
+    ':\xa0', ' : ', '',
+)  # fmt: skip
+_DESCS = (
+    'A desc.', 'A desc.', '...', '', 'a: b', 'see [[a|b]]', 'ends ]]', 'a_b',
+    '\\_a\\_', 'x\x1f', '\x1f', '\xe9 \U0001f600', '***', '[[a|b]]: c', ' # c',
+)  # fmt: skip
+_UNFORMED_ROWS = (
+    '[[a]]', '[[a|b]', '[a|b]]', '[[|b]]', '[[a|]]', '[[a||b]]: c', '[[a|b]]x',
+    '[[a|b]] : c', '* [[a|b]]: c', '- [[a|b]]', '[\\[a|b]]: c', '[\\[a|b]]',
+    '\\[a|b]]', '\\[\\[a|b]', '`[[a|b]]`', '[[a|b]]\\: c',
+)  # fmt: skip
+_CONTINUATIONS = (
+    'more of it', 'more of it', '  indented', '- item', '***', ' *** ', '\\***',
+    '***\x1f', '[[a|b]]', ' [[a|b]]: c ', '\\[\\[a|b]]', '\\[[a|b]]: c',
+    '[\\[a|b]]', '# a heading', '---', '___', '* * *', '\x1f', 'a\x1f', 'a: b',
+)  # fmt: skip
+_DELIMITERS = (
+    '***', '***', '***', '***', '***', '***', '*** ', '***\t', '***\x1f',
+    '***\x85', ' ***', '\x1f***', '****', '* * *', '---', '___', '\\*\\*\\*',
+)  # fmt: skip
+_BLANKS = ('', '', '', '', ' ', '\t', '\x1f', '\u3000', '\r', '\x0c')
+_INDEX_PROSE = (
+    'Prose above the rows.', 'See [[a|b]] here.', '> a quote', '<!-- start: a -->',
+    '<!-- end: a -->', '- a list', '1. one', '| a | b |', '```', 'a\x1fb',
+)  # fmt: skip
+# the delimiters a reader of an index is given: v1's, and others no caller
+# gives, which a port that holds no delimiter of its own reads alike
+_DELIMITER_ARGUMENTS = ('***',) * 8 + ('---', '', '* * *', '#', '[[a|b]]')
+# how many rows, lines of user content and blank lines between rows an index
+# holds at most, and how many lines a description goes on with
+_ROWS = 6
+_CONTENT_LINES = 4
+_ROW_BLANKS = 2
+_DESC_LINES = 3
+# the shape of a link row, as an index lists one: what a cut reads its rows by
+_ROW = re.compile(r'^\[\[(.+?)\|(.+?)\]\](?::\s*(.*))?$')
+_INDEX_DELIMITER = '***'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1684,6 +1753,185 @@ def scalar(generator: random.Random, known: Sequence[Any]) -> str:
     return _touched(generator, value)
 
 
+def index(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of an index: a known one with lines put in, or one written from its parts.
+
+    A written index opens with a frontmatter block, closed or left open,
+    blank lines and a heading, or with prose, and runs on with rows: with a
+    description and with none, a category before a label, escaped as a
+    formatter escapes them, with white space and the unit separator around
+    them, and with lines that go on with a description, blank lines between
+    them and rows a reader reads as no row. A delimiter, or what a formatter
+    leaves in its place, or none, ends the rows, and user content follows.
+    Now and then its lines end with a carriage return too.
+    """
+    if known and (generator.random() < 0.4):
+        value = generator.choice(known)
+        lines = value.split(_NEWLINE) if isinstance(value, str) else ['']
+        for _ in range(generator.randint(1, _CHANGES)):
+            at = generator.randint(0, len(lines))
+            lines[at:at] = [index_line(generator, ())]
+        return _NEWLINE.join(lines)
+    lines = _fenced(generator) if generator.random() < 0.85 else []
+    lines.extend(generator.choice(_BLANKS) for _ in range(generator.randint(0, 2)))
+    if generator.random() < 0.2:
+        lines.append(generator.choice(_INDEX_PROSE))
+    if generator.random() < 0.8:
+        lines.append(generator.choice(_HEADINGS))
+    lines.extend(generator.choice(_BLANKS) for _ in range(generator.randint(0, 2)))
+    lines.extend(_rows(generator))
+    if generator.random() < 0.85:
+        lines.append(generator.choice(_DELIMITERS))
+    for _ in range(generator.randint(0, _CONTENT_LINES)):
+        lines.append(index_line(generator, ()))
+    end = '\r\n' if generator.random() < 0.05 else _NEWLINE
+    return end.join(lines)
+
+
+def index_line(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw one line of an index: a row, a row out of form, a line that goes on with a description, a delimiter, a heading or a blank line, or a known one changed."""
+    if known and (generator.random() < 0.3):
+        return _changed(generator, known, breaks=False)
+    drawn = generator.random()
+    if drawn < 0.4:
+        return _row(generator)
+    if drawn < 0.5:
+        return generator.choice(_UNFORMED_ROWS).replace(_NEWLINE, ' ')
+    if drawn < 0.7:
+        return generator.choice(_CONTINUATIONS)
+    if drawn < 0.8:
+        return generator.choice(_DELIMITERS)
+    if drawn < 0.85:
+        return generator.choice(_HEADINGS)
+    if drawn < 0.9:
+        return generator.choice(_INDEX_PROSE)
+    return generator.choice(_BLANKS)
+
+
+def index_body(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Draw the lines below the block and the heading of an index: a known run with lines put in, or rows with what may follow them.
+
+    The rows are those of :func:`index`, and a delimiter, a thematic break
+    or prose, with blank lines before it or not, now and then ends them;
+    some runs open with prose, which ends the run at once.
+    """
+    if known and (generator.random() < 0.4):
+        value = generator.choice(known)
+        lines = list(value) if isinstance(value, list) else []
+        for _ in range(generator.randint(1, _CHANGES)):
+            at = generator.randint(0, len(lines))
+            lines[at:at] = [index_line(generator, ())]
+        return lines
+    lines = [generator.choice(_INDEX_PROSE)] if generator.random() < 0.1 else []
+    lines.extend(_rows(generator))
+    if generator.random() < 0.6:
+        lines.extend(generator.choice(_BLANKS) for _ in range(generator.randint(0, 1)))
+        lines.append(generator.choice((*_DELIMITERS, *_INDEX_PROSE)))
+    lines.extend(index_line(generator, ()) for _ in range(generator.randint(0, 2)))
+    return lines
+
+
+def desc(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a description of several lines: a known one changed, or a first line and lines that go on with it.
+
+    The lines that go on with it are those of :func:`index`: delimiters,
+    rows, escaped rows and blank lines among them, each with white space
+    around it or not.
+    """
+    if known and (generator.random() < 0.4):
+        return _changed(generator, known, breaks=True)
+    lines = [generator.choice(_DESCS)]
+    for _ in range(generator.randint(0, _DESC_LINES)):
+        line = index_line(generator, ())
+        if generator.random() < 0.2:
+            line = generator.choice(_BLANKS) + line + generator.choice(_BLANKS)
+        lines.append(line)
+    return _NEWLINE.join(lines)
+
+
+def links(generator: random.Random, known: Sequence[Any]) -> list[dict[str, Any]]:
+    """Draw the rows an index is written with, each a tuple of a target, a label and a description, in the marked form of a tuple.
+
+    A known list takes a drawn row; a drawn one holds rows of a parent link,
+    rows with no description, descriptions of several lines and ones that
+    open with a line break.
+    """
+    if known and (generator.random() < 0.4):
+        value = generator.choice(known)
+        rows = list(value) if isinstance(value, list) else []
+        rows.insert(generator.randint(0, len(rows)), _link(generator))
+        return rows
+    return [_link(generator) for _ in range(generator.randint(0, _ROWS))]
+
+
+def delimiter(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the delimiter a reader or a writer of an index is given: most often v1's."""
+    return generator.choice(_DELIMITER_ARGUMENTS)
+
+
+def page(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of a page: a known one changed, an index, or a frontmatter block, closed or left open, and a body.
+
+    The body is a text of any number of lines, and now and then holds a line
+    that only looks like a fence of a block.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.3):
+        return _changed(generator, known, breaks=True)
+    if drawn < 0.45:
+        return index(generator, ())
+    lines = _fenced(generator) if drawn < 0.9 else []
+    body = text(generator, ())
+    if generator.random() < 0.2:
+        body = generator.choice(_FENCE_CLOSINGS) + _NEWLINE + body
+    return _NEWLINE.join([*lines, body])
+
+
+def file_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Draw the lines of a file, a text split at its newlines: a known one's with a fence or a blank line put in, or a page's."""
+    if known and (generator.random() < 0.4):
+        value = generator.choice(known)
+        lines = list(value) if isinstance(value, list) else []
+        for _ in range(generator.randint(1, _CHANGES)):
+            at = generator.randint(0, len(lines))
+            fence = (*_FENCE_OPENINGS, *_FENCE_CLOSINGS, *_BLANKS)
+            lines[at:at] = [generator.choice(fence)]
+        return lines
+    return page(generator, ()).split(_NEWLINE)
+
+
+def cut_file(text: str) -> list[list[str]]:
+    """Return the lines of ``text`` as the one value it gives."""
+    return [text.split(_NEWLINE)]
+
+
+def cut_index_body(index: str) -> list[list[str]]:
+    """Return the lines of ``index`` below its block, its heading and the blank lines around it, as the one value it gives."""
+    lines = index.split(_NEWLINE)
+    start = 0
+    if lines and (lines[0].lstrip('\ufeff').strip() == '---'):
+        closing = [at for at in range(1, len(lines)) if lines[at].rstrip() == '---']
+        start = closing[0] + 1 if closing else 0
+    body = lines[start:]
+    while body and not body[0].strip():
+        body.pop(0)
+    if body and re.match(r'^#\s', body[0]):
+        body.pop(0)
+    while body and not body[0].strip():
+        body.pop(0)
+    return [body]
+
+
+def cut_descs(index: str) -> list[str]:
+    """Return the description of each row of ``index``, with the lines that go on with it."""
+    return [row[2] for row in _index_rows(index)]
+
+
+def cut_links(index: str) -> list[list[dict[str, Any]]]:
+    """Return the rows of ``index``, each in the marked form of a tuple, as the one value it gives."""
+    return [[_tuple(row) for row in _index_rows(index)]]
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -1691,7 +1939,7 @@ MARKS = Kind(name='marks', draw=marks)
 #: a frontmatter block, the text of an index, and a YAML text: each also
 #: takes every one a corpus holds
 BLOCK = Kind(name='block', draw=text, pool=BLOCKS)
-INDEX = Kind(name='index', draw=text, pool=INDEXES)
+INDEX = Kind(name='index', draw=index, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 #: a pattern, which an engine may refuse where the judge calls it outside
 #: the supported set; the flags it is judged and compiled under; a text it
@@ -1774,6 +2022,18 @@ TREE = Kind(name='tree', draw=tree)
 TREE_PATH = Kind(name='tree path', draw=tree_path, beside='tree')
 #: the value of a scalar
 SCALAR = Kind(name='scalar', draw=scalar)
+#: a line of an index, the lines below its block and heading, a description
+#: of a row with the lines that go on with it, and the rows an index is
+#: written with, each also taken from every index of a corpus, cut from it;
+#: the delimiter of an index; and the text of a page and the lines of a file,
+#: an index of a corpus each
+INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
+INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
+DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
+LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
+DELIMITER = Kind(name='delimiter', draw=delimiter)
+PAGE = Kind(name='page', draw=page, pool=INDEXES)
+FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
@@ -1864,6 +2124,21 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     '_is_plain_safe': {'value': SCALAR},
     'yaml_resolve': {'value': SCALAR},
     'yaml_constructs': {'value': SCALAR},
+    'extract_frontmatter': {'lines': FILE_LINES},
+    'match_link_row': {'line': INDEX_LINE, 'repair': BOOLEAN},
+    'parse_index': {'text': INDEX, 'delimiter': DELIMITER},
+    'reclaim_link_run': {'body': INDEX_BODY},
+    'parse_page': {'text': PAGE},
+    'body_words': {'text': PAGE},
+    'render_index': {
+        'heading': LINE,
+        'frontmatter': BLOCK,
+        'links': LINKS,
+        'user_content': TEXT,
+        'delimiter': DELIMITER,
+    },
+    'render_page': {'frontmatter': BLOCK, 'content': TEXT},
+    'escape_desc': {'desc': DESC, 'delimiter': DELIMITER},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -2879,3 +3154,85 @@ def _touched(generator: random.Random, value: str) -> str:
     if drawn < 0.9:
         return value[:at] + value[at + 1 :]
     return value[:at] + odd + value[at + 1 :]
+
+
+def _fenced(generator: random.Random) -> list[str]:
+    """Draw the lines of a frontmatter block as a file opens with one: closed, left open, or opened by a line that only looks like a fence."""
+    lines = [generator.choice(_FENCE_OPENINGS)]
+    lines.extend(key_line(generator, ()) for _ in range(generator.randint(0, 3)))
+    closing = generator.choice(_FENCE_CLOSINGS)
+    if closing:
+        lines.append(closing)
+    return lines
+
+
+def _rows(generator: random.Random) -> list[str]:
+    """Draw the rows of an index: each with the lines that go on with its description, and blank lines and rows out of form between them."""
+    lines = []
+    for _ in range(generator.randint(0, _ROWS)):
+        drawn = generator.random()
+        if drawn < 0.1:
+            lines.append(generator.choice(_UNFORMED_ROWS).replace(_NEWLINE, ' '))
+        else:
+            lines.append(_row(generator))
+        for _ in range(generator.randint(0, 2) if drawn < 0.4 else 0):
+            lines.append(generator.choice(_CONTINUATIONS))
+        lines.extend(
+            generator.choice(_BLANKS) for _ in range(generator.randint(0, _ROW_BLANKS))
+        )
+    return lines
+
+
+def _row(generator: random.Random) -> str:
+    """Draw a link row: with a description or none, now and then escaped as a formatter escapes it, and with white space or the unit separator around it."""
+    row = f'[[{generator.choice(_TARGETS)}|{generator.choice(_LABELS)}]]'
+    start = generator.choice(_DESC_STARTS)
+    if start:
+        row += start + generator.choice(_DESCS)
+    if generator.random() < 0.3:
+        row = _escaped(generator, row)
+    if generator.random() < 0.2:
+        row = generator.choice(_BLANKS) + row + generator.choice(_BLANKS)
+    return row.replace(_NEWLINE, ' ')
+
+
+def _escaped(generator: random.Random, row: str) -> str:
+    """Return ``row`` with some of its brackets and underscores escaped with a backslash, as a formatter escapes them, its first bracket most often among them."""
+    chars = []
+    for at, char in enumerate(row):
+        if (char in '[]_') and (generator.random() < (0.9 if at == 0 else 0.6)):
+            chars.append('\\')
+        chars.append(char)
+    return ''.join(chars)
+
+
+def _link(generator: random.Random) -> dict[str, Any]:
+    """Draw one row an index is written with, as the marked form of a tuple of a target, a label and a description."""
+    label = generator.choice(_LABELS)
+    drawn = generator.random()
+    if drawn < 0.3:
+        description = desc(generator, ())
+    elif drawn < 0.4:
+        description = _NEWLINE + generator.choice(_DESCS)
+    else:
+        description = generator.choice(_DESCS)
+    return _tuple([generator.choice(_TARGETS), label, description])
+
+
+def _index_rows(index: str) -> list[list[str]]:
+    """Return the rows of ``index`` above its delimiter, each a target, a label and a description with the lines that go on with it."""
+    rows: list[list[str]] = []
+    for line in index.split(_NEWLINE):
+        if line.rstrip() == _INDEX_DELIMITER:
+            break
+        found = _ROW.match(line.strip())
+        if found:
+            rows.append([found[1], found[2], found[3] or ''])
+        elif rows and line.strip():
+            rows[-1][2] += _NEWLINE + line.rstrip()
+    return rows
+
+
+def _tuple(items: Sequence[Any]) -> dict[str, Any]:
+    """Return ``items`` in the marked form of a tuple."""
+    return {'~': 'tuple', 'items': list(items)}

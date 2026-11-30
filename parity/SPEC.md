@@ -2533,6 +2533,24 @@ turns on something its arguments do not hold shows as a difference.
   drawn block now and then opens with no fence. A part of a corpus is cut from
   each block of the pool: its lines, the values on them a quote opens, and the
   fields that open at a column-0 line holding a colon, each running to the next.
+- **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
+  in the format map) and its split of a page (`extract_frontmatter`,
+  `parse_page`, `body_words` and `render_page`) are put to the text of an index
+  and of a page and to the parts of an index they read. A drawn index opens with
+  a frontmatter block, closed or left open, behind fences with and without white
+  space and byte order marks, then a heading and prose, and goes on with rows:
+  with a description and with none, a category before a label, escaped as a
+  formatter escapes them, with white space and the unit separator around them,
+  rows out of form, and lines that go on with a description, with blank lines
+  between them. A delimiter, what a formatter leaves in its place or none ends
+  the rows, and user content follows. A drawn page is an index, or a block and a
+  text that may hold a line that only looks like a fence. A part of a corpus is
+  cut from each index: its lines, all of them as the lines of a file, the lines
+  below its block and its heading, the description of each row with the lines
+  that go on with it, and its rows as a writer is given them. The delimiter a
+  reader or a writer is given is most often v1's `***`, and now and then
+  another, which a port that holds none of its own reads alike; v1's flag
+  `repair` is drawn either way.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,

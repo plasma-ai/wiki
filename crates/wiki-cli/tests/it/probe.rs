@@ -48,8 +48,17 @@ fn help_describes_the_probe() -> TestResult {
 fn list_names_every_function_with_its_rust_path() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["_probe", "--list"])?, @r#"
-    {"name":"format_link","rust":"wiki_format::index::format_link"}
     {"name":"_key_pattern","rust":"wiki_format::patterns::key_pattern"}
+    {"name":"extract_frontmatter","rust":"wiki_format::frontmatter::extract_frontmatter"}
+    {"name":"parse_page","rust":"wiki_format::page::parse_page"}
+    {"name":"body_words","rust":"wiki_format::page::body_words"}
+    {"name":"render_page","rust":"wiki_format::page::render_page"}
+    {"name":"match_link_row","rust":"wiki_format::index::match_link_row"}
+    {"name":"parse_index","rust":"wiki_format::index::parse_index"}
+    {"name":"reclaim_link_run","rust":"wiki_format::index::reclaim_link_run"}
+    {"name":"render_index","rust":"wiki_format::index::render_index"}
+    {"name":"format_link","rust":"wiki_format::index::format_link"}
+    {"name":"escape_desc","rust":"wiki_format::index::escape_desc"}
     {"name":"fold_lines","rust":"wiki_format::frontmatter::grammar::fold_lines"}
     {"name":"_uncommented","rust":"wiki_format::frontmatter::grammar::uncommented"}
     {"name":"_properties","rust":"wiki_format::frontmatter::grammar::properties"}
@@ -416,6 +425,57 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `quote` is not a quote or null"}
     {"invalid":"the argument for `nulls` is not a tuple of strings"}
     {"invalid":"the argument for `nulls` is not a tuple of strings"}
+    "##);
+    Ok(())
+}
+
+/// Checks that a function of an index or of a page answers as v1 does: a
+/// block closed by a fence with white space after it and not by an indented
+/// one, v1's empty block and line 0 for none, a row escaped by a formatter
+/// and padded with a unit separator, read and not read exactly, a heading,
+/// prose and blank lines inside a description, an index whose delimiter a
+/// thematic break stands for, a row the reader leaves alone, and a row given
+/// as no tuple of three. Each answer was checked against v1.
+#[test]
+fn an_index_or_page_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "extract_frontmatter", "args": {"lines": ["---", "a: b", "  ---", "--- ", "body"]}}"##,
+        r##"{"name": "extract_frontmatter", "args": {"lines": ["---", "a: b"]}}"##,
+        r##"{"name": "extract_frontmatter", "args": {"lines": []}}"##,
+        r##"{"name": "match_link_row", "args": {"line": "\u001f\\[\\[a\\_b|c]]: d \u001f", "repair": true}}"##,
+        r##"{"name": "match_link_row", "args": {"line": "\u001f\\[\\[a\\_b|c]]: d \u001f", "repair": false}}"##,
+        r##"{"name": "match_link_row", "args": {"line": "[\\[a|b]]: c", "repair": true}}"##,
+        r##"{"name": "match_link_row", "args": {"line": "[[a|[cat] b]]", "repair": false}}"##,
+        r##"{"name": "parse_index", "args": {"text": "---\nname: a\n---\nprose\n\n# A\n\n[[a|b]]: c\n\n\nmore\n\n[[d|e]]\n*** \n\nuser\n", "delimiter": "***"}}"##,
+        r##"{"name": "parse_index", "args": {"text": "# A\n\n\\[\\[a|b]]: c\nmore\n---\n\nrest\n", "delimiter": "***"}}"##,
+        r##"{"name": "reclaim_link_run", "args": {"body": ["[[a|b]]: c", "more", "", "x"]}}"##,
+        r##"{"name": "render_index", "args": {"heading": "A", "frontmatter": "---\n---", "links": [{"~": "tuple", "items": ["..", "..", "p"]}, {"~": "tuple", "items": ["a", "b", ""]}], "user_content": "u", "delimiter": "***"}}"##,
+        r##"{"name": "escape_desc", "args": {"desc": "first\n  ***  \n\\[[a|b]]: c\n[\\[a|b]]", "delimiter": "***"}}"##,
+        r##"{"name": "parse_page", "args": {"text": "---\na: b\n---"}}"##,
+        r##"{"name": "parse_page", "args": {"text": "no block\n---\n"}}"##,
+        r##"{"name": "body_words", "args": {"text": "---\na: b\n---\nOne two　three\u001ffour"}}"##,
+        r##"{"name": "render_page", "args": {"frontmatter": "---\n---", "content": ""}}"##,
+        r##"{"name": "render_index", "args": {"heading": "A", "frontmatter": "", "links": [{"~": "tuple", "items": ["a", "b"]}], "user_content": "", "delimiter": "***"}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":{"items":["---\na: b\n  ---\n--- ",4],"~":"tuple"}}
+    {"returned":{"items":["",0],"~":"tuple"}}
+    {"returned":{"items":["",0],"~":"tuple"}}
+    {"returned":{"items":["a_b","c","d"],"~":"tuple"}}
+    {"returned":null}
+    {"returned":null}
+    {"returned":{"items":["a","[cat] b",""],"~":"tuple"}}
+    {"returned":{"items":["---\nname: a\n---",[{"items":["a","b","c\n\n\nmore"],"~":"tuple"},{"items":["d","e",""],"~":"tuple"}],"prose\n\nuser"],"~":"tuple"}}
+    {"returned":{"items":["",[{"items":["a","b","c\nmore"],"~":"tuple"}],"rest"],"~":"tuple"}}
+    {"returned":{"items":[[{"items":["a","b","c\nmore"],"~":"tuple"}],["x"]],"~":"tuple"}}
+    {"returned":"---\n---\n\n# A\n\n[[..|..]]\n\n[[a|b]]: ...\n\n***\n\nu\n"}
+    {"returned":"first\n  \\***  \n[\\[[a|b]]: c\n[\\[a|b]]"}
+    {"returned":{"items":["---\na: b\n---",""],"~":"tuple"}}
+    {"returned":{"items":["","no block\n---\n"],"~":"tuple"}}
+    {"returned":4}
+    {"returned":"---\n---\n"}
+    {"invalid":"the argument for `links` is not a list of tuples of a target, a label and a description"}
     "##);
     Ok(())
 }

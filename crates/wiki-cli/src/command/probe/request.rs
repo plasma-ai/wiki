@@ -209,20 +209,25 @@ impl<'a> Arguments<'a> {
         &mut self,
         name: &'static str,
     ) -> Result<Vec<&'a str>, InvalidRequestError> {
-        let texts = match self.argument(name)? {
-            Value::Object(tuple) if tuple.get(TAG).and_then(Value::as_str) == Some(TUPLE) => {
-                match tuple.get("items") {
-                    Some(Value::Array(items)) if tuple.len() == 2 => {
-                        items.iter().map(Value::as_str).collect()
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        texts.ok_or(InvalidRequestError::WrongType {
+        texts_of_tuple(self.argument(name)?).ok_or(InvalidRequestError::WrongType {
             name,
             expected: "a tuple of strings",
+        })
+    }
+
+    /// Returns the argument of the parameter `name`, a list of tuples of
+    /// texts, each of which a request gives in the marked form of a tuple.
+    pub(super) fn text_tuples(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Vec<Vec<&'a str>>, InvalidRequestError> {
+        let tuples = match self.argument(name)? {
+            Value::Array(items) => items.iter().map(texts_of_tuple).collect(),
+            _ => None,
+        };
+        tuples.ok_or(InvalidRequestError::WrongType {
+            name,
+            expected: "a list of tuples of strings",
         })
     }
 
@@ -328,6 +333,22 @@ pub(super) enum InvalidRequestError {
         /// How many parameters the function has.
         read: usize,
     },
+}
+
+/// Returns the texts of `value`, a tuple of texts in its marked form, or
+/// `None` for any other value.
+fn texts_of_tuple(value: &Value) -> Option<Vec<&str>> {
+    match value {
+        Value::Object(tuple) if tuple.get(TAG).and_then(Value::as_str) == Some(TUPLE) => {
+            match tuple.get("items") {
+                Some(Value::Array(items)) if tuple.len() == 2 => {
+                    items.iter().map(Value::as_str).collect()
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Returns the double that `text` spells as Python's `float.hex` writes it:
