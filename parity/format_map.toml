@@ -307,6 +307,7 @@ probe = "_scalar_fields"
 [function."wiki.core.format._read_field_lines"]
 rust = "wiki_format::frontmatter::Frontmatter::read_field_lines"
 probe = "_read_field_lines"
+note = "The reading of a plain value and of a block scalar are private functions of the module, called where v1's branches stand, so each part of v1's long function reads beside its own part."
 
 [function."wiki.core.format._closing_quote"]
 rust = "wiki_format::frontmatter::grammar::closing_quote"

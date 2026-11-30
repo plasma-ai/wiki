@@ -147,16 +147,23 @@ pub fn is_plain_safe(value: &str) -> Result<bool, ConstructError> {
     }
 }
 
+/// Returns the letter the writer spells `character` with after a backslash
+/// in a double-quoted scalar, or `None` where it spells the character by
+/// its code point.
+pub fn short_escape(character: char) -> Option<char> {
+    ESCAPES
+        .iter()
+        .find(|(letter, escaped)| (*escaped == character) && !UNWRITTEN_ESCAPES.contains(letter))
+        .map(|(letter, _)| *letter)
+}
+
 /// Spells one character no stream may carry plain as its escape in a
-/// double-quoted scalar: a letter where [`ESCAPES`] gives one, else four
-/// hexadecimal digits.
+/// double-quoted scalar: a letter where [`short_escape`] gives one, else
+/// four hexadecimal digits.
 fn escape(matched: &Match<'_, '_>) -> String {
     let character = matched.as_str().chars().next().unwrap_or_default();
-    let letter = ESCAPES
-        .iter()
-        .find(|(letter, escaped)| (*escaped == character) && !UNWRITTEN_ESCAPES.contains(letter));
-    match letter {
-        Some((letter, _)) => format!("\\{letter}"),
+    match short_escape(character) {
+        Some(letter) => format!("\\{letter}"),
         None => format!("\\u{:04x}", u32::from(character)),
     }
 }
