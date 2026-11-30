@@ -585,14 +585,15 @@ fn a_span_function_answers_as_python_does() -> TestResult {
 /// Checks that a reader of a block's fields answers as Python holds it,
 /// through the composed block and through the line grammar: a block scalar
 /// with an indentation indicator, a carriage return and a NUL read away, a
-/// collection's lines, a bare key, v1's `IndexError` where a body two byte
-/// order marks open names a key line a line early, the unset and the authored
-/// `null`, v1's `IndexError` where the line grammar reads the field of a key
-/// with a line break, a quoted value and a flow collection over lines, a
-/// block scalar cut short or with no body, the controls of a quoted value, a
-/// search of a line under each of the three states of its key, the lines of
-/// fields and v1's `IndexError` where the lines end above the block, and a
-/// text joined into one line. Each answer was checked against v1.
+/// collection's lines, a bare key, v1's `IndexError` in each reader where a
+/// body two byte order marks open names a key line a line early, the unset
+/// and the authored `null`, v1's `IndexError` where the line grammar reads
+/// the field of a key with a line break, a quoted value and a flow
+/// collection over lines, a block scalar cut short or with no body, the
+/// controls of a quoted value, a search of a line under each of the three
+/// states of its key, the lines of fields and v1's `IndexError` where the
+/// lines end above the block, and a text joined into one line. Each answer
+/// was checked against v1.
 #[test]
 fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -603,6 +604,10 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
         r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\nname:\n---", "key": "name"}}"##,
         r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\n\ufeff\ufeffname: a\n# c\ntags: [x]\n---", "key": "tags"}}"##,
         r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\nname: >\n  one\n  two\n---"}}"##,
+        r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\nname: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ntitle: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ndesc: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_category", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ncategory: [x]\n---"}}"##,
         r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: null # c\n---"}}"##,
         r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: 'null'\n---"}}"##,
         r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\ndesc: Text with: a colon\n  more\n---"}}"##,
@@ -635,6 +640,10 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     {"returned":null}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":"one two"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
     {"returned":""}
     {"returned":"null"}
     {"returned":"Text with: a colon more"}

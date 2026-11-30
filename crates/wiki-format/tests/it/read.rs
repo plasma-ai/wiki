@@ -3,9 +3,11 @@
 //!
 //! The differential holds each reader to v1 on drawn blocks and on every
 //! block of the corpora, through the composed block and through the line
-//! grammar. This test pins that no block, key or line makes a reader panic,
+//! grammar. These tests pin that no block, key or line makes a reader panic,
 //! including the lines v1 reads past the end of, but for the one input
-//! `is_unset_field` states it panics on.
+//! `is_unset_field` states it panics on, and each branch of the line
+//! grammar's reader and the answers the draws seldom reach, with v1's
+//! answers.
 
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
@@ -102,4 +104,86 @@ proptest! {
             "{ranges:?} of {} lines", given.len()
         );
     }
+}
+
+/// A block the strict reader rejects, a key, and the value v1's line grammar
+/// reads for the key.
+struct Read {
+    name: &'static str,
+    text: &'static str,
+    key: &'static str,
+    value: Option<&'static str>,
+}
+
+/// Checks each branch by which the line grammar reads a field of a block the
+/// strict reader rejects, against v1's answers. An open flow collection on
+/// the last line makes each block one the reader rejects.
+#[test]
+fn each_branch_of_the_line_grammar_reads_as_v1_reads() {
+    let rows = [
+        Read {
+            name: "a quoted value closed on its key line, a comment after it",
+            text: "---\ndesc: \"a\" # c\nx: [\n---",
+            key: "desc",
+            value: Some("a"),
+        },
+        Read {
+            name: "a quoted value a key line ends before its close",
+            text: "---\ndesc: \"a\n  b\nname: c\nx: [\n---",
+            key: "desc",
+            value: Some("\"a b"),
+        },
+        Read {
+            name: "a quoted value whose quote closes no line",
+            text: "---\ndesc: \"a\n  b\n  c\" d\nx: [\n---",
+            key: "desc",
+            value: Some("\"a b c\" d"),
+        },
+        Read {
+            name: "a flow collection a key line ends before its close",
+            text: "---\ntags: [a,\nname: b\nx: [\n---",
+            key: "tags",
+            value: Some("[a,"),
+        },
+        Read {
+            name: "a bare key over a quoted value closed on its line",
+            text: "---\ndesc:\n  \"a\" # c\nx: [\n---",
+            key: "desc",
+            value: Some("a"),
+        },
+        Read {
+            name: "a literal block with an indentation indicator",
+            text: "---\ndesc: |2\n   x\n  y\nx: [\n---",
+            key: "desc",
+            value: Some("x\ny"),
+        },
+        Read {
+            name: "a folded block",
+            text: "---\ndesc: >\n  a\n  b\nx: [\n---",
+            key: "desc",
+            value: Some("a b"),
+        },
+    ];
+    let mut wrong = Vec::new();
+    for row in &rows {
+        let block = Frontmatter::new(row.text);
+        let read = (block.read_field_lines(row.key), block.read_field(row.key));
+        let value = row.value.map(str::to_owned);
+        if read != (value.clone(), value.map(Into::into)) {
+            wrong.push(row.name);
+        }
+    }
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// Checks three answers for a block the strict reader accepts: a collection
+/// is never unset and a ` #` inside a quoted `desc` cuts nothing, as v1
+/// answers, and a collection whose key line, as the composed block places
+/// it, holds no colon reads as no value, where v1 fails the command.
+#[test]
+fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_reads_nothing() {
+    assert!(!Frontmatter::new("---\ntags: [x]\n---").is_unset_field("tags"));
+    assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
+    let placed_early = Frontmatter::new("---\n\u{feff}\u{feff}a: b\n# c\ntags: [x]\n---");
+    assert_eq!(placed_early.read_field("tags"), None);
 }
