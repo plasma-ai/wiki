@@ -593,9 +593,10 @@ def test_line_sequences_meet_popular_lines_and_changed_copies() -> None:
 
     Each side is empty in some pair; the second is the first unchanged, the
     first with a line given other white space alone, and a sequence of its
-    own; it is 199 and 200 lines long, and long enough that a line repeats
-    more than one percent of the time and is left out of the matcher's
-    index; and a diff of a pair holds several hunks.
+    own; it is 199, 200, 299 and 300 lines long, long enough that a line
+    repeats more than one percent of the time and is left out of the
+    matcher's index, and 300 lines or more with a line held exactly as often
+    as that limit allows; and a diff of a pair holds several hunks.
     """
     kinds = inputs.PARAMETERS['unified_diff']
     known: dict[str, list[Any]] = {'a': [], 'b': []}
@@ -613,9 +614,13 @@ def test_line_sequences_meet_popular_lines_and_changed_copies() -> None:
         for a, b in pairs
     )
     assert any(not set(a) & set(b) for a, b in pairs if a and b)
-    assert {199, 200} <= {len(b) for _, b in pairs}
+    assert {199, 200, 299, 300} <= {len(b) for _, b in pairs}
     assert any(
         (len(b) >= 200) and (max(collections.Counter(b).values()) > len(b) // 100 + 1)
+        for _, b in pairs
+    )
+    assert any(
+        (len(b) >= 300) and ((len(b) // 100 + 1) in collections.Counter(b).values())
         for _, b in pairs
     )
     assert any(

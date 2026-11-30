@@ -2541,7 +2541,8 @@ turns on something its arguments do not hold shows as a difference.
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
   drops among them. The lines repeat, so that a sequence of 200 lines or more
-  leaves its popular lines out of the matcher's index, and the second sequence
+  leaves its popular lines out of the matcher's index, under each limit of a
+  popular line its length gives from 200 to 400 lines, and the second sequence
   is most often a changed copy of the first.
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something

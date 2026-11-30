@@ -40,7 +40,7 @@ pub struct SequenceMatcher<'s> {
 /// it: `size` lines from `a` in the first and from `b` in the second.
 ///
 /// Blocks order by `a`, then `b`, then `size`, as Python's tuples do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Match {
     /// The position of the block in the first sequence.
     pub a: usize,
@@ -53,19 +53,19 @@ pub struct Match {
 /// One step that turns the first sequence into the second, as
 /// `SequenceMatcher.get_opcodes` gives it: the lines `a` of the first
 /// sequence and `b` of the second, which `tag` says what to do with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Opcode {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Opcode {
     /// What the step does.
-    pub tag: Tag,
+    tag: Tag,
     /// The lines of the first sequence, Python's `i1:i2`.
-    pub a: Range<usize>,
+    a: Range<usize>,
     /// The lines of the second sequence, Python's `j1:j2`.
-    pub b: Range<usize>,
+    b: Range<usize>,
 }
 
 /// What an [`Opcode`] does, by the tag Python gives it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tag {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tag {
     /// The lines of the first sequence are replaced by those of the second.
     Replace,
     /// The lines of the first sequence are deleted; the second's are empty.
@@ -102,7 +102,7 @@ impl<'s> SequenceMatcher<'s> {
     /// over every line the two sequences share there, popular or not. With
     /// no junk function Python's two further loops, which grow a block over
     /// junk, never run.
-    pub fn find_longest_match(&self, a: Range<usize>, b: Range<usize>) -> Match {
+    fn find_longest_match(&self, a: Range<usize>, b: Range<usize>) -> Match {
         let (alo, ahi, blo, bhi) = (a.start, a.end, b.start, b.end);
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
         // The length of the run that ends at each position of `b`, for the
@@ -146,11 +146,14 @@ impl<'s> SequenceMatcher<'s> {
     }
 
     /// Returns the blocks the two sequences share, as `get_matching_blocks`
-    /// gives them: in order, adjacent blocks joined, and an empty block at
-    /// the ends of both sequences last.
+    /// gives them: in order, and an empty block at the ends of both
+    /// sequences last.
     ///
     /// Each block is the longest match of what lies between the blocks found
-    /// before it, taken from a queue as Python takes it, from the back.
+    /// before it, taken from a queue as Python takes it, from the back. With
+    /// no junk function Python's pass that joins adjacent blocks has nothing
+    /// to join, since a block grows over every line the two sequences share
+    /// at its ends.
     pub fn get_matching_blocks(&self) -> Vec<Match> {
         let (la, lb) = (self.a.len(), self.b.len());
         let mut queue = vec![(0..la, 0..lb)];
@@ -170,38 +173,18 @@ impl<'s> SequenceMatcher<'s> {
             }
         }
         matching_blocks.sort_unstable();
-
-        let mut joined = Match {
-            a: 0,
-            b: 0,
-            size: 0,
-        };
-        let mut non_adjacent = Vec::with_capacity(matching_blocks.len() + 1);
-        for block in matching_blocks {
-            if (joined.a + joined.size == block.a) && (joined.b + joined.size == block.b) {
-                joined.size += block.size;
-            } else {
-                if joined.size > 0 {
-                    non_adjacent.push(joined);
-                }
-                joined = block;
-            }
-        }
-        if joined.size > 0 {
-            non_adjacent.push(joined);
-        }
-        non_adjacent.push(Match {
+        matching_blocks.push(Match {
             a: la,
             b: lb,
             size: 0,
         });
-        non_adjacent
+        matching_blocks
     }
 
     /// Returns the steps that turn the first sequence into the second, as
     /// `get_opcodes` gives them: between two shared blocks a replacement, a
     /// deletion or an insertion, and each shared block an equal step.
-    pub fn get_opcodes(&self) -> Vec<Opcode> {
+    fn get_opcodes(&self) -> Vec<Opcode> {
         let (mut i, mut j) = (0, 0);
         let mut answer = Vec::new();
         for Match { a: ai, b: bj, size } in self.get_matching_blocks() {
@@ -239,7 +222,7 @@ impl<'s> SequenceMatcher<'s> {
     /// `2 * n` equal lines ends one group and opens the next.
     ///
     /// Two equal sequences give no group, and two empty ones none either.
-    pub fn get_grouped_opcodes(&self, n: usize) -> Vec<Vec<Opcode>> {
+    fn get_grouped_opcodes(&self, n: usize) -> Vec<Vec<Opcode>> {
         let mut codes = self.get_opcodes();
         // Python's stand-in step for two empty sequences, a line past both
         // ends: it is the one equal step of its group, so no group holds it.

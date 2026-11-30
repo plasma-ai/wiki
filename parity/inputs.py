@@ -396,13 +396,13 @@ _DIFF_LINES = (
 )  # fmt: skip
 _DIFF_SPACES = (' ', ' ', '\t', '\xa0', '\u3000', '\r')
 # how many lines a short sequence holds at most; the lengths of a long one,
-# either side of the length from which a matcher leaves out a line that fills
-# more than one percent of the second sequence, and the lengths at that edge;
-# a long sequence is quadratic to diff where its lines repeat, so its length
-# stays near the edge
+# from below the length from which a matcher leaves out a line that fills
+# more than one percent of the second sequence to past where that limit has
+# risen twice; and the lengths at the edges, where the rule starts and where
+# the limit first rises
 _DIFF_SHORT = 24
-_DIFF_LONG = (150, 260)
-_DIFF_EDGES = (199, 200, 201)
+_DIFF_LONG = (150, 420)
+_DIFF_EDGES = (199, 200, 201, 299, 300, 301)
 # how many edits a changed copy of a sequence takes at most, and how many
 # lines one edit puts in, takes out or moves
 _DIFF_EDITS = 4
