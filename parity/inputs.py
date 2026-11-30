@@ -571,10 +571,12 @@ _BLOCK_GROUPS = (
     '{a: 1, a: 2}: {b: 1, b: 2}\nKEY: v\nKEY: {c: 1, c: 2}\n',
 )  # fmt: skip
 # parts a reader rejects by what one line is to another: an anchor stated
-# twice, a second document, a bracket or a quote left open above a field,
-# and text above a field
+# twice, on a node whose tag does not decode among them, a second document,
+# a bracket or a quote left open above a field, and text above a field
 _BLOCK_CLASHES = (
     'KEY: &NEW x\nj: &NEW y\n', 'KEY: v\n...\nKEY: w\n', 'KEY: v\n---\nj: w\n',
+    'KEY: &NEW x\nj: &NEW !<%C0%80> y\n', 'KEY: &NEW x\nj: !<%C0%80> &NEW [y]\n',
+    'KEY: &NEW x\n&NEW !<%ED%A0%80> j: y\n', 'KEY: !<%C0%80> [*none, &NEW x, &NEW y]\n',
     'KEY: [a\nj: b\n', 'KEY: "a\nj: b\n', 'text\nKEY: v\n', 'KEY:v\nj: w\n',
     'text\n\nmore\nKEY: v\n', '# c\ntext\n  more\nKEY: v\n', '- item\ntext\nKEY: v\n',
     'j: w\ntext\nKEY: v\n', 'j: w\n\ntext\n\n\nmore\n  yet\nKEY: v\n',
