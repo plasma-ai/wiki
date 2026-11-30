@@ -69,6 +69,10 @@ enum ProbeOutcome {
     /// The function returned the value, in the form Python's own value has
     /// as JSON.
     Returned(Value),
+    /// The function returned a value that a `serde_json` value does not
+    /// hold, an integer past 64 bits or a NaN, as the JSON text the engine's
+    /// own writer gives the form Python's value has.
+    Written(String),
     /// The function raised where Python raises: the exception Python raises
     /// there, with the text the engine gives it.
     Raised {
@@ -98,6 +102,11 @@ enum PythonException {
     /// `UnicodeDecodeError`, which a read raises for bytes that do not
     /// decode.
     UnicodeDecodeError,
+    /// `ValueError`, which a reader of JSON raises for a text it refuses.
+    ValueError,
+    /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
+    /// error.
+    JSONDecodeError,
 }
 
 impl PythonException {
@@ -107,6 +116,8 @@ impl PythonException {
             Self::PatternError => "PatternError",
             Self::IndexError => "IndexError",
             Self::UnicodeDecodeError => "UnicodeDecodeError",
+            Self::ValueError => "ValueError",
+            Self::JSONDecodeError => "JSONDecodeError",
         }
     }
 }
@@ -122,7 +133,7 @@ pub(crate) fn run(
             let line = json!({"name": entry.name, "rust": (entry.home)()});
             output.data(&line.to_string())?;
         }
-        for entry in format::patterns::ENTRIES {
+        for entry in pattern_entries() {
             let mut line = json!({
                 "name": entry.name,
                 "rust": entry.home,
@@ -144,14 +155,15 @@ pub(crate) fn run(
             return Ok(CommandOutcome::Success);
         }
         let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config) {
-            Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}),
+            Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}).to_string(),
+            Ok(ProbeOutcome::Written(text)) => format!(r#"{{"returned":{text}}}"#),
             Ok(ProbeOutcome::Raised { exception, text }) => {
-                json!({"raised": exception.name(), "text": text})
+                json!({"raised": exception.name(), "text": text}).to_string()
             }
-            Ok(ProbeOutcome::Refused(message)) => json!({"refused": message}),
-            Err(error) => json!({"invalid": chain(&error)}),
+            Ok(ProbeOutcome::Refused(message)) => json!({"refused": message}).to_string(),
+            Err(error) => json!({"invalid": chain(&error)}).to_string(),
         };
-        output.data(&answer.to_string())?;
+        output.data(&answer)?;
         // A harness lays a crash to the first request with no answer, so no
         // answer may wait in the buffer while the next request runs.
         output.flush()?;
@@ -168,8 +180,18 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::text::ENTRIES)
         .chain(pytext::repr::ENTRIES)
         .chain(pytext::codec::ENTRIES)
+        .chain(pytext::float::ENTRIES)
+        .chain(pytext::json::ENTRIES)
         .chain(pytext::time::ENTRIES)
         .chain(yaml::ENTRIES)
+}
+
+/// Returns every pattern the probe answers for, in the order `--list` prints
+/// them, after the functions.
+fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
+    format::patterns::ENTRIES
+        .iter()
+        .chain(pytext::json::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a
@@ -179,8 +201,7 @@ fn answer(line: &[u8], config: &Config) -> Result<ProbeOutcome, InvalidRequestEr
     let function = entries()
         .find(|entry| entry.name == request.name())
         .map(|entry| entry.answer);
-    let pattern = format::patterns::ENTRIES
-        .iter()
+    let pattern = pattern_entries()
         .find(|entry| entry.name == request.name())
         .map(|entry| entry.answer);
     let answer = function

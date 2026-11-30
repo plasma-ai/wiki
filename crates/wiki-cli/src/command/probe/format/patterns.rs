@@ -25,7 +25,8 @@ use crate::command::probe::request::InvalidRequestError;
 use crate::command::probe::spelled;
 
 /// The four operations of `re` a compiled pattern answers.
-const OPERATIONS: [&str; 4] = ["search", "match", "fullmatch", "finditer"];
+pub(in crate::command::probe) const OPERATIONS: [&str; 4] =
+    ["search", "match", "fullmatch", "finditer"];
 
 /// The key a pattern built for a key is built for where `--list` reads its
 /// flags.
@@ -169,7 +170,7 @@ fn block_body(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
 
 /// Answers what each operation of `re` finds with `pattern` in the text of
 /// a request.
-fn operated(
+pub(in crate::command::probe) fn operated(
     pattern: &Pattern,
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {

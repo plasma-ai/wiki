@@ -269,6 +269,35 @@ def os_error(errno: int, filename: str) -> str:
     return f'{OSError(errno, os.strerror(errno), filename)}'
 
 
+def float_repr(value: str) -> str:
+    """Return the ``repr`` of the float ``value`` spells as ``float.hex`` writes it.
+
+    A float travels as that text, here and below, so that every double
+    reaches the function exactly, its NaN, infinities and negative zero
+    among them.
+    """
+    return repr(float.fromhex(value))
+
+
+def float_format_1f(value: str) -> str:
+    """Return the float ``value`` spells with one decimal, as ``.1f`` writes it."""
+    return f'{float.fromhex(value):.1f}'
+
+
+def json_repr(text: str) -> str:
+    """Return the ``repr`` of the value ``json.loads`` reads from ``text``."""
+    return repr(json.loads(text))
+
+
+def json_dumps(
+    text: str, indent: Optional[int], sort_keys: bool, ensure_ascii: bool
+) -> str:
+    """Return what ``json.dumps`` writes for the value ``json.loads`` reads from ``text``."""
+    return json.dumps(
+        json.loads(text), indent=indent, sort_keys=sort_keys, ensure_ascii=ensure_ascii
+    )
+
+
 def strftime(format: str, instant: int, zone: Optional[str]) -> Optional[str]:
     """Return the instant ``instant`` written in ``format`` in ``zone``, as v1 writes a stamp.
 
@@ -389,6 +418,10 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'decode_replace': decode_replace,
     'os_strerror': os_strerror,
     'os_error': os_error,
+    'float_repr': float_repr,
+    'float_format_1f': float_format_1f,
+    'json_repr': json_repr,
+    'json_dumps': json_dumps,
     'strftime': strftime,
     'strptime': strptime,
     'strptime_pattern': strptime_pattern,

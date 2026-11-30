@@ -97,6 +97,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"decode_replace","rust":"alloc::string::String::from_utf8_lossy"}
     {"name":"os_strerror","rust":"wiki_pytext::codec::strerror"}
     {"name":"os_error","rust":"wiki_pytext::codec::OSError"}
+    {"name":"format_words","rust":"wiki_pytext::float::format_words"}
+    {"name":"float_repr","rust":"wiki_pytext::float::py_float_repr"}
+    {"name":"float_format_1f","rust":"wiki_pytext::float::format_one_decimal"}
+    {"name":"strict_loads","rust":"wiki_pytext::json::strict_loads"}
+    {"name":"json_repr","rust":"wiki_pytext::json::Value::py_repr"}
+    {"name":"json_dumps","rust":"wiki_pytext::json::write::dumps"}
     {"name":"strftime","rust":"wiki_pytext::time::datetime::DateTime::strftime"}
     {"name":"strptime","rust":"wiki_pytext::time::datetime::DateTime::strptime"}
     {"name":"strptime_pattern","rust":"wiki_pytext::time::format::Format::pattern"}
@@ -151,6 +157,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"LIST_MARKER_LINE","operations":["search","match","fullmatch","finditer"],"pattern":" {0,3}(?:[-*+]|\\d{1,9}[.)])(?:\\s|$)","rust":"wiki_format::patterns::LIST_MARKER_LINE"}
     {"flags":"","name":"HEADING","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}# (.+)$","rust":"wiki_format::patterns::HEADING"}
     {"flags":"s","name":"HTML_COMMENT","operations":["search","match","fullmatch","finditer"],"pattern":"<!--.*?-->","rust":"wiki_format::patterns::HTML_COMMENT"}
+    {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["search","match","fullmatch","finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     "#);
     Ok(())
 }
@@ -215,6 +222,7 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     let requests = [
         r#"{"name": "LINK_ROW", "args": {"text": "[[\u00e9|b]]: c"}}"#,
         r#"{"name": "HEADING", "args": {"text": " # a\n # b"}}"#,
+        r#"{"name": "JSON_NESTING_TOKEN", "args": {"text": "[\"[\", {\"a\\\"]\": [1]}"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
         r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
@@ -228,6 +236,7 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":{"finditer":[[[[0,10],[2,3],[4,5],[9,10]],[]]],"fullmatch":[[[0,10],[2,3],[4,5],[9,10]],[]],"match":[[[0,10],[2,3],[4,5],[9,10]],[]],"search":[[[0,10],[2,3],[4,5],[9,10]],[]]}}
     {"returned":{"finditer":[],"fullmatch":null,"match":null,"search":null}}
+    {"returned":{"finditer":[[[[0,1]],[]],[[[1,4]],[]],[[[6,7]],[]],[[[7,13]],[]],[[[15,16]],[]],[[[17,18]],[]],[[[18,19]],[]]],"fullmatch":null,"match":[[[0,1]],[]],"search":[[[0,1]],[]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"finditer":[[[[0,8]],[]]],"fullmatch":null,"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,8]],[]]}}
     {"returned":{"finditer":[[[[0,5]],[]]],"fullmatch":null,"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,5]],[]]}}
@@ -424,6 +433,91 @@ fn a_text_function_answers_as_python_does() -> TestResult {
     {"invalid":"the argument for `data` is not a list of bytes"}
     {"invalid":"the argument for `errno` is not an integer of 32 bits"}
     {"invalid":"the argument for `tabsize` is not a count"}
+    "#);
+    Ok(())
+}
+
+/// Checks the answers of Python's `json` and float text in the forms the
+/// spec states: a value v1's strict reader reads, with an integer past 64
+/// bits, as JSON text; each refusal in v1's order and words and a syntax
+/// error in the scanner's; the `repr` of what `json.loads` reads; the text
+/// `json.dumps` writes under two sets of options; the error of an integer
+/// past Python's digit limit and a syntax error of the plain reader, and a
+/// refusal of each text it does not hold; a float given as `float.hex` writes it; and a refusal of
+/// each argument of the wrong type.
+#[test]
+fn a_json_or_float_function_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let digits = format!(
+        r#"{{"name": "json_repr", "args": {{"text": "{}"}}}}"#,
+        "1".repeat(4_301)
+    );
+    let deep = format!(
+        r#"{{"name": "json_dumps", "args": {{"text": "{}{}", "indent": null, "sort_keys": false, "ensure_ascii": true}}}}"#,
+        "[".repeat(513),
+        "]".repeat(513)
+    );
+    let requests = [
+        r#"{"name": "strict_loads", "args": {"text": "{\"a\": [1, 2.5, -0, -0.0, 1e16, 123456789012345678901234567890]}"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[NaN]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "{\"a\": 1, \"a\": 2}"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[\"\\ud800\", 1e400]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[\"\\ud800\"]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "[1,]"}}"#,
+        r#"{"name": "strict_loads", "args": {"text": "\"é\\x\""}}"#,
+        r#"{"name": "json_repr", "args": {"text": "[NaN, -Infinity, 1e400, -0.0, {\"a\": 1, \"a\": true}, null]"}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\\u007f\"], \"a\": {}}", "indent": 2, "sort_keys": true, "ensure_ascii": true}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\"], \"a\": {}}", "indent": null, "sort_keys": false, "ensure_ascii": false}}"#,
+        &digits,
+        r#"{"name": "json_repr", "args": {"text": "[1 2]"}}"#,
+        r#"{"name": "json_repr", "args": {"text": "[\"\\ud800\"]"}}"#,
+        &deep,
+        r#"{"name": "float_repr", "args": {"value": "0x1.0000000000000p-17"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "-0x0.0p+0"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x0.0000000000001p-1022"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "-inf"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "inf"}}"#,
+        r#"{"name": "float_format_1f", "args": {"value": "0x1.4000000000000p+0"}}"#,
+        r#"{"name": "float_format_1f", "args": {"value": "nan"}}"#,
+        r#"{"name": "format_words", "args": {"count": 1050}}"#,
+        r#"{"name": "format_words", "args": {"count": 999950}}"#,
+        r#"{"name": "format_words", "args": {"count": 18446744073709551615}}"#,
+        r#"{"name": "float_repr", "args": {"value": 1.5}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x1.8p+1"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "0x0.0000000000001p+0"}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "1", "indent": -1, "sort_keys": true, "ensure_ascii": true}}"#,
+        r#"{"name": "json_dumps", "args": {"text": "1", "indent": null, "sort_keys": "yes", "ensure_ascii": true}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"~": "map", "items": [["a", [1, 2.5, 0, -0.0, 1e+16, 123456789012345678901234567890]]]}}
+    {"raised":"ValueError","text":"NaN is not a JSON number"}
+    {"raised":"ValueError","text":"duplicate key 'a'"}
+    {"raised":"ValueError","text":"number too large to represent"}
+    {"raised":"ValueError","text":"lone surrogate '\\ud800' in a string"}
+    {"raised":"JSONDecodeError","text":"Illegal trailing comma before end of array: line 1 column 3 (char 2)"}
+    {"raised":"JSONDecodeError","text":"Invalid \\escape: line 1 column 3 (char 2)"}
+    {"returned":"[nan, -inf, inf, -0.0, {'a': True}, None]"}
+    {"returned":"{\n  \"a\": {},\n  \"b\": [\n    1.5,\n    \"\\u00e9\\ud83d\\ude00\\u007f\"\n  ]\n}"}
+    {"returned":"{\"b\": [1.5, \"é😀\"], \"a\": {}}"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
+    {"raised":"JSONDecodeError","text":"Expecting ',' delimiter: line 1 column 4 (char 3)"}
+    {"refused":"lone surrogate '\\ud800' in a string, which the engine does not hold"}
+    {"refused":"nested more than 512 levels deep, past the engine's limit"}
+    {"returned":"7.62939453125e-06"}
+    {"returned":"-0.0"}
+    {"returned":"5e-324"}
+    {"returned":"-inf"}
+    {"returned":"inf"}
+    {"returned":"1.2"}
+    {"returned":"nan"}
+    {"returned":"1.1k"}
+    {"returned":"1.0m"}
+    {"returned":"18446744.0t"}
+    {"invalid":"the argument for `value` is not a double as float.hex writes it"}
+    {"invalid":"the argument for `value` is not a double as float.hex writes it"}
+    {"invalid":"the argument for `value` is not a double as float.hex writes it"}
+    {"invalid":"the argument for `indent` is not a count or null"}
+    {"invalid":"the argument for `sort_keys` is not a boolean"}
     "#);
     Ok(())
 }

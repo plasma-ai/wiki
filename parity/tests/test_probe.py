@@ -40,6 +40,7 @@ __all__ = [
     'test_engine_that_dies_shows_the_case_and_answers_the_rest',
     'test_engine_that_dies_often_is_not_asked_the_rest',
     'test_refusal_is_excused_only_outside_the_supported_set',
+    'test_syntax_error_of_json_is_held_without_its_words',
     'test_request_an_engine_does_not_take_is_a_finding',
     'test_recorded_call_that_cannot_be_asked_is_a_finding',
     'test_text_an_engine_cannot_hold_is_not_asked',
@@ -290,11 +291,16 @@ def _engine(
     )
 
 
-def _turns(name: str, values: Sequence[Any], *, judged: str = '') -> inputs.Kind:
+def _turns(
+    name: str, values: Sequence[Any], *, judged: str = '', worded: str = ''
+) -> inputs.Kind:
     """Return a kind that gives ``values`` in turn, whatever the seed."""
     turn = itertools.cycle(values)
     return inputs.Kind(
-        name=name, draw=lambda generator, known: next(turn), judged=judged
+        name=name,
+        draw=lambda generator, known: next(turn),
+        judged=judged,
+        worded=worded,
     )
 
 
@@ -714,6 +720,50 @@ def test_error_of_re_is_held_without_its_words(
     )
     assert result.differences == ()
     assert result.report['functions']['regex_verdict']['excused'] == 1
+    assert result.findings == ()
+
+
+@_needs_git
+def test_syntax_error_of_json_is_held_without_its_words(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A syntax error of JSON is one an engine raises too, in words of its own.
+
+    v1's strict reader raises ``json.loads``'s own syntax error on the first
+    two texts and refuses the constant of the last two in its own words. The
+    engine raises a syntax error of other words on the first, which agrees
+    and is counted, and refuses the second in v1's words for a constant,
+    which shows. On the third it raises a syntax error where v1 refuses, and
+    on the fourth it refuses in other words: v1's words are compared whole,
+    so both show.
+    """
+    drawn = [
+        ('[1,', {'raised': 'JSONDecodeError', 'text': 'words of its own'}),
+        ('[2,', {'raised': 'ValueError', 'text': 'NaN is not a JSON number'}),
+        ('[NaN]', {'raised': 'JSONDecodeError', 'text': 'words of its own'}),
+        ('[Infinity]', {'raised': 'ValueError', 'text': 'words of its own'}),
+    ]
+    edits = [
+        ({'name': 'strict_loads', 'args': {'text': text}}, answer)
+        for text, answer in drawn
+    ]
+    second = _engine(tmp_path, engine, named, listed=['strict_loads'], edits=edits)
+    row = {'text': _turns('text', [text for text, _ in drawn], worded='json')}
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters={'strict_loads': row},
+        cases=len(drawn),
+        work=tmp_path / 'work',
+    )
+    shown = [item.case.args['text'] for item in result.differences]
+    assert shown == ['[2,', '[NaN]', '[Infinity]']
+    assert result.differences[0].expected['raised'] == 'JSONDecodeError'
+    assert result.report['functions']['strict_loads']['excused'] == 1
     assert result.findings == ()
 
 

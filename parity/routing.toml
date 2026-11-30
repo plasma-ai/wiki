@@ -218,14 +218,10 @@ tests = [
     "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
     "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
     "tests/test_util/test_git.py::test_optional_lock_setting_reaches_git",
-    "tests/test_util/test_json.py::test_strict_loads_counts_no_bracket_inside_a_string",
-    "tests/test_util/test_json.py::test_strict_loads_keeps_the_syntax_error_of_an_unterminated_string",
-    "tests/test_util/test_json.py::test_strict_loads_reads_nesting_up_to_the_limit",
     "wiki/util/dict.py::wiki.util.dict.merge",
-    "wiki/util/json.py::wiki.util.json.strict_loads",
 ]
 to = "rust"
-reason = "The test calls a helper of v1 in process: the merge of two JSON objects, the strict read of a JSON text, the atomic write of a file, or the environment a git child runs under. A second engine has its own helper for each, with its own tests."
+reason = "The test calls a helper of v1 in process: the merge of two JSON objects, the atomic write of a file, or the environment a git child runs under. A second engine has its own helper for each, with its own tests."
 
 # a test holds the repository or v1's own test suite, not the engine
 [[route]]
@@ -288,7 +284,19 @@ tests = [
     "wiki/util/str.py::wiki.util.str.format_words",
 ]
 to = "probe"
+target = "format_words"
 reason = "The test calls the function that abbreviates a word count."
+
+[[route]]
+tests = [
+    "tests/test_util/test_json.py::test_strict_loads_counts_no_bracket_inside_a_string",
+    "tests/test_util/test_json.py::test_strict_loads_keeps_the_syntax_error_of_an_unterminated_string",
+    "tests/test_util/test_json.py::test_strict_loads_reads_nesting_up_to_the_limit",
+    "wiki/util/json.py::wiki.util.json.strict_loads",
+]
+to = "probe"
+target = "strict_loads"
+reason = "The test calls the strict reader of a settings file's JSON text."
 
 [[route]]
 tests = [
