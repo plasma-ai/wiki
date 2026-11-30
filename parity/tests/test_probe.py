@@ -1205,7 +1205,10 @@ def test_pattern_is_held_to_what_re_finds_with_its_text(
             'LINE_BOM': {},
             'CODE_SPAN': {},
             'FENCE_OPEN': {},
-            'key_value': {'builds': 'KEY_LINE[^\\S\\n]*(.*)$'},
+            'key_value': {
+                'builds': 'KEY_LINE[^\\S\\n]*(.*)$',
+                'rewrites': list(probe.patterns(named)['key_value'].home.rewrite),
+            },
         },
     )
     rows = {'key_value': {'text': inputs.PASSAGE, 'key': inputs.KEY}}
@@ -1883,7 +1886,8 @@ def test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus(
     pattern with no row of its own takes no block, and that is no finding.
     """
     builds = 'KEY_LINE[^\\S\\n]*(.*)$'
-    patterns = {'LINK_ROW': {}, 'key_value': {'builds': builds}}
+    rewrites = list(probe.patterns(named)['key_value'].home.rewrite)
+    patterns = {'LINK_ROW': {}, 'key_value': {'builds': builds, 'rewrites': rewrites}}
     second = _engine(tmp_path, engine, named, listed=[], patterns=patterns)
     rows = {'key_value': {'text': inputs.BLOCK, 'key': inputs.KEY}}
     result = probe.run(

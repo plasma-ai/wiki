@@ -782,7 +782,8 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::key_value"
 probe = "key_value"
-note = "A function builds the pattern for a key and keeps it."
+rewrite = ['(?=[ \t]|$)[^\S\n]*', '(?:[ \t][^\S\n]*|$)']
+note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon and the white space after it out, in a form that matches what v1's matches, so that a whole block runs on the automaton, as `field_extent` does."
 
 [[pattern]]
 literal = '^(?:[&!]\S*(?:[ \t]+|$))+'
@@ -803,7 +804,8 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::plain_body"
 probe = "plain_body"
-note = "A function builds the pattern for a key and keeps it."
+rewrite = ['(?=[ \t]|$)[^\S\n]*', '(?:[ \t][^\S\n]*|$)']
+note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, as `key_value` does."
 
 [[pattern]]
 template = '{key_line}[^\S\n]*(?:[&!]\S*[ \t]+)*([|>])([-+0-9]*)[^\S\n]*(.*)\n((?:[ \t]+.*\n|[ \t]*\n)*)'
@@ -811,7 +813,8 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::block_body"
 probe = "block_body"
-note = "A function builds the pattern for a key and keeps it."
+rewrite = ['(?=[ \t]|$)[^\S\n]*', '(?:[ \t][^\S\n]*|$)']
+note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, as `key_value` does."
 
 [[pattern]]
 literal = '[0-9]'

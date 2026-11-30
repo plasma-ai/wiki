@@ -843,9 +843,10 @@ full-text table, so a binary whose C code does not work leaves none.
   at its site what text it is given (one line, or a whole block or page), and a
   site that gives unbounded text of several lines takes the fallible form, a
   hand scanner, or a text with no lookaround that matches what v1's matches (a
-  row's `rewrite`). `field_extent` and `valued_extent`, which the readers of a
-  field run over a whole block, are such texts, so the readers and the check of
-  a repair run on the automaton and return no error.
+  row's `rewrite`). Each pattern built for a key that the readers of a field run
+  over a whole block (`field_extent`, `valued_extent`, `key_value`, `plain_body`
+  and `block_body`) is such a text, so the readers and the check of a repair run
+  on the automaton and return no error.
 - **A pattern a user wrote enters at three places, through one gateway.**
   `wiki match` compiles its pattern with `Pattern::new`, under `i` where
   `--ignore-case` asks, and asks `LineSearch::try_is_match` of each line;
