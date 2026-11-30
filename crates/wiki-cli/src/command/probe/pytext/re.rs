@@ -19,9 +19,9 @@ use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
-use crate::command::probe::Entry;
-use crate::command::probe::Exception;
-use crate::command::probe::Outcome;
+use crate::command::probe::ProbeEntry;
+use crate::command::probe::ProbeOutcome;
+use crate::command::probe::PythonException;
 use crate::command::probe::chain;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
@@ -33,73 +33,73 @@ const TAG: &str = "~";
 const TUPLE: &str = "tuple";
 
 /// The entries, in the order of the reference side's names.
-pub(in crate::command::probe) const ENTRIES: &[Entry] = &[
-    Entry {
+pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+    ProbeEntry {
         name: "re_search",
         home: || any::type_name_of_val(&Pattern::search),
         answer: search,
     },
-    Entry {
+    ProbeEntry {
         name: "re_match",
         home: || any::type_name_of_val(&Pattern::match_start),
         answer: match_start,
     },
-    Entry {
+    ProbeEntry {
         name: "re_fullmatch",
         home: || any::type_name_of_val(&Pattern::fullmatch),
         answer: fullmatch,
     },
-    Entry {
+    ProbeEntry {
         name: "re_finditer",
         home: || any::type_name_of_val(&Pattern::finditer),
         answer: finditer,
     },
-    Entry {
+    ProbeEntry {
         name: "re_findall",
         home: || any::type_name_of_val(&Pattern::findall),
         answer: findall,
     },
-    Entry {
+    ProbeEntry {
         name: "re_split",
         home: || any::type_name_of_val(&Pattern::split),
         answer: split,
     },
-    Entry {
+    ProbeEntry {
         name: "re_sub",
         home: || any::type_name_of_val(&Pattern::sub),
         answer: sub,
     },
-    Entry {
+    ProbeEntry {
         name: "re_escape",
         home: || any::type_name_of_val(&re::escape),
         answer: escape,
     },
-    Entry {
+    ProbeEntry {
         name: "regex_verdict",
         home: || any::type_name_of_val(&Pattern::new),
         answer: verdict,
     },
 ];
 
-fn search(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn search(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
         found(pattern, text, pattern.search(text).as_ref())
     })
 }
 
-fn match_start(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn match_start(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
         found(pattern, text, pattern.match_start(text).as_ref())
     })
 }
 
-fn fullmatch(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn fullmatch(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
         found(pattern, text, pattern.fullmatch(text).as_ref())
     })
 }
 
-fn finditer(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn finditer(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
         let matches: Vec<Value> = pattern
             .finditer(text)
@@ -111,7 +111,7 @@ fn finditer(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestErro
 
 /// Answers Python's list: the flat list of the gateway where the pattern has
 /// at most one group, and a tuple of the groups of each match otherwise.
-fn findall(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn findall(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
         let found = pattern.findall(text);
         if pattern.groups() < 2 {
@@ -125,13 +125,13 @@ fn findall(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError
     })
 }
 
-fn split(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn split(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| json!(pattern.split(text)))
 }
 
 /// Answers as Python's `sub` does, which reads the pattern before the
 /// replacement.
-fn sub(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn sub(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
     let text = arguments.text("text")?;
@@ -143,29 +143,29 @@ fn sub(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
     let replacement = match Replacement::new(repl, &pattern) {
         Ok(replacement) => replacement,
         Err(error @ InvalidReplacementError::Invalid { .. }) => {
-            return Ok(Outcome::Raised {
-                exception: Exception::PatternError,
+            return Ok(ProbeOutcome::Raised {
+                exception: PythonException::PatternError,
                 text: error.to_string(),
             });
         }
-        // NOTE: the text is Python's, which an answer of `IndexError` is held
-        //   to whole. A group name is an identifier, which its `repr` quotes
-        //   and leaves as it is.
+        // NOTE: The text is Python's, which an answer of `IndexError` is held
+        // to whole. A group name is an identifier, which its `repr` quotes and
+        // leaves as it is.
         Err(InvalidReplacementError::UnknownGroup { name }) => {
-            return Ok(Outcome::Raised {
-                exception: Exception::IndexError,
+            return Ok(ProbeOutcome::Raised {
+                exception: PythonException::IndexError,
                 text: format!("unknown group name '{name}'"),
             });
         }
     };
-    Ok(Outcome::Returned(Value::String(
+    Ok(ProbeOutcome::Returned(Value::String(
         pattern.sub(&replacement, text).into_owned(),
     )))
 }
 
-fn escape(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn escape(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
-    Ok(Outcome::Returned(Value::String(
+    Ok(ProbeOutcome::Returned(Value::String(
         re::escape(text).into_owned(),
     )))
 }
@@ -176,15 +176,17 @@ fn escape(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError>
 /// matches the whole text, as `naming.pattern` asks of a name. Where Python
 /// does not compile the pattern there are no such verdicts, and its error
 /// is not part of the answer: the words are the library's.
-fn verdict(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
     let texts = arguments.texts("texts")?;
     let hints: Vec<&str> = re::hints(source).into_iter().map(line).collect();
     let pattern = match Pattern::new(source, flags) {
         Ok(pattern) => pattern,
-        Err(CompileError::Invalid { .. }) => return Ok(Outcome::Returned(json!([hints, null]))),
-        Err(error) => return Ok(Outcome::Refused(chain(&error))),
+        Err(CompileError::Invalid { .. }) => {
+            return Ok(ProbeOutcome::Returned(json!([hints, null])));
+        }
+        Err(error) => return Ok(ProbeOutcome::Refused(chain(&error))),
     };
     let mut verdicts = Vec::with_capacity(texts.len());
     for text in texts {
@@ -192,10 +194,10 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError
         let whole = pattern.try_fullmatch(text);
         match (found, whole) {
             (Ok(found), Ok(whole)) => verdicts.push(json!([found, whole.is_some()])),
-            (Err(error), _) | (_, Err(error)) => return Ok(Outcome::Refused(chain(&error))),
+            (Err(error), _) | (_, Err(error)) => return Ok(ProbeOutcome::Refused(chain(&error))),
         }
     }
-    Ok(Outcome::Returned(json!([hints, verdicts])))
+    Ok(ProbeOutcome::Returned(json!([hints, verdicts])))
 }
 
 /// Returns the line `wiki match` prints for `hint`, in v1's words.
@@ -217,12 +219,12 @@ fn line(hint: Hint) -> &'static str {
 fn on_pattern(
     arguments: &mut Arguments<'_>,
     operate: impl FnOnce(&Pattern, &str) -> Value,
-) -> Result<Outcome, InvalidRequestError> {
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
     let text = arguments.text("text")?;
     Ok(match Pattern::new(source, flags) {
-        Ok(pattern) => Outcome::Returned(operate(&pattern, text)),
+        Ok(pattern) => ProbeOutcome::Returned(operate(&pattern, text)),
         Err(error) => uncompiled(&error),
     })
 }
@@ -251,14 +253,14 @@ fn flags(arguments: &mut Arguments<'_>) -> Result<Flags, InvalidRequestError> {
 /// Returns the answer for a pattern that does not compile: Python's error
 /// where Python does not compile it either, and a refusal where the gateway
 /// does not run it.
-fn uncompiled(error: &CompileError) -> Outcome {
+fn uncompiled(error: &CompileError) -> ProbeOutcome {
     match error {
-        CompileError::Invalid { .. } => Outcome::Raised {
-            exception: Exception::PatternError,
+        CompileError::Invalid { .. } => ProbeOutcome::Raised {
+            exception: PythonException::PatternError,
             text: error.to_string(),
         },
         CompileError::Unsupported { .. } | CompileError::Native(_) => {
-            Outcome::Refused(chain(error))
+            ProbeOutcome::Refused(chain(error))
         }
     }
 }

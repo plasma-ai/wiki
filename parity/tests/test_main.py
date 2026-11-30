@@ -660,6 +660,7 @@ def test_registry_command_proves_the_classifiers(
     assert reported == {
         'changed prefix',
         'changed parameter message',
+        'commented name',
         'supported construct',
         'supported nesting',
         'unnamed field',

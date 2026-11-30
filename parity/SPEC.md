@@ -1282,10 +1282,10 @@ harness did not choose: D1, D2 and D3.
 
 The supported set, as the judge decides it:
 
-| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                                                                                                                  |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, a repeat of two rounds or more of what can match the empty text, groups nested more than 20 deep, and any other parse node. |
-| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                                                                                                                              |
+| Input        | Inside the set                                                                                                                                                                                                                                                                                        | Outside it                                                                                                                                                                                                                                                               |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A regex      | Literals and escapes, `.`, character classes, the digit, word and space classes with their negations, `^`, `$`, `\A`, `\Z`, `\b`, `\B`, capturing, non-capturing and named groups, alternation, greedy and lazy quantifiers, lookahead, lookbehind, backreferences, and the flags `i`, `m`, `s`, `x`. | Possessive quantifiers, atomic groups, conditional groups, the flag `a`, a backreference compared without case, a repeat of two rounds or more of what can match the empty text, a named character `\N{...}`, groups nested more than 20 deep, and any other parse node. |
+| A named zone | A zone with a file on `zoneinfo.TZPATH`.                                                                                                                                                                                                                                                              | A zone with none, which v1 loads only where the `tzdata` package is installed.                                                                                                                                                                                           |
 
 - **Regex walk.** The judge walks the tree `re._parser.parse` returns. A flag
   counts where it is in force: an inline group that sets `i` puts the
@@ -1304,11 +1304,22 @@ The supported set, as the judge decides it:
   depth is the parser's, as far as it reads: a group, a lookaround and a branch
   of a conditional are each a level. So where Python's own stack runs out, a few
   hundred levels down, is no part of the verdict.
+- **A named character.** The parse tree holds a named character `\N{...}` as the
+  literal it names, so the judge wraps `unicodedata.lookup` around a parse of
+  its own and calls the pattern outside the set where the parser looked a name
+  up: none in a comment, a comment group or behind an escaped backslash, and
+  none past an error the parser stops at. Such a pattern is outside the set
+  whatever `re` makes of it. A second engine holds no table of names, so it
+  cannot tell which error Python gives past a name, nor which warnings: Python
+  stops at a name it does not hold and reads on past one it holds. So a name
+  `re` rejects is outside the set, and so is a range with a named end
+  (`[b-\N{LATIN SMALL LETTER A}]`) and a pattern with any other error past the
+  name. The warnings of a pattern a second engine refuses are not compared.
 - **Spellings the walk cannot see.** The judge decides from the parse tree, so a
   spelling the parser folds into a supported node is inside the set: a comment
-  group `(?#...)`, which leaves no node; a named character `\N{...}`, which is a
-  literal; and `\z`, which Python 3.14 reads as `\Z` and Python 3.13 refuses as
-  a bad escape. A second engine that refuses one of them is reported.
+  group `(?#...)`, which leaves no node; and `\z`, which Python 3.14 reads as
+  `\Z` and Python 3.13 refuses as a bad escape. A second engine that refuses one
+  of them is reported.
 - **Outside the classifiers.** Four clauses of the three entries have no
   classifier code, so a difference of their kind is reported. Two are a test's
   to hold: the text of a failed plugin download (D1), and typer's two completion
@@ -1316,7 +1327,7 @@ The supported set, as the judge decides it:
   error line (D1) is never excused: the merge replay runs the driver, and no
   classifier is asked about a merge. A pattern past the compiled-size limits
   (D3) is a limit of the second engine's regex library, which the judge does not
-  hold.
+  hold; the Rust test `the_compiled_size_limit_holds_on_both_sides` pins it.
 - **No entry.** One library text has no clause in any entry. `init --settings`
   with text that is not JSON ends in a parameter error of wiki's own code,
   `Invalid value: --settings must be valid JSON (<text>).`, whose `<text>` is
@@ -1410,6 +1421,8 @@ arguments, so one corpus proves them.
 | `supported construct`       | D3    | `snapshot`  | `match` with a greedy `+`      | refuses                                  | `stderr`, `exit`, `unexpected`           |
 | `regex nesting`             | D3    | `snapshot`  | `match` with groups 21 deep    | refuses                                  | registered                               |
 | `supported nesting`         | D3    | `snapshot`  | `match` with groups 20 deep    | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `named character`           | D3    | `snapshot`  | `match` with `\N{...}`         | refuses                                  | registered                               |
+| `commented name`            | D3    | `snapshot`  | `match` with `(?#\N{...})`     | refuses                                  | `stderr`, `exit`, `unexpected`           |
 | `named zone`                | D3    | `zone`      | `lint`                         | refuses in a line that names the field   | registered                               |
 | `unnamed field`             | D3    | `zone`      | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 

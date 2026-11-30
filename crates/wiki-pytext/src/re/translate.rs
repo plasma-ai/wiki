@@ -7,6 +7,7 @@
 //! hold other characters, and a native class reads `&&` and `--` as set
 //! operations.
 
+use std::fmt;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -149,7 +150,7 @@ impl Writer {
                 self.text.push(')');
             }
             Node::Backreference(group) => {
-                let _ = write!(self.text, r"\{group}");
+                append(&mut self.text, format_args!(r"\{group}"));
             }
             Node::Failure => self.text.push_str(NOTHING),
         }
@@ -207,10 +208,10 @@ impl Writer {
                 }
                 match max {
                     None => {
-                        let _ = write!(self.text, "{{{min},}}");
+                        append(&mut self.text, format_args!("{{{min},}}"));
                     }
                     Some(max) => {
-                        let _ = write!(self.text, "{{{min},{max}}}");
+                        append(&mut self.text, format_args!("{{{min},{max}}}"));
                     }
                 }
                 if lazy {
@@ -231,11 +232,17 @@ impl Writer {
             (At::NotBoundary, Boundary::Ascii, _) => self.text.push_str(r"(?-u:\B)"),
             (At::Boundary, Boundary::Spelled, _) => {
                 let word = WORD.as_str();
-                let _ = write!(self.text, "(?:(?<={word})(?!{word})|(?<!{word})(?={word}))");
+                append(
+                    &mut self.text,
+                    format_args!("(?:(?<={word})(?!{word})|(?<!{word})(?={word}))"),
+                );
             }
             (At::NotBoundary, Boundary::Spelled, _) => {
                 let word = WORD.as_str();
-                let _ = write!(self.text, "(?:(?<={word})(?={word})|(?<!{word})(?!{word}))");
+                append(
+                    &mut self.text,
+                    format_args!("(?:(?<={word})(?={word})|(?<!{word})(?!{word}))"),
+                );
             }
         }
     }
@@ -319,14 +326,14 @@ impl CodeSet {
         match held.ranges[..] {
             [] => text.push_str(NOTHING),
             [(lo, hi)] if lo == hi => {
-                let _ = write!(text, r"\x{{{lo:X}}}");
+                append(text, format_args!(r"\x{{{lo:X}}}"));
             }
             _ => {
                 text.push('[');
                 for &(lo, hi) in &held.ranges {
-                    let _ = write!(text, r"\x{{{lo:X}}}");
+                    append(text, format_args!(r"\x{{{lo:X}}}"));
                     if hi > lo {
-                        let _ = write!(text, r"-\x{{{hi:X}}}");
+                        append(text, format_args!(r"-\x{{{hi:X}}}"));
                     }
                 }
                 text.push(']');
@@ -495,4 +502,10 @@ fn cases(lowered: u32) -> impl Iterator<Item = (u32, u32)> {
         .unwrap_or_default()
         .iter()
         .map(|&c| (u32::from(c), u32::from(c)))
+}
+
+/// Appends formatted text to `text`.
+fn append(text: &mut String, arguments: fmt::Arguments<'_>) {
+    // A write to a `String` cannot fail.
+    let _ = text.write_fmt(arguments);
 }

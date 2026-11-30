@@ -9,15 +9,15 @@
 mod frontmatter;
 mod index;
 
-pub use frontmatter::Block;
-pub use frontmatter::BlockIssue;
-pub use frontmatter::BlockKind;
-pub use frontmatter::Field;
-pub use frontmatter::FieldValue;
-pub use frontmatter::Frontmatter;
-pub use frontmatter::IssueCause;
-pub use frontmatter::KeyLine;
-pub use frontmatter::Scalar;
-pub use frontmatter::ScalarStyle;
-pub use index::Link;
-pub use index::format_link;
+pub use crate::frontmatter::Block;
+pub use crate::frontmatter::BlockIssue;
+pub use crate::frontmatter::BlockKind;
+pub use crate::frontmatter::Field;
+pub use crate::frontmatter::FieldValue;
+pub use crate::frontmatter::Frontmatter;
+pub use crate::frontmatter::IssueCause;
+pub use crate::frontmatter::KeyLine;
+pub use crate::frontmatter::Scalar;
+pub use crate::frontmatter::ScalarStyle;
+pub use crate::index::Link;
+pub use crate::index::format_link;

@@ -29,186 +29,455 @@ static HEADING: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"^(#+) +\b(\w+)$", Flags::default()).expect("the pattern should compile")
 });
 
-/// Patterns Python rejects, each with the message and the place, in code
-/// points, that CPython 3.14's `re` gives: one or more for each error of
-/// its parser.
-const INVALID_PATTERNS: &[(&str, &str, Option<usize>)] = &[
-    (
-        r"(?au)a",
-        r"bad inline flags: flags 'a', 'u' and 'L' are incompatible",
-        Some(4),
-    ),
-    (r"(a)(?(2)b)", r"invalid group reference 2", Some(6)),
-    (
-        r"(?P<n>a)(?(n)b|c|d)",
-        r"conditional backref with more than two branches",
-        Some(16),
-    ),
-    (r"(a)(?(1", r"missing ), unterminated name", Some(6)),
-    (r"\1(a)", r"invalid group reference 1", Some(1)),
-    (r"(a\1)", r"cannot refer to an open group", Some(2)),
-    (
-        r"(?<=(a)\1)",
-        r"cannot refer to group defined in the same lookbehind subpattern",
-        Some(9),
-    ),
-    (r"(?<=\1(a))b", r"invalid group reference 1", Some(5)),
-    (r"\x4g", r"incomplete escape \x4", Some(0)),
-    (r"\U00110000", r"bad escape \U00110000", Some(0)),
-    (r"\N", r"missing {", Some(2)),
-    (r"[\U00110000]", r"bad escape \U00110000", Some(1)),
-    (r"[\N]", r"missing {", Some(3)),
-    (
-        r"[\400]",
-        r"octal escape value \400 outside of range 0-0o377",
-        Some(1),
-    ),
-    (
-        r"\400",
-        r"octal escape value \400 outside of range 0-0o377",
-        Some(0),
-    ),
-    (
-        r"\777",
-        r"octal escape value \777 outside of range 0-0o377",
-        Some(0),
-    ),
-    (r"a{2,1}", r"min repeat greater than max repeat", Some(2)),
-    (r"(?P", r"unexpected end of pattern", Some(3)),
-    (r"(?Px)", r"unknown extension ?Px", Some(1)),
-    (r"(?#abc", r"missing ), unterminated comment", Some(0)),
-    (r"(?<", r"unexpected end of pattern", Some(3)),
-    (r"(?<x", r"unknown extension ?<x", Some(1)),
-    (
-        r"(?<=a+)b",
-        r"look-behind requires fixed-width pattern",
-        None,
-    ),
-    (
-        r"(?<=a{0,70000})",
-        r"look-behind requires fixed-width pattern",
-        None,
-    ),
-    (
-        r"(?<!x*)",
-        r"look-behind requires fixed-width pattern",
-        None,
-    ),
-    (r"(?(0)a)", r"bad group number", Some(3)),
-    (r"(?(-1)a)", r"bad character in group name '-1'", Some(3)),
-    (r"(?(1x)a)", r"bad character in group name '1x'", Some(3)),
-    (r"(?(nope)a)", r"unknown group name 'nope'", Some(3)),
-    (r"(?(a", r"missing ), unterminated name", Some(3)),
-    (
-        r"(?L)a",
-        r"bad inline flags: cannot use 'L' flag with a str pattern",
-        Some(3),
-    ),
-    (
-        r"(?au:a)",
-        r"bad inline flags: flags 'a', 'u' and 'L' are incompatible",
-        Some(4),
-    ),
-    (r"(?i", r"missing -, : or )", Some(3)),
-    (r"(?i-", r"missing flag", Some(4)),
-    (r"(?ie)a", r"unknown flag", Some(3)),
-    (r"(?i-:a)", r"missing flag", Some(4)),
-    (
-        r"(?-a:b)",
-        r"bad inline flags: cannot turn off flags 'a', 'u' and 'L'",
-        Some(4),
-    ),
-    (
-        r"(?i-i:a)",
-        r"bad inline flags: flag turned on and off",
-        Some(5),
-    ),
-    (r"(?-i)a", r"missing :", Some(4)),
-    (r"(?x", r"missing -, : or )", Some(3)),
-    (r"(?q)", r"unknown extension ?q", Some(1)),
-    (
-        r"a{99999999999}",
-        r"the repetition number is too large",
-        None,
-    ),
-    (
-        r"a{4294967295}",
-        r"the repetition number is too large",
-        None,
-    ),
-    (r"(?i:\1)", r"invalid group reference 1", Some(5)),
-    (r"(?P=1)", r"bad character in group name '1'", Some(4)),
-    (r"(?P=)", r"missing group name", Some(4)),
-    (r"(?P<>a)", r"missing group name", Some(4)),
-    (
-        r"(?P<a>a)(?P<a>b)",
-        r"redefinition of group name 'a' as group 2; was group 1",
-        Some(12),
-    ),
-    (r"(?P>a)", r"unknown extension ?P>", Some(1)),
-    (r"(?<a>x)(?P=a", r"unknown extension ?<a", Some(1)),
-    (r"[a", r"unterminated character set", Some(0)),
-    (r"[]", r"unterminated character set", Some(0)),
-    (r"[^", r"unterminated character set", Some(0)),
-    (r"[a-", r"unterminated character set", Some(0)),
-    (r"[\w-a]", r"bad character range \w-a", Some(1)),
-    (r"[a-\w]", r"bad character range a-\w", Some(1)),
-    (r"\", r"bad escape (end of pattern)", Some(0)),
-    (r"\q", r"bad escape \q", Some(0)),
-    (r"[\q]", r"bad escape \q", Some(1)),
-    (r"(", r"missing ), unterminated subpattern", Some(0)),
-    (r"a)", r"unbalanced parenthesis", Some(1)),
-    (r"*", r"nothing to repeat", Some(0)),
-    (r"a**", r"multiple repeat", Some(2)),
-    (r"^*", r"nothing to repeat", Some(1)),
-    (r"(?:", r"missing ), unterminated subpattern", Some(0)),
-    (r"(?=a", r"missing ), unterminated subpattern", Some(0)),
-    (
-        r"(?i)(?m)x(?s)",
-        r"global flags not at the start of the expression",
-        Some(9),
-    ),
-    (
-        r"x(?i)",
-        r"global flags not at the start of the expression",
-        Some(1),
-    ),
-    (
-        r"(?x) a (?i)",
-        r"global flags not at the start of the expression",
-        Some(7),
-    ),
-    (r"(?P<1a>x)", r"bad character in group name '1a'", Some(4)),
-    (r"(?P<a-b>x)", r"bad character in group name 'a-b'", Some(4)),
-    (r"(?>a)(", r"missing ), unterminated subpattern", Some(5)),
+/// A text Python's `re` rejects, with the message and the place, in code
+/// points, that CPython 3.14 gives.
+struct Rejected {
+    text: &'static str,
+    message: &'static str,
+    position: Option<usize>,
+}
+
+/// Patterns Python rejects, one or more for each error of its parser.
+const INVALID_PATTERNS: &[Rejected] = &[
+    Rejected {
+        text: r"(?au)a",
+        message: r"bad inline flags: flags 'a', 'u' and 'L' are incompatible",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(a)(?(2)b)",
+        message: r"invalid group reference 2",
+        position: Some(6),
+    },
+    Rejected {
+        text: r"(?P<n>a)(?(n)b|c|d)",
+        message: r"conditional backref with more than two branches",
+        position: Some(16),
+    },
+    Rejected {
+        text: r"(a)(?(1",
+        message: r"missing ), unterminated name",
+        position: Some(6),
+    },
+    Rejected {
+        text: r"\1(a)",
+        message: r"invalid group reference 1",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(a\1)",
+        message: r"cannot refer to an open group",
+        position: Some(2),
+    },
+    Rejected {
+        text: r"(?<=(a)\1)",
+        message: r"cannot refer to group defined in the same lookbehind subpattern",
+        position: Some(9),
+    },
+    Rejected {
+        text: r"(?<=\1(a))b",
+        message: r"invalid group reference 1",
+        position: Some(5),
+    },
+    Rejected {
+        text: r"\x4g",
+        message: r"incomplete escape \x4",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\U00110000",
+        message: r"bad escape \U00110000",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\N",
+        message: r"missing {",
+        position: Some(2),
+    },
+    Rejected {
+        text: r"[\U00110000]",
+        message: r"bad escape \U00110000",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"[\N]",
+        message: r"missing {",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"[\400]",
+        message: r"octal escape value \400 outside of range 0-0o377",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"\400",
+        message: r"octal escape value \400 outside of range 0-0o377",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\777",
+        message: r"octal escape value \777 outside of range 0-0o377",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"a{2,1}",
+        message: r"min repeat greater than max repeat",
+        position: Some(2),
+    },
+    Rejected {
+        text: r"(?P",
+        message: r"unexpected end of pattern",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?Px)",
+        message: r"unknown extension ?Px",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(?#abc",
+        message: r"missing ), unterminated comment",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"(?<",
+        message: r"unexpected end of pattern",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?<x",
+        message: r"unknown extension ?<x",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(?<=a+)b",
+        message: r"look-behind requires fixed-width pattern",
+        position: None,
+    },
+    Rejected {
+        text: r"(?<=a{0,70000})",
+        message: r"look-behind requires fixed-width pattern",
+        position: None,
+    },
+    Rejected {
+        text: r"(?<!x*)",
+        message: r"look-behind requires fixed-width pattern",
+        position: None,
+    },
+    Rejected {
+        text: r"(?(0)a)",
+        message: r"bad group number",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?(-1)a)",
+        message: r"bad character in group name '-1'",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?(1x)a)",
+        message: r"bad character in group name '1x'",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?(nope)a)",
+        message: r"unknown group name 'nope'",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?(a",
+        message: r"missing ), unterminated name",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?L)a",
+        message: r"bad inline flags: cannot use 'L' flag with a str pattern",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?au:a)",
+        message: r"bad inline flags: flags 'a', 'u' and 'L' are incompatible",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?i",
+        message: r"missing -, : or )",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?i-",
+        message: r"missing flag",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?ie)a",
+        message: r"unknown flag",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?i-:a)",
+        message: r"missing flag",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?-a:b)",
+        message: r"bad inline flags: cannot turn off flags 'a', 'u' and 'L'",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?i-i:a)",
+        message: r"bad inline flags: flag turned on and off",
+        position: Some(5),
+    },
+    Rejected {
+        text: r"(?-i)a",
+        message: r"missing :",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?x",
+        message: r"missing -, : or )",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?q)",
+        message: r"unknown extension ?q",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"a{99999999999}",
+        message: r"the repetition number is too large",
+        position: None,
+    },
+    Rejected {
+        text: r"a{4294967295}",
+        message: r"the repetition number is too large",
+        position: None,
+    },
+    Rejected {
+        text: r"(?i:\1)",
+        message: r"invalid group reference 1",
+        position: Some(5),
+    },
+    Rejected {
+        text: r"(?P=1)",
+        message: r"bad character in group name '1'",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?P=)",
+        message: r"missing group name",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?P<>a)",
+        message: r"missing group name",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?P<a>a)(?P<a>b)",
+        message: r"redefinition of group name 'a' as group 2; was group 1",
+        position: Some(12),
+    },
+    Rejected {
+        text: r"(?P>a)",
+        message: r"unknown extension ?P>",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(?<a>x)(?P=a",
+        message: r"unknown extension ?<a",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"[a",
+        message: r"unterminated character set",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"[]",
+        message: r"unterminated character set",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"[^",
+        message: r"unterminated character set",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"[a-",
+        message: r"unterminated character set",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"[\w-a]",
+        message: r"bad character range \w-a",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"[a-\w]",
+        message: r"bad character range a-\w",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"\",
+        message: r"bad escape (end of pattern)",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\q",
+        message: r"bad escape \q",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"[\q]",
+        message: r"bad escape \q",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(",
+        message: r"missing ), unterminated subpattern",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"a)",
+        message: r"unbalanced parenthesis",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"*",
+        message: r"nothing to repeat",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"a**",
+        message: r"multiple repeat",
+        position: Some(2),
+    },
+    Rejected {
+        text: r"^*",
+        message: r"nothing to repeat",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(?:",
+        message: r"missing ), unterminated subpattern",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"(?=a",
+        message: r"missing ), unterminated subpattern",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"(?i)(?m)x(?s)",
+        message: r"global flags not at the start of the expression",
+        position: Some(9),
+    },
+    Rejected {
+        text: r"x(?i)",
+        message: r"global flags not at the start of the expression",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"(?x) a (?i)",
+        message: r"global flags not at the start of the expression",
+        position: Some(7),
+    },
+    Rejected {
+        text: r"(?P<1a>x)",
+        message: r"bad character in group name '1a'",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?P<a-b>x)",
+        message: r"bad character in group name 'a-b'",
+        position: Some(4),
+    },
+    Rejected {
+        text: r"(?>a)(",
+        message: r"missing ), unterminated subpattern",
+        position: Some(5),
+    },
 ];
 
-/// Replacements Python rejects for the pattern `(a)`, each with the message
-/// and the place CPython 3.14's `re` gives.
-const INVALID_REPLACEMENTS: &[(&str, &str, Option<usize>)] = &[
-    (r"\g", r"missing <", Some(2)),
-    (r"\g<", r"missing group name", Some(3)),
-    (r"\g<1", r"missing >, unterminated name", Some(3)),
-    (r"\g<a-b>", r"bad character in group name 'a-b'", Some(3)),
-    (r"\g<-1>", r"bad character in group name '-1'", Some(3)),
-    (r"\g<9>", r"invalid group reference 9", Some(3)),
-    (r"\9", r"invalid group reference 9", Some(1)),
-    (r"\99", r"invalid group reference 99", Some(1)),
-    (
-        r"\400",
-        r"octal escape value \400 outside of range 0-0o377",
-        Some(0),
-    ),
-    (
-        r"\777",
-        r"octal escape value \777 outside of range 0-0o377",
-        Some(0),
-    ),
-    (r"\q", r"bad escape \q", Some(0)),
-    (r"\", r"bad escape (end of pattern)", Some(0)),
-    (r"\1\2", r"invalid group reference 2", Some(3)),
-    (r"\x41", r"bad escape \x", Some(0)),
-    (r"\N{X}", r"bad escape \N", Some(0)),
+/// Replacements Python rejects for the pattern `(a)`.
+const INVALID_REPLACEMENTS: &[Rejected] = &[
+    Rejected {
+        text: r"\g",
+        message: r"missing <",
+        position: Some(2),
+    },
+    Rejected {
+        text: r"\g<",
+        message: r"missing group name",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\g<1",
+        message: r"missing >, unterminated name",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\g<a-b>",
+        message: r"bad character in group name 'a-b'",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\g<-1>",
+        message: r"bad character in group name '-1'",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\g<9>",
+        message: r"invalid group reference 9",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\9",
+        message: r"invalid group reference 9",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"\99",
+        message: r"invalid group reference 99",
+        position: Some(1),
+    },
+    Rejected {
+        text: r"\400",
+        message: r"octal escape value \400 outside of range 0-0o377",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\777",
+        message: r"octal escape value \777 outside of range 0-0o377",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\q",
+        message: r"bad escape \q",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\",
+        message: r"bad escape (end of pattern)",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\1\2",
+        message: r"invalid group reference 2",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\x41",
+        message: r"bad escape \x",
+        position: Some(0),
+    },
+    Rejected {
+        text: r"\N{X}",
+        message: r"bad escape \N",
+        position: Some(0),
+    },
 ];
 
 /// Checks that a pattern Python rejects is invalid with Python's message and
@@ -216,17 +485,19 @@ const INVALID_REPLACEMENTS: &[(&str, &str, Option<usize>)] = &[
 /// differential holds only that both sides reject it.
 #[test]
 fn a_pattern_python_rejects_is_invalid_where_python_says() {
-    for &(pattern, message, position) in INVALID_PATTERNS {
-        let compiled = Pattern::new(pattern, Flags::default());
-        assert!(
-            matches!(
+    let wrong: Vec<String> = INVALID_PATTERNS
+        .iter()
+        .filter_map(|rejected| {
+            let compiled = Pattern::new(rejected.text, Flags::default());
+            let said = matches!(
                 &compiled,
-                Err(CompileError::Invalid { message: said, position: at })
-                    if said == message && *at == position
-            ),
-            "{pattern:?}: {compiled:?}"
-        );
-    }
+                Err(CompileError::Invalid { message, position, .. })
+                    if message == rejected.message && *position == rejected.position
+            );
+            (!said).then(|| format!("{:?}: {compiled:?}", rejected.text))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Checks that a replacement Python rejects is invalid with Python's message
@@ -234,17 +505,19 @@ fn a_pattern_python_rejects_is_invalid_where_python_says() {
 #[test]
 fn a_replacement_python_rejects_is_invalid_where_python_says() -> TestResult {
     let pattern = Pattern::new("(a)", Flags::default())?;
-    for &(replacement, message, position) in INVALID_REPLACEMENTS {
-        let read = Replacement::new(replacement, &pattern);
-        assert!(
-            matches!(
+    let wrong: Vec<String> = INVALID_REPLACEMENTS
+        .iter()
+        .filter_map(|rejected| {
+            let read = Replacement::new(rejected.text, &pattern);
+            let said = matches!(
                 &read,
-                Err(InvalidReplacementError::Invalid { message: said, position: at })
-                    if said == message && *at == position
-            ),
-            "{replacement:?}: {read:?}"
-        );
-    }
+                Err(InvalidReplacementError::Invalid { message, position, .. })
+                    if message == rejected.message && *position == rejected.position
+            );
+            (!said).then(|| format!("{:?}: {read:?}", rejected.text))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
     let unknown = Replacement::new(r"\g<nope>", &pattern);
     assert!(
         matches!(&unknown, Err(InvalidReplacementError::UnknownGroup { name }) if name == "nope"),
@@ -253,14 +526,46 @@ fn a_replacement_python_rejects_is_invalid_where_python_says() -> TestResult {
     Ok(())
 }
 
+/// Checks that Python's error names the line and the column of its place
+/// where the pattern or the replacement holds a newline, and only there.
+#[test_case("a\n(", "missing ), unterminated subpattern at position 2 (line 2, column 1)"; "pattern")]
+#[test_case("(?x)\n  [b-a]", "bad character range b-a at position 8 (line 2, column 4)"; "verbose pattern")]
+#[test_case("\n\\", "bad escape (end of pattern) at position 1 (line 2, column 1)"; "end of pattern")]
+#[test_case("(a)\n(?(2)b)", "invalid group reference 2 at position 7 (line 2, column 4)"; "group reference")]
+#[test_case("a(", "missing ), unterminated subpattern at position 1"; "one line")]
+fn an_error_in_a_pattern_of_several_lines_names_the_line(pattern: &str, error: &str) {
+    let compiled = Pattern::new(pattern, Flags::default());
+    let said = compiled.as_ref().err().map(ToString::to_string);
+    assert_eq!(said.as_deref(), Some(error), "{compiled:?}");
+}
+
+/// Checks that Python's error names the line and the column of its place in
+/// a replacement that holds a newline.
+#[test_case("x\n\\g<", "missing group name at position 5 (line 2, column 4)"; "missing name")]
+#[test_case("\\9\n", "invalid group reference 9 at position 1 (line 1, column 2)"; "first line")]
+fn an_error_in_a_replacement_of_several_lines_names_the_line(
+    replacement: &str,
+    error: &str,
+) -> TestResult {
+    let pattern = Pattern::new("(a)", Flags::default())?;
+    let read = Replacement::new(replacement, &pattern);
+    let said = read.as_ref().err().map(ToString::to_string);
+    assert_eq!(said.as_deref(), Some(error), "{read:?}");
+    Ok(())
+}
+
 /// Checks that each construct outside the supported set is refused by name,
-/// in the words the refusal gives: the judge names the construct alike.
+/// in the words the refusal gives: the judge names the construct alike. A
+/// pattern that names a character is refused whatever error it holds.
 #[test_case("(?>a)", Construct::AtomicGroup, "atomic group"; "atomic group")]
 #[test_case("a*+", Construct::PossessiveQuantifier, "possessive quantifier"; "possessive quantifier")]
 #[test_case("(a)(?(1)b|c)", Construct::ConditionalGroup, "conditional group"; "conditional group")]
 #[test_case(r"(?a)\w", Construct::AsciiFlag, "flag a"; "flag a")]
 #[test_case(r"\N{BULLET}", Construct::NamedCharacter, "named character"; "named character")]
 #[test_case(r"[a-\N{LATIN SMALL LETTER B}]", Construct::NamedCharacter, "named character"; "named character in a range")]
+#[test_case(r"[b-\N{LATIN SMALL LETTER A}]", Construct::NamedCharacter, "named character"; "named range out of order")]
+#[test_case(r"\N{PARITY NO SUCH NAME}", Construct::NamedCharacter, "named character"; "name python does not hold")]
+#[test_case(r"\N{LATIN SMALL LETTER A}(", Construct::NamedCharacter, "named character"; "named character before an error")]
 #[test_case(r"(?i)(a)\1", Construct::IgnoreCaseBackreference, "backreference under flag i"; "backreference under flag i")]
 #[test_case("(a*)*", Construct::EmptyRepeat, "repeat of what can match the empty text"; "repeat of an empty match")]
 #[test_case("(?:a|)+?", Construct::EmptyRepeat, "repeat of what can match the empty text"; "lazy repeat of an empty match")]
@@ -368,8 +673,9 @@ fn the_parser_warns_as_python_does(
 
 /// Checks where the backtracking engine runs out of its stack: a greedy
 /// repeat keeps one place for each round, and one more for each choice a
-/// round leaves untried. A search that runs out is an error of the fallible
-/// operations, one round short of it is answered.
+/// round leaves untried. A search that runs out is an error of every
+/// fallible operation, and ends the fallible iterator; one round short of it
+/// is answered.
 #[test_case(r"(?:(?=a)a)*b", 1_000_000; "one place a round")]
 #[test_case(r"(?:(?=a)a|b)*c", 500_000; "two places a round")]
 fn the_backtracking_engine_runs_out_at_its_stack(pattern: &str, rounds: usize) -> TestResult {
@@ -384,6 +690,16 @@ fn the_backtracking_engine_runs_out_at_its_stack(pattern: &str, rounds: usize) -
     let exhausted = "a".repeat(rounds) + end;
     assert!(pattern.try_fullmatch(&exhausted).is_err());
     assert!(pattern.try_is_match(&exhausted).is_err());
+    assert!(pattern.try_search(&exhausted).is_err());
+    assert!(pattern.try_match_start(&exhausted).is_err());
+    assert!(pattern.try_findall(&exhausted).is_err());
+    assert!(pattern.try_split(&exhausted).is_err());
+    let replacement = Replacement::new("x", &pattern)?;
+    assert!(pattern.try_sub(&replacement, &exhausted).is_err());
+    assert!(pattern.try_sub_with(&exhausted, |_| "x").is_err());
+    let mut matches = pattern.try_finditer(&exhausted);
+    assert!(matches!(matches.next(), Some(Err(_))));
+    assert!(matches.next().is_none());
     Ok(())
 }
 

@@ -90,6 +90,7 @@ impl CharSet {
         let mut ascii = 0;
         let mut index = 0;
         while index < ranges.len() {
+            // `u32::from` is not const, and a `char` always fits a `u32`.
             let mut point = *ranges[index].start() as u32;
             while point < 0x80 && point <= *ranges[index].end() as u32 {
                 ascii |= 1 << point;

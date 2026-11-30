@@ -19,11 +19,11 @@ anstyle.workspace = true
 clap = { workspace = true, features = ["derive", "string"] }
 clap_complete.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 wiki-core.workspace = true
 wiki-format.workspace = true
 wiki-pytext.workspace = true
 wiki-yaml.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true

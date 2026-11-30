@@ -164,10 +164,15 @@ _CLASS_MEMBERS = (
     r'\ud800-\udfff', '--', '&&', '~~', '||', '[', '-', '^',
 )  # fmt: skip
 # what a group of flags may name, inside the set and outside it, and the
-# constructs outside the set
+# constructs outside the set: among them characters named by a name `re`
+# holds or one it does not, in a class or outside one, and ranges with a named
+# end, in order and out of it
 _INLINE = ('i', 'm', 's', 'x', 'im', '-i', 'i-s', '-m', 's-i', 'a')
 _OUTSIDE = (
     '(?>a|ab)', 'a*+', 'a++', 'a{2}+', '(a)(?(1)b|c)', '(?a:\\w)', '(a*)*', '(a|)+',
+    r'\N{LATIN SMALL LETTER A}', r'\N{PARITY NO SUCH NAME}', r'[\N{EM DASH}--]',
+    r'[\N{KELVIN SIGN}-\N{LATIN SMALL LETTER A}]', r'[c-\N{LATIN SMALL LETTER A}]',
+    r'[\N{LATIN SMALL LETTER A}-c]', r'[b-\N{PARITY NO SUCH NAME}]',
 )  # fmt: skip
 # the pieces of a look-behind's body, each of one width, a repeat of no
 # round among them
@@ -296,12 +301,13 @@ def pattern(generator: random.Random, known: Sequence[Any]) -> str:
     r"""Draw a Python pattern: one of v1's changed, or one from a grammar.
 
     The grammar reaches every construct of the supported set, a few outside
-    it and pieces that break a pattern. A pattern of v1 is one of the texts
-    the format map states, changed in a few places. No pattern names a
-    character (``\N{...}``), which ``re`` reads from its own table of names,
-    and none names the flag ``u``, which ``re`` refuses beside ``a`` with an
-    error that is not its own. A drawn pattern is held text. Now and then
-    its groups nest around one of a second engine's nesting limits.
+    it and pieces that break a pattern; named characters (``\N{...}``) are
+    among those outside, with names ``re`` does not hold and ranges with a
+    named end. A pattern of v1 is one of the texts the format map states,
+    changed in a few places. No pattern names the flag ``u``, which ``re``
+    refuses beside ``a`` with an error that is not its own. A drawn pattern
+    is held text. Now and then its groups nest around one of a second
+    engine's nesting limits.
     """
     while True:
         chance = generator.random()
@@ -516,20 +522,15 @@ def _drawable(pattern: str) -> bool:
     """Return whether a drawn pattern is one to put to an engine.
 
     It holds no half of a surrogate pair, which a pattern of v1 that names
-    the surrogates by escapes holds, and it names no character and no flag
-    ``u``. Nor does it state a count that Python takes and that may take a
-    second engine past its size limit.
+    the surrogates by escapes holds, and it names no flag ``u``. Nor does it
+    state a count that Python takes and that may take a second engine past
+    its size limit.
     """
     if not held(pattern):
         return False
     for found in _COUNT.finditer(pattern):
         if any(count and (int(count) in _COUNTS) for count in found.groups()):
             return False
-    escaped = False
-    for char in pattern:
-        if escaped and (char == 'N'):
-            return False
-        escaped = (not escaped) and (char == '\\')
     return '(?u' not in pattern
 
 

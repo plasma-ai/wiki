@@ -15,8 +15,8 @@ use wiki_yaml::Reader;
 use wiki_yaml::ScalarStyle;
 use wiki_yaml::TagText;
 
-use crate::command::probe::Entry;
-use crate::command::probe::Outcome;
+use crate::command::probe::ProbeEntry;
+use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -25,7 +25,7 @@ use crate::command::probe::request::InvalidRequestError;
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// The entries.
-pub(super) const ENTRIES: &[Entry] = &[Entry {
+pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {
     name: "yaml_events",
     home: any::type_name::<Reader<'_>>,
     answer: yaml_events,
@@ -39,7 +39,7 @@ pub(super) const ENTRIES: &[Entry] = &[Entry {
 /// The oracle's loader decodes the texts of an event as it makes the event,
 /// in the order the event lists them, so the first tag or directive prefix
 /// that is no UTF-8 ends the list with the decode error.
-fn yaml_events(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn yaml_events(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let bom = if text.starts_with(BYTE_ORDER_MARK) {
         BYTE_ORDER_MARK.len_utf8()
@@ -67,7 +67,7 @@ fn yaml_events(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestE
             }
         }
     }
-    Ok(Outcome::Returned(Value::Array(events)))
+    Ok(ProbeOutcome::Returned(Value::Array(events)))
 }
 
 /// Returns an event as the list of the name of its Python class, its two
@@ -184,8 +184,8 @@ fn text(tag: &TagText) -> Result<&str, Value> {
 fn undecodable(error: &FromUtf8Error) -> Value {
     let bytes = error.as_bytes();
     let start = error.utf8_error().valid_up_to();
-    // the decoder ends the bytes it names at the end of a sequence the text
-    // cuts short
+    // The decoder ends the bytes it names at the end of a sequence the text
+    // cuts short.
     let end = error
         .utf8_error()
         .error_len()

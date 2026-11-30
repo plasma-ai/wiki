@@ -34,120 +34,6 @@ const FINISHED: &str = "the backtracking engine should finish a search of the te
 /// The characters `re.escape` puts a backslash before.
 const SPECIAL: &str = "()[]{}?*+-|^$\\.&~# \t\n\r\x0B\x0C";
 
-/// The flags of a pattern: the four of Python's that the gateway takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Flags {
-    /// `re.IGNORECASE`: letters match without regard to case.
-    pub ignore_case: bool,
-    /// `re.MULTILINE`: `^` and `$` also match at the start and the end of
-    /// each line.
-    pub multiline: bool,
-    /// `re.DOTALL`: the dot also matches a newline.
-    pub dot_all: bool,
-    /// `re.VERBOSE`: white space and comments in the pattern are skipped.
-    pub verbose: bool,
-}
-
-/// A construct of Python's patterns outside the set the gateway supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Construct {
-    /// `(?>...)`.
-    AtomicGroup,
-    /// A quantifier with `+` after it, such as `a*+`.
-    PossessiveQuantifier,
-    /// `(?(1)...)`.
-    ConditionalGroup,
-    /// The flag `a`, inline for the pattern or for a group.
-    AsciiFlag,
-    /// `\N{...}`.
-    NamedCharacter,
-    /// A backreference where the ignore-case flag holds.
-    IgnoreCaseBackreference,
-    /// A repeat, of two times or more, of what can match the empty text.
-    EmptyRepeat,
-    /// Groups nested deeper than the gateway compiles.
-    Nesting,
-}
-
-impl fmt::Display for Construct {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::AtomicGroup => "atomic group",
-            Self::PossessiveQuantifier => "possessive quantifier",
-            Self::ConditionalGroup => "conditional group",
-            Self::AsciiFlag => "flag a",
-            Self::NamedCharacter => "named character",
-            Self::IgnoreCaseBackreference => "backreference under flag i",
-            Self::EmptyRepeat => "repeat of what can match the empty text",
-            Self::Nesting => "groups nested too deep",
-        })
-    }
-}
-
-/// The reason a pattern does not compile.
-#[derive(Debug, thiserror::Error)]
-pub enum CompileError {
-    /// Python does not compile the pattern either.
-    #[error("{}", located(.message, *.position))]
-    Invalid {
-        /// What Python rejects the pattern for, in the words of its `re`.
-        message: String,
-        /// Where in the pattern, as a count of code points, when Python
-        /// names a place.
-        position: Option<usize>,
-    },
-    /// Python compiles the pattern, and it holds a construct outside the
-    /// supported set.
-    #[error("unsupported construct: {construct}")]
-    Unsupported {
-        /// The first such construct of the pattern.
-        construct: Construct,
-    },
-    /// The pattern is inside the supported set, and the native engine does
-    /// not compile what it translates to, such as a pattern past the size
-    /// limit.
-    #[error("the native engine does not compile the pattern")]
-    Native(#[source] Box<dyn Error + Send + Sync>),
-}
-
-/// The reason a replacement is not one for a pattern.
-#[derive(Debug, thiserror::Error)]
-pub enum InvalidReplacementError {
-    /// Python rejects the replacement with the error of its `re`.
-    #[error("{}", located(.message, *.position))]
-    Invalid {
-        /// What Python rejects the replacement for, in the words of its
-        /// `re`.
-        message: String,
-        /// Where in the replacement, as a count of code points, when Python
-        /// names a place.
-        position: Option<usize>,
-    },
-    /// The replacement names a group the pattern does not have, which Python
-    /// rejects with an `IndexError`.
-    #[error("unknown group name {name:?}")]
-    UnknownGroup {
-        /// The name.
-        name: String,
-    },
-}
-
-/// The reason a search did not finish: the backtracking engine ran out of
-/// the stack that holds the places it may go back to. Python's engine has no
-/// such limit, so it answers where this one does not.
-#[derive(Debug, thiserror::Error)]
-#[error("the backtracking engine ran out of its stack")]
-pub struct SearchError(#[source] fancy_regex::Error);
-
-/// The reason a native engine does not compile a translated pattern.
-#[derive(Debug, thiserror::Error)]
-enum NativeError {
-    #[error(transparent)]
-    Automaton(#[from] regex::Error),
-    #[error(transparent)]
-    Backtracking(#[from] fancy_regex::Error),
-}
-
 /// A compiled pattern of Python's `re`, for `str` patterns.
 ///
 /// Every operation gives what the same method of Python's pattern gives for
@@ -171,10 +57,9 @@ enum NativeError {
 /// which holds 1,000,000 places to go back to. A greedy repeat that the
 /// engine runs keeps one for each round, and one more for each choice a
 /// round leaves untried: `(?:(?=a)a)*` runs out at 1,000,000 rounds and
-/// `(?:(?=a)a|b)*` at 500,000. [`Self::try_is_match`] and
-/// [`Self::try_fullmatch`] return the error instead: a caller whose pattern
-/// or text has no such bound, such as a user's pattern or a whole page,
-/// calls them.
+/// `(?:(?=a)a|b)*` at 500,000. Each operation has a `try_` form that
+/// returns [`SearchError`] there instead: a caller whose pattern or text
+/// has no such bound, such as a user's pattern or a whole page, calls it.
 #[derive(Debug)]
 pub struct Pattern {
     text: String,
@@ -197,8 +82,8 @@ impl Pattern {
     ///
     /// Returns [`CompileError::Invalid`] for a pattern Python rejects,
     /// [`CompileError::Unsupported`] for one that holds a construct outside
-    /// the supported set, and [`CompileError::Native`] for one the native
-    /// engine refuses.
+    /// the supported set or names a character, and [`CompileError::Native`]
+    /// for one the native engine refuses.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
         let tree = parse::parse(text, flags).tree?;
         if tree.depth > NESTING_LIMIT {
@@ -216,9 +101,10 @@ impl Pattern {
         let engine = pattern
             .compile(Form::EXACT, SIZE_LIMIT)
             .map_err(|error| CompileError::Native(Box::new(error)))?;
-        // NOTE: every other form is compiled without a size limit, when it is
-        //   first asked for. This one holds each construct of the pattern in
-        //   its largest spelling, so what it accepts no other form fails.
+        // NOTE: Every other form is compiled without a size limit, when it is
+        // first asked for. This one holds each construct of the pattern in its
+        // largest spelling, so what it accepts no other form fails. The cell is
+        // new, so `set` cannot fail.
         let _ = pattern.forms[Form::EXACT.slot(&pattern.tree)].set(Some(engine));
         Ok(pattern)
     }
@@ -256,6 +142,11 @@ impl Pattern {
     }
 
     /// Returns whether [`Self::search`] finds a match in `text`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_is_match`] returns the error.
     pub fn is_match(&self, text: &str) -> bool {
         self.try_is_match(text).expect(FINISHED)
     }
@@ -271,17 +162,52 @@ impl Pattern {
     }
 
     /// Returns the first match in `text`, as `Pattern.search` does.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_search`] returns the error.
     pub fn search<'t>(&self, text: &'t str) -> Option<Match<'_, 't>> {
-        self.first(Anchor::Search, text).expect(FINISHED)
+        self.try_search(text).expect(FINISHED)
+    }
+
+    /// Returns the first match in `text`, as `Pattern.search` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_search<'t>(&self, text: &'t str) -> Result<Option<Match<'_, 't>>, SearchError> {
+        self.first(Anchor::Search, text)
     }
 
     /// Returns the match at the start of `text`, as `Pattern.match` does.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_match_start`] returns the error.
     pub fn match_start<'t>(&self, text: &'t str) -> Option<Match<'_, 't>> {
-        self.first(Anchor::Start, text).expect(FINISHED)
+        self.try_match_start(text).expect(FINISHED)
+    }
+
+    /// Returns the match at the start of `text`, as `Pattern.match` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_match_start<'t>(&self, text: &'t str) -> Result<Option<Match<'_, 't>>, SearchError> {
+        self.first(Anchor::Start, text)
     }
 
     /// Returns the match that is the whole of `text`, as `Pattern.fullmatch`
     /// does.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_fullmatch`] returns the error.
     pub fn fullmatch<'t>(&self, text: &'t str) -> Option<Match<'_, 't>> {
         self.try_fullmatch(text).expect(FINISHED)
     }
@@ -303,8 +229,21 @@ impl Pattern {
     /// An empty match is one, also straight after another match. After an
     /// empty match the next one starts at the same place if it is not
     /// empty, and one character on otherwise.
+    ///
+    /// # Panics
+    ///
+    /// The iterator panics where the backtracking engine runs out of its
+    /// stack (see the type's Panics); [`Self::try_finditer`] yields the
+    /// error.
     pub fn finditer<'p, 't>(&'p self, text: &'t str) -> Matches<'p, 't> {
-        Matches {
+        Matches(self.try_finditer(text))
+    }
+
+    /// Returns the matches in `text` as [`Self::finditer`] does, each as a
+    /// result: the iterator ends after a [`SearchError`], where the
+    /// backtracking engine runs out of its stack.
+    pub fn try_finditer<'p, 't>(&'p self, text: &'t str) -> TryMatches<'p, 't> {
+        TryMatches {
             pattern: self,
             engine: self.engine(Anchor::Search, text),
             text,
@@ -322,36 +261,88 @@ impl Pattern {
     /// For a pattern with at most one group this is Python's list. For one
     /// with more, Python's list holds a tuple for each match, and this one
     /// holds the items of those tuples in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_findall`] returns the error.
     pub fn findall<'t>(&self, text: &'t str) -> Vec<&'t str> {
+        self.try_findall(text).expect(FINISHED)
+    }
+
+    /// Returns what [`Self::findall`] lists for `text`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_findall<'t>(&self, text: &'t str) -> Result<Vec<&'t str>, SearchError> {
         let mut found = Vec::new();
-        for matched in self.finditer(text) {
+        for matched in self.try_finditer(text) {
+            let matched = matched?;
             if self.tree.groups == 0 {
                 found.push(matched.as_str());
             }
             found.extend((1..=self.tree.groups).map(|group| matched.get(group).unwrap_or("")));
         }
-        found
+        Ok(found)
     }
 
     /// Returns the pieces of `text` between the matches, as `Pattern.split`
     /// does: after each piece but the last come the groups of the match
     /// that ended it, `None` for a group that took no part.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_split`] returns the error.
     pub fn split<'t>(&self, text: &'t str) -> Vec<Option<&'t str>> {
+        self.try_split(text).expect(FINISHED)
+    }
+
+    /// Returns the pieces of `text` that [`Self::split`] returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_split<'t>(&self, text: &'t str) -> Result<Vec<Option<&'t str>>, SearchError> {
         let mut pieces = Vec::new();
         let mut last = 0;
-        for matched in self.finditer(text) {
+        for matched in self.try_finditer(text) {
+            let matched = matched?;
             pieces.push(Some(&text[last..matched.start()]));
             pieces.extend((1..=self.tree.groups).map(|group| matched.get(group)));
             last = matched.end();
         }
         pieces.push(Some(&text[last..]));
-        pieces
+        Ok(pieces)
     }
 
     /// Returns `text` with each match replaced by `replacement`, as
     /// `Pattern.sub` does with a replacement text.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_sub`] returns the error.
     pub fn sub<'t>(&self, replacement: &Replacement, text: &'t str) -> Cow<'t, str> {
-        self.sub_with(text, |matched| {
+        self.try_sub(replacement, text).expect(FINISHED)
+    }
+
+    /// Returns `text` with each match replaced by `replacement`, as
+    /// [`Self::sub`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_sub<'t>(
+        &self,
+        replacement: &Replacement,
+        text: &'t str,
+    ) -> Result<Cow<'t, str>, SearchError> {
+        self.try_sub_with(text, |matched| {
             let mut written = String::new();
             for piece in &replacement.pieces {
                 match piece {
@@ -365,26 +356,47 @@ impl Pattern {
 
     /// Returns `text` with each match replaced by what `replace` returns for
     /// it, as `Pattern.sub` does with a function.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the backtracking engine runs out of its stack (see the
+    /// type's Panics); [`Self::try_sub_with`] returns the error.
     pub fn sub_with<'t, R: AsRef<str>>(
         &self,
         text: &'t str,
-        mut replace: impl FnMut(&Match<'_, 't>) -> R,
+        replace: impl FnMut(&Match<'_, 't>) -> R,
     ) -> Cow<'t, str> {
+        self.try_sub_with(text, replace).expect(FINISHED)
+    }
+
+    /// Returns `text` with each match replaced by what `replace` returns for
+    /// it, as [`Self::sub_with`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_sub_with<'t, R: AsRef<str>>(
+        &self,
+        text: &'t str,
+        mut replace: impl FnMut(&Match<'_, 't>) -> R,
+    ) -> Result<Cow<'t, str>, SearchError> {
         let mut written: Option<String> = None;
         let mut last = 0;
-        for matched in self.finditer(text) {
+        for matched in self.try_finditer(text) {
+            let matched = matched?;
             let written = written.get_or_insert_with(|| String::with_capacity(text.len()));
             written.push_str(&text[last..matched.start()]);
             written.push_str(replace(&matched).as_ref());
             last = matched.end();
         }
-        match written {
+        Ok(match written {
             Some(mut written) => {
                 written.push_str(&text[last..]);
                 Cow::Owned(written)
             }
             None => Cow::Borrowed(text),
-        }
+        })
     }
 
     fn first<'t>(
@@ -473,6 +485,140 @@ impl Pattern {
             compile(&native, Native::Automaton, size_limit)
         }
     }
+}
+
+/// The flags of a pattern: the four of Python's that the gateway takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Flags {
+    /// `re.IGNORECASE`: letters match without regard to case.
+    pub ignore_case: bool,
+    /// `re.MULTILINE`: `^` and `$` also match at the start and the end of
+    /// each line.
+    pub multiline: bool,
+    /// `re.DOTALL`: the dot also matches a newline.
+    pub dot_all: bool,
+    /// `re.VERBOSE`: white space and comments in the pattern are skipped.
+    pub verbose: bool,
+}
+
+/// A construct of Python's patterns outside the set the gateway supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Construct {
+    /// `(?>...)`.
+    AtomicGroup,
+    /// A quantifier with `+` after it, such as `a*+`.
+    PossessiveQuantifier,
+    /// `(?(1)...)`.
+    ConditionalGroup,
+    /// The flag `a`, inline for the pattern or for a group.
+    AsciiFlag,
+    /// `\N{...}`, whether or not Python holds the name, and whatever error
+    /// the pattern holds: without a table of names the gateway cannot tell
+    /// which error Python gives.
+    NamedCharacter,
+    /// A backreference where the ignore-case flag holds.
+    IgnoreCaseBackreference,
+    /// A repeat, of two times or more, of what can match the empty text.
+    EmptyRepeat,
+    /// Groups nested deeper than the gateway compiles.
+    Nesting,
+}
+
+impl fmt::Display for Construct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AtomicGroup => "atomic group",
+            Self::PossessiveQuantifier => "possessive quantifier",
+            Self::ConditionalGroup => "conditional group",
+            Self::AsciiFlag => "flag a",
+            Self::NamedCharacter => "named character",
+            Self::IgnoreCaseBackreference => "backreference under flag i",
+            Self::EmptyRepeat => "repeat of what can match the empty text",
+            Self::Nesting => "groups nested too deep",
+        })
+    }
+}
+
+/// The reason a pattern does not compile.
+#[derive(Debug, thiserror::Error)]
+pub enum CompileError {
+    /// Python does not compile the pattern either.
+    #[error("{}", located(.message, *.position, *.line_column))]
+    Invalid {
+        /// What Python rejects the pattern for, in the words of its `re`,
+        /// but for a group name that holds a quote, a backslash or a
+        /// character `repr` escapes, which Python writes as its `repr`.
+        message: String,
+        /// Where in the pattern, as a count of code points, when Python
+        /// names a place.
+        position: Option<usize>,
+        /// The line and the column of that place, which Python names where
+        /// the pattern holds a newline.
+        line_column: Option<LineColumn>,
+    },
+    /// Python compiles the pattern, and it holds a construct outside the
+    /// supported set; or the pattern names a character.
+    #[error("unsupported construct: {construct}")]
+    Unsupported {
+        /// The first such construct of the pattern.
+        construct: Construct,
+    },
+    /// The pattern is inside the supported set, and the native engine does
+    /// not compile what it translates to, such as a pattern past the size
+    /// limit.
+    #[error("the native engine does not compile the pattern")]
+    Native(#[source] Box<dyn Error + Send + Sync>),
+}
+
+/// The reason a replacement is not one for a pattern.
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidReplacementError {
+    /// Python rejects the replacement with the error of its `re`.
+    #[error("{}", located(.message, *.position, *.line_column))]
+    Invalid {
+        /// What Python rejects the replacement for, in the words of its
+        /// `re`, but for a group name that holds a quote, a backslash or a
+        /// character `repr` escapes, which Python writes as its `repr`.
+        message: String,
+        /// Where in the replacement, as a count of code points, when Python
+        /// names a place.
+        position: Option<usize>,
+        /// The line and the column of that place, which Python names where
+        /// the replacement holds a newline.
+        line_column: Option<LineColumn>,
+    },
+    /// The replacement names a group the pattern does not have, which Python
+    /// rejects with an `IndexError`.
+    #[error("unknown group name {name:?}")]
+    UnknownGroup {
+        /// The name.
+        name: String,
+    },
+}
+
+/// A place in a text of several lines, as Python's `re.error` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineColumn {
+    /// The line, counted from 1.
+    pub line: usize,
+    /// The column, counted in code points from 1.
+    pub column: usize,
+}
+
+/// The reason a search did not finish: the backtracking engine ran out of
+/// the stack that holds the places it may go back to. Python's engine has no
+/// such limit, so it answers where this one does not.
+#[derive(Debug, thiserror::Error)]
+#[error("the backtracking engine ran out of its stack")]
+pub struct SearchError(#[source] fancy_regex::Error);
+
+/// The reason a native engine does not compile a translated pattern.
+#[derive(Debug, thiserror::Error)]
+enum NativeError {
+    #[error(transparent)]
+    Automaton(#[from] regex::Error),
+    #[error(transparent)]
+    Backtracking(#[from] fancy_regex::Error),
 }
 
 /// Where a match of a form may lie.
@@ -729,9 +875,28 @@ impl<'t> Match<'_, 't> {
 }
 
 /// The matches of a pattern in a text, from left to right.
+///
+/// # Panics
+///
+/// The iterator panics where the backtracking engine runs out of its stack
+/// (see [`Pattern`], Panics); [`TryMatches`] yields the error.
 #[derive(Debug)]
 #[must_use = "an iterator finds no match until it is advanced"]
-pub struct Matches<'p, 't> {
+pub struct Matches<'p, 't>(TryMatches<'p, 't>);
+
+impl<'p, 't> Iterator for Matches<'p, 't> {
+    type Item = Match<'p, 't>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|matched| matched.expect(FINISHED))
+    }
+}
+
+/// The matches of a pattern in a text, from left to right, each as a
+/// result. The iterator ends after a [`SearchError`].
+#[derive(Debug)]
+#[must_use = "an iterator finds no match until it is advanced"]
+pub struct TryMatches<'p, 't> {
     pattern: &'p Pattern,
     engine: &'p Engine,
     text: &'t str,
@@ -743,45 +908,51 @@ pub struct Matches<'p, 't> {
     done: bool,
 }
 
-impl<'p, 't> Iterator for Matches<'p, 't> {
-    type Item = Match<'p, 't>;
+impl<'p, 't> TryMatches<'p, 't> {
+    /// Returns the spans of the next match, or `None` where there is none.
+    fn find(&mut self) -> Result<Option<Spans>, SearchError> {
+        let groups = self.pattern.tree.groups;
+        if self.must_advance {
+            if let Some(engine) = &self.pattern.advancing
+                && let Some(spans) = engine.search(self.text, self.at, groups, Anchor::Start)?
+            {
+                return Ok(Some(spans));
+            }
+            match self.text[self.at..].chars().next() {
+                Some(c) => self.at += c.len_utf8(),
+                None => return Ok(None),
+            }
+        }
+        self.engine
+            .search(self.text, self.at, groups, Anchor::Search)
+    }
+}
+
+impl<'p, 't> Iterator for TryMatches<'p, 't> {
+    type Item = Result<Match<'p, 't>, SearchError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
             return None;
         }
-        let groups = self.pattern.tree.groups;
-        let mut found = None;
-        if self.must_advance {
-            found = self.pattern.advancing.as_ref().and_then(|engine| {
-                engine
-                    .search(self.text, self.at, groups, Anchor::Start)
-                    .expect(FINISHED)
-            });
-            if found.is_none() {
-                match self.text[self.at..].chars().next() {
-                    Some(c) => self.at += c.len_utf8(),
-                    None => self.done = true,
-                }
+        let spans = match self.find() {
+            Ok(Some(spans)) => spans,
+            Ok(None) => {
+                self.done = true;
+                return None;
             }
-        }
-        if found.is_none() && !self.done {
-            found = self
-                .engine
-                .search(self.text, self.at, groups, Anchor::Search)
-                .expect(FINISHED);
-        }
-        let Some(spans) = found else {
-            self.done = true;
-            return None;
+            Err(error) => {
+                self.done = true;
+                return Some(Err(error));
+            }
         };
         self.must_advance = spans.whole.is_empty();
         self.at = spans.whole.end;
-        Some(Match {
+        Some(Ok(Match {
             pattern: self.pattern,
             text: self.text,
             spans,
-        })
+        }))
     }
 }
 
@@ -827,11 +998,15 @@ pub fn escape(text: &str) -> Cow<'_, str> {
     Cow::Owned(escaped)
 }
 
-/// Words Python's error: the message, with the position where there is one.
-fn located(message: &str, position: Option<usize>) -> String {
-    match position {
-        Some(position) => format!("{message} at position {position}"),
-        None => String::from(message),
+/// Words Python's error: the message, with the position where there is one,
+/// and the line and the column where Python names them too.
+fn located(message: &str, position: Option<usize>, line_column: Option<LineColumn>) -> String {
+    match (position, line_column) {
+        (Some(position), Some(LineColumn { line, column })) => {
+            format!("{message} at position {position} (line {line}, column {column})")
+        }
+        (Some(position), None) => format!("{message} at position {position}"),
+        (None, _) => String::from(message),
     }
 }
 
@@ -869,10 +1044,15 @@ mod tests {
     #[test_case("(?m)a$", "a\nb\n", false; "dollar under multiline")]
     #[test_case("(?=a)a", "a", true; "lookahead")]
     #[test_case(r"(a)\1", "aa", true; "backreference")]
-    fn a_form_runs_on_the_engine_it_needs(pattern: &str, text: &str, backtracks: bool) {
-        let pattern = Pattern::new(pattern, Flags::default()).expect("the pattern should compile");
+    fn a_form_runs_on_the_engine_it_needs(
+        pattern: &str,
+        text: &str,
+        backtracks: bool,
+    ) -> anyhow::Result<()> {
+        let pattern = Pattern::new(pattern, Flags::default())?;
         let engine = pattern.engine(Anchor::Search, text);
         assert_eq!(matches!(engine, Engine::Backtracking(_)), backtracks);
+        Ok(())
     }
 
     /// Checks both sides of the nesting the gateway compiles, on the pattern
@@ -882,9 +1062,8 @@ mod tests {
     /// not compile, so no deeper limit would hold.
     #[test_case(r"\b"; "word boundary")]
     #[test_case("$"; "end")]
-    fn the_nesting_limit_is_the_deepest_that_compiles(leaf: &str) {
-        let pattern = Pattern::new(&deepest(NESTING_LIMIT, leaf), Flags::default())
-            .expect("the pattern at the limit should compile");
+    fn the_nesting_limit_is_the_deepest_that_compiles(leaf: &str) -> anyhow::Result<()> {
+        let pattern = Pattern::new(&deepest(NESTING_LIMIT, leaf), Flags::default())?;
         for text in ["y", "y\n", "é y\ny\n"] {
             for anchor in [Anchor::Search, Anchor::Start, Anchor::Whole] {
                 let engine = pattern.engine(anchor, text);
@@ -898,9 +1077,7 @@ mod tests {
                 construct: Construct::Nesting
             })
         ));
-        let tree = parse::parse(&past, Flags::default())
-            .tree
-            .expect("the parser should read one level past the limit");
+        let tree = parse::parse(&past, Flags::default()).tree?;
         let native = translate::translate(&tree, Boundary::Spelled, Dollar::Spelled);
         assert!(
             compile(
@@ -910,6 +1087,7 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
     }
 
     /// Returns the pattern whose translation nests deepest for `depth`:

@@ -227,7 +227,9 @@ impl Drop for Reader<'_> {
 
 /// A text that the reader does not read to the end of its stream.
 ///
-/// The classes, the problems and the contexts are those of libyaml 0.2.5.
+/// The classes, the problems and the contexts are those of libyaml 0.2.5. A
+/// problem and a context are kept as libyaml's words, which a finding prints
+/// and a reader of the error decides by.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadError {
     /// A character that YAML allows in no stream, such as a control
