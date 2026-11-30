@@ -439,10 +439,10 @@ _LINE_OPENINGS = (
 _LINE_PIECES = (
     'k: ', 'key:', '"q k": ', "'k': ", 'a.b: ', '&a ', '!t ', '!!str ', '&a !t ',
     '"a"', "'a'", '"a\\"b"', "'it''s'", "'Bob's #1 hit'", '"a # b"', "'a #b'",
-    '"open', "'open", '"\\\\"', '"a\\', "''", '""', '"\xe9"', "'中'",
+    '"open', "'open", '"\\\\"', '"a\\', "''", '""', '"\xe9"', "'\u4e2d'",
     '[', ']', '{', '}', '[a, b]', '{k: v}', ', ', ',', ': ', ':', '- ', '? ',
     ' #', ' # c', '#', '\t# c', '#x', 'a', "rock 'n roll", 'null', '~', 'v',
-    '\xe9', '\U0001f600', ' ', '  ', '\t', '\xa0', '　', '|', '>-', '|2',
+    '\xe9', '\U0001f600', ' ', '  ', '\t', '\xa0', '\u3000', '|', '>-', '|2',
     '>+',
 )  # fmt: skip
 # values a key line holds that read as no value, or as one only under a tag,
