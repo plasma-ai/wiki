@@ -102,10 +102,10 @@ pub fn relpath(path: &str, start: &str) -> String {
 /// the target is absolute. A part that is no link is kept as it is typed,
 /// in the case it is typed in, whatever case the file system gives the name
 /// it finds, and so is a part that cannot be read, a missing one among
-/// them, with every part after it. A `..` takes out the part before it,
-/// once the links before it are resolved. A link met again before its own
-/// target is resolved closes a loop, and is kept as it is. A relative path
-/// is read from the working folder.
+/// them, with the parts after it read on from there. A `..` takes out the
+/// part before it, once the links before it are resolved. A link met again
+/// before its own target is resolved closes a loop, and is kept as it is. A
+/// relative path is read from the working folder.
 ///
 /// `pathlib`'s `Path.resolve` gives this path too: in the oracle's
 /// interpreter it is `realpath` of the text of the path, which holds no `.`
