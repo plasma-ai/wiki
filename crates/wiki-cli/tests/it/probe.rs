@@ -219,6 +219,7 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     let requests = [
         r#"{"name": "LINK_ROW", "args": {"text": "[[\u00e9|b]]: c"}}"#,
         r#"{"name": "HEADING", "args": {"text": " # a\n # b"}}"#,
+        r#"{"name": "JSON_NESTING_TOKEN", "args": {"text": "[\"[\", {\"a\\\"]\": [1]}"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
         r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
@@ -232,6 +233,7 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":{"finditer":[[[[0,10],[2,3],[4,5],[9,10]],[]]],"fullmatch":[[[0,10],[2,3],[4,5],[9,10]],[]],"match":[[[0,10],[2,3],[4,5],[9,10]],[]],"search":[[[0,10],[2,3],[4,5],[9,10]],[]]}}
     {"returned":{"finditer":[],"fullmatch":null,"match":null,"search":null}}
+    {"returned":{"finditer":[[[[0,1]],[]],[[[1,4]],[]],[[[6,7]],[]],[[[7,13]],[]],[[[15,16]],[]],[[[17,18]],[]],[[[18,19]],[]]],"fullmatch":null,"match":[[[0,1]],[]],"search":[[[0,1]],[]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"finditer":[[[[0,8]],[]]],"fullmatch":null,"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,8]],[]]}}
     {"returned":{"finditer":[[[[0,5]],[]]],"fullmatch":null,"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,5]],[]]}}
@@ -437,8 +439,8 @@ fn a_text_function_answers_as_python_does() -> TestResult {
 /// bits, as JSON text; each refusal in v1's order and words and a syntax
 /// error in the scanner's; the `repr` of what `json.loads` reads; the text
 /// `json.dumps` writes under two sets of options; the error of an integer
-/// past Python's digit limit, and a refusal of each text the plain reader
-/// does not hold; a float given as `float.hex` writes it; and a refusal of
+/// past Python's digit limit and a syntax error of the plain reader, and a
+/// refusal of each text it does not hold; a float given as `float.hex` writes it; and a refusal of
 /// each argument of the wrong type.
 #[test]
 fn a_json_or_float_function_answers_as_python_does() -> TestResult {
@@ -464,12 +466,14 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
         r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\\u007f\"], \"a\": {}}", "indent": 2, "sort_keys": true, "ensure_ascii": true}}"#,
         r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\"], \"a\": {}}", "indent": null, "sort_keys": false, "ensure_ascii": false}}"#,
         &digits,
+        r#"{"name": "json_repr", "args": {"text": "[1 2]"}}"#,
         r#"{"name": "json_repr", "args": {"text": "[\"\\ud800\"]"}}"#,
         &deep,
         r#"{"name": "float_repr", "args": {"value": "0x1.0000000000000p-17"}}"#,
         r#"{"name": "float_repr", "args": {"value": "-0x0.0p+0"}}"#,
         r#"{"name": "float_repr", "args": {"value": "0x0.0000000000001p-1022"}}"#,
         r#"{"name": "float_repr", "args": {"value": "-inf"}}"#,
+        r#"{"name": "float_repr", "args": {"value": "inf"}}"#,
         r#"{"name": "float_format_1f", "args": {"value": "0x1.4000000000000p+0"}}"#,
         r#"{"name": "float_format_1f", "args": {"value": "nan"}}"#,
         r#"{"name": "format_words", "args": {"count": 1050}}"#,
@@ -493,12 +497,14 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     {"returned":"{\n  \"a\": {},\n  \"b\": [\n    1.5,\n    \"\\u00e9\\ud83d\\ude00\\u007f\"\n  ]\n}"}
     {"returned":"{\"b\": [1.5, \"é😀\"], \"a\": {}}"}
     {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
+    {"raised":"JSONDecodeError","text":"Expecting ',' delimiter: line 1 column 4 (char 3)"}
     {"refused":"lone surrogate '\\ud800' in a string, which the engine does not hold"}
     {"refused":"nested more than 512 levels deep, past the engine's limit"}
     {"returned":"7.62939453125e-06"}
     {"returned":"-0.0"}
     {"returned":"5e-324"}
     {"returned":"-inf"}
+    {"returned":"inf"}
     {"returned":"1.2"}
     {"returned":"nan"}
     {"returned":"1.1k"}

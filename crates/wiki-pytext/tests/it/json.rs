@@ -67,8 +67,9 @@ struct Unparsed {
 }
 
 /// Texts Python's scanner rejects: one or more for each problem it names,
-/// then places past a character of two and of four bytes, on a later line
-/// and after a carriage return.
+/// an exponent given back where no digit follows it, then places past a
+/// character of two and of four bytes, on a later line and after a carriage
+/// return.
 const UNPARSED: &[Unparsed] = &[
     Unparsed {
         text: "",
@@ -97,6 +98,18 @@ const UNPARSED: &[Unparsed] = &[
     Unparsed {
         text: r#"{"a": 1, }"#,
         message: "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
+    },
+    Unparsed {
+        text: "-",
+        message: "Expecting value: line 1 column 1 (char 0)",
+    },
+    Unparsed {
+        text: "[1e]",
+        message: "Expecting ',' delimiter: line 1 column 3 (char 2)",
+    },
+    Unparsed {
+        text: "[1.5E-]",
+        message: "Expecting ',' delimiter: line 1 column 5 (char 4)",
     },
     Unparsed {
         text: "[1, ]",
@@ -176,6 +189,34 @@ const UNPARSED: &[Unparsed] = &[
     },
 ];
 
+/// A JSON text Python reads, with the `repr` CPython 3.14 writes for the
+/// value and the text `json.dumps` writes for it under its defaults.
+struct Read {
+    text: &'static str,
+    repr: &'static str,
+    dumped: &'static str,
+}
+
+/// Texts that hold every escape, constant and kind of value, and a key named
+/// again, which no draw is sure to reach together.
+const READ: &[Read] = &[
+    Read {
+        text: r#"[null, true, false, [], {}, "\"\\\/\b\f\n\r\t\u0001\u00e9"]"#,
+        repr: r#"[None, True, False, [], {}, '"\\/\x08\x0c\n\r\t\x01é']"#,
+        dumped: r#"[null, true, false, [], {}, "\"\\/\b\f\n\r\t\u0001\u00e9"]"#,
+    },
+    Read {
+        text: "[NaN, Infinity, -Infinity, 1E+2, 1e-2, -0, 12]",
+        repr: "[nan, inf, -inf, 100.0, 0.01, 0, 12]",
+        dumped: "[NaN, Infinity, -Infinity, 100.0, 0.01, 0, 12]",
+    },
+    Read {
+        text: r#"{"b": 1, "a": [1, {"c": 2}], "b": [2]}"#,
+        repr: "{'b': [2], 'a': [1, {'c': 2}]}",
+        dumped: r#"{"b": [2], "a": [1, {"c": 2}]}"#,
+    },
+];
+
 /// Returns `levels` arrays and objects nested in turn, around a number.
 fn nested(levels: usize) -> String {
     let opens: String = (0..levels)
@@ -200,6 +241,24 @@ fn a_text_python_rejects_is_a_syntax_error_where_python_says() {
             let said = matches!(&strict, Err(StrictLoadError::Syntax(error)) if error.to_string() == unparsed.message)
                 && matches!(&plain, Err(LoadError::Syntax(error)) if error.to_string() == unparsed.message);
             (!said).then(|| format!("{:?}: {strict:?}, {plain:?}", unparsed.text))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Checks that the plain reader reads each text into the value Python reads,
+/// by its `repr`, and that the writer writes it as `json.dumps` does.
+#[test]
+fn a_text_python_reads_is_read_and_written_as_python_does() {
+    let wrong: Vec<String> = READ
+        .iter()
+        .filter_map(|read| {
+            let value = json::loads(read.text);
+            let said = value.as_ref().is_ok_and(|value| {
+                value.py_repr() == read.repr
+                    && json::dumps(value, DumpOptions::default()) == read.dumped
+            });
+            (!said).then(|| format!("{:?}: {value:?}", read.text))
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");

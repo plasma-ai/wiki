@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod float;
 mod json;
 mod oracle;
 mod re;
