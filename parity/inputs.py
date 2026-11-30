@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import random
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -180,6 +181,12 @@ _REFERENCES = (
     'x', '-', ' ', '\xe9', '\\1', '\\2', '\\g<0>', '\\g<1>', '\\g<2>', '\\g<n1>', '\\g<n2>',
     '\\n', '\\t', '\\\\', '\\g<nope>', '\\9', '\\g<1', '\\g<>', '\\q', '\\', '\\01', '\\x41',
 )  # fmt: skip
+# a stated count of a repeat, and the counts a drawn pattern keeps below:
+# a second engine refuses a pattern whose compiled form passes its size limit,
+# which no judge can tell from Python's side, and Python itself refuses a
+# count of 2**32 - 1 or more
+_COUNT = re.compile(r'\{(\d*)(?:,(\d*))?\}')
+_COUNTS = range(1_000, 2**32 - 1)
 # the separators of the words of a page name
 _SEPARATORS = ('', '', '-', '_', ' ', '.')
 # what groups nested around one of a second engine's nesting limits open
@@ -504,10 +511,14 @@ def _drawable(pattern: str) -> bool:
 
     It holds no half of a surrogate pair, which a pattern of v1 that names
     the surrogates by escapes holds, and it names no character and no flag
-    ``u``.
+    ``u``. Nor does it state a count that Python takes and that may take a
+    second engine past its size limit.
     """
     if not held(pattern):
         return False
+    for found in _COUNT.finditer(pattern):
+        if any(count and (int(count) in _COUNTS) for count in found.groups()):
+            return False
     escaped = False
     for char in pattern:
         if escaped and (char == 'N'):
