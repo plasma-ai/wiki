@@ -7,9 +7,10 @@
 //! in another case than the file's, on a file system that folds case or
 //! not. They also pin a relative path, which the differential never gives,
 //! a `..` past the root, which no drawn tree climbs to, a link target that is
-//! not UTF-8, which the probe's JSON cannot carry, and what the Rust shape
-//! adds: a parsed path parses to itself. Each answer of Python's is CPython
-//! 3.14.6's.
+//! not UTF-8, which the probe's JSON cannot carry, one answer of each form
+//! the text functions and `pathlib`'s changes give, so the crate's own tests
+//! reach each of them, and what the Rust shape adds: a parsed path parses to
+//! itself. Each answer of Python's is CPython 3.14.6's.
 
 use std::env;
 use std::ffi::OsStr;
@@ -190,6 +191,141 @@ fn a_relative_path_is_read_from_the_working_folder() -> TestResult {
     );
     assert_eq!(path::realpath(Path::new(""))?, here);
     Ok(())
+}
+
+/// Checks one answer of each form the text functions and `pathlib`'s
+/// changes give: a path that comes to nothing, the parent of a path of no
+/// name, a join onto the root and onto a relative path, a path relative to
+/// itself and to a path it is not below, and each name `with_name` and
+/// `with_suffix` refuse, with `None` where Python raises a `ValueError`.
+#[test]
+fn a_path_is_changed_as_pathlib_changes_it() {
+    let parsed = PurePath::new;
+    let text = |path: Option<PurePath>| path.map(|path| path.to_string());
+    let answers = [
+        ("normpath ''", Some(path::normpath("")), Some(".")),
+        ("normpath 'a/..'", Some(path::normpath("a/..")), Some(".")),
+        (
+            "relpath '/a/b' '/a/b/'",
+            Some(path::relpath("/a/b", "/a/b/")),
+            Some("."),
+        ),
+        (
+            "parent '/'",
+            Some(parsed("/").parent().to_string()),
+            Some("/"),
+        ),
+        (
+            "parent ''",
+            Some(parsed("").parent().to_string()),
+            Some("."),
+        ),
+        (
+            "parents 'a/b'",
+            Some(
+                parsed("a/b")
+                    .parents()
+                    .map(|parent| parent.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            Some("a ."),
+        ),
+        (
+            "'a' / 'b'",
+            Some(parsed("a").joinpath("b").to_string()),
+            Some("a/b"),
+        ),
+        (
+            "'/' / 'b'",
+            Some(parsed("/").joinpath("b").to_string()),
+            Some("/b"),
+        ),
+        (
+            "'a' / '/b'",
+            Some(parsed("a").joinpath("/b").to_string()),
+            Some("/b"),
+        ),
+        (
+            "'/a/b' relative to '/a'",
+            text(parsed("/a/b").relative_to(&parsed("/a"))),
+            Some("b"),
+        ),
+        (
+            "'/a/b' relative to '/a/b'",
+            text(parsed("/a/b").relative_to(&parsed("/a/b"))),
+            Some("."),
+        ),
+        (
+            "'/a/b' relative to '/c'",
+            text(parsed("/a/b").relative_to(&parsed("/c"))),
+            None,
+        ),
+        (
+            "'a' relative to '/a'",
+            text(parsed("a").relative_to(&parsed("/a"))),
+            None,
+        ),
+        (
+            "'a' relative to 'a/b'",
+            text(parsed("a").relative_to(&parsed("a/b"))),
+            None,
+        ),
+        (
+            "'a/b.md' with name 'c'",
+            text(parsed("a/b.md").with_name("c")),
+            Some("a/c"),
+        ),
+        (
+            "'b' with name 'c'",
+            text(parsed("b").with_name("c")),
+            Some("c"),
+        ),
+        ("'a' with name ''", text(parsed("a").with_name("")), None),
+        (
+            "'a' with name 'b/c'",
+            text(parsed("a").with_name("b/c")),
+            None,
+        ),
+        ("'a' with name '.'", text(parsed("a").with_name(".")), None),
+        ("'/' with name 'x'", text(parsed("/").with_name("x")), None),
+        (
+            "'a/b.md' with suffix ''",
+            text(parsed("a/b.md").with_suffix("")),
+            Some("a/b"),
+        ),
+        (
+            "'a/b' with suffix '.md'",
+            text(parsed("a/b").with_suffix(".md")),
+            Some("a/b.md"),
+        ),
+        (
+            "'a/b' with suffix 'md'",
+            text(parsed("a/b").with_suffix("md")),
+            None,
+        ),
+        (
+            "'a/b' with suffix '.'",
+            text(parsed("a/b").with_suffix(".")),
+            Some("a/b."),
+        ),
+        (
+            "'/' with suffix '.md'",
+            text(parsed("/").with_suffix(".md")),
+            None,
+        ),
+        (
+            "'a/..md' with suffix ''",
+            text(parsed("a/..md").with_suffix("")),
+            Some("a/..md"),
+        ),
+    ];
+    let wrong: Vec<String> = answers
+        .iter()
+        .filter(|(_, got, expected)| got.as_deref() != *expected)
+        .map(|(label, got, expected)| format!("{label}: {got:?}, not {expected:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Checks that `relpath` takes only absolute paths, which are all v1 gives

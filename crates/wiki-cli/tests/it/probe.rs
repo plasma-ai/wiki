@@ -620,8 +620,9 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
 /// 3.14.6: a normal form that keeps two separators that open a path, a
 /// path read from another, a name that opens with dots, a path that is no
 /// subpath, a root that has no name, a loop of links and an absolute link
-/// below a tree, a NUL, and the refusal of a relative path for `relpath`
-/// and of a tree entry that is no folder, file or link.
+/// below a tree, a path that climbs out of its tree past a file, a NUL, and
+/// the refusal of a relative path for `relpath`, of a tree entry that is no
+/// folder, file or link, and of a tree that is no list of lists.
 #[test]
 fn a_path_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -636,9 +637,12 @@ fn a_path_function_answers_as_python_does() -> TestResult {
         r#"{"name": "pathlib_with_suffix", "args": {"path": "a/..b", "suffix": ".md"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [["dir", "d"], ["link", "l", "d"], ["link", "x", "x"]], "path": "l/new/../../x/y"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [["dir", "d"], ["link", "a", "/d/e"]], "path": "a//f/.."}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": [["file", "f"]], "path": "f/../../x"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [], "path": "a\u0000"}}"#,
         r#"{"name": "os_path_relpath", "args": {"path": "a", "start": "/a"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [["fifo", "a"]], "path": "a"}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": ["a"], "path": "a"}}"#,
+        r#"{"name": "os_path_realpath", "args": {"tree": "a", "path": "a"}}"#,
     ];
     let path = sandbox.work().join("requests");
     fs::write(&path, requests.join("\n") + "\n")?;
@@ -657,9 +661,12 @@ fn a_path_function_answers_as_python_does() -> TestResult {
     {"returned":"a/..b.md"}
     {"returned":["<root>/x/y","<root>/x/y"]}
     {"returned":["<root>/d/e","<root>/d/e"]}
+    {"returned":["[ROOT]/work/x","[ROOT]/work/x"]}
     {"raised":"ValueError","text":"lstat: embedded null character in path"}
     {"invalid":"the argument for `path` is not an absolute path"}
     {"invalid":"the argument for `tree` is not a list of folders, files and links"}
+    {"invalid":"the argument for `tree` is not a list of lists of strings"}
+    {"invalid":"the argument for `tree` is not a list of lists of strings"}
     "#);
     Ok(())
 }

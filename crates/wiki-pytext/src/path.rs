@@ -137,10 +137,9 @@ pub fn realpath(path: &Path) -> Result<PathBuf, RealpathError> {
             .into_vec()
     };
     let mut seen: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
-    while parts > 0 {
-        let Some(pending) = rest.pop() else {
-            break;
-        };
+    while parts > 0
+        && let Some(pending) = rest.pop()
+    {
         let name = match pending {
             Pending::Part(name) => name,
             Pending::Resolved(link) => {
@@ -160,8 +159,8 @@ pub fn realpath(path: &Path) -> Result<PathBuf, RealpathError> {
             }
             continue;
         }
-        // NOTE: Python's lstat refuses a NUL, and Rust's reads it as a failed
-        // call, which this function reads as a missing part.
+        // NOTE: Python's lstat refuses a NUL, and Rust's `read_link` reads it
+        // as a failed call, which this function reads as a missing part.
         if name.contains(&0) {
             return Err(RealpathError::EmbeddedNull);
         }
@@ -170,21 +169,18 @@ pub fn realpath(path: &Path) -> Result<PathBuf, RealpathError> {
             joined.push(b'/');
         }
         joined.extend_from_slice(&name);
-        let is_link = fs::symlink_metadata(OsStr::from_bytes(&joined))
-            .is_ok_and(|metadata| metadata.file_type().is_symlink());
-        if !is_link {
+        // NOTE: Python calls `lstat` before it looks a link up among those
+        // it has met and `readlink` after; `read_link` fails wherever either
+        // fails or the part is no link, so one call does for both.
+        let Ok(target) = fs::read_link(OsStr::from_bytes(&joined)) else {
             resolved = joined;
             continue;
-        }
+        };
         if let Some(known) = seen.get(&joined) {
             // A link whose target is not resolved yet closes a loop.
             resolved = known.clone().unwrap_or(joined);
             continue;
         }
-        let Ok(target) = fs::read_link(OsStr::from_bytes(&joined)) else {
-            resolved = joined;
-            continue;
-        };
         let target = target.into_os_string().into_vec();
         if target.starts_with(b"/") {
             resolved = b"/".to_vec();
