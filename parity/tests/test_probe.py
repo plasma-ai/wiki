@@ -9,6 +9,7 @@ differently, and reads how the run reports it.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import pathlib
@@ -46,9 +47,15 @@ __all__ = [
     'test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding',
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
+    'test_pattern_is_held_to_what_re_finds_with_its_text',
+    'test_pattern_that_finds_otherwise_shows_the_case',
+    'test_pattern_answer_is_held_to_its_listing_and_its_template',
+    'test_pattern_no_drawn_case_reaches_is_a_finding',
+    'test_template_is_built_from_the_pieces_of_the_format_map',
     'test_pools_hold_every_block_and_every_index',
     'test_every_value_of_a_pool_is_a_case',
     'test_function_given_no_corpus_case_is_a_finding',
+    'test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus',
     'test_character_table_is_held_at_every_code_point',
     'test_given_requests_are_cases_of_their_own',
     'test_given_request_for_a_function_the_run_does_not_compare_is_refused',
@@ -63,7 +70,9 @@ __all__ = [
 # `listed` is what it lists and `twice` the names it lists a second time,
 # `edits` the answer it gives to a request in v1's place (`die` ends it
 # there), `tables` the character tables it answers for, each with the code
-# points it leaves out, `log` a file it writes every request to, and `exit`
+# points it leaves out, `patterns` the patterns it answers for, each with
+# what it lists for the pattern, the text it runs or builds and the
+# operations it answers, `log` a file it writes every request to, and `exit`
 # the code it ends with once it has answered every request
 _STANDIN = """
 import json, os, pathlib, sys, unicodedata
@@ -76,7 +85,8 @@ if sys.argv[2:] == ['--version']:
 assert sys.argv[2] == '_probe'
 if sys.argv[3:] == ['--list']:
     for name, rust in settings['listed'].items():
-        print(json.dumps({{'name': name, 'rust': rust}}))
+        stated = settings['patterns'].get(name, {{}}).get('listed', {{}})
+        print(json.dumps({{'name': name, 'rust': rust, **stated}}))
     for name in settings['twice']:
         print(json.dumps({{'name': name, 'rust': settings['listed'][name]}}))
     sys.exit(0)
@@ -113,11 +123,32 @@ for line in sys.stdin.buffer:
             else:
                 entries.append([point, point])
         answer = {{'returned': entries}}
+    elif request['name'] in settings['patterns']:
+        mine = settings['patterns'][request['name']]
+        text = mine['runs']
+        if mine['builds']:
+            key = request['args']['key'] if mine['key'] is None else mine['key']
+            key_line = functions['_key_pattern'](key)
+            text = mine['builds'].replace('KEY_LINE', key_line)
+        found = parity_probe.pattern_spans(text, mine['flags'], request['args']['text'])
+        found = dict(zip(('search', 'match', 'fullmatch', 'finditer'), found))
+        answer = {{'returned': {{name: found[name] for name in mine['answers']}}}}
+        if mine['builds']:
+            stated = text if mine['states'] is None else mine['states']
+            answer['returned']['pattern'] = stated
     else:
         answer = parity_probe._answer(functions, request)
     print(json.dumps(answer, sort_keys=True), flush=True)
 sys.exit(settings['exit'])
 """
+# what v1 builds for a key after the pattern of the key's line, for the
+# stand-in's template test: the extent of a field with a value, and the body
+# of a block scalar
+_VALUED = 'KEY_LINE.*\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*'
+_BLOCK = (
+    'KEY_LINE[^\\S\\n]*(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n'
+    '((?:[ \\t]+.*\\n|[ \\t]*\\n)*)'
+)
 # the calls of two format tests, as the recorder leaves them: one names
 # every argument by position, and one leaves three parameters to their
 # defaults
@@ -176,6 +207,7 @@ def _engine(
     twice: Sequence[str] = (),
     edits: Sequence[tuple[Mapping[str, Any], Any]] = (),
     tables: Optional[Mapping[str, Sequence[int]]] = None,
+    patterns: Optional[Mapping[str, Mapping[str, Any]]] = None,
     identity: Optional[Mapping[str, str]] = None,
     log: Optional[pathlib.Path] = None,
     code: int = 0,
@@ -192,6 +224,15 @@ def _engine(
         edits: Pairs of a request and the answer the stand-in gives it.
         tables: The character tables the stand-in answers for, each with
             the code points it leaves out.
+        patterns: The patterns the stand-in answers for besides, by probe
+            name, each with what it does otherwise than a faithful engine:
+            the ``pattern``, the ``flags`` and the ``operations`` it lists,
+            the text it ``runs`` in the place of its row's, the text it
+            ``builds`` for a key, with ``KEY_LINE`` where v1's pattern of
+            the key's line goes, the ``key`` it builds that line for in
+            the place of the request's, what it ``states`` as the text it
+            built in the place of the text it runs, and the operations it
+            ``answers``.
         identity: The identity record the side owes and never writes.
         log: File the stand-in writes every request it reads to.
         code: The exit code of a run that answered every request.
@@ -202,9 +243,33 @@ def _engine(
     }
     names = tmp_path / 'standin-names.json'
     names.write_text(json.dumps(probe.counterparts(named)), encoding='utf-8')
+    # a faithful engine lists a pattern as its row states it, and runs that text
+    answered = {}
+    for name, mine in (patterns or {}).items():
+        stated = probe.patterns(named)[name]
+        homes[name] = mine.get('rust', stated.home.rust[0])
+        text = None if stated.built else stated.pattern.text
+        stating = {
+            'pattern': mine.get('pattern', text),
+            'flags': mine.get('flags', stated.flags),
+            'operations': mine.get('operations', list(stated.home.operations)),
+        }
+        answered[name] = {
+            'listed': {
+                key: value for key, value in stating.items() if value is not None
+            },
+            'runs': mine.get('runs', text),
+            'builds': mine.get('builds', ''),
+            'key': mine.get('key'),
+            'states': mine.get('states'),
+            'flags': stated.flags,
+            'answers': mine.get('answers', stating['operations']),
+        }
+    listed = [*listed, *answered]
     settings = {
         'names': f'{names}',
         'listed': {name: homes.get(name, f'wiki_pytext::{name}') for name in listed},
+        'patterns': answered,
         'twice': list(twice),
         'edits': {
             json.dumps(request, sort_keys=True): answer for request, answer in edits
@@ -855,11 +920,16 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     """What an engine lists is held to the format map and the routing table.
 
     A function has to be where its row sends it, and something of v1 has to
-    stand behind every name: a function of the reference side, or a
-    character table. A test routed to a function the engine does not answer
-    for is a finding. Under ``every``, so is each name that waits.
+    stand behind every name: a function of the reference side, a character
+    table, or a pattern text of the format map. A pattern is listed with
+    the text and the flags of its row, or with the flags alone where the
+    engine builds the text for a key, and with the operations its row
+    states, which for a hand scanner are the ones it offers. A test
+    routed to a function the engine does not answer for is a finding.
+    Under ``every``, so is each name that waits.
     """
     known = {'quote': {}, 'nfc': {}}
+    stated = probe.patterns(named)
     listed = {
         'quote': {'name': 'quote', 'rust': 'wiki_format::quote'},
         'nfc': {'name': 'nfc', 'rust': 'wiki_pytext::unicode::nfc'},
@@ -867,7 +937,51 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
             'name': 'WHITESPACE',
             'rust': 'wiki_pytext::unicode::WHITESPACE',
         },
-        'KEY_LINE': {'name': 'KEY_LINE', 'rust': 'wiki_format::patterns::KEY_LINE'},
+        'KEY_LINE': {
+            'name': 'KEY_LINE',
+            'rust': 'wiki_format::patterns::KEY_LINE',
+            'pattern': stated['KEY_LINE'].pattern.text,
+            'flags': '',
+            'operations': ['search', 'match', 'fullmatch', 'finditer'],
+        },
+        'FENCE_OPEN': {
+            'name': 'FENCE_OPEN',
+            'rust': 'wiki_format::patterns::FENCE_OPEN',
+            'pattern': stated['FENCE_OPEN'].pattern.text,
+            'flags': '',
+            'operations': ['match'],
+        },
+        'key_value': {
+            'name': 'key_value',
+            'rust': 'wiki_format::patterns::key_value',
+            'flags': 'm',
+            'operations': ['search'],
+        },
+        'LINE_BOM': {
+            'name': 'LINE_BOM',
+            'rust': 'wiki_format::LINE_BOM',
+            'pattern': '^\\ufeff',
+            'flags': '',
+            'operations': ['search', 'scan'],
+        },
+        'HEADING': {
+            'name': 'HEADING',
+            'rust': 'wiki_format::patterns::HEADING',
+            'pattern': '^ {0,3}# (.+)',
+            'flags': '',
+            'operations': [],
+        },
+        'plain_body': {
+            'name': 'plain_body',
+            'rust': 'wiki_format::patterns::plain_body',
+            'pattern': 'a text',
+            'flags': 'm',
+            'operations': ['search'],
+        },
+        'NO_SUCH_PATTERN': {
+            'name': 'NO_SUCH_PATTERN',
+            'rust': 'wiki_format::patterns::X',
+        },
     }
     routes = {
         't::held': Route(
@@ -880,9 +994,41 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     }
     findings, waiting = probe.hold(listed, known, named, routes=routes)
     home = "at wiki_format::quote, and the format map names ['wiki_format::frontmatter::scalar::quote']"
+    operations = (
+        "and the format map states ['search', 'match', 'fullmatch', 'finditer']"
+    )
+    heading = stated['HEADING'].pattern.text
     assert findings == [
         probe.Finding('home', 'quote', home),
-        probe.Finding('counterpart', 'KEY_LINE', 'nothing of v1 stands behind it'),
+        probe.Finding('operations', 'key_value', f"['search'] listed, {operations}"),
+        probe.Finding(
+            'literal',
+            'LINE_BOM',
+            "the flags '' listed, and the format map states 'm'",
+        ),
+        probe.Finding(
+            'operations', 'LINE_BOM', f"['search', 'scan'] listed, {operations}"
+        ),
+        probe.Finding(
+            'home',
+            'LINE_BOM',
+            "at wiki_format::LINE_BOM, and the format map names ['wiki_format::patterns::LINE_BOM']",
+        ),
+        probe.Finding(
+            'literal',
+            'HEADING',
+            f"'^ {{0,3}}# (.+)' listed, and the format map states {heading!r}",
+        ),
+        probe.Finding('operations', 'HEADING', f'[] listed, {operations}'),
+        probe.Finding(
+            'literal',
+            'plain_body',
+            "'a text' listed, and the format map states a template",
+        ),
+        probe.Finding('operations', 'plain_body', f"['search'] listed, {operations}"),
+        probe.Finding(
+            'counterpart', 'NO_SUCH_PATTERN', 'nothing of v1 stands behind it'
+        ),
         probe.Finding(
             'routed',
             'words',
@@ -892,11 +1038,273 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     assert 'quote' not in waiting['functions']
     assert 'unquote' in waiting['functions']
     assert 'KEY_LINE' not in waiting['patterns']
+    assert 'LINK_ROW' in waiting['patterns']
     assert waiting['routed'] == []
     # every name that waits fails a run that holds an engine to the whole map
     strict, _ = probe.hold(listed, known, named, routes={}, every=True)
     unported = [finding.subject for finding in strict if finding.kind == 'unported']
     assert unported == [*waiting['functions'], *waiting['patterns']]
+
+
+@_needs_git
+def test_pattern_is_held_to_what_re_finds_with_its_text(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A pattern an engine answers for is put to drawn texts and held to ``re``.
+
+    The reference side runs the text the format map states under the row's
+    flags, and for a pattern built for a key the text v1 builds for the
+    case. Each operation the row states is compared, so a hand scanner that
+    answers one operation is held by that one. Two drawn texts in five hold
+    a text the pattern takes, one in four is a run of the characters it
+    names, and half the cases of a key hold a field of the key, so every
+    pattern is held on matches too.
+    """
+    second = _engine(
+        tmp_path,
+        engine,
+        named,
+        listed=[],
+        patterns={
+            'LINK_ROW': {},
+            'LINE_BOM': {},
+            'CODE_SPAN': {},
+            'FENCE_OPEN': {},
+            'key_value': {'builds': 'KEY_LINE[^\\S\\n]*(.*)$'},
+        },
+    )
+    rows = {'key_value': {'text': inputs.PASSAGE, 'key': inputs.KEY}}
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        formats=_FORMATS,
+        parameters={**inputs.PARAMETERS, **rows},
+        cases=200,
+        work=tmp_path / 'work',
+    )
+    assert (result.findings, result.differences) == ((), ())
+    functions = result.report['functions']
+    assert list(functions) == [
+        'LINK_ROW',
+        'LINE_BOM',
+        'CODE_SPAN',
+        'FENCE_OPEN',
+        'key_value',
+    ]
+    for tally in functions.values():
+        assert tally['cases'][probe.GENERATED] == 200
+        assert 0 < tally['matched'] <= 200
+    assert functions['LINK_ROW']['operations'] == list(formatmap.OPERATIONS)
+    assert functions['FENCE_OPEN']['operations'] == ['match']
+    assert functions['LINE_BOM']['rust'] == 'wiki_format::patterns::LINE_BOM'
+    assert 'LINK_ROW' not in result.report['waiting']['patterns']
+    assert 'HEADING' in result.report['waiting']['patterns']
+
+
+@_needs_git
+def test_pattern_that_finds_otherwise_shows_the_case(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A pattern that finds another span or group is a difference that holds the case.
+
+    The engine lists the text of its row and runs one whose first group
+    takes all it can. A difference shows what ``re`` finds by each
+    operation the engine answers. A request a run is given is a case of the
+    pattern too.
+    """
+    greedy = '^\\[\\[(.+)\\|(.+?)\\]\\](?::\\s*(.*))?$'
+    second = _engine(
+        tmp_path, engine, named, listed=[], patterns={'LINK_ROW': {'runs': greedy}}
+    )
+    asked = probe.Case('LINK_ROW', {'text': '[[a|b|c]]: d'}, probe.GIVEN, 'line 1')
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        cases=200,
+        given=[asked],
+        work=tmp_path / 'work',
+    )
+    assert result.findings == ()
+    tally = result.report['functions']['LINK_ROW']
+    assert tally['cases'] == {
+        **dict.fromkeys(probe.SOURCES, 0),
+        'generated': 200,
+        'given': 1,
+    }
+    assert tally['differences'] == len(result.differences) > 0
+    (shown,) = (item for item in result.differences if item.case == asked)
+    assert shown.expected == {
+        'returned': {
+            'search': [[[0, 12], [2, 3], [4, 7], [11, 12]], []],
+            'match': [[[0, 12], [2, 3], [4, 7], [11, 12]], []],
+            'fullmatch': [[[0, 12], [2, 3], [4, 7], [11, 12]], []],
+            'finditer': [[[[0, 12], [2, 3], [4, 7], [11, 12]], []]],
+        }
+    }
+    assert shown.got['returned']['search'] == [[[0, 12], [2, 5], [6, 7], [11, 12]], []]
+
+
+@_needs_git
+def test_pattern_answer_is_held_to_its_listing_and_its_template(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """An answer holds the operations its pattern is listed with, and the text v1 builds.
+
+    An engine that leaves an operation out of its answers is a finding. So
+    is one that builds for a key another text than v1 builds: one that
+    lacks a part of the row's template, one with another piece in a brace,
+    one built for a fixed key, and an answer whose text is no text at all.
+    The reference side runs v1's text, so each answer of another text is a
+    difference. A pattern built for a key needs a row that states what it
+    is put to, with the text among it.
+    """
+    second = _engine(
+        tmp_path,
+        engine,
+        named,
+        listed=[],
+        patterns={
+            'LINK_ROW': {'answers': ['search', 'match']},
+            'key_value': {'builds': 'KEY_LINE(.*)$'},
+            'field_extent': {'builds': 'KEY_LINE(.*)\\n(?:x)*'},
+            'valued_extent': {'builds': _VALUED, 'key': 'name'},
+            'block_body': {'builds': _BLOCK, 'states': 7},
+            'plain_body': {},
+            'keyed_value': {},
+        },
+    )
+    rows = {
+        name: row for name, row in inputs.PARAMETERS.items() if name != 'plain_body'
+    }
+    block = {
+        'text': _turns('text', ['k: |-\n  a\n  b\n', 'x: 1\nk: >\n  c\n']),
+        'key': _turns('key', ['k']),
+    }
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters={**rows, 'keyed_value': {'key': inputs.KEY}, 'block_body': block},
+        cases=20,
+        work=tmp_path / 'work',
+    )
+    assert [(finding.kind, finding.subject) for finding in result.findings] == [
+        ('operations', 'LINK_ROW'),
+        ('parameters', 'keyed_value'),
+        ('template', 'block_body'),
+        ('template', 'field_extent'),
+        ('template', 'key_value'),
+        ('template', 'valued_extent'),
+        ('ungenerated', 'plain_body'),
+    ]
+    details = {
+        (finding.kind, finding.subject): finding.detail for finding in result.findings
+    }
+    assert details['operations', 'LINK_ROW'] == (
+        "an answer holds ['match', 'search'], and the pattern is listed with"
+        " ['finditer', 'fullmatch', 'match', 'search']"
+    )
+    assert details['template', 'block_body'].startswith('7 built, and v1 builds')
+    assert details['template', 'field_extent'].startswith("'^(?:[&!]")
+    assert "(?:x)*' built, and v1 builds" in details['template', 'field_extent']
+    assert details['parameters', 'keyed_value'] == (
+        "['key'] stated, and a pattern takes 'text'"
+    )
+    functions = result.report['functions']
+    for name in (
+        'LINK_ROW',
+        'key_value',
+        'field_extent',
+        'valued_extent',
+        'block_body',
+    ):
+        assert functions[name]['differences'] == 20
+    assert functions['plain_body']['cases'][probe.GENERATED] == 0
+
+
+@_needs_git
+def test_pattern_no_drawn_case_reaches_is_a_finding(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A pattern whose drawn cases hold no match is held to nothing, which is a finding.
+
+    A row that states what a pattern is put to takes the place of the draws
+    that plant a text the pattern takes, so it has to reach the pattern
+    itself.
+    """
+    second = _engine(tmp_path, engine, named, listed=[], patterns={'LINK_ROW': {}})
+    rows = {'LINK_ROW': {'text': _turns('text', ['no link row', 'nor here'])}}
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters={**inputs.PARAMETERS, **rows},
+        cases=30,
+        work=tmp_path / 'work',
+    )
+    assert result.findings == (
+        probe.Finding('unmatched', 'LINK_ROW', 'none of 30 drawn cases held a match'),
+    )
+    assert result.differences == ()
+    assert result.report['functions']['LINK_ROW']['matched'] == 0
+
+
+def test_template_is_built_from_the_pieces_of_the_format_map(
+    named: formatmap.Map,
+) -> None:
+    """The text v1 builds for a key holds, in each brace, the piece v1 puts there.
+
+    A brace that names a local of v1's holds the piece the local holds,
+    and two hold one piece or another by the arguments of the case: the
+    opener of any key where the case gives none, and the arm of a sequence
+    item where the case asks for it. Every template of the format map is
+    built from pieces it states. A template with a brace that names no
+    piece is no pattern a run can build.
+    """
+    stated = probe.patterns(named)
+    pieces = {
+        home.rust[0]: pattern.text for pattern, home in named.patterns if pattern.piece
+    }
+    built = {name: item for name, item in stated.items() if item.built}
+    assert {name for name, item in built.items() if item.unknown()} == {
+        'regex_verdict',
+        'exclusion_verdict',
+    }
+    key_line = pieces['wiki_format::patterns::key_pattern'].replace(
+        '{spelled}', 'a\\.b'
+    )
+    value = built['key_value'].text({'key': 'a.b'}, 'a\\.b')
+    assert value == key_line + '[^\\S\\n]*(.*)$'
+    arm = pieces['wiki_format::patterns::ITEM_ARM']
+    assert arm in built['plain_body'].text({'key': 'k', 'items': True}, 'k')
+    assert arm not in built['plain_body'].text({'key': 'k', 'items': False}, 'k')
+    extent = built['field_extent'].text({'key': 'k'}, 'k')
+    assert extent.endswith(pieces['wiki_format::patterns::FIELD_EXTENT'])
+    opener = pieces['wiki_format::patterns::KEY_OPENER']
+    assert opener in built['keyed_value'].text({'key': None}, '')
+    assert opener not in built['keyed_value'].text({'key': 'k'}, 'k')
+    assert '{' not in built['keyed_value'].text({'key': 'k'}, 'k')
+    doctored = dataclasses.replace(
+        built['key_value'],
+        pattern=dataclasses.replace(
+            built['key_value'].pattern, text='{key_line}{tail}'
+        ),
+    )
+    assert doctored.unknown() == 'tail'
 
 
 def _wiki(tmp_path: pathlib.Path) -> runner.Corpus:
@@ -1023,6 +1431,39 @@ def test_function_given_no_corpus_case_is_a_finding(
     assert result.findings == (
         probe.Finding('unpooled', 'read_frontmatter_name', detail),
     )
+
+
+@_needs_git
+def test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A pattern whose row names a pool is put to every value of the pool.
+
+    A block of a corpus keeps its bytes, and half such cases take a key the
+    block holds, so the pattern built for the key finds its field. A
+    pattern with no row of its own takes no block, and that is no finding.
+    """
+    builds = 'KEY_LINE[^\\S\\n]*(.*)$'
+    patterns = {'LINK_ROW': {}, 'key_value': {'builds': builds}}
+    second = _engine(tmp_path, engine, named, listed=[], patterns=patterns)
+    rows = {'key_value': {'text': inputs.BLOCK, 'key': inputs.KEY}}
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        parameters={**inputs.PARAMETERS, **rows},
+        seed=3,
+        work=tmp_path / 'work',
+    )
+    assert (result.findings, result.differences) == ((), ())
+    functions = result.report['functions']
+    assert functions['key_value']['cases'][probe.CORPUS] == 3
+    assert functions['key_value']['matched'] > 0
+    assert functions['LINK_ROW']['cases'][probe.CORPUS] == 0
 
 
 @_needs_git

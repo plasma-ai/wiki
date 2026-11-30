@@ -607,7 +607,10 @@ full-text table, so a binary whose C code does not work leaves none.
   parse and render of an index, `page` those of a page, `markdown` the masks and
   the first heading, `scan` the scans `lint` runs over lines, and `patterns`
   every pattern. A module is written with its first item, and the crate root
-  names each public item once.
+  names each public item once. `patterns` is the one public module, and the root
+  names none of its items: the format map names each pattern at its path in
+  `patterns`, which is where the probe reads it, and its fifty-odd statics,
+  texts and functions would bury the crate's functions at the root.
 - **A frontmatter block is one value.** `Frontmatter` holds the text of a block,
   and every reader and writer of a block is written to these rules. What a
   strict reader composes from the text belongs to the value: it is composed
@@ -631,14 +634,21 @@ full-text table, so a binary whose C code does not work leaves none.
   fence, and the differential compares every line and width a ported function
   returns with v1's, so a unit mixed up shows on the first case that reaches it.
 - **A pattern of the page format is a static under v1's text.** Every pattern
-  that v1 hands to `re` whole is a static of the `patterns` module of
-  `wiki-format`, compiled through the regex gateway from the text its row of the
-  format map states, byte for byte. A pattern built for a key is a function of
-  that module, which keeps what it builds. A piece, which a row marks with
-  `piece = true`, is a text v1 runs only inside other patterns: it is a `const`
-  text of the module, or a function that builds one for a key, and it has no
-  compiled static and no probe. A hand scanner that stands for a pattern carries
-  the pattern's name, and its doc comment states the text.
+  that v1 hands to `re` whole is a `LazyLock<Pattern>` of the `patterns` module
+  of `wiki-format`, in the order of the format map, compiled through the regex
+  gateway when it is first used from the text its row states, byte for byte,
+  under the row's flags. A pattern built for a key is a function of that module
+  that builds it from the pieces and keeps it in a store of its own: a map under
+  a mutex, shared by every thread, that holds at most 64 patterns and is emptied
+  when full (a wiki's blocks hold a few dozen keys, and a kept pattern holds 30
+  to 50 KB once it has run). A piece, which a row marks with `piece = true`, is
+  a text v1 runs only inside other patterns: it is a `const` text of the module,
+  or a function that builds one for a key, and it has no compiled static and no
+  probe. A hand scanner that stands for a pattern carries the pattern's name,
+  its doc comment states the text, and it offers the operations v1 calls on the
+  pattern, which its row lists as `operations`. A static that the gateway runs
+  on the backtracking engine, or whose `$` is outside the multiline flag, says
+  in its doc comment which text v1 runs it on.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
@@ -650,25 +660,26 @@ full-text table, so a binary whose C code does not work leaves none.
   entry in `probe/format.rs`, `probe/yaml.rs` or a family module of
   `probe/pytext/`, under the name its row of the format map states as `probe`,
   with `home` as `any::type_name_of_val` of the function, which is the path the
-  harness holds to the row; an adapter that reads each parameter of v1's
-  function under v1's name and returns the value as Python holds it, so a tuple,
-  a set and a mapping take the marked forms of the spec, a position is a count
-  of code points, and a sentinel of v1's is that sentinel; the function's line
-  in the listing the CLI tests pin (`tests/it/probe.rs`); and its row in
-  `PARAMETERS` of `parity/inputs.py`, which names a kind for each parameter,
-  with a new kind where none draws what a parameter takes. A parameter that
-  takes a frontmatter block or the text of an index gets a kind that names that
-  pool, so the function is put to every one the corpora hold; a function that
-  takes neither is named in `UNPOOLED` beside the rows, and a run on corpora
-  fails for a function that is neither. The harness compares two answers by
-  their JSON text, so an adapter writes a float with a float's spelling and an
-  integer with an integer's. A function that ports Python's own behavior, with
-  no function of v1 behind it, also gets its function in `OWN` of
-  `parity/plugins/parity_probe.py`. `ProbeOutcome` holds the three answers of
-  the spec: a value returned, an exception raised where Python raises, named by
-  a variant of `PythonException` that the first function to raise it adds, and a
-  refusal of input outside the supported set with the engine's message. No code
-  outside the probe keeps a Python shape for it.
+  harness holds to the row (a pattern's entry is in `probe/format/patterns.rs`,
+  with its path as text and the operations of its row); an adapter that reads
+  each parameter of v1's function under v1's name and returns the value as
+  Python holds it, so a tuple, a set and a mapping take the marked forms of the
+  spec, a position is a count of code points, and a sentinel of v1's is that
+  sentinel; the function's line in the listing the CLI tests pin
+  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
+  which names a kind for each parameter, with a new kind where none draws what a
+  parameter takes. A parameter that takes a frontmatter block or the text of an
+  index gets a kind that names that pool, so the function is put to every one
+  the corpora hold; a function that takes neither is named in `UNPOOLED` beside
+  the rows, and a run on corpora fails for a function that is neither. The
+  harness compares two answers by their JSON text, so an adapter writes a float
+  with a float's spelling and an integer with an integer's. A function that
+  ports Python's own behavior, with no function of v1 behind it, also gets its
+  function in `OWN` of `parity/plugins/parity_probe.py`. `ProbeOutcome` holds
+  the three answers of the spec: a value returned, an exception raised where
+  Python raises, named by a variant of `PythonException` that the first function
+  to raise it adds, and a refusal of input outside the supported set with the
+  engine's message. No code outside the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -928,8 +939,17 @@ pattern functions draw from the kinds `pattern`, `flags`, `subject`,
 that Python's backtracking ends at once; now and then a drawn pattern nests a
 level either side of a limit the judge holds (`NESTING_LIMIT` and `PARSE_LIMIT`
 of `parity/judge.py`, the gateway's constants of the same names), so the
-differential meets both sides of each on every pull request. A change to a rule
-of the differential changes the spec and its test in
+differential meets both sides of each on every pull request. A pattern of v1 the
+engine answers for has no function behind it: its text does, which the reference
+side runs under `re` through `pattern_spans`, and each operation its row of the
+format map lists (all four, or the ones a hand scanner offers) is compared in
+spans and groups. A pattern v1 builds for a key needs a row in `PARAMETERS`; the
+harness builds v1's text for each case from the template and the pieces of the
+format map (`_PIECES` in `parity/probe.py` names the piece of each brace), and
+the engine's answer must state that text. A pattern v1 holds whole is put to the
+texts `inputs.reaching` draws, which plant a text the pattern takes and run the
+characters it names, and a pattern no drawn case matches is a finding. A change
+to a rule of the differential changes the spec and its test in
 `parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle

@@ -425,7 +425,8 @@ sites = [
 ]
 rust = "wiki_format::patterns::ESCAPED_WIKILINK"
 probe = "ESCAPED_WIKILINK"
-note = "A hand scanner stands for the pattern, since it looks around the text it matches."
+operations = ["search"]
+note = "A hand scanner stands for the pattern, since it looks around the text it matches. It offers the one operation v1 calls on it."
 
 [[pattern]]
 literal = '\w-$'
@@ -824,7 +825,8 @@ sites = [
 ]
 rust = "wiki_format::patterns::FENCE_OPEN"
 probe = "FENCE_OPEN"
-note = "A hand scanner stands for the pattern, since it looks around the text it matches."
+operations = ["match"]
+note = "A hand scanner stands for the pattern, since it looks around the text it matches. It offers the one operation v1 calls on it."
 
 [[pattern]]
 literal = '^ {0,3}(`+|~+)[ \t]*$'
@@ -844,7 +846,8 @@ sites = [
 ]
 rust = "wiki_format::patterns::CODE_SPAN"
 probe = "CODE_SPAN"
-note = "A hand scanner stands for the pattern, since it looks around the text it matches."
+operations = ["finditer"]
+note = "A hand scanner stands for the pattern, since it looks around the text it matches. It offers the one operation v1 calls on it."
 
 [[pattern]]
 literal = ' {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)'

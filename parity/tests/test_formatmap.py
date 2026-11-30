@@ -196,6 +196,7 @@ template = '^{spelled}:{{2}}'
 sites = ["wiki.core.format._key_line"]
 rust = "wiki_format::patterns::key_line"
 probe = "key_line"
+operations = ["match", "search"]
 
 [[pattern]]
 literal = '"[\\ud800]"'
@@ -399,6 +400,15 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         ('piece = true', 'piece = true\nprobe = "EXTENT"', 'a piece names no probe'),
         ('piece = true', 'piece = "yes"', 'piece must be a boolean'),
         (
+            'piece = true',
+            'piece = true\noperations = ["match"]',
+            'states no operations',
+        ),
+        ('["match", "search"]', '[]', 'operations must be one or more'),
+        ('["match", "search"]', '["match", "scan"]', 'operations must be one or more'),
+        ('["match", "search"]', '["match", "match"]', 'operations must be one or more'),
+        ('["match", "search"]', '"match"', 'operations must be one or more'),
+        (
             "template = '^{spelled}:{{2}}'",
             'literal = \'^x\'\nflags = "DOTALL|MULTILINE"',
             'the same text',
@@ -433,6 +443,11 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         'unprobed',
         'probed piece',
         'no piece',
+        'unprobed operations',
+        'no operation',
+        'unknown operation',
+        'operation twice',
+        'operation alone',
         'twice',
         'shared probe',
     ],
@@ -450,9 +465,11 @@ def test_map_that_breaks_a_rule_is_refused(
     places, or shared with another function is a decision, so its row
     says why. A public function and a pattern are what the differential
     runs, so each names its probe; a piece is run inside other patterns
-    alone, so it names none. A pattern row states one text, where v1
-    names it, and no text twice. A map that keeps the rules comes back
-    row by row, with a text marked as JSON decoded.
+    alone, so it names none. A pattern the probe answers for is put to
+    the four operations of ``re``, or to those its row states. A pattern
+    row states one text, where v1 names it, and no text twice. A map that
+    keeps the rules comes back row by row, with a text marked as JSON
+    decoded.
     """
     path = tmp_path / 'format_map.toml'
     assert old in _MAP
@@ -495,6 +512,12 @@ def test_map_that_breaks_a_rule_is_refused(
         False,
         False,
         True,
+    ]
+    assert [home.operations for _, home in held.patterns] == [
+        formatmap.OPERATIONS,
+        ('search', 'match'),
+        (),
+        (),
     ]
 
 

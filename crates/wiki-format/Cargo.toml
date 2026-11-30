@@ -8,3 +8,9 @@ rust-version.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+wiki-pytext.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

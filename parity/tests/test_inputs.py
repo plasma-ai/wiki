@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from parity import inputs, judge
+from parity import formatmap, inputs, judge, probe
 
 __all__ = [
     'test_one_seed_draws_one_sequence',
@@ -23,6 +23,9 @@ __all__ = [
     'test_patterns_reach_the_set_and_what_lies_outside_it',
     'test_deep_patterns_nest_either_side_of_each_limit',
     'test_texts_are_lines_and_page_names',
+    'test_every_pattern_of_the_format_map_is_reached',
+    'test_pattern_is_put_to_what_it_looks_at_around_a_match',
+    'test_field_of_a_key_is_one_its_key_line_opens',
     'test_yaml_meets_the_limits_of_libyaml',
     'test_quoted_texts_meet_every_escape_of_repr',
     'test_margins_and_strips_meet_what_dedent_and_strip_tell_apart',
@@ -56,6 +59,10 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.SUBJECT,
         inputs.REPLACEMENT,
         inputs.TEXTS,
+        inputs.PASSAGE,
+        inputs.KEY,
+        inputs.KEY_OR_NONE,
+        inputs.BOOLEAN,
         inputs.QUOTED,
         inputs.CHARS,
         inputs.WORD,
@@ -210,6 +217,85 @@ def test_texts_are_lines_and_page_names() -> None:
     drawn = [text for _ in range(_DRAWS) for text in inputs.texts(generator, ())]
     assert not any('\n' in text for text in drawn)
     assert {'page', 'Lemma'} <= {word for text in drawn for word in text.split()}
+
+
+def test_every_pattern_of_the_format_map_is_reached() -> None:
+    """The texts a pattern of v1 is put to hold a match of it, for every such pattern.
+
+    A drawn passage alone seldom holds what a pattern looks for, so two
+    draws in five plant a text the pattern takes, from a walk of its parse.
+    Each pattern the format map states whole is found in a fair share of
+    its draws, and a line and a text of several lines are both drawn.
+    """
+    known = ['---\nname: a\ntitle: "B"\n---', '[[a|b]]: text\n# H']
+    reached = {}
+    for name, stated in probe.patterns(formatmap.load()).items():
+        if stated.built:
+            continue
+        generator = random.Random(f'0/{name}')
+        kind = inputs.reaching(stated.pattern.text, stated.flags)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', FutureWarning)
+            flags = sum(inputs._FLAG_BITS[letter] for letter in stated.flags)
+            compiled = re.compile(stated.pattern.text, flags)
+        drawn = [kind.draw(generator, known) for _ in range(_DRAWS // 4)]
+        assert all(inputs.held(value) for value in drawn)
+        assert any('\n' in value for value in drawn)
+        reached[name] = sum(compiled.search(value) is not None for value in drawn)
+    assert len(reached) > 50
+    seldom = {name: count for name, count in reached.items() if count < _DRAWS // 80}
+    assert seldom == {}
+
+
+def test_pattern_is_put_to_what_it_looks_at_around_a_match() -> None:
+    """The texts of a pattern hold what a lookaround of it refuses, beside a match.
+
+    A walk of a pattern reads past its lookarounds, so runs of the
+    characters the pattern names are drawn too: a bracket before an escaped
+    wikilink, which the look-behind refuses, and a backtick on a line below
+    a fence of backticks, which the lookahead reads as far as. The runs
+    also hold the characters a scan likeliest takes for a blank or a line
+    break: a carriage return on a line between two of a code span, and a
+    tab before a fence.
+    """
+    stated = probe.patterns(formatmap.load())
+    generator = random.Random('0/f')
+    wikilink = inputs.reaching(stated['ESCAPED_WIKILINK'].pattern.text)
+    drawn = [wikilink.draw(generator, ()) for _ in range(_DRAWS)]
+    assert any('[\\[[' in value for value in drawn)
+    fence = inputs.reaching(stated['FENCE_OPEN'].pattern.text)
+    drawn = [fence.draw(generator, ()) for _ in range(_DRAWS)]
+    below = [value.partition('\n')[2] for value in drawn if value.startswith('```')]
+    assert any('`' in rest for rest in below)
+    assert any(rest and ('`' not in rest) for rest in below)
+    assert any(re.match(r'\t+[ \t]*`{3}', value) for value in drawn)
+    span = inputs.reaching(stated['CODE_SPAN'].pattern.text)
+    drawn = [span.draw(generator, ()) for _ in range(_DRAWS)]
+    blank = re.compile(r'`[^\n]*\n[ \t]*[\r\x0b\xa0\u3000][ \t]*\n')
+    assert any(blank.search(value) for value in drawn)
+
+
+def test_field_of_a_key_is_one_its_key_line_opens() -> None:
+    """A drawn field opens with its key as a block spells one, whatever the key holds.
+
+    The keys hold the characters a pattern gives a meaning to and letters
+    past ASCII. Most drawn fields open with a line the grammar of a key
+    line takes for the key, and some with one it does not. The keys of a
+    text are read back from it without their quotes.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.key(generator, ['title']) for _ in range(_DRAWS)]
+    assert {'title', 'a.b', 'k*', '[k]', 'a\\b', '', 'cl\xe9'} <= set(drawn)
+    found = 0
+    for key in drawn:
+        spelled = re.escape(key)
+        key_line = rf'^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
+        field = inputs.field(generator, key)
+        assert field.endswith('\n')
+        found += re.search(key_line, field, re.MULTILINE) is not None
+    assert _DRAWS * 0.5 < found < _DRAWS
+    text = '---\n"na me": x\n title : y\nplain\n: z\n\'k\':\n---'
+    assert inputs.keys(text) == ['na me', 'title', 'k']
 
 
 def test_yaml_meets_the_limits_of_libyaml() -> None:

@@ -78,6 +78,16 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    /// Returns the argument of the parameter `name`, a boolean.
+    pub(super) fn boolean(&mut self, name: &'static str) -> Result<bool, InvalidRequestError> {
+        self.argument(name)?
+            .as_bool()
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a boolean",
+            })
+    }
+
     /// Returns the argument of the parameter `name`, bytes, which a request
     /// gives as a list of integers from 0 to 255.
     pub(super) fn bytes(&mut self, name: &'static str) -> Result<Vec<u8>, InvalidRequestError> {

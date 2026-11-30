@@ -7,6 +7,9 @@ use std::io::BufRead as _;
 use clap::Args;
 use serde_json::Value;
 use serde_json::json;
+use wiki_pytext::re::Flags;
+use wiki_pytext::re::Match;
+use wiki_pytext::re::Pattern;
 
 use crate::command::CommandError;
 use crate::command::CommandOutcome;
@@ -40,6 +43,23 @@ struct ProbeEntry {
     /// Returns the Rust path of the function, or of the static it reads.
     home: fn() -> &'static str,
     /// Calls the function on the arguments of one request.
+    answer: fn(&mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError>,
+}
+
+/// One pattern the probe answers for.
+struct PatternEntry {
+    /// The name a request asks for the pattern under.
+    name: &'static str,
+    /// The Rust path of the static or the function that holds the pattern.
+    home: &'static str,
+    /// Returns the text of the pattern; `None` for a pattern built for the
+    /// key of each request, whose answer holds the text.
+    text: Option<fn() -> &'static str>,
+    /// Returns the flags the pattern is compiled under.
+    flags: fn() -> Flags,
+    /// The operations an answer holds, by the names of Python's `re`.
+    operations: &'static [&'static str],
+    /// Runs the operations on the arguments of one request.
     answer: fn(&mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError>,
 }
 
@@ -97,6 +117,18 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
             let line = json!({"name": entry.name, "rust": (entry.home)()});
             output.data(&line.to_string())?;
         }
+        for entry in format::patterns::ENTRIES {
+            let mut line = json!({
+                "name": entry.name,
+                "rust": entry.home,
+                "flags": letters((entry.flags)()),
+                "operations": entry.operations,
+            });
+            if let Some(text) = entry.text {
+                line["pattern"] = Value::from(text());
+            }
+            output.data(&line.to_string())?;
+        }
         return Ok(CommandOutcome::Success);
     }
     let mut stdin = io::stdin().lock();
@@ -134,16 +166,67 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(yaml::ENTRIES)
 }
 
-/// Answers the request one line of stdin holds.
+/// Answers the request one line of stdin holds, for a function or for a
+/// pattern.
 fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
     let request = Request::parse(line)?;
-    let entry = entries()
+    let function = entries()
         .find(|entry| entry.name == request.name())
+        .map(|entry| entry.answer);
+    let pattern = format::patterns::ENTRIES
+        .iter()
+        .find(|entry| entry.name == request.name())
+        .map(|entry| entry.answer);
+    let answer = function
+        .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
     let mut arguments = request.arguments();
-    let outcome = (entry.answer)(&mut arguments)?;
+    let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)
+}
+
+/// Returns the letters of `flags`, of `i`, `m`, `s` and `x` in that order.
+fn letters(flags: Flags) -> String {
+    let letters = [
+        (flags.ignore_case, 'i'),
+        (flags.multiline, 'm'),
+        (flags.dot_all, 's'),
+        (flags.verbose, 'x'),
+    ];
+    letters
+        .into_iter()
+        .filter_map(|(set, letter)| set.then_some(letter))
+        .collect()
+}
+
+/// Returns how many code points of `text` come before the byte offset `at`:
+/// the position Python gives where the engine gives `at`.
+fn points(text: &str, at: usize) -> usize {
+    text[..at].chars().count()
+}
+
+/// Returns a match, or none, as the spec states it.
+fn found(pattern: &Pattern, text: &str, matched: Option<&Match<'_, '_>>) -> Value {
+    matched.map_or(Value::Null, |matched| spelled(pattern, text, matched))
+}
+
+/// Returns a match as the spec states it: the span of each group by its
+/// number, the whole match first, then each named group with its span, every
+/// position a count of code points.
+fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
+    let spans: Vec<Value> = (0..=pattern.groups())
+        .map(|group| {
+            matched.span(group).map_or(Value::Null, |span| {
+                json!([points(text, span.start), points(text, span.end)])
+            })
+        })
+        .collect();
+    let named: Vec<Value> = pattern
+        .group_names()
+        .map(|(name, group)| json!([name, spans[group]]))
+        .collect();
+    json!([spans, named])
 }
 
 /// Returns the message of `error` and of each of its causes, as one line.
