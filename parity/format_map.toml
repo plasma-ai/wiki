@@ -1042,3 +1042,78 @@ rust = [
 ]
 probe = "regex_verdict"
 note = "A pattern a user wrote, parsed by the regex gateway for the warnings its hint lines name."
+
+# the pattern texts of the loader v1 reads a block with, PyYAML, each where
+# the installed loader holds it, in the loader's order
+[[pattern]]
+literal = '"^(?:yes|Yes|YES|no|No|NO\n                    |true|True|TRUE|false|False|FALSE\n                    |on|On|ON|off|Off|OFF)$"'
+json = true
+flags = "VERBOSE"
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:bool]"
+rust = "wiki_format::patterns::IMPLICIT_BOOL"
+probe = "IMPLICIT_BOOL"
+
+[[pattern]]
+literal = '"^(?:[-+]?(?:[0-9][0-9_]*)\\.[0-9_]*(?:[eE][-+][0-9]+)?\n                    |\\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?\n                    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*\n                    |[-+]?\\.(?:inf|Inf|INF)\n                    |\\.(?:nan|NaN|NAN))$"'
+json = true
+flags = "VERBOSE"
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:float]"
+rust = "wiki_format::patterns::IMPLICIT_FLOAT"
+probe = "IMPLICIT_FLOAT"
+
+[[pattern]]
+literal = '"^(?:[-+]?0b[0-1_]+\n                    |[-+]?0[0-7_]+\n                    |[-+]?(?:0|[1-9][0-9_]*)\n                    |[-+]?0x[0-9a-fA-F_]+\n                    |[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$"'
+json = true
+flags = "VERBOSE"
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:int]"
+rust = "wiki_format::patterns::IMPLICIT_INT"
+probe = "IMPLICIT_INT"
+
+[[pattern]]
+literal = '^(?:<<)$'
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:merge]"
+rust = "wiki_format::patterns::IMPLICIT_MERGE"
+probe = "IMPLICIT_MERGE"
+
+[[pattern]]
+literal = '"^(?: ~\n                    |null|Null|NULL\n                    | )$"'
+json = true
+flags = "VERBOSE"
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:null]"
+rust = "wiki_format::patterns::IMPLICIT_NULL"
+probe = "IMPLICIT_NULL"
+
+[[pattern]]
+literal = '"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\n                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?\n                     (?:[Tt]|[ \\t]+)[0-9][0-9]?\n                     :[0-9][0-9] :[0-9][0-9] (?:\\.[0-9]*)?\n                     (?:[ \\t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$"'
+json = true
+flags = "VERBOSE"
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:timestamp]"
+rust = "wiki_format::patterns::IMPLICIT_TIMESTAMP"
+probe = "IMPLICIT_TIMESTAMP"
+
+[[pattern]]
+literal = '^(?:=)$'
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:value]"
+rust = "wiki_format::patterns::IMPLICIT_VALUE"
+probe = "IMPLICIT_VALUE"
+
+[[pattern]]
+literal = '^(?:!|&|\*)$'
+library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:yaml]"
+rust = "wiki_format::patterns::IMPLICIT_YAML"
+probe = "IMPLICIT_YAML"
+
+[[pattern]]
+literal = '"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$"'
+json = true
+flags = "VERBOSE"
+library = "yaml.constructor.SafeConstructor.timestamp_regexp"
+rust = "wiki_format::patterns::TIMESTAMP_REGEXP"
+probe = "TIMESTAMP_REGEXP"
+
+[[pattern]]
+literal = '"[^\t\n\r -~\u0085\u00a0-\ud7ff\ue000-\ufffd\ud800\udc00-\udbff\udfff]"'
+json = true
+library = "yaml.reader.Reader.NON_PRINTABLE"
+rust = "wiki_format::patterns::NON_PRINTABLE"
+probe = "NON_PRINTABLE"

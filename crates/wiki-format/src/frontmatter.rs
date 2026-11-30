@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 mod block;
 mod grammar;
+mod resolve;
+mod scalar;
 
 pub use crate::frontmatter::block::Block;
 pub use crate::frontmatter::block::BlockIssue;
@@ -33,6 +35,11 @@ pub use crate::frontmatter::grammar::line_value;
 pub use crate::frontmatter::grammar::properties;
 pub use crate::frontmatter::grammar::quote_close;
 pub use crate::frontmatter::grammar::uncommented;
+pub use crate::frontmatter::resolve::ConstructError;
+pub use crate::frontmatter::resolve::ScalarTag;
+pub use crate::frontmatter::scalar::is_plain_safe;
+pub use crate::frontmatter::scalar::quote;
+pub use crate::frontmatter::scalar::unquote;
 
 /// A frontmatter block: the text a file holds from its opening fence through
 /// its closing one.

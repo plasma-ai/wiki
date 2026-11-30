@@ -179,8 +179,11 @@ class Finding:
             row, or an answer does not hold the ones it lists);
             ``template`` (a text an engine built for a key is not the one
             v1 builds for it, or the template of a pattern holds a brace
-            the run puts no piece in); or ``unmatched`` (no drawn case of
-            a pattern held a match).
+            the run puts no piece in); ``unmatched`` (no drawn case of a
+            pattern held a match); or ``library`` (the text or the flags a
+            row of the format map states for a pattern of the loader are
+            not those the installed loader holds, or the loader holds a
+            pattern no row states).
         subject: The function.
         detail: What was found.
 
@@ -395,6 +398,24 @@ class Probe:
                 )
         return answers
 
+    def library(self: Probe) -> list[dict[str, Any]]:
+        """Return each pattern of the loader a v1 side reads a block with.
+
+        Each is an object of ``library``, where the loader holds it, its
+        text as ``pattern`` and its ``flags`` as letters.
+
+        Raises:
+            RuntimeError: If the probe does not list the patterns.
+
+        """
+        lines, code, error = self._run(['--library'], [])
+        if code != 0:
+            raise RuntimeError(
+                f'Side {self.item.name!r}: the probe did not list the patterns of'
+                f' its loader (exit {code}): {error!r}'
+            )
+        return lines
+
     def bind(self: Probe, calls: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         """Return the request that makes each recorded call, from a v1 side."""
         return self._whole(['--bind'], calls)
@@ -473,7 +494,7 @@ class Probe:
                     f"Side {self.item.name!r}: line {number + 1} of the probe's"
                     f' answers is no JSON: {line[:200]!r}'
                 ) from None
-        if (len(answers) > len(lines)) and ('--list' not in options):
+        if (len(answers) > len(lines)) and not {'--list', '--library'} & set(options):
             raise RuntimeError(
                 f'Side {self.item.name!r}: the probe wrote {len(answers)} answers'
                 f' to {len(lines)} requests.'
@@ -522,6 +543,51 @@ def patterns(named: Map) -> dict[str, Stated]:
                 pattern=pattern, home=home, flags=letters, pieces=pieces
             )
     return behind
+
+
+def loaded(named: Map, library: Sequence[Mapping[str, Any]]) -> list[Finding]:
+    """Hold the rows of the format map for the loader's patterns to the installed loader.
+
+    Every pattern the loader holds has one row, which names where it holds
+    it and states its text and its flags, and every such row a pattern.
+
+    Args:
+        named: The format map.
+        library: What the reference side lists, from :meth:`Probe.library`.
+
+    Returns:
+        A finding for each difference.
+
+    """
+    findings = []
+    rows = {
+        pattern.library: pattern for pattern, _ in named.patterns if pattern.library
+    }
+    held: dict[str, Mapping[str, Any]] = {}
+    for line in library:
+        if line['library'] in held:
+            detail = 'the loader holds two patterns there'
+            findings.append(Finding('library', line['library'], detail))
+        held[line['library']] = line
+    for place, line in held.items():
+        row = rows.get(place)
+        if row is None:
+            detail = f'the loader holds {line["pattern"]!r}, and the map has no row'
+            findings.append(Finding('library', place, detail))
+            continue
+        flags = ''.join(
+            letter for name, letter in _LETTERS.items() if name in row.flags.split('|')
+        )
+        if (row.text != line['pattern']) or (flags != line['flags']):
+            detail = (
+                f'the loader holds {line["pattern"]!r} under {line["flags"]!r}, and'
+                f' the map states {row.text!r} under {flags!r}'
+            )
+            findings.append(Finding('library', place, detail))
+    for place in sorted(set(rows) - set(held)):
+        detail = 'the map has a row, and the loader holds no pattern there'
+        findings.append(Finding('library', place, detail))
+    return findings
 
 
 def hold(
@@ -742,7 +808,7 @@ def run(
     scripted = {'python': python, 'counterparts': behind, 'temp': temp}
     expecting = Probe(reference, work=folder, **scripted, seed=_SEEDS[0])
     known = expecting.listing()
-    findings: set[Finding] = set()
+    findings: set[Finding] = set(loaded(named, expecting.library()))
     waiting: dict[str, list[str]] = {}
     if engine is None:
         folder = work / f'{reference.name} seed {_SEEDS[1]}'

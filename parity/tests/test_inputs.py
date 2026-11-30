@@ -61,6 +61,7 @@ __all__ = [
     'test_quoted_values_and_their_starts_are_mostly_at_a_quote',
     'test_lines_of_a_block_end_a_document_before_the_fence',
     'test_block_is_cut_into_its_lines_values_and_fields',
+    'test_scalars_meet_each_limit_of_the_loader',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -124,6 +125,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.BOUND,
         inputs.QUOTE,
         inputs.NULLS,
+        inputs.SCALAR,
     ],
     ids=lambda kind: kind.name,
 )
@@ -986,3 +988,28 @@ def test_block_is_cut_into_its_lines_values_and_fields() -> None:
         '"t k": \'a\' # c\n  more\n# note\n',
         'tags: [a,\n  "b"]\n- x\n  "q"\n',
     ]
+
+
+def test_scalars_meet_each_limit_of_the_loader() -> None:
+    """Drawn values meet both sides of each limit of the loader, and each way a writer quotes.
+
+    The resolver's first character decides a line break alone, the null
+    words before a line break and the empty text, so each run draws them. A
+    sexagesimal float overflows at 174 colons and a run of decimal digits
+    at 4,301, so both sides of each are drawn. A value is quoted with
+    escapes or doubled quotes, and opens or ends with white space.
+    """
+    generator = random.Random('0/quote')
+    drawn = [inputs.scalar(generator, ()) for _ in range(5 * _DRAWS)]
+    assert {'\n', '~\n', 'null\n', ''} <= set(drawn)
+    colons = {
+        value.count(':')
+        for value in drawn
+        if re.fullmatch(r'[-+]?[0-9]+(?::[0-5]?[0-9])+\.[0-9]*', value)
+    }
+    assert {173, 174} <= colons
+    runs = {len(run) for value in drawn for run in re.findall('[0-9]{4000,}', value)}
+    assert {4_300, 4_301} <= runs
+    assert any(re.fullmatch(r'"[^"]*\\U[0-9A-F]{8}[^"]*"', value) for value in drawn)
+    assert any(value.startswith("'") and ("''" in value[1:-1]) for value in drawn)
+    assert any(value != value.strip() for value in drawn)

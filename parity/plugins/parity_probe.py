@@ -1,6 +1,6 @@
 """The probe of a v1 side: v1's functions, and Python's own, one call at a time.
 
-usage: <a v1 venv's python> parity_probe.py NAMES [--list | --bind | --blocks]
+usage: <a v1 venv's python> parity_probe.py NAMES [--list | --library | --bind | --blocks]
 
 ``NAMES`` is a JSON file that maps each name a second engine's probe may
 answer under to the function of v1 that stands behind it, as its module and
@@ -16,7 +16,10 @@ the reason a returned value has no JSON form, or ``invalid`` with the reason
 the request is not one the function takes.
 
 ``--list`` prints one line for each name: the ``name``, the function behind
-it as ``python``, and its ``parameters`` in order. ``--bind`` reads calls as
+it as ``python``, and its ``parameters`` in order. ``--library`` prints one
+line for each pattern of the loader v1 reads a block with: ``library``, where
+the loader holds it, with its text as ``pattern`` and its ``flags`` as
+letters. ``--bind`` reads calls as
 the recorder leaves them, an object of ``name``, ``args`` and ``kwargs``,
 and prints for each the request that makes it: ``args`` with every
 parameter by name, the defaults among them, or ``invalid`` for a call the
@@ -496,6 +499,34 @@ def yaml_events(text: str) -> list[list[Any]]:
     return events
 
 
+def yaml_resolve(value: str) -> str:
+    """Return the tag the loader v1 reads with gives ``value`` where its text states none.
+
+    It is what ``Resolver.resolve`` gives a scalar node whose tag may be
+    left out, as v1 asks it before it loads a value to write.
+    """
+    # NOTE: PyYAML is a package of v1's sides, and the harness's own
+    #   interpreter collects this module for its doctests without it
+    yaml = importlib.import_module('yaml')
+    return yaml.resolver.Resolver().resolve(yaml.ScalarNode, value, (True, False))
+
+
+def yaml_constructs(value: str) -> Optional[str]:
+    """Return the name of the class of what the safe constructor raises on ``value``.
+
+    The value is resolved as :func:`yaml_resolve` resolves it, and the
+    constructor builds an object from a scalar node of that tag. ``None``
+    where it builds one.
+    """
+    yaml = importlib.import_module('yaml')
+    node = yaml.ScalarNode(yaml_resolve(value), value)
+    try:
+        yaml.constructor.SafeConstructor().construct_object(node, deep=True)
+    except Exception as e:
+        return type(e).__name__
+    return None
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -546,6 +577,8 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'pathlib_with_name': pathlib_with_name,
     'pathlib_with_suffix': pathlib_with_suffix,
     'yaml_events': yaml_events,
+    'yaml_resolve': yaml_resolve,
+    'yaml_constructs': yaml_constructs,
 }
 
 
@@ -561,6 +594,12 @@ def main(argv: Sequence[str]) -> int:
                 'parameters': list(_signature(function).parameters),
             }
             print(_text(listed))
+        return 0
+    if mode == '--library':
+        for library, compiled in _library():
+            flags = _letters(compiled.flags)
+            held = {'library': library, 'pattern': compiled.pattern, 'flags': flags}
+            print(_text(held))
         return 0
     answer = {'': _answer, '--bind': _bind, '--blocks': _block}[mode]
     for line in sys.stdin.buffer:
@@ -588,6 +627,32 @@ def _bits(flags: str) -> int:
     for letter in flags:
         bits |= _FLAGS[letter]
     return bits
+
+
+def _letters(bits: int) -> str:
+    """Return the letters of the flags of ``re`` that ``bits`` holds, in the order of :data:`_FLAGS`."""
+    return ''.join(letter for letter, flag in _FLAGS.items() if bits & flag)
+
+
+def _library() -> list[tuple[str, re.Pattern[str]]]:
+    """Return each pattern of the loader v1 reads a block with, by where it holds it.
+
+    They are the patterns of the resolver, one for each tag it resolves an
+    untagged scalar to, the pattern by which the constructor reads the parts
+    of a timestamp, and the class of the characters the reader refuses. A
+    tag the resolver holds two patterns for is listed twice.
+    """
+    yaml = importlib.import_module('yaml')
+    found: list[tuple[str, re.Pattern[str]]] = []
+    for resolvers in yaml.resolver.Resolver.yaml_implicit_resolvers.values():
+        for tag, compiled in resolvers:
+            item = (f'yaml.resolver.Resolver.yaml_implicit_resolvers[{tag}]', compiled)
+            if item not in found:
+                found.append(item)
+    timestamp = yaml.constructor.SafeConstructor.timestamp_regexp
+    found.append(('yaml.constructor.SafeConstructor.timestamp_regexp', timestamp))
+    found.append(('yaml.reader.Reader.NON_PRINTABLE', yaml.reader.Reader.NON_PRINTABLE))
+    return found
 
 
 def _match(found: re.Match[str]) -> list[Any]:

@@ -64,6 +64,11 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_closing_quote","rust":"wiki_format::frontmatter::grammar::closing_quote"}
     {"name":"_flow_close","rust":"wiki_format::frontmatter::grammar::flow_close"}
     {"name":"_quote_close","rust":"wiki_format::frontmatter::grammar::quote_close"}
+    {"name":"quote","rust":"wiki_format::frontmatter::scalar::quote"}
+    {"name":"unquote","rust":"wiki_format::frontmatter::scalar::unquote"}
+    {"name":"_is_plain_safe","rust":"wiki_format::frontmatter::scalar::is_plain_safe"}
+    {"name":"yaml_resolve","rust":"wiki_format::frontmatter::resolve::ScalarTag::resolve"}
+    {"name":"yaml_constructs","rust":"wiki_format::frontmatter::resolve::ScalarTag::construct"}
     {"name":"WHITESPACE","rust":"wiki_pytext::unicode::WHITESPACE"}
     {"name":"LINE_BREAK","rust":"wiki_pytext::unicode::LINE_BREAK"}
     {"name":"PRINTABLE","rust":"wiki_pytext::unicode::PRINTABLE"}
@@ -180,6 +185,15 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"LIST_MARKER_LINE","operations":["search","match","fullmatch","finditer"],"pattern":" {0,3}(?:[-*+]|\\d{1,9}[.)])(?:\\s|$)","rust":"wiki_format::patterns::LIST_MARKER_LINE"}
     {"flags":"","name":"HEADING","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}# (.+)$","rust":"wiki_format::patterns::HEADING"}
     {"flags":"s","name":"HTML_COMMENT","operations":["search","match","fullmatch","finditer"],"pattern":"<!--.*?-->","rust":"wiki_format::patterns::HTML_COMMENT"}
+    {"flags":"x","name":"IMPLICIT_BOOL","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:yes|Yes|YES|no|No|NO\n                    |true|True|TRUE|false|False|FALSE\n                    |on|On|ON|off|Off|OFF)$","rust":"wiki_format::patterns::IMPLICIT_BOOL"}
+    {"flags":"x","name":"IMPLICIT_FLOAT","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[-+]?(?:[0-9][0-9_]*)\\.[0-9_]*(?:[eE][-+][0-9]+)?\n                    |\\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?\n                    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*\n                    |[-+]?\\.(?:inf|Inf|INF)\n                    |\\.(?:nan|NaN|NAN))$","rust":"wiki_format::patterns::IMPLICIT_FLOAT"}
+    {"flags":"x","name":"IMPLICIT_INT","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[-+]?0b[0-1_]+\n                    |[-+]?0[0-7_]+\n                    |[-+]?(?:0|[1-9][0-9_]*)\n                    |[-+]?0x[0-9a-fA-F_]+\n                    |[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$","rust":"wiki_format::patterns::IMPLICIT_INT"}
+    {"flags":"","name":"IMPLICIT_MERGE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:<<)$","rust":"wiki_format::patterns::IMPLICIT_MERGE"}
+    {"flags":"x","name":"IMPLICIT_NULL","operations":["search","match","fullmatch","finditer"],"pattern":"^(?: ~\n                    |null|Null|NULL\n                    | )$","rust":"wiki_format::patterns::IMPLICIT_NULL"}
+    {"flags":"x","name":"IMPLICIT_TIMESTAMP","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\n                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?\n                     (?:[Tt]|[ \\t]+)[0-9][0-9]?\n                     :[0-9][0-9] :[0-9][0-9] (?:\\.[0-9]*)?\n                     (?:[ \\t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$","rust":"wiki_format::patterns::IMPLICIT_TIMESTAMP"}
+    {"flags":"","name":"IMPLICIT_VALUE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:=)$","rust":"wiki_format::patterns::IMPLICIT_VALUE"}
+    {"flags":"","name":"IMPLICIT_YAML","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:!|&|\\*)$","rust":"wiki_format::patterns::IMPLICIT_YAML"}
+    {"flags":"x","name":"TIMESTAMP_REGEXP","operations":["search","match","fullmatch","finditer"],"pattern":"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$","rust":"wiki_format::patterns::TIMESTAMP_REGEXP"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["search","match","fullmatch","finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     "#);
     Ok(())
@@ -188,10 +202,16 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
 /// Checks that each request gets the value its function returns, on a line
 /// of its own and in the order of the requests: a text for a text, the code
 /// points a set holds as ranges, those a mapping holds with what each maps
-/// to, and the events of a YAML text up to the tag that is no UTF-8.
+/// to, the events of a YAML text up to the tag that is no UTF-8, a value
+/// quoted, read and resolved, and the `OverflowError` of a sexagesimal float
+/// of 175 places, which a writer passes on.
 #[test]
 fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     let sandbox = Sandbox::new()?;
+    let overflow = |name: &str| {
+        let value = format!("1{}.5", ":00".repeat(174));
+        format!(r#"{{"name": "{name}", "args": {{"value": "{value}"}}}}"#)
+    };
     let requests = [
         r#"{"name": "format_link", "args": {"target": "a/b", "label": "b", "description": ""}}"#,
         r#"{"name": "WHITESPACE", "args": {"first": 0, "last": 160}}"#,
@@ -200,6 +220,19 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
         r#"{"name": "LOWER", "args": {"first": 304, "last": 304}}"#,
         r#"{"name": "nfc", "args": {"text": "e\u0301"}}"#,
         r#"{"name": "yaml_events", "args": {"text": "a: !<%C0%80> [b]"}}"#,
+        r#"{"name": "quote", "args": {"value": "a: b"}}"#,
+        r#"{"name": "quote", "args": {"value": "a\u0001\"\\b\n"}}"#,
+        &overflow("quote"),
+        r#"{"name": "unquote", "args": {"value": "\"\\x41\\U00110000\\q\""}}"#,
+        r#"{"name": "_is_plain_safe", "args": {"value": "2001-02-30"}}"#,
+        &overflow("_is_plain_safe"),
+        r#"{"name": "yaml_resolve", "args": {"value": "\n"}}"#,
+        r#"{"name": "yaml_resolve", "args": {"value": "0x1f"}}"#,
+        r#"{"name": "yaml_constructs", "args": {"value": "<<"}}"#,
+        r#"{"name": "yaml_constructs", "args": {"value": "Yes\n"}}"#,
+        r#"{"name": "yaml_constructs", "args": {"value": "~"}}"#,
+        r#"{"name": "yaml_constructs", "args": {"value": "2001-02-30"}}"#,
+        &overflow("yaml_constructs"),
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":"[[a/b|b]]: ..."}
@@ -209,6 +242,19 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     {"returned":[[304,[105,775]]]}
     {"returned":"é"}
     {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["MappingStartEvent",[0,0,0],[0,0,0],null,null,true,false],["ScalarEvent",[0,0,0],[1,0,1],null,null,[true,false],"","a"],["UnicodeDecodeError",[192,128],0,1]]}
+    {"returned":"'a: b'"}
+    {"returned":"\"a\\u0001\\\"\\\\b\\n\""}
+    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"returned":"A\\U00110000\\q"}
+    {"returned":false}
+    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"returned":"tag:yaml.org,2002:str"}
+    {"returned":"tag:yaml.org,2002:int"}
+    {"returned":"ConstructorError"}
+    {"returned":"KeyError"}
+    {"returned":null}
+    {"returned":"ValueError"}
+    {"returned":"OverflowError"}
     "#);
     Ok(())
 }

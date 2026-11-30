@@ -135,6 +135,15 @@ pub(in crate::command::probe) const ENTRIES: &[PatternEntry] = &[
     gateway!(LIST_MARKER_LINE),
     gateway!(HEADING),
     gateway!(HTML_COMMENT),
+    gateway!(IMPLICIT_BOOL),
+    gateway!(IMPLICIT_FLOAT),
+    gateway!(IMPLICIT_INT),
+    gateway!(IMPLICIT_MERGE),
+    gateway!(IMPLICIT_NULL),
+    gateway!(IMPLICIT_TIMESTAMP),
+    gateway!(IMPLICIT_VALUE),
+    gateway!(IMPLICIT_YAML),
+    gateway!(TIMESTAMP_REGEXP),
 ];
 
 fn keyed_value(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {

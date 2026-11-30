@@ -48,6 +48,7 @@ __all__ = [
     'test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding',
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
+    'test_rows_of_the_loader_are_held_to_the_installed_loader',
     'test_pattern_is_held_to_what_re_finds_with_its_text',
     'test_pattern_that_finds_otherwise_shows_the_case',
     'test_pattern_answer_is_held_to_its_listing_and_its_template',
@@ -1104,6 +1105,45 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     strict, _ = probe.hold(listed, known, named, routes={}, every=True)
     unported = [finding.subject for finding in strict if finding.kind == 'unported']
     assert unported == [*waiting['functions'], *waiting['patterns']]
+
+
+def test_rows_of_the_loader_are_held_to_the_installed_loader(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """Each pattern of the loader v1 reads a block with has its row, with the loader's text.
+
+    The committed map states each text and its flags as the installed
+    loader holds them. A loader that holds another text or other flags, a
+    pattern no row states, a place no row holds a pattern of, and a place
+    that holds two are each a finding.
+    """
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    library = reference.library()
+    places = [line['library'] for line in library]
+    assert 'yaml.constructor.SafeConstructor.timestamp_regexp' in places
+    assert probe.loaded(named, library) == []
+    # a loader of another version: a text, flags, a pattern and a place
+    # changed, and a place that holds two
+    changed = [dict(line) for line in library]
+    changed[0]['pattern'] += '|maybe'
+    changed[1]['flags'] = ''
+    added = {'library': 'yaml.reader.Reader.ANOTHER', 'pattern': 'x', 'flags': ''}
+    gone = changed.pop()
+    found = probe.loaded(named, [*changed, added, changed[2]])
+    assert [(finding.kind, finding.subject) for finding in found] == [
+        ('library', changed[2]['library']),
+        ('library', changed[0]['library']),
+        ('library', changed[1]['library']),
+        ('library', added['library']),
+        ('library', gone['library']),
+    ]
 
 
 @_needs_git
