@@ -34,17 +34,17 @@ pub(crate) struct ProbeArgs {
 }
 
 /// One function the probe answers for.
-struct Entry {
+struct ProbeEntry {
     /// The name a request asks for the function under.
     name: &'static str,
     /// Returns the Rust path of the function, or of the static it reads.
     home: fn() -> &'static str,
     /// Calls the function on the arguments of one request.
-    answer: fn(&mut Arguments<'_>) -> Result<Outcome, InvalidRequestError>,
+    answer: fn(&mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError>,
 }
 
 /// What a function did with the arguments of one request.
-enum Outcome {
+enum ProbeOutcome {
     /// The function returned the value, in the form Python's own value has
     /// as JSON.
     Returned(Value),
@@ -52,7 +52,7 @@ enum Outcome {
     /// there, with the text the engine gives it.
     Raised {
         /// The exception.
-        exception: Exception,
+        exception: PythonException,
         /// Its text.
         text: String,
     },
@@ -63,7 +63,7 @@ enum Outcome {
 
 /// An exception of Python's that an answer names.
 #[derive(Clone, Copy)]
-enum Exception {
+enum PythonException {
     /// `re.PatternError`, the error of `re` for a pattern or a replacement it
     /// does not take.
     PatternError,
@@ -72,7 +72,7 @@ enum Exception {
     IndexError,
 }
 
-impl Exception {
+impl PythonException {
     /// Returns the name of the exception's type, as Python spells it.
     fn name(self) -> &'static str {
         match self {
@@ -99,11 +99,11 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
             return Ok(CommandOutcome::Success);
         }
         let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line)) {
-            Ok(Outcome::Returned(value)) => json!({"returned": value}),
-            Ok(Outcome::Raised { exception, text }) => {
+            Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}),
+            Ok(ProbeOutcome::Raised { exception, text }) => {
                 json!({"raised": exception.name(), "text": text})
             }
-            Ok(Outcome::Refused(message)) => json!({"refused": message}),
+            Ok(ProbeOutcome::Refused(message)) => json!({"refused": message}),
             Err(error) => json!({"invalid": chain(&error)}),
         };
         output.data(&answer.to_string())?;
@@ -115,7 +115,7 @@ pub(crate) fn run(output: &mut Output, args: &ProbeArgs) -> Result<CommandOutcom
 
 /// Returns every function the probe answers for, in the order `--list` prints
 /// them.
-fn entries() -> impl Iterator<Item = &'static Entry> {
+fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
     format::ENTRIES
         .iter()
         .chain(pytext::unicode::ENTRIES)
@@ -124,7 +124,7 @@ fn entries() -> impl Iterator<Item = &'static Entry> {
 }
 
 /// Answers the request one line of stdin holds.
-fn answer(line: &[u8]) -> Result<Outcome, InvalidRequestError> {
+fn answer(line: &[u8]) -> Result<ProbeOutcome, InvalidRequestError> {
     let request = Request::parse(line)?;
     let entry = entries()
         .find(|entry| entry.name == request.name())

@@ -8,8 +8,8 @@ use wiki_pytext::unicode;
 use wiki_pytext::unicode::CharMap;
 use wiki_pytext::unicode::CharSet;
 
-use crate::command::probe::Entry;
-use crate::command::probe::Outcome;
+use crate::command::probe::ProbeEntry;
+use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -19,7 +19,7 @@ use crate::command::probe::request::InvalidRequestError;
 /// spells what the mapping maps to as code points.
 macro_rules! table {
     ($answer:ident, $name:ident $(, $spell:ident)?) => {
-        Entry {
+        ProbeEntry {
             name: stringify!($name),
             home: || concat!("wiki_pytext::unicode::", stringify!($name)),
             answer: |arguments| $answer(&unicode::$name, arguments $(, $spell)?),
@@ -29,7 +29,7 @@ macro_rules! table {
 
 /// The entries: the character tables in the order the harness lists them,
 /// then the functions.
-pub(in crate::command::probe) const ENTRIES: &[Entry] = &[
+pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
     table!(held, WHITESPACE),
     table!(held, LINE_BREAK),
     table!(held, PRINTABLE),
@@ -46,7 +46,7 @@ pub(in crate::command::probe) const ENTRIES: &[Entry] = &[
     table!(mapped, RE_LOWER, character),
     table!(mapped, RE_UPPER, character),
     table!(mapped, RE_CASES, characters),
-    Entry {
+    ProbeEntry {
         name: "nfc",
         home: || any::type_name_of_val(&unicode::nfc),
         answer: nfc,
@@ -58,7 +58,7 @@ pub(in crate::command::probe) const ENTRIES: &[Entry] = &[
 ///
 /// Every character of the span is looked up by itself, so the answer is what
 /// the lookup makes of each one and not what the set lists.
-fn held(set: &CharSet, arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn held(set: &CharSet, arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let mut ranges: Vec<(u32, u32)> = Vec::new();
     for point in arguments.code_point("first")?..=arguments.code_point("last")? {
         if !char::from_u32(point).is_some_and(|c| set.contains(c)) {
@@ -69,7 +69,7 @@ fn held(set: &CharSet, arguments: &mut Arguments<'_>) -> Result<Outcome, Invalid
             _ => ranges.push((point, point)),
         }
     }
-    Ok(Outcome::Returned(json!(ranges)))
+    Ok(ProbeOutcome::Returned(json!(ranges)))
 }
 
 /// Returns the code points from `first` through `last` that `map` holds, each
@@ -78,17 +78,17 @@ fn mapped<V: Copy>(
     map: &CharMap<V>,
     arguments: &mut Arguments<'_>,
     spell: fn(V) -> Vec<u32>,
-) -> Result<Outcome, InvalidRequestError> {
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let entries: Vec<(u32, Vec<u32>)> = (arguments.code_point("first")?
         ..=arguments.code_point("last")?)
         .filter_map(|point| Some((point, spell(map.get(char::from_u32(point)?)?))))
         .collect();
-    Ok(Outcome::Returned(json!(entries)))
+    Ok(ProbeOutcome::Returned(json!(entries)))
 }
 
-fn nfc(arguments: &mut Arguments<'_>) -> Result<Outcome, InvalidRequestError> {
+fn nfc(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
-    Ok(Outcome::Returned(Value::String(
+    Ok(ProbeOutcome::Returned(Value::String(
         unicode::nfc(text).into_owned(),
     )))
 }

@@ -20,6 +20,8 @@ use wiki_yaml::TagDirective;
 use wiki_yaml::TagText;
 use wiki_yaml::VersionDirective;
 
+use crate::support::TestResult;
+
 /// A text with an event of every kind: directives, a tag with a handle, an
 /// anchor and an alias, a scalar of each style, and flow collections.
 const EVERY_KIND: &str = "%YAML 1.1\n%TAG !e! tag:e,2000:\n--- !e!x &a\n- *a\n- 'q'\n- \"\\x41\"\n- |\n  lit\n- >\n  fold\n- {k: [v]}\n...\n";
@@ -69,7 +71,7 @@ const PIECES: &[&str] = &[
 
 /// Checks that each event of a text is read with what it carries, in order.
 #[test]
-fn every_event_kind_is_read_with_what_it_carries() {
+fn every_event_kind_is_read_with_what_it_carries() -> TestResult {
     let scalar = |value: &str, plain: bool, style| EventKind::Scalar {
         anchor: None,
         tag: None,
@@ -81,8 +83,7 @@ fn every_event_kind_is_read_with_what_it_carries() {
     let kinds: Vec<EventKind> = read(EVERY_KIND)
         .into_iter()
         .map(|event| event.map(|event| event.kind))
-        .collect::<Result<_, _>>()
-        .expect("the text should read to the end of its stream");
+        .collect::<Result<_, _>>()?;
     assert_eq!(
         kinds,
         [
@@ -129,6 +130,7 @@ fn every_event_kind_is_read_with_what_it_carries() {
             EventKind::StreamEnd,
         ]
     );
+    Ok(())
 }
 
 /// Checks that a mark holds a byte offset into the text it was read from,
@@ -175,11 +177,8 @@ fn marks_are_byte_offsets_with_lines_and_columns_in_code_points() {
 #[test_case("a: |\n  x", &["a", "x"] ; "a literal block")]
 #[test_case(">\n A", &["A"] ; "a folded block")]
 #[test_case("a: 'b'", &["a", "b"] ; "a quoted scalar")]
-fn text_without_a_final_line_break_reads_to_its_end(text: &str, values: &[&str]) {
-    let events: Vec<Event> = read(text)
-        .into_iter()
-        .collect::<Result<_, _>>()
-        .expect("the text should read to the end of its stream");
+fn text_without_a_final_line_break_reads_to_its_end(text: &str, values: &[&str]) -> TestResult {
+    let events: Vec<Event> = read(text).into_iter().collect::<Result<_, _>>()?;
     let scalars: Vec<&str> = events
         .iter()
         .filter_map(|event| match &event.kind {
@@ -192,6 +191,7 @@ fn text_without_a_final_line_break_reads_to_its_end(text: &str, values: &[&str])
         events.last().map(|event| &event.kind),
         Some(&EventKind::StreamEnd)
     );
+    Ok(())
 }
 
 /// Checks that a reader yields the error of each class of libyaml's, in its
@@ -304,15 +304,14 @@ fn simple_key_holds_at_most_1024_code_points(character: char) {
 /// are no UTF-8 are kept with their bytes, with the rest of their event, and
 /// that the reader reads on to the end of the stream.
 #[test]
-fn tag_that_is_no_utf8_keeps_its_bytes_and_its_event() {
+fn tag_that_is_no_utf8_keeps_its_bytes_and_its_event() -> TestResult {
     let undecodable = |bytes: &[u8]| {
         TagText::Undecodable(String::from_utf8(bytes.to_vec()).expect_err("no UTF-8"))
     };
     let events: Vec<EventKind> = read("a: &x 1\nb: &x !<%C0%80> 2\n")
         .into_iter()
         .map(|event| event.map(|event| event.kind))
-        .collect::<Result<_, _>>()
-        .expect("the text should read to the end of its stream");
+        .collect::<Result<_, _>>()?;
     assert_eq!(
         events[6],
         EventKind::Scalar {
@@ -340,6 +339,7 @@ fn tag_that_is_no_utf8_keeps_its_bytes_and_its_event() {
             prefix,
         }]
     );
+    Ok(())
 }
 
 /// Checks that an escaped NUL byte ends a tag, as it ends the C string that
