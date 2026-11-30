@@ -84,7 +84,8 @@ impl Eq for Frontmatter {}
 /// `---` at column 0, with any white space after it: an indented `---` is
 /// content of a block scalar. A block that never closes is none, so the body
 /// of its file is kept whole. Returns the block, its lines joined with line
-/// breaks, and the number of the line after it, counted from 0.
+/// breaks, and the block line after its closing fence, which is the count of
+/// its lines and the index in `lines` of the first line of the body.
 pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
     let first = lines.first()?;
     if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {

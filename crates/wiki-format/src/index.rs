@@ -45,8 +45,7 @@ pub struct Index {
 /// formatter's escapes leave (`\[\[` or `\[[`), it is read again with each
 /// escaped bracket and underscore undone, so an escaped row reads as the row
 /// it was. A continuation of a description escapes inside its brackets
-/// (`[\[`) and is read as no row. [`match_exact_link_row`] reads no escaped
-/// row.
+/// (`[\[`) and is read as no row.
 pub fn match_link_row(line: &str) -> Option<Link> {
     let stripped = text::strip(line);
     if let Some(link) = link_row(stripped) {
@@ -58,12 +57,6 @@ pub fn match_link_row(line: &str) -> Option<Link> {
     // An escape is a backslash and the one character it escapes, which stays.
     let candidate = patterns::FORMATTER_ESCAPE.sub_with(stripped, |escape| &escape.as_str()[1..]);
     link_row(&candidate)
-}
-
-/// Reads one link row of an index, stripped, as it is: a row a formatter
-/// escaped is no row. [`match_link_row`] also reads an escaped one.
-pub fn match_exact_link_row(line: &str) -> Option<Link> {
-    link_row(text::strip(line))
 }
 
 /// Reads the text of an index.
@@ -309,8 +302,14 @@ pub fn escape_desc(desc: &str, delimiter: &str) -> String {
 fn link_row(line: &str) -> Option<Link> {
     let found = patterns::LINK_ROW.match_start(line)?;
     Some(Link {
-        target: found.get(1).unwrap_or_default().to_owned(),
-        label: found.get(2).unwrap_or_default().to_owned(),
+        target: found
+            .get(1)
+            .expect("the target of a link row should take part in every match")
+            .to_owned(),
+        label: found
+            .get(2)
+            .expect("the label of a link row should take part in every match")
+            .to_owned(),
         desc: found.get(3).unwrap_or_default().to_owned(),
     })
 }

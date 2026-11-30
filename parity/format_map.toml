@@ -12,12 +12,9 @@ rust = "wiki_format::frontmatter::extract_frontmatter"
 probe = "extract_frontmatter"
 
 [function."wiki.core.format.match_link_row"]
-rust = [
-    "wiki_format::index::match_link_row",
-    "wiki_format::index::match_exact_link_row",
-]
+rust = "wiki_format::index::match_link_row"
 probe = "match_link_row"
-note = "Split in two at the flag repair: every caller repairs, and only the tests of the Python tool read a row exactly."
+note = "No flag repair: every caller of the Python tool repairs, none clears the flag, and the probe answers the cleared flag from the pattern."
 
 [function."wiki.core.format.parse_index"]
 rust = "wiki_format::index::parse_index"

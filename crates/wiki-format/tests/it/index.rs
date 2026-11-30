@@ -30,8 +30,9 @@ fn index() -> impl Strategy<Value = String> {
 
 proptest! {
     /// Checks that an index reads and writes again with any delimiter, that
-    /// every row and description of it reads and escapes, and that the run
-    /// a reclaim takes leaves the end of the lines it was given.
+    /// every row and description of it reads and escapes, that the index
+    /// escapes whole as a description whose later lines are rows, and that
+    /// the run a reclaim takes leaves the end of the lines it was given.
     #[test]
     fn parse_then_render_never_panics(text in index(), delimiter in prop::sample::select(vec!["***", "---", ""])) {
         let read = wiki_format::parse_index(&text, delimiter);
@@ -41,10 +42,10 @@ proptest! {
         for link in &read.links {
             wiki_format::escape_desc(&link.desc, delimiter);
         }
+        wiki_format::escape_desc(&text, delimiter);
         let lines: Vec<&str> = text.split('\n').collect();
         for line in &lines {
             wiki_format::match_link_row(line);
-            wiki_format::match_exact_link_row(line);
         }
         let (_, remainder) = wiki_format::reclaim_link_run(&lines);
         prop_assert!(lines.ends_with(remainder));

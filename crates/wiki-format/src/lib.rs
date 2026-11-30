@@ -50,7 +50,6 @@ pub use crate::index::Index;
 pub use crate::index::Link;
 pub use crate::index::escape_desc;
 pub use crate::index::format_link;
-pub use crate::index::match_exact_link_row;
 pub use crate::index::match_link_row;
 pub use crate::index::parse_index;
 pub use crate::index::reclaim_link_run;
