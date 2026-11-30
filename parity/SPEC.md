@@ -2532,6 +2532,31 @@ turns on something its arguments do not hold shows as a difference.
   anchors and tags. A part of a corpus is cut from each block of the pool: its
   lines, the values on them a quote opens, and the fields that open at a
   column-0 line holding a colon, each running to the next.
+- **Blocks.** v1's reading of a block through its strict loader
+  (`_compose_block`, the three verdicts v1 reads from it, `_nested_too_deep` and
+  `_continues_a_scalar`) is put to drawn blocks and to every block of a corpus.
+  A composed block is v1's tuple of five: the kind, the fields as a mapping of
+  each key to the tuple of its text, its style and its tag, or to null for a
+  collection, the findings, each a tuple of its line, its reason and its cause,
+  the key lines, each a tuple of its key and its line, and whether a node is
+  aliased. A drawn block is a changed one, which takes a part of the grammar now
+  and then, or fences around a body: a run of parts most often, and else a YAML
+  text, a nest of collections, or a root that is no block mapping of plain keys.
+  A part is a field, a group of fields or a line between two. Three runs of
+  parts in five hold only parts a strict reader composes, so the block is
+  composed whole and its findings are those of its keys: a key named twice, an
+  alias for a key, a key that is no scalar, a merge key, two keys on one line of
+  the file, a key named twice in a nested mapping. In the others one part in
+  three is one the reader rejects, by itself or by what one line is to another.
+  A part states an anchor no part before it states, and an alias names one of
+  those. A nest is 99 to 130 levels deep, either side of the deepest v1 reads,
+  of flow brackets on one line or across lines and of the indicators of items
+  and of explicit keys, where v1 counts a level, and inside a quoted scalar, a
+  block scalar, a continued value and a comment, or made by indentation alone,
+  where it counts none. The fences are plain most often, and some blocks have
+  none, one after a byte order mark, or a body a second mark opens.
+  `_nested_too_deep` takes the body of a block: a drawn one, and the lines
+  between the fences of each block of the pool.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
@@ -2630,11 +2655,14 @@ turns on something its arguments do not hold shows as a difference.
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a
   character table, or a pattern text the format map states under flags of `i`,
-  `m`, `s` and `x` (`counterpart`). A name of the format map the engine does not
-  answer for waits, and so does a test that the routing table sends to the probe
-  with no `target`; a `target` the engine does not answer for is a finding
-  (`routed`). The run prints how many wait, and under `--every` each is an
-  `unported` finding.
+  `m`, `s` and `x` (`counterpart`). A method is held to its row by its type: an
+  engine lists one whose `impl` stands outside the module of its type as that
+  module, `<impl`, the type's path, `>` and the method, and the format map names
+  it as the type's path and the method, whichever module holds it. A name of the
+  format map the engine does not answer for waits, and so does a test that the
+  routing table sends to the probe with no `target`; a `target` the engine does
+  not answer for is a finding (`routed`). The run prints how many wait, and
+  under `--every` each is an `unported` finding.
 - **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
   binds every call of a function the second side answers for by v1's own
   signature, so the case names each parameter, the defaults among them. A call

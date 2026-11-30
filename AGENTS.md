@@ -700,7 +700,11 @@ full-text table, so a binary whose C code does not work leaves none.
   without a call of the function, whose doc comment states the input it takes;
   the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
   and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
-  parameter, with a new kind where none draws what a parameter takes. A
+  parameter, with a new kind where none draws what a parameter takes. A method
+  lists under the module that holds its `impl`
+  (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
+  and the harness holds it to its row by its type and its name, so the row of a
+  method names the type whichever module the layout puts the method in. A
   parameter that takes a frontmatter block or the text of an index gets a kind
   that names that pool, so the function is put to every one the corpora hold,
   and one that takes a part of a block, such as a line, a field or the lines

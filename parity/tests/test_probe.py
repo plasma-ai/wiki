@@ -48,6 +48,7 @@ __all__ = [
     'test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding',
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
+    'test_method_is_held_to_its_row_by_its_type',
     'test_rows_of_the_loader_are_held_to_the_installed_loader',
     'test_pattern_is_held_to_what_re_finds_with_its_text',
     'test_pattern_that_finds_otherwise_shows_the_case',
@@ -975,6 +976,31 @@ def test_stated_parameters_are_held_to_v1(
     )
     cases = [tally['cases'] for tally in result.report['functions'].values()]
     assert cases == [dict.fromkeys(probe.SOURCES, 0)] * 2
+
+
+def test_method_is_held_to_its_row_by_its_type(named: formatmap.Map) -> None:
+    """A method is held to its row by the path of its type, whichever module holds its ``impl``.
+
+    An engine lists a method whose ``impl`` stands outside the module of
+    its type under that module, and the format map names it by its type
+    alone. A method of another type is not where its row sends it.
+    """
+    known = {'frontmatter_issues': {}, 'is_nonmapping_frontmatter': {}}
+    read = 'wiki_format::frontmatter::read::<impl wiki_format::frontmatter::'
+    listed = {
+        'frontmatter_issues': {
+            'name': 'frontmatter_issues',
+            'rust': f'{read}Frontmatter>::issues',
+        },
+        'is_nonmapping_frontmatter': {
+            'name': 'is_nonmapping_frontmatter',
+            'rust': f'{read}Block>::is_nonmapping',
+        },
+    }
+    findings, _ = probe.hold(listed, known, named, routes={})
+    row = 'wiki_format::frontmatter::Frontmatter::is_nonmapping'
+    detail = f"at {read}Block>::is_nonmapping, and the format map names ['{row}']"
+    assert findings == [probe.Finding('home', 'is_nonmapping_frontmatter', detail)]
 
 
 def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
