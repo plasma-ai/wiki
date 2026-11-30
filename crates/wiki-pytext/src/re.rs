@@ -28,6 +28,7 @@ pub use pattern::Match;
 pub use pattern::Matches;
 pub use pattern::Pattern;
 pub use pattern::Replacement;
+pub use pattern::SearchError;
 pub use pattern::escape;
 
 /// Returns the warnings Python's parser gives for the pattern `text` under

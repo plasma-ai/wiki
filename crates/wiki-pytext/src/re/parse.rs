@@ -15,9 +15,8 @@ use crate::re::Flags;
 use crate::re::InvalidReplacementError;
 use crate::unicode;
 
-/// Python's `MAXREPEAT`: the count that stands for no upper bound, which no
-/// stated count may reach.
-pub(super) const MAX_REPEAT: u32 = u32::MAX;
+/// Python's `MAXREPEAT`, which no stated count may reach.
+const MAX_REPEAT: u32 = u32::MAX;
 
 /// Python's `MAXGROUPS`, which a group number in a conditional may not reach.
 const MAX_GROUPS: u64 = (1 << 30) - 1;
@@ -127,8 +126,8 @@ pub(super) enum Node {
     Branch(Vec<Node>),
     Repeat {
         min: u32,
-        /// [`MAX_REPEAT`] for no upper bound.
-        max: u32,
+        /// `None` for no upper bound.
+        max: Option<u32>,
         lazy: bool,
         node: Box<Node>,
     },
@@ -972,6 +971,15 @@ impl Parser<'_> {
                 }
             };
             match (first, second) {
+                // NOTE: a named character is refused and stands for no code
+                //   point here, so its range is not checked, and a valid one
+                //   is never called invalid. The member keeps a `]` after it
+                //   the end of the class.
+                (Member::Literal(lo), Member::Literal(hi))
+                    if this == Token::Escape('N') || that == Token::Escape('N') =>
+                {
+                    members.push(Member::Range(lo.min(hi), lo.max(hi)));
+                }
                 (Member::Literal(lo), Member::Literal(hi)) if lo <= hi => {
                     members.push(Member::Range(lo, hi));
                 }
@@ -1013,9 +1021,9 @@ impl Parser<'_> {
     fn repeat(&mut self, quantifier: char, items: &mut Vec<Item>) -> Result<(), CompileError> {
         let here = self.source.tell();
         let (min, max) = match quantifier {
-            '?' => (0, 1),
-            '*' => (0, MAX_REPEAT),
-            '+' => (1, MAX_REPEAT),
+            '?' => (0, Some(1)),
+            '*' => (0, None),
+            '+' => (1, None),
             _ => {
                 let brace = Item {
                     node: Node::Literal {
@@ -1044,11 +1052,11 @@ impl Parser<'_> {
                 }
                 let min = if lo.is_empty() { 0 } else { count(&lo)? };
                 let max = if hi.is_empty() {
-                    MAX_REPEAT
+                    None
                 } else {
-                    count(&hi)?
+                    Some(count(&hi)?)
                 };
-                if max < min {
+                if max.is_some_and(|max| max < min) {
                     return Err(self.error(
                         "min repeat greater than max repeat",
                         self.source.tell() - here,
@@ -1070,13 +1078,13 @@ impl Parser<'_> {
         }
         // NOTE: Python stops a repeat after a round that matched the empty
         //   text, and no native engine does as it does.
-        if max >= 2 && item.width.lo == 0 {
+        if max.is_none_or(|max| max >= 2) && item.width.lo == 0 {
             self.refuse(Construct::EmptyRepeat);
         }
-        let hi = if max == MAX_REPEAT && item.width.hi > 0 {
-            MAX_WIDTH
-        } else {
-            item.width.hi.saturating_mul(u128::from(max))
+        let hi = match max {
+            None if item.width.hi > 0 => MAX_WIDTH,
+            None => 0,
+            Some(max) => item.width.hi.saturating_mul(u128::from(max)),
         };
         items.push(Item {
             node: Node::Repeat {

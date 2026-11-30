@@ -18,6 +18,11 @@ use crate::unicode;
 /// the size the cache of its lazy automaton may grow to.
 const SIZE_LIMIT: usize = 100 * (1 << 20);
 
+/// Why an operation that returns no [`SearchError`] may expect none: its
+/// caller passes text no repeat runs over for long enough (see [`Pattern`],
+/// Panics).
+const FINISHED: &str = "the backtracking engine should finish a search of the text a caller passes";
+
 /// The characters `re.escape` puts a backslash before.
 const SPECIAL: &str = "()[]{}?*+-|^$\\.&~# \t\n\r\x0B\x0C";
 
@@ -119,6 +124,22 @@ pub enum InvalidReplacementError {
     },
 }
 
+/// The reason a search did not finish: the backtracking engine ran out of
+/// the stack that holds the places it may go back to. Python's engine has no
+/// such limit, so it answers where this one does not.
+#[derive(Debug, thiserror::Error)]
+#[error("the backtracking engine ran out of its stack")]
+pub struct SearchError(#[source] fancy_regex::Error);
+
+/// The reason a native engine does not compile a translated pattern.
+#[derive(Debug, thiserror::Error)]
+enum NativeError {
+    #[error(transparent)]
+    Automaton(#[from] regex::Error),
+    #[error(transparent)]
+    Backtracking(#[from] fancy_regex::Error),
+}
+
 /// A compiled pattern of Python's `re`, for `str` patterns.
 ///
 /// Every operation gives what the same method of Python's pattern gives for
@@ -126,11 +147,26 @@ pub enum InvalidReplacementError {
 /// boundary. No operation takes a start or an end position, since no caller
 /// passes one.
 ///
+/// A pattern runs on the automaton of the `regex` crate where it holds no
+/// lookaround and no backreference, and on the backtracking engine of the
+/// `fancy-regex` crate otherwise. `\b` and a `$` outside the multiline flag
+/// have plain spellings for the automaton, which fit a line: `\b` where
+/// every word character of the text is an ASCII one, and `$` where the text
+/// holds no newline but a last one. A text they do not fit, such as a page
+/// of several lines for `$` or one with a non-ASCII word character for
+/// `\b`, runs on the backtracking engine, at several times the cost of
+/// CPython's; so a pattern with either is run per line where it can be.
+///
 /// # Panics
 ///
-/// An operation panics when the backtracking engine runs out of its stack,
-/// which takes a pattern with a lookaround or a backreference and a text of
-/// about a million characters that one repeat runs over.
+/// An operation panics where the backtracking engine runs out of its stack,
+/// which holds 1,000,000 places to go back to. A greedy repeat that the
+/// engine runs keeps one for each round, and one more for each choice a
+/// round leaves untried: `(?:(?=a)a)*` runs out at 1,000,000 rounds and
+/// `(?:(?=a)a|b)*` at 500,000. [`Self::try_is_match`] and
+/// [`Self::try_fullmatch`] return the error instead: a caller whose pattern
+/// or text has no such bound, such as a user's pattern or a whole page,
+/// calls them.
 #[derive(Debug)]
 pub struct Pattern {
     text: String,
@@ -166,7 +202,7 @@ impl Pattern {
         };
         let engine = pattern
             .compile(Form::EXACT, SIZE_LIMIT)
-            .map_err(CompileError::Native)?;
+            .map_err(|error| CompileError::Native(Box::new(error)))?;
         // NOTE: every other form is compiled without a size limit, when it is
         //   first asked for. This one holds each construct of the pattern in
         //   its largest spelling, so what it accepts no other form fails.
@@ -208,22 +244,43 @@ impl Pattern {
 
     /// Returns whether [`Self::search`] finds a match in `text`.
     pub fn is_match(&self, text: &str) -> bool {
+        self.try_is_match(text).expect(FINISHED)
+    }
+
+    /// Returns whether [`Self::search`] finds a match in `text`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_is_match(&self, text: &str) -> Result<bool, SearchError> {
         self.engine(Anchor::Search, text).is_match(text)
     }
 
     /// Returns the first match in `text`, as `Pattern.search` does.
     pub fn search<'t>(&self, text: &'t str) -> Option<Match<'_, 't>> {
-        self.first(Anchor::Search, text)
+        self.first(Anchor::Search, text).expect(FINISHED)
     }
 
     /// Returns the match at the start of `text`, as `Pattern.match` does.
     pub fn match_start<'t>(&self, text: &'t str) -> Option<Match<'_, 't>> {
-        self.first(Anchor::Start, text)
+        self.first(Anchor::Start, text).expect(FINISHED)
     }
 
     /// Returns the match that is the whole of `text`, as `Pattern.fullmatch`
     /// does.
     pub fn fullmatch<'t>(&self, text: &'t str) -> Option<Match<'_, 't>> {
+        self.try_fullmatch(text).expect(FINISHED)
+    }
+
+    /// Returns the match that is the whole of `text`, as `Pattern.fullmatch`
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] where the backtracking engine runs out of its
+    /// stack.
+    pub fn try_fullmatch<'t>(&self, text: &'t str) -> Result<Option<Match<'_, 't>>, SearchError> {
         self.first(Anchor::Whole, text)
     }
 
@@ -317,18 +374,19 @@ impl Pattern {
         }
     }
 
-    fn first<'t>(&self, anchor: Anchor, text: &'t str) -> Option<Match<'_, 't>> {
-        let spans = self.engine(anchor, text).search(
-            text,
-            0,
-            self.tree.groups,
-            anchor != Anchor::Search,
-        )?;
-        Some(Match {
+    fn first<'t>(
+        &self,
+        anchor: Anchor,
+        text: &'t str,
+    ) -> Result<Option<Match<'_, 't>>, SearchError> {
+        let found = self
+            .engine(anchor, text)
+            .search(text, 0, self.tree.groups, anchor)?;
+        Ok(found.map(|spans| Match {
             pattern: self,
             text,
             spans,
-        })
+        }))
     }
 
     /// Returns the compiled form that reads `text` as Python does: the one
@@ -381,11 +439,7 @@ impl Pattern {
         form
     }
 
-    fn compile(
-        &self,
-        form: Form,
-        size_limit: usize,
-    ) -> Result<Engine, Box<dyn Error + Send + Sync>> {
+    fn compile(&self, form: Form, size_limit: usize) -> Result<Engine, NativeError> {
         let native = translate::translate(&self.tree, form.boundary, form.dollar);
         if form.backtracks(&self.tree) {
             let native = match form.anchor {
@@ -489,66 +543,67 @@ enum Engine {
 
 /// The spans of one match: the whole, then each group by its number less
 /// one, `None` for a group that took no part.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Spans {
     whole: Range<usize>,
     groups: Vec<Option<Range<usize>>>,
 }
 
 impl Engine {
-    fn is_match(&self, text: &str) -> bool {
+    fn is_match(&self, text: &str) -> Result<bool, SearchError> {
         match self {
-            Self::Automaton(regex) => regex.is_match(text),
-            Self::Backtracking(regex) => regex
-                .is_match(text)
-                .unwrap_or_else(|error| exhausted(&error)),
+            Self::Automaton(regex) => Ok(regex.is_match(text)),
+            Self::Backtracking(regex) => regex.is_match(text).map_err(SearchError),
         }
     }
 
-    /// Returns the first match at or after the byte offset `at`, and under
-    /// `anchored` only one that starts there. The automaton is anchored by
-    /// its pattern, and reads `anchored` from it.
-    fn search(&self, text: &str, at: usize, groups: usize, anchored: bool) -> Option<Spans> {
+    /// Returns the first match at or after the byte offset `at`, and for an
+    /// anchor other than [`Anchor::Search`] only one that starts there. The
+    /// automaton is anchored by its pattern, and reads the anchor from it.
+    fn search(
+        &self,
+        text: &str,
+        at: usize,
+        groups: usize,
+        anchor: Anchor,
+    ) -> Result<Option<Spans>, SearchError> {
         match self {
             Self::Automaton(regex) if groups == 0 => {
-                let found = regex.find_at(text, at)?;
-                Some(Spans {
+                Ok(regex.find_at(text, at).map(|found| Spans {
                     whole: found.range(),
                     groups: Vec::new(),
-                })
+                }))
             }
             Self::Automaton(regex) => {
                 let mut locations = regex.capture_locations();
-                let found = regex.captures_read_at(&mut locations, text, at)?;
-                Some(Spans {
+                let found = regex.captures_read_at(&mut locations, text, at);
+                Ok(found.map(|found| Spans {
                     whole: found.range(),
                     groups: (1..=groups)
                         .map(|group| locations.get(group).map(|(start, end)| start..end))
                         .collect(),
-                })
+                }))
             }
             Self::Backtracking(regex) => {
                 let input = fancy_regex::RegexInput::new(text)
                     .from_pos(at)
-                    .anchored(anchored);
+                    .anchored(anchor != Anchor::Search);
                 if groups == 0 {
-                    let found = regex
-                        .find_input(input)
-                        .unwrap_or_else(|error| exhausted(&error))?;
-                    return Some(Spans {
+                    let found = regex.find_input(input).map_err(SearchError)?;
+                    return Ok(found.map(|found| Spans {
                         whole: found.range(),
                         groups: Vec::new(),
-                    });
+                    }));
                 }
-                let captures = regex
-                    .captures_input(input)
-                    .unwrap_or_else(|error| exhausted(&error))?;
-                Some(Spans {
-                    whole: captures.get(0)?.range(),
-                    groups: (1..=groups)
-                        .map(|group| captures.get(group).map(|found| found.range()))
-                        .collect(),
-                })
+                let captures = regex.captures_input(input).map_err(SearchError)?;
+                Ok(captures.and_then(|captures| {
+                    Some(Spans {
+                        whole: captures.get(0)?.range(),
+                        groups: (1..=groups)
+                            .map(|group| captures.get(group).map(|found| found.range()))
+                            .collect(),
+                    })
+                }))
             }
         }
     }
@@ -567,17 +622,17 @@ fn advancing(tree: &Tree) -> Result<Option<Engine>, CompileError> {
         SIZE_LIMIT,
     ) {
         Ok(engine) => Ok(Some(engine)),
-        Err(error) if never_matches(error.as_ref()) => Ok(None),
-        Err(error) => Err(CompileError::Native(error)),
+        Err(error) if never_matches(&error) => Ok(None),
+        Err(error) => Err(CompileError::Native(Box::new(error))),
     }
 }
 
 /// Returns whether `error` is the backtracking engine's refusal of a pattern
 /// that, kept from the empty text, matches nothing.
-fn never_matches(error: &(dyn Error + Send + Sync + 'static)) -> bool {
+fn never_matches(error: &NativeError) -> bool {
     matches!(
-        error.downcast_ref::<fancy_regex::Error>(),
-        Some(fancy_regex::Error::CompileError(cause))
+        error,
+        NativeError::Backtracking(fancy_regex::Error::CompileError(cause))
             if matches!(**cause, fancy_regex::CompileError::PatternCanNeverMatch)
     )
 }
@@ -588,11 +643,7 @@ fn never_matches(error: &(dyn Error + Send + Sync + 'static)) -> bool {
     clippy::disallowed_methods,
     reason = "the gateway is where a translated pattern is compiled"
 )]
-fn compile(
-    native: &str,
-    engine: Native,
-    size_limit: usize,
-) -> Result<Engine, Box<dyn Error + Send + Sync>> {
+fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, NativeError> {
     match engine {
         Native::Automaton => Ok(Engine::Automaton(
             regex::RegexBuilder::new(native)
@@ -609,11 +660,6 @@ fn compile(
                 .build()?,
         )),
     }
-}
-
-/// Ends a search the backtracking engine gave up.
-fn exhausted(error: &fancy_regex::Error) -> ! {
-    panic!("the backtracking engine should finish every search: {error}")
 }
 
 /// One match of a pattern in a text.
@@ -694,11 +740,11 @@ impl<'p, 't> Iterator for Matches<'p, 't> {
         let groups = self.pattern.tree.groups;
         let mut found = None;
         if self.must_advance {
-            found = self
-                .pattern
-                .advancing
-                .as_ref()
-                .and_then(|engine| engine.search(self.text, self.at, groups, true));
+            found = self.pattern.advancing.as_ref().and_then(|engine| {
+                engine
+                    .search(self.text, self.at, groups, Anchor::Start)
+                    .expect(FINISHED)
+            });
             if found.is_none() {
                 match self.text[self.at..].chars().next() {
                     Some(c) => self.at += c.len_utf8(),
@@ -707,7 +753,10 @@ impl<'p, 't> Iterator for Matches<'p, 't> {
             }
         }
         if found.is_none() && !self.done {
-            found = self.engine.search(self.text, self.at, groups, false);
+            found = self
+                .engine
+                .search(self.text, self.at, groups, Anchor::Search)
+                .expect(FINISHED);
         }
         let Some(spans) = found else {
             self.done = true;
@@ -770,5 +819,83 @@ fn located(message: &str, position: Option<usize>) -> String {
     match position {
         Some(position) => format!("{message} at position {position}"),
         None => String::from(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use test_case::test_case;
+
+    use super::*;
+
+    /// The pieces of a drawn pattern: `\b` and `$` among constructs of
+    /// every other kind, and those that put a pattern on the backtracking
+    /// engine whatever its text.
+    const PIECES: &[&str] = &[
+        "a", "é", "\\w", "\\W+", "\\b", "\\B", "$", "^", "(a|é)", "\\s*", ".", "[^a]", "(?m:$)",
+        "(?=a)", "(\\w)\\1",
+    ];
+
+    /// The pieces of a text: ASCII and other word characters, and the ends of
+    /// lines.
+    const TEXT: &[&str] = &["a", "é", "²", "_", " ", "-", "\n", "\n\n"];
+
+    /// Checks the engine each form of a pattern runs on: the automaton
+    /// wherever the pattern holds neither a lookaround nor a backreference,
+    /// and its plain spellings of `\b` and `$` fit the text.
+    #[test_case("a+", "a ab", false; "no spelled construct")]
+    #[test_case(r"\ba", "a ab", false; "ascii word characters")]
+    #[test_case(r"\ba", "é ab", true; "a word character past ascii")]
+    #[test_case(r"\ba", "² a", true; "a digit past ascii")]
+    #[test_case(r"\ba", "— a", false; "a character past ascii that is no word character")]
+    #[test_case("a$", "ab", false; "no newline")]
+    #[test_case("a$", "ab\n", false; "one final newline")]
+    #[test_case("a$", "a\nb", false; "a newline inside")]
+    #[test_case("a$", "a\nb\n", true; "a newline inside and a final one")]
+    #[test_case("(?m)a$", "a\nb\n", false; "dollar under multiline")]
+    #[test_case("(?=a)a", "a", true; "lookahead")]
+    #[test_case(r"(a)\1", "aa", true; "backreference")]
+    fn a_form_runs_on_the_engine_it_needs(pattern: &str, text: &str, backtracks: bool) {
+        let pattern = Pattern::new(pattern, Flags::default()).expect("the pattern should compile");
+        let engine = pattern.engine(Anchor::Search, text);
+        assert_eq!(matches!(engine, Engine::Backtracking(_)), backtracks);
+    }
+
+    proptest! {
+        /// Checks that the form a text fits finds what the form for any
+        /// text finds: the same match, groups and all, from every place a
+        /// search may start, and at the start and over the whole text.
+        #[test]
+        fn a_fitted_form_finds_what_the_exact_one_finds(
+            pieces in prop::collection::vec(prop::sample::select(PIECES), 1..5),
+            text in prop::collection::vec(prop::sample::select(TEXT), 0..8),
+        ) {
+            let text = text.concat();
+            let Ok(pattern) = Pattern::new(&pieces.concat(), Flags::default()) else {
+                return Ok(());
+            };
+            let fitted = pattern.fit(&text);
+            for anchor in [Anchor::Search, Anchor::Start, Anchor::Whole] {
+                let compiled = |form: Form| {
+                    pattern
+                        .compile(Form { anchor, ..form }, usize::MAX)
+                        .map_err(|error| TestCaseError::fail(error.to_string()))
+                };
+                let (fitted, exact) = (compiled(fitted)?, compiled(Form::EXACT)?);
+                let starts = match anchor {
+                    Anchor::Search => text.char_indices().map(|(at, _)| at).chain([text.len()]).collect(),
+                    Anchor::Start | Anchor::Whole => vec![0],
+                };
+                for at in starts {
+                    let search = |engine: &Engine| {
+                        engine
+                            .search(&text, at, pattern.groups(), anchor)
+                            .map_err(|error| TestCaseError::fail(error.to_string()))
+                    };
+                    prop_assert_eq!(search(&fitted)?, search(&exact)?, "from {}", at);
+                }
+            }
+        }
     }
 }

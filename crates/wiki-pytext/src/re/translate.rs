@@ -13,7 +13,6 @@ use std::sync::LazyLock;
 use crate::re::parse::At;
 use crate::re::parse::Category;
 use crate::re::parse::Class;
-use crate::re::parse::MAX_REPEAT;
 use crate::re::parse::Member;
 use crate::re::parse::Node;
 use crate::re::parse::Tree;
@@ -151,10 +150,10 @@ impl Writer {
     /// it is, between the item and nothing: the native engines take no
     /// quantifier on an item of no width, such as a lookaround, and a choice
     /// tries the same things in the same order.
-    fn repeat(&mut self, min: u32, max: u32, lazy: bool, node: &Node) {
+    fn repeat(&mut self, min: u32, max: Option<u32>, lazy: bool, node: &Node) {
         match (min, max) {
-            (1, 1) => self.node(node),
-            (_, 0 | 1) => {
+            (1, Some(1)) => self.node(node),
+            (_, Some(max @ (0 | 1))) => {
                 self.text.push_str("(?:");
                 if max == 0 {
                     // The item is never tried, and its groups still count.
@@ -187,10 +186,13 @@ impl Writer {
                     self.node(node);
                     self.text.push(')');
                 }
-                if max == MAX_REPEAT {
-                    let _ = write!(self.text, "{{{min},}}");
-                } else {
-                    let _ = write!(self.text, "{{{min},{max}}}");
+                match max {
+                    None => {
+                        let _ = write!(self.text, "{{{min},}}");
+                    }
+                    Some(max) => {
+                        let _ = write!(self.text, "{{{min},{max}}}");
+                    }
                 }
                 if lazy {
                     self.text.push('?');
