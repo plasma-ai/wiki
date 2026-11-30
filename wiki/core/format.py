@@ -80,7 +80,7 @@ _NODE_PREFIX = re.compile(r'([-?:])(?:\s+|$)|[&!]\S*(?:\s+|$)')
 # where a plain scalar ends on its line: the colon making it a key, or the
 # whitespace opening a comment
 _PLAIN_END = re.compile(r':(?=\s|$)|\s#')
-# the colon after a quoted or flow key, the whitespace around it included
+# the colon after a key, plain, quoted or flow, with the whitespace around it
 _KEY_SEPARATOR = re.compile(r'\s*:(?:\s+|$)')
 
 # characters that open a YAML indicator (flow collection, comment, node
@@ -1876,9 +1876,14 @@ def _nested_too_deep(body: str) -> Optional[int]:
     line. A block scalar's body and the continuation lines of a plain or
     quoted value -- the lines indented past the indicator or key the
     value hangs from -- are text, whatever they hold.
+
+    Todo:
+        Block mappings nested by indentation alone are not counted; the
+        composer reads them down to its own limit.
+
     """
-    # a level opens only on a bracket or on a `- `/`? ` indicator, so a body
-    # holding no more of those characters than the bound cannot nest past it
+    # the guard counts a level only on a bracket or a `- `/`? ` indicator, so
+    # a body holding no more of those characters than the bound cannot pass it
     if sum(body.count(char) for char in '[{-?') <= _MAX_NESTING:
         return None
     depth = 0
@@ -1914,7 +1919,10 @@ def _nested_too_deep(body: str) -> Optional[int]:
                 if prefix.group(1) is not None:
                     owner = position
                     start = None
-                    chain += prefix.group(1) != ':'
+                    # a `- ` item or `? ` key opens a collection; a `: ` value
+                    # opens none
+                    if prefix.group(1) != ':':
+                        chain += 1
                     if chain > _MAX_NESTING:
                         return lineno
                 elif start is None:
@@ -1928,6 +1936,7 @@ def _nested_too_deep(body: str) -> Optional[int]:
             # a node runs to `end`, where a key separator hands the line to
             # the key's value
             if line[position] in ('[', '{'):
+                # a flow collection: its brackets nest; closed, it can be a key
                 end = _flow_end(line, position)
                 node = line[position:] if end == -1 else line[position:end]
                 depth, quote = _flow_depth(node, 0, bound=_MAX_NESTING)
@@ -1936,15 +1945,18 @@ def _nested_too_deep(body: str) -> Optional[int]:
                 if end == -1:
                     break
             elif line[position] in ('"', "'"):
+                # a quoted scalar: closed, it can be a key; open, it continues below
                 end = _closing_quote(line, position)
                 if end == -1:
                     value_indent = owner
                     break
                 end += 1
             elif re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', line[position:].rstrip()):
+                # a block scalar header: its body is text
                 body_indent = owner
                 break
             else:
+                # a plain scalar: a key when a colon ends it, else a value
                 plain = _PLAIN_END.search(line, position)
                 if (plain is None) or (plain.group() != ':'):
                     value_indent = owner
