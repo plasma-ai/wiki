@@ -304,12 +304,17 @@ pub fn valued_extent(key: &str) -> Arc<Pattern> {
 /// Returns the pattern of the line grammar for the key line of `key`, quoted
 /// or bare, after node properties, up to its colon, with a blank or the end
 /// of the line after it.
+///
+/// It is the piece of v1's text of each pattern built for a key. Those of
+/// this module start with its text up to the colon and spell what follows
+/// the colon without the lookahead, each as its doc comment says.
 pub fn key_pattern(key: &str) -> String {
     format!(r"{}(?=[ \t]|$)", key_colon(key))
 }
 
-/// Returns the text of [`key_pattern`] up to its colon, without the
-/// lookahead after it.
+/// Returns the key line of `key` up to its colon: the text of
+/// [`key_pattern`] without the lookahead after it, which each pattern built
+/// for a key starts with.
 fn key_colon(key: &str) -> String {
     let spelled = re::escape(key);
     format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)

@@ -563,8 +563,8 @@ pub fn field_value<'l>(line: &'l str, key: LineKey<'_>) -> Cow<'l, str> {
     // past the closing quote of a quoted one, from the ` #` of a plain one.
     let rest = text::strip(&line[matched.end()..]);
     match patterns::PROPERTIES_THEN_BLANK.sub_with(rest, |_| "") {
-        Cow::Borrowed(value) => line_value(value),
-        Cow::Owned(value) => Cow::Owned(line_value(&value).into_owned()),
+        Cow::Borrowed(value) => unquoted_value(value),
+        Cow::Owned(value) => Cow::Owned(unquoted_value(&value).into_owned()),
     }
 }
 
@@ -599,7 +599,7 @@ fn cleaned<'a>(value: Cow<'a, str>) -> Cow<'a, str> {
 /// Returns the value [`field_value`] reads from the text after a key's colon
 /// and the node properties: a quoted scalar unquoted, or a plain one without
 /// its comment.
-fn line_value(value: &str) -> Cow<'_, str> {
+fn unquoted_value(value: &str) -> Cow<'_, str> {
     let Some(quote) = value
         .chars()
         .next()
