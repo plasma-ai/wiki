@@ -365,6 +365,8 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
         r##"{"name": "_flow_close", "args": {"value": "'a'b", "start": 0}}"##,
         r##"{"name": "_quote_close", "args": {"value": "'Bob's Page' # c"}}"##,
         r##"{"name": "_quote_close", "args": {"value": "\"a\" b"}}"##,
+        r##"{"name": "_quote_close", "args": {"value": "\"a\\\""}}"##,
+        r##"{"name": "_quote_close", "args": {"value": "\"a\\\\\""}}"##,
         r##"{"name": "_quote_close", "args": {"value": ""}}"##,
         r##"{"name": "_uncommented", "args": {"text": "a", "quote": "ab"}}"##,
         r##"{"name": "_is_valueless", "args": {"indicator": "k:", "body": "", "nulls": ["", "null"]}}"##,
@@ -408,6 +410,8 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"returned":-1}
     {"returned":11}
     {"returned":-1}
+    {"returned":-1}
+    {"returned":4}
     {"raised":"IndexError","text":"string index out of range"}
     {"invalid":"the argument for `quote` is not a quote or null"}
     {"invalid":"the argument for `nulls` is not a tuple of strings"}

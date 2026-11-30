@@ -938,12 +938,18 @@ def test_quoted_values_and_their_starts_are_mostly_at_a_quote() -> None:
     """A drawn value mostly opens with a quote, and a drawn start is mostly at one.
 
     Seldom a value is empty and a start is the end of its value, where v1
-    indexes past the text.
+    indexes past the text. A double-quoted value ends in a quote after an
+    odd run of backslashes, which escapes it, and after an even run, which
+    does not.
     """
     generator = random.Random('0/f')
     values = [inputs.quoted_value(generator, ()) for _ in range(_DRAWS)]
     assert '' in values
     assert sum(value[:1] in ('"', "'") for value in values) > _DRAWS * 0.8
+    double = [value for value in values if value.startswith('"')]
+    for run in (r'(?:\\\\)*\\', r'(?:\\\\)+'):
+        ending = rf'(?<!\\){run}"[ \t]*(?:#.*)?$'
+        assert any(re.search(ending, value) for value in double), run
     lines = [inputs.block_line(generator, ()) for _ in range(_DRAWS)]
     starts = [(value, inputs.quote_start(generator, (), value)) for value in lines]
     at_quote = sum(

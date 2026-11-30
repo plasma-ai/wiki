@@ -428,10 +428,10 @@ _NEIGHBOURS = ('\t', '\r', '\x0b', '\xa0', '\u3000')
 # the flag of `re` each letter of a pattern's flags names
 _FLAG_BITS = {'i': re.IGNORECASE, 'm': re.MULTILINE, 's': re.DOTALL, 'x': re.VERBOSE}
 # the pieces of a line of a block as the line grammar reads one: what opens
-# it, a key at column 0 among them, keys with their colons, quoted scalars with a quote or an escape inside
-# them or left open, flow brackets and separators, comments, anchors and
-# tags, plain words with an apostrophe, blanks and the headers of a block
-# scalar
+# it, a key at column 0 among them, keys with their colons, quoted scalars
+# with a quote or an escape inside them or left open, an escaped quote that
+# may end a line, flow brackets and separators, comments, anchors and tags,
+# plain words with an apostrophe, blanks and the headers of a block scalar
 _LINE_OPENINGS = (
     '', '', '', '', '  ', '\t', '- ', '  - ', '- - ', '? ', '#', '  # ', 'k: ',
     'a.b:', '"k": ', "&a 'k':\t", '!t k-1: ', 'k :',
@@ -440,6 +440,7 @@ _LINE_PIECES = (
     'k: ', 'key:', '"q k": ', "'k': ", 'a.b: ', '&a ', '!t ', '!!str ', '&a !t ',
     '"a"', "'a'", '"a\\"b"', "'it''s'", "'Bob's #1 hit'", '"a # b"', "'a #b'",
     '"open', "'open", '"\\\\"', '"a\\', "''", '""', '"\xe9"', "'\u4e2d'",
+    '\\"', 'a\\" # c', '\\"\t', '\\\\"',
     '[', ']', '{', '}', '[a, b]', '{k: v}', ', ', ',', ': ', ':', '- ', '? ',
     ' #', ' # c', '#', '\t# c', '#x', 'a', "rock 'n roll", 'null', '~', 'v',
     '\xe9', '\U0001f600', ' ', '  ', '\t', '\xa0', '\u3000', '|', '>-', '|2',
