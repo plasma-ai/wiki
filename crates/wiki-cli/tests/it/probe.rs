@@ -277,7 +277,7 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
 /// position in code points or -1, a tuple of the depth and the quote and of
 /// the comments, the `IndexError` v1 raises past the end of a text or of a
 /// key line's parts, -1 for no lines, and a refusal of a quote or a tuple of
-/// nulls v1 never gives.
+/// nulls v1 never gives, and of a tuple of another form.
 #[test]
 fn a_grammar_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -322,6 +322,7 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
         r##"{"name": "_quote_close", "args": {"value": ""}}"##,
         r##"{"name": "_uncommented", "args": {"text": "a", "quote": "ab"}}"##,
         r##"{"name": "_is_valueless", "args": {"indicator": "k:", "body": "", "nulls": ["", "null"]}}"##,
+        r##"{"name": "_is_valueless", "args": {"indicator": "k:", "body": "", "nulls": {"~": "tuple"}}}"##,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r##"
     {"returned":"a b\nc"}
@@ -363,6 +364,7 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"returned":-1}
     {"raised":"IndexError","text":"string index out of range"}
     {"invalid":"the argument for `quote` is not a quote or null"}
+    {"invalid":"the argument for `nulls` is not a tuple of strings"}
     {"invalid":"the argument for `nulls` is not a tuple of strings"}
     "##);
     Ok(())
