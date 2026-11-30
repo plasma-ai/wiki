@@ -656,10 +656,11 @@ def texts(
     literals; neither holds a newline, since ``match`` reads a page by its
     lines. One text in three holds a walk of ``pattern``, where ``re``
     compiles it, which reads past what the pattern asserts: so a second
-    engine's line filter, the pattern with what it asserts left out, takes
-    the text, and the pattern itself may not. Each is cut to the length of a
-    text a pattern runs over, or shorter where the pattern holds a repeat
-    inside a repeat.
+    engine's line filter, the pattern with its boundaries and lookarounds
+    left out, takes the text where no anchor of the pattern stands in the
+    way, and the pattern itself may not. Each is cut to the length of a text
+    a pattern runs over, or shorter where the pattern holds a repeat inside
+    a repeat.
     """
     parsed = _readable(pattern)
     length = _NESTED_LENGTH if _nests_repeats(parsed) else _SUBJECT_LENGTH
@@ -1694,7 +1695,11 @@ def _readable(pattern: str) -> Any:
 def _nests_repeats(items: Any, inside: bool = False) -> bool:
     """Return whether a run of items of a parsed pattern holds a repeat of two rounds or more inside another."""
     for op, value in items or ():
-        if op in (_constants.MAX_REPEAT, _constants.MIN_REPEAT):
+        if op in (
+            _constants.MAX_REPEAT,
+            _constants.MIN_REPEAT,
+            _constants.POSSESSIVE_REPEAT,
+        ):
             rounds = int(value[1]) > 1
             if (rounds and inside) or _nests_repeats(value[2], inside or rounds):
                 return True
@@ -1706,6 +1711,12 @@ def _nests_repeats(items: Any, inside: bool = False) -> bool:
                 return True
         elif op in (_constants.ASSERT, _constants.ASSERT_NOT):
             if _nests_repeats(value[1], inside):
+                return True
+        elif op is _constants.ATOMIC_GROUP:
+            if _nests_repeats(value, inside):
+                return True
+        elif op is _constants.GROUPREF_EXISTS:
+            if any(_nests_repeats(arm, inside) for arm in value[1:]):
                 return True
     return False
 
