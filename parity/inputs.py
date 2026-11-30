@@ -620,6 +620,16 @@ def flags(generator: random.Random, known: Sequence[Any]) -> str:
     return ''.join(letter for letter in 'imsx' if generator.random() < 0.15)
 
 
+def user_flags(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the letters of the flags v1 compiles a pattern a user wrote under: ``i`` or none.
+
+    v1 reads the hints of such a pattern under no flag, so a flag that
+    changes how the pattern parses, such as ``x``, would put the hints and
+    the verdicts to two readings of one text, which no call of v1 makes.
+    """
+    return 'i' if (generator.random() < 0.5) else ''
+
+
 def subject(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw a short text for a pattern to run over, of the characters of its literals."""
     count = generator.randint(0, _SUBJECT_LENGTH)
@@ -1156,12 +1166,13 @@ INDEX = Kind(name='index', draw=text, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 #: a pattern, which an engine may refuse where the judge calls it outside
 #: the supported set; the flags it is judged and compiled under; a text it
-#: runs over; a replacement of its matches; and the lines and page names a
-#: pattern a user wrote is put to
+#: runs over; a replacement of its matches; and the flags of a pattern a user
+#: wrote and the lines and page names it is put to
 PATTERN = Kind(name='pattern', draw=pattern, judged='regex')
 FLAGS = Kind(name='flags', draw=flags, judged='flags')
 SUBJECT = Kind(name='subject', draw=subject)
 REPLACEMENT = Kind(name='replacement', draw=replacement)
+USER_FLAGS = Kind(name='user flags', draw=user_flags, judged='flags')
 TEXTS = Kind(name='texts', draw=texts, beside='pattern')
 #: what a pattern of the page format runs over, a line or a text of several
 #: lines, and the key a pattern is built for
@@ -1223,7 +1234,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'repl': REPLACEMENT,
     },
     're_escape': {'text': TEXT},
-    'regex_verdict': {'pattern': PATTERN, 'flags': FLAGS, 'texts': TEXTS},
+    'regex_verdict': {'pattern': PATTERN, 'flags': USER_FLAGS, 'texts': TEXTS},
     '_key_pattern': {'key': KEY},
     'keyed_value': {'text': PASSAGE, 'key': KEY_OR_NONE},
     'field_extent': {'text': BLOCK, 'key': KEY},
@@ -1702,12 +1713,14 @@ def _nests_repeats(items: Any, inside: bool = False) -> bool:
 def _walk(generator: random.Random, parsed: Any) -> Optional[str]:
     """Draw a text a parsed pattern takes, by the walk of :func:`matching`.
 
-    It is ``None`` where ``re`` does not compile the pattern, or where a
-    match of it holds more than :data:`_WALK_WIDTH` characters.
+    It is ``None`` where ``re`` does not compile the pattern, where a match
+    of it holds more than :data:`_WALK_WIDTH` characters, or where the walk
+    takes a surrogate the pattern names, which an engine cannot hold.
     """
     if (parsed is None) or (parsed.getwidth()[0] > _WALK_WIDTH):
         return None
-    return _walked(generator, parsed, {})
+    walked = _walked(generator, parsed, {})
+    return walked if held(walked) else None
 
 
 def _member(generator: random.Random, op: Any, value: Any) -> str:

@@ -982,22 +982,22 @@ the reference side raised an error of `re`'s own on a pattern (`re.error`,
 and text it gives, since the words are the library's; any other exception, such
 as the `IndexError` of a replacement that names no group, is compared whole. The
 pattern functions draw from the kinds `pattern`, `flags`, `subject`,
-`replacement` and `texts`, which keep a drawn pattern and its text small enough
-that Python's backtracking ends at once; now and then a drawn pattern nests a
-level either side of a limit the judge holds (`NESTING_LIMIT` and `PARSE_LIMIT`
-of `parity/judge.py`, the gateway's constants of the same names), so the
-differential meets both sides of each on every pull request. A pattern of v1 the
-engine answers for has no function behind it: its text does, which the reference
-side runs under `re` through `pattern_spans`, and each operation its row of the
-format map lists (all four, or the ones a hand scanner offers) is compared in
-spans and groups. A pattern v1 builds for a key needs a row in `PARAMETERS`; the
-harness builds v1's text for each case from the template and the pieces of the
-format map (`_PIECES` in `parity/probe.py` names the piece of each brace), and
-the engine's answer must state that text. A pattern v1 holds whole is put to the
-texts `inputs.reaching` draws, which plant a text the pattern takes and run the
-characters it names, and a pattern no drawn case matches is a finding. A change
-to a rule of the differential changes the spec and its test in
-`parity/tests/test_probe.py` in the same commit.
+`replacement`, `user flags` and `texts`, which keep a drawn pattern and its text
+small enough that Python's backtracking ends at once; now and then a drawn
+pattern nests a level either side of a limit the judge holds (`NESTING_LIMIT`
+and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants of the same
+names), so the differential meets both sides of each on every pull request. A
+pattern of v1 the engine answers for has no function behind it: its text does,
+which the reference side runs under `re` through `pattern_spans`, and each
+operation its row of the format map lists (all four, or the ones a hand scanner
+offers) is compared in spans and groups. A pattern v1 builds for a key needs a
+row in `PARAMETERS`; the harness builds v1's text for each case from the
+template and the pieces of the format map (`_PIECES` in `parity/probe.py` names
+the piece of each brace), and the engine's answer must state that text. A
+pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant
+a text the pattern takes and run the characters it names, and a pattern no drawn
+case matches is a finding. A change to a rule of the differential changes the
+spec and its test in `parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

@@ -75,6 +75,7 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.FLAGS,
         inputs.SUBJECT,
         inputs.REPLACEMENT,
+        inputs.USER_FLAGS,
         inputs.TEXTS,
         inputs.PASSAGE,
         inputs.KEY,
