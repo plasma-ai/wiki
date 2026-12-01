@@ -384,8 +384,9 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
 /// Checks the answers of the line grammar in the forms the spec states: a
 /// position in code points or -1, a tuple of the depth and the quote and of
 /// the comments, the `IndexError` v1 raises past the end of a text or of a
-/// key line's parts, -1 for no lines, and a refusal of a quote or a tuple of
-/// nulls v1 never gives, and of a tuple of another form.
+/// key line's parts, -1 for no lines, and a request the probe does not take
+/// for a quote or a tuple of nulls v1 never gives, and for a tuple of another
+/// form.
 #[test]
 fn a_grammar_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -614,7 +615,7 @@ fn a_span_function_answers_as_python_does() -> TestResult {
 /// controls of a quoted value, a search of a line under each of the three
 /// states of its key, the lines of fields and v1's `IndexError` where the
 /// lines end above the block, and a text joined into one line. Each answer
-/// was checked against v1.
+/// is v1's.
 #[test]
 fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -703,7 +704,7 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
 /// filled in place and one with a value kept; v1's `IndexError` for a field
 /// on the last line of a block with no closing fence; and each writer
 /// checked, the check finding a block broken, and v1's `IndexError` from
-/// the writer and from the check. Each answer was checked against v1.
+/// the writer and from the check. Each answer is v1's.
 #[test]
 fn a_writer_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -774,7 +775,7 @@ fn a_writer_answers_as_python_does() -> TestResult {
 /// a key outside the grammar and the end of a document kept in place, and the
 /// keys of a block a strict reader rejects ordered by the line grammar; and a
 /// title kept, `null` quoted under a name with comments and the placeholder at
-/// the end of a block with no name. Each answer was checked against v1.
+/// the end of a block with no name. Each answer is v1's.
 #[test]
 fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -849,7 +850,7 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
 /// and padded with a unit separator, read and not read exactly, a heading,
 /// prose and blank lines inside a description, an index whose delimiter a
 /// thematic break stands for, a row the reader leaves alone, and rows given
-/// as no list of tuples of three. Each answer was checked against v1.
+/// as no list of tuples of three. Each answer is v1's.
 #[test]
 fn an_index_or_page_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -905,7 +906,7 @@ fn an_index_or_page_function_answers_as_python_does() -> TestResult {
 /// one too far indented, regions that nest and dangle, a set of lines in the
 /// order of its JSON text, a marker under a line a fence blanked, v1's
 /// `IndexError` where the masked text runs past the raw one, and control
-/// characters by their code points. Each answer was checked against v1.
+/// characters by their code points. Each answer is v1's.
 #[test]
 fn a_markdown_or_scan_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1057,8 +1058,8 @@ fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
 /// Checks the answers of Python's `str`, `repr` and codec in the forms the
 /// spec states: a text, a list or a truth value as Python returns it, the
 /// slice of a text in code points, the text of a read of bytes given as
-/// integers, Python's error where a read raises, and a refusal of each
-/// argument of the wrong type.
+/// integers, Python's error where a read raises, and a request the probe
+/// does not take for each argument of the wrong type.
 #[test]
 fn a_text_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1137,8 +1138,9 @@ fn a_text_function_answers_as_python_does() -> TestResult {
 /// error in the scanner's; the `repr` of what `json.loads` reads; the text
 /// `json.dumps` writes under two sets of options; the error of an integer
 /// past Python's digit limit and a syntax error of the plain reader, and a
-/// refusal of each text it does not hold; a float given as `float.hex` writes it; and a refusal of
-/// each argument of the wrong type.
+/// refusal of each text it does not hold; a float given as `float.hex`
+/// writes it; and a request the probe does not take for each argument of the
+/// wrong type.
 #[test]
 fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1216,12 +1218,12 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     Ok(())
 }
 
-/// Checks one answer of each timestamp function, each checked against
-/// CPython 3.14.6 under the same search path: a zone read from the folder
-/// `PYTHONTZPATH` names, a refusal of a key no folder holds a file of, the
-/// failures of a key `zoneinfo` refuses, of a file that holds no zone and of
-/// an instant past the years Python holds, a stamp of digits of two scripts,
-/// and the refusal of a format v1 does not take.
+/// Checks one answer of each timestamp function, each CPython 3.14.6's under
+/// the same search path: a zone read from the folder `PYTHONTZPATH` names, a
+/// refusal of a key no folder holds a file of, the failures of a key
+/// `zoneinfo` refuses, of a file that holds no zone and of an instant past
+/// the years Python holds, a stamp of digits of two scripts, and a request
+/// the probe does not take for a format v1 does not take.
 #[test]
 fn a_timestamp_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1278,7 +1280,8 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
 /// Checks that the diff function answers as CPython 3.14 does: a diff of two
 /// hunks with the header lines, one of lines that differ in white space
 /// alone, one from an empty sequence, none for equal sequences or for two
-/// empty ones, and a refusal of a sequence that is not a list.
+/// empty ones, and a request the probe does not take for a sequence that is
+/// not a list.
 #[test]
 fn a_diff_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1301,13 +1304,13 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
     Ok(())
 }
 
-/// Checks one answer of each path function, each checked against CPython
-/// 3.14.6: a normal form that keeps two separators that open a path, a
-/// path read from another, a name that opens with dots, a path that is no
-/// subpath, a root that has no name, a loop of links and an absolute link
-/// below a tree, a path that climbs out of its tree past a file, a NUL, and
-/// the refusal of a relative path for `relpath`, of a tree entry that is no
-/// folder, file or link, and of a tree that is no list of lists.
+/// Checks one answer of each path function, each CPython 3.14.6's: a normal
+/// form that keeps two separators that open a path, a path read from another, a
+/// name that opens with dots, a path that is no subpath, a root that has no
+/// name, a loop of links and an absolute link below a tree, a path that climbs
+/// out of its tree past a file, a NUL, and a request the probe does not take
+/// for a relative path for `relpath`, for a tree entry that is no folder, file
+/// or link, and for a tree that is no list of lists.
 #[test]
 fn a_path_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;

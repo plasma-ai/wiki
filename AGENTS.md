@@ -711,43 +711,44 @@ full-text table, so a binary whose C code does not work leaves none.
   `python -m parity probe --engine rust` puts every function the probe lists to
   the same cases as v1's and fails on a difference, in the `suite` job of every
   pull request. So the change that writes a function also writes, in order: its
-  entry in `probe/format.rs`, `probe/yaml.rs` or a family module of
-  `probe/pytext/`, under the name its row of the format map states as `probe`,
-  with `home` as `any::type_name_of_val` of the function, which is the path the
-  harness holds to the row (a pattern's entry is in `probe/format/patterns.rs`,
-  with its path as text and the operations of its row); an adapter that reads
-  each parameter of v1's function under v1's name and returns the value as
-  Python holds it, so a tuple, a set and a mapping take the marked forms of the
-  spec, a position is a count of code points, a sentinel of v1's is that
-  sentinel, and an exception v1 raises only on input that none of its callers
-  gives, such as an index past the end of a text, is answered as v1 raises it
-  without a call of the function, whose doc comment states the input it takes;
-  where a caller of v1's does give the input, or v1 raises only after edits of
-  its own, which no test of the input can foresee, the function errs at v1's
-  step instead, and the adapter answers the error as v1's exception (the repair,
-  the stamps and the check of a repair, with `RepairError`, and the readers of a
-  field, with `ReadFieldError`); the function's line in the listing the CLI
-  tests pin (`tests/it/probe.rs`); and its row in `PARAMETERS` of
-  `parity/inputs.py`, which names a kind for each parameter, with a new kind
-  where none draws what a parameter takes. A parameter of v1's that takes the
-  loader a block is composed with has no JSON form: `LOADED` of
-  `parity/plugins/parity_probe.py` names the function with that parameter, the
-  reference side gives it the loader v1's reader chooses, and the adapter and
-  the row state the other parameters alone. Where one argument is what v1 makes
-  of another, such as the block a repair writes of the block it read, the row is
-  a joint row (`inputs.Joint`), whose draw makes the whole case and asks the
-  reference side for v1's part of it. A writer of a block also answers under its
-  name with `_checked` after it, as a list of the block it writes and whether
-  that breaks the block it was given, so a write that breaks a block shows in
-  the verdict too: its entry sits beside the writer's, and `CHECKED` of
-  `parity/plugins/parity_probe.py` puts v1's check to v1's writer under the same
-  name. v1's repair also answers under `repaired`, as its planners check and
-  write what it repairs, and the driver fails a case of a block a planner
-  repairs whose answer on the reference side shows a block written that the
-  strict reader rejects where it accepted the block given and the check held
-  (`unloadable`). The probe driver holds an engine that answers for a writer to
-  each name that checks it too (`unchecked`), and gives those names the writer's
-  recorded calls. A method lists under the module that holds its `impl`
+  entry in a family module of `probe/format/` or `probe/pytext/`, or in
+  `probe/yaml.rs` (`probe/format.rs` keeps `_key_pattern`), under the name its
+  row of the format map states as `probe`, with `home` as
+  `any::type_name_of_val` of the function, which is the path the harness holds
+  to the row (a pattern's entry is in `probe/format/patterns.rs`, with its path
+  as text and the operations of its row); an adapter that reads each parameter
+  of v1's function under v1's name and returns the value as Python holds it, so
+  a tuple, a set and a mapping take the marked forms of the spec, a position is
+  a count of code points, a sentinel of v1's is that sentinel, and an exception
+  v1 raises only on input that none of its callers gives, such as an index past
+  the end of a text, is answered as v1 raises it without a call of the function,
+  whose doc comment states the input it takes; where a caller of v1's does give
+  the input, or v1 raises only after edits of its own, which no test of the
+  input can foresee, the function errs at v1's step instead, and the adapter
+  answers the error as v1's exception (the repair, the stamps and the check of a
+  repair, with `RepairError`, and the readers of a field, with
+  `ReadFieldError`); the function's line in the listing the CLI tests pin
+  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
+  which names a kind for each parameter, with a new kind where none draws what a
+  parameter takes. A parameter of v1's that takes the loader a block is composed
+  with has no JSON form: `LOADED` of `parity/plugins/parity_probe.py` names the
+  function with that parameter, the reference side gives it the loader v1's
+  reader chooses, and the adapter and the row state the other parameters alone.
+  Where one argument is what v1 makes of another, such as the block a repair
+  writes of the block it read, the row is a joint row (`inputs.Joint`), whose
+  draw makes the whole case and asks the reference side for v1's part of it. A
+  writer of a block also answers under its name with `_checked` after it, as a
+  list of the block it writes and whether that breaks the block it was given, so
+  a write that breaks a block shows in the verdict too: its entry sits beside
+  the writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's
+  check to v1's writer under the same name. v1's repair also answers under
+  `repaired`, as its planners check and write what it repairs, and the driver
+  fails a case of a block a planner repairs whose answer on the reference side
+  shows a block written that the strict reader rejects where it accepted the
+  block given and the check held (`unloadable`). The probe driver holds an
+  engine that answers for a writer to each name that checks it too
+  (`unchecked`), and gives those names the writer's recorded calls. A method
+  lists under the module that holds its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A
@@ -761,10 +762,13 @@ full-text table, so a binary whose C code does not work leaves none.
   with a float's spelling and an integer with an integer's. A function that
   ports Python's own behavior, with no function of v1 behind it, also gets its
   function in `OWN` of `parity/plugins/parity_probe.py`. `ProbeOutcome` holds
-  the three answers of the spec: a value returned, an exception raised where
-  Python raises, named by a variant of `PythonException` that the first function
-  to raise it adds, and a refusal of input outside the supported set with the
-  engine's message. No code outside the probe keeps a Python shape for it.
+  three of the spec's four answers: a value returned, as a JSON value or, as
+  `Written`, as the engine's own JSON text where a JSON value does not hold it;
+  an exception raised where Python raises, named by a variant of
+  `PythonException` that the first function to raise it adds; and a refusal of
+  input outside the supported set with the engine's message. The fourth,
+  `invalid`, is the adapter's `InvalidRequestError` for a request it does not
+  take. No code outside the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)

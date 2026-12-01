@@ -78,8 +78,8 @@ enum ProbeOutcome {
     /// as JSON.
     Returned(Value),
     /// The function returned a value that a `serde_json` value does not
-    /// hold, an integer past 64 bits or a NaN, as the JSON text the engine's
-    /// own writer gives the form Python's value has.
+    /// hold, an integer past 64 bits, as the JSON text the engine's own
+    /// writer gives the form Python's value has.
     Written(String),
     /// The function raised where Python raises: the exception Python raises
     /// there, with the text the engine gives it.
