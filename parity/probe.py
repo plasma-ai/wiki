@@ -474,8 +474,9 @@ class Probe:
         cases would otherwise keep every request it wrote.
 
         Raises:
-            RuntimeError: If the probe writes more lines than it reads, or
-                a line that is no JSON.
+            RuntimeError: If the probe runs past ``_TIMEOUT``, which keeps the
+                folder of the run with its requests, or writes more lines
+                than it reads, or a line that is no JSON.
 
         """
         folder = self._work / f'{next(self._runs)}'
@@ -488,20 +489,34 @@ class Probe:
         trace = folder / 'trace'
         if self.item.identity and not self.scripted:
             env[side.TRACE] = f'{trace}'
-        with (
-            open(asked, 'rb') as stdin,
-            open(folder / 'out.jsonl', 'wb') as stdout,
-            open(folder / 'err.txt', 'wb') as stderr,
-        ):
-            done = subprocess.run(
-                [*self._command, *options],
-                cwd=self._home,
-                env=env,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                timeout=_TIMEOUT,
+        try:
+            with (
+                open(asked, 'rb') as stdin,
+                open(folder / 'out.jsonl', 'wb') as stdout,
+                open(folder / 'err.txt', 'wb') as stderr,
+            ):
+                done = subprocess.run(
+                    [*self._command, *options],
+                    cwd=self._home,
+                    env=env,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    timeout=_TIMEOUT,
+                )
+        except subprocess.TimeoutExpired:
+            names = sorted(
+                {
+                    line['name']
+                    for line in lines
+                    if isinstance(line, dict) and 'name' in line
+                }
             )
+            raise RuntimeError(
+                f'Side {self.item.name!r}: the probe ran past {_TIMEOUT:,} s on'
+                f' {len(lines):,} requests of {", ".join(names)} and was stopped;'
+                f' the requests are kept in {asked}'
+            ) from None
         if (side.TRACE in env) and not side._identified(trace, self.item.identity):
             detail = f'a run left no record of {dict(self.item.identity)}'
             self.findings.add(Finding('identity', self.item.name, detail))
