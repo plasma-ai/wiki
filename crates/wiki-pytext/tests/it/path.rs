@@ -12,7 +12,6 @@
 //! reach each of them, and what the Rust shape adds: a parsed path parses to
 //! itself. Each answer of Python's is CPython 3.14.6's.
 
-use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::fs::File;
@@ -28,6 +27,10 @@ use wiki_pytext::path::PurePath;
 use wiki_pytext::path::RealpathError;
 
 use crate::support::TestResult;
+
+/// The working folder a test gives `realpath` with an absolute path, which
+/// it does not read.
+const UNREAD: &str = "/unread";
 
 /// One entry of a tree a test builds, in the order it is built.
 enum Entry {
@@ -106,7 +109,7 @@ fn links_that_loop_or_lead_to_nothing_resolve_as_python_resolves_them() -> TestR
     let mut wrong = Vec::new();
     for case in RESOLVED {
         let (folder, root) = built(case.tree)?;
-        let resolved = path::realpath(&folder.path().join(case.path))?;
+        let resolved = path::realpath(&folder.path().join(case.path), Path::new(UNREAD))?;
         let expected = if case.expected.is_empty() {
             root.clone()
         } else {
@@ -133,12 +136,12 @@ fn a_name_keeps_the_case_it_is_typed_in() -> TestResult {
     ])?;
     let folds = folder.path().join("PAGE.MD").exists();
     assert_eq!(
-        path::realpath(&folder.path().join("page.md"))?,
+        path::realpath(&folder.path().join("page.md"), Path::new(UNREAD))?,
         root.join("page.md")
     );
     let expected = if folds { "Dir/x" } else { "l/x" };
     assert_eq!(
-        path::realpath(&folder.path().join("l/x"))?,
+        path::realpath(&folder.path().join("l/x"), Path::new(UNREAD))?,
         root.join(expected)
     );
     Ok(())
@@ -147,7 +150,7 @@ fn a_name_keeps_the_case_it_is_typed_in() -> TestResult {
 /// Checks that a path that holds a NUL is refused with Python's message.
 #[test]
 fn a_path_that_holds_a_nul_is_refused() {
-    let refused = path::realpath(Path::new("/missing/a\0b/.."));
+    let refused = path::realpath(Path::new("/missing/a\0b/.."), Path::new(UNREAD));
     assert!(
         matches!(refused, Err(RealpathError::EmbeddedNull)),
         "{refused:?}"
@@ -162,8 +165,14 @@ fn a_path_that_holds_a_nul_is_refused() {
 /// the root, as Python's does.
 #[test]
 fn a_climb_past_the_root_stays_at_the_root() -> TestResult {
-    assert_eq!(path::realpath(Path::new("/.."))?, Path::new("/"));
-    assert_eq!(path::realpath(Path::new("/../../"))?, Path::new("/"));
+    assert_eq!(
+        path::realpath(Path::new("/.."), Path::new(UNREAD))?,
+        Path::new("/")
+    );
+    assert_eq!(
+        path::realpath(Path::new("/../../"), Path::new(UNREAD))?,
+        Path::new("/")
+    );
     Ok(())
 }
 
@@ -173,7 +182,7 @@ fn a_climb_past_the_root_stays_at_the_root() -> TestResult {
 fn a_link_to_a_target_that_is_not_utf8_resolves_to_its_bytes() -> TestResult {
     let folder = tempfile::tempdir()?;
     symlink(OsStr::from_bytes(b"\xffdir/x"), folder.path().join("l"))?;
-    let resolved = path::realpath(&folder.path().join("l/y"))?;
+    let resolved = path::realpath(&folder.path().join("l/y"), Path::new(UNREAD))?;
     assert!(
         resolved.as_os_str().as_bytes().ends_with(b"/\xffdir/x/y"),
         "{resolved:?}"
@@ -181,15 +190,17 @@ fn a_link_to_a_target_that_is_not_utf8_resolves_to_its_bytes() -> TestResult {
     Ok(())
 }
 
-/// Checks that a relative path is read from the working folder.
+/// Checks that a relative path is read from the working folder it is given,
+/// links and all.
 #[test]
 fn a_relative_path_is_read_from_the_working_folder() -> TestResult {
-    let here = path::realpath(&env::current_dir()?)?;
+    let (_folder, here) = built(&[Entry::Dir("d"), Entry::Link("l", "d")])?;
     assert_eq!(
-        path::realpath(Path::new("missing/./x"))?,
+        path::realpath(Path::new("missing/./x"), &here)?,
         here.join("missing/x")
     );
-    assert_eq!(path::realpath(Path::new(""))?, here);
+    assert_eq!(path::realpath(Path::new("l/x"), &here)?, here.join("d/x"));
+    assert_eq!(path::realpath(Path::new(""), &here)?, here);
     Ok(())
 }
 
@@ -407,6 +418,6 @@ fn built(tree: &[Entry]) -> TestResult<(TempDir, PathBuf)> {
             Entry::Link(path, target) => symlink(target, folder.path().join(path))?,
         }
     }
-    let root = path::realpath(folder.path())?;
+    let root = path::realpath(folder.path(), Path::new(UNREAD))?;
     Ok((folder, root))
 }
