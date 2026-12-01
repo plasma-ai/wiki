@@ -175,6 +175,9 @@ _ESCAPES = (
 # the quantifiers of the item a nested repeat repeats: lazy and greedy, with
 # and without bound
 _INNER = ('*', '+', '*?', '+?', '{1,}?', '{2,}', '?', '{1,2}?')
+# the quantifiers of the group a nested repeat repeats, most of them without
+# an upper bound
+_OUTER = ('*', '*?', '{0,}', '{0,}?', '+', '?', '{1,3}')
 _CLASS_MEMBERS = (
     r'\d', r'\D', r'\w', r'\W', r'\s', r'\S', r'\n', r'\b', r'\x41', r'\u00e9',
     r'\377', r'\400',
@@ -3820,12 +3823,12 @@ def _nested(generator: random.Random, depth: int, groups: _Groups) -> str:
     """
     if generator.random() < 0.5:
         item = _item(generator, depth, groups) + generator.choice(_INNER)
-        return f'(?:{item}){_quantifier(generator)}'
+        return f'(?:{item}){generator.choice(_OUTER)}'
     groups.count += 1
     number = groups.count
     item = _item(generator, depth, groups) + generator.choice(_INNER)
     groups.closed.append(number)
-    return f'({item}){_quantifier(generator)}'
+    return f'({item}){generator.choice(_OUTER)}'
 
 
 def _literal(generator: random.Random) -> str:
