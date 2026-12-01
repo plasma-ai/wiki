@@ -1,6 +1,7 @@
 //! Tests for Python's float text and v1's word counts: the forms no draw is
 //! sure to reach, each with the text CPython 3.14 writes.
 
+use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::float;
 
@@ -44,4 +45,20 @@ fn a_double_is_written_as_python_writes_it(value: f64, repr: &str, one_decimal: 
 #[test_case(u64::MAX, "18446744.0t"; "the most a count holds")]
 fn a_word_count_is_written_as_v1_writes_it(count: u64, words: &str) {
     assert_eq!(float::format_words(count), words);
+}
+
+proptest! {
+    /// Checks that no double and no count panics a writer, each of which
+    /// cuts the digits of a double at its point, and that the text `repr`
+    /// writes of a double reads back as that double, as Python's does.
+    #[test]
+    fn no_number_panics_a_writer(bits in any::<u64>(), count in any::<u64>()) {
+        let value = f64::from_bits(bits);
+        let repr = float::py_float_repr(value);
+        let _ = (float::format_one_decimal(value), float::format_words(count));
+        let read: f64 = repr
+            .parse()
+            .map_err(|error| TestCaseError::fail(format!("{repr}: {error}")))?;
+        prop_assert!(read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
+    }
 }

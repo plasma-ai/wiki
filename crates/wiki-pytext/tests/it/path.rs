@@ -377,6 +377,23 @@ proptest! {
         let parsed = PurePath::new(&text);
         prop_assert_eq!(PurePath::new(parsed.as_str()), parsed);
     }
+
+    /// Checks that no text panics a function that splits a path at its
+    /// separators and dots, with characters of two to four bytes beside
+    /// them.
+    #[test]
+    fn no_text_panics_a_path_function(
+        text in "[/. a\u{e9}\u{4e2d}\u{1f600}]{0,12}",
+        other in "[/. a\u{e9}\u{4e2d}\u{1f600}]{0,12}",
+    ) {
+        let _ = path::normpath(&text);
+        let _ = path::relpath(&format!("/{text}"), &format!("/{other}"));
+        let parsed = PurePath::new(&text);
+        let _ = (parsed.name(), parsed.stem(), parsed.suffix());
+        let _ = (parsed.parent(), parsed.parents().count(), parsed.parts().count());
+        let _ = (parsed.joinpath(&other), parsed.relative_to(&PurePath::new(&other)));
+        let _ = (parsed.with_name(&other), parsed.with_suffix(&other));
+    }
 }
 
 /// Builds `tree` in a new folder, and returns the folder with its resolved
