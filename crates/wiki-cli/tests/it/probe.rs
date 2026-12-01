@@ -849,8 +849,10 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
 /// one, v1's empty block and line 0 for none, a row escaped by a formatter
 /// and padded with a unit separator, read and not read exactly, a heading,
 /// prose and blank lines inside a description, an index whose delimiter a
-/// thematic break stands for, a row the reader leaves alone, and rows given
-/// as no list of tuples of three. Each answer is v1's.
+/// thematic break stands for, a row the reader leaves alone, and a request
+/// the probe does not take for v1's flag `repair` cleared, which no caller
+/// of v1 clears, and for rows given as no list of tuples of three. Each
+/// answer is v1's.
 #[test]
 fn an_index_or_page_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -861,7 +863,7 @@ fn an_index_or_page_function_answers_as_python_does() -> TestResult {
         r##"{"name": "match_link_row", "args": {"line": "\u001f\\[\\[a\\_b|c]]: d \u001f", "repair": true}}"##,
         r##"{"name": "match_link_row", "args": {"line": "\u001f\\[\\[a\\_b|c]]: d \u001f", "repair": false}}"##,
         r##"{"name": "match_link_row", "args": {"line": "[\\[a|b]]: c", "repair": true}}"##,
-        r##"{"name": "match_link_row", "args": {"line": "[[a|[cat] b]]", "repair": false}}"##,
+        r##"{"name": "match_link_row", "args": {"line": "[[a|[cat] b]]", "repair": true}}"##,
         r##"{"name": "parse_index", "args": {"text": "---\nname: a\n---\nprose\n\n# A\n\n[[a|b]]: c\n\n\nmore\n\n[[d|e]]\n*** \n\nuser\n", "delimiter": "***"}}"##,
         r##"{"name": "parse_index", "args": {"text": "# A\n\n\\[\\[a|b]]: c\nmore\n---\n\nrest\n", "delimiter": "***"}}"##,
         r##"{"name": "reclaim_link_run", "args": {"body": ["[[a|b]]: c", "more", "", "x"]}}"##,
@@ -880,7 +882,7 @@ fn an_index_or_page_function_answers_as_python_does() -> TestResult {
     {"returned":{"items":["",0],"~":"tuple"}}
     {"returned":{"items":["",0],"~":"tuple"}}
     {"returned":{"items":["a_b","c","d"],"~":"tuple"}}
-    {"returned":null}
+    {"invalid":"the argument for `repair` is not true, as every caller of v1 sets it"}
     {"returned":null}
     {"returned":{"items":["a","[cat] b",""],"~":"tuple"}}
     {"returned":{"items":["---\nname: a\n---",[{"items":["a","b","c\n\n\nmore"],"~":"tuple"},{"items":["d","e",""],"~":"tuple"}],"prose\n\nuser"],"~":"tuple"}}

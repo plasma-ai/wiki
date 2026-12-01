@@ -11,8 +11,6 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_format::Frontmatter;
 use wiki_format::Link;
-use wiki_format::patterns;
-use wiki_pytext::text;
 
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
@@ -60,28 +58,17 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers for v1's flag `repair`. No caller of v1 clears it, so the port
-/// has no reader for that value, and the probe answers it from the pattern
-/// the reader runs on the stripped line.
+/// Answers for v1's flag `repair` set. No caller of v1 clears it, so the
+/// port has no reader for that value, and the probe does not take it.
 fn match_link_row(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let line = arguments.text("line")?;
-    let link = if arguments.boolean("repair")? {
-        wiki_format::match_link_row(line)
-    } else {
-        patterns::LINK_ROW
-            .match_start(text::strip(line))
-            .map(|found| Link {
-                target: found
-                    .get(1)
-                    .expect("the target of a link row should take part in every match")
-                    .to_owned(),
-                label: found
-                    .get(2)
-                    .expect("the label of a link row should take part in every match")
-                    .to_owned(),
-                desc: found.get(3).unwrap_or_default().to_owned(),
-            })
-    };
+    if !arguments.boolean("repair")? {
+        return Err(InvalidRequestError::WrongType {
+            name: "repair",
+            expected: "true, as every caller of v1 sets it",
+        });
+    }
+    let link = wiki_format::match_link_row(line);
     Ok(ProbeOutcome::Returned(
         link.as_ref().map_or(Value::Null, row),
     ))

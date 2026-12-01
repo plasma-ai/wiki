@@ -2728,9 +2728,11 @@ turns on something its arguments do not hold shows as a difference.
   block and its heading, the description of each row with the lines that go on
   with it, and its rows as a writer is given them. The delimiter a reader or a
   writer is given is most often v1's `***`, and now and then another, which a
-  port that holds none of its own reads alike; v1's flag `repair` is drawn
-  either way. A corpus case gives each the value v1's callers give, `***` and
-  `repair` set, so every part of the pool is read as the tool reads it.
+  port that holds none of its own reads alike. A corpus case gives each the
+  delimiter v1's callers give, `***`, so every part of the pool is read as the
+  tool reads it. v1's flag `repair` is set in every case, as every caller of v1
+  sets it, and an engine may take the flag cleared as a request it does not
+  take.
 - **Markdown.** v1's masks and first heading (the four functions of
   `wiki.util.markdown`), its `replace_heading` and the scans `lint` runs over
   the lines of a page (`parse_regions` to `control_characters` in the format

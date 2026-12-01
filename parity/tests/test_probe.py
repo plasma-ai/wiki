@@ -2137,7 +2137,6 @@ def test_joint_row_asks_an_engine_the_same_requests_on_every_run(
         ('parse_index', 'delimiter', '***'),
         ('escape_desc', 'delimiter', '***'),
         ('render_index', 'delimiter', '***'),
-        ('match_link_row', 'repair', True),
     ],
 )
 def test_corpus_case_gives_the_value_v1_callers_give(
@@ -2147,8 +2146,7 @@ def test_corpus_case_gives_the_value_v1_callers_give(
 ) -> None:
     """A corpus case gives a parameter whose kind fixes its value that value, and a drawn case draws it.
 
-    So every index of a pool is read with v1's delimiter, and every line of
-    one by the reader that repairs it.
+    So every index of a pool is read with v1's delimiter.
     """
     kinds = inputs.PARAMETERS[name]
     pool = [

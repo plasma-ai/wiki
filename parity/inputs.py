@@ -1443,6 +1443,11 @@ def boolean(generator: random.Random, known: Sequence[Any]) -> bool:
     return generator.random() < 0.5
 
 
+def always(generator: random.Random, known: Sequence[Any]) -> bool:
+    """Draw ``True``, for a flag every caller of v1 sets."""
+    return True
+
+
 def matching(generator: random.Random, pattern: str, flags: str = '') -> str:
     """Draw a text ``pattern`` takes whole, from a walk of what ``re`` reads it as.
 
@@ -2993,15 +2998,15 @@ SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
 #: of a row with the lines that go on with it, and the rows an index is
 #: written with, each also taken from every index of a corpus, cut from it;
-#: the delimiter of an index and v1's flag that repairs a row, each v1's own
-#: in a corpus case; and the text of a page and the lines of a file, an index
+#: the delimiter of an index, v1's own in a corpus case, and v1's flag that
+#: repairs a row, which every caller of v1 sets; and the text of a page and the lines of a file, an index
 #: of a corpus each
 INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
 INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
 DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
 LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
 DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
-REPAIR = Kind(name='repair', draw=boolean, fixed=True)
+REPAIR = Kind(name='repair', draw=always, fixed=True)
 PAGE = Kind(name='page', draw=page, pool=INDEXES)
 FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
 #: the text of a page as the masks, the first heading and the scans of lint
