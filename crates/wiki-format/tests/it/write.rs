@@ -147,7 +147,7 @@ proptest! {
         now in stamp(),
         desc in any::<String>(),
     ) {
-        let block = Frontmatter::new(&text);
+        let block = Frontmatter::new(text.as_str());
         for (key, before) in [("created", Some("updated")), ("updated", None), ("name", Some("k"))] {
             let (Ok(restamped), Ok(filled)) =
                 (block.restamp(key, &now), block.fill_stamp(key, &now, before))
@@ -181,7 +181,7 @@ proptest! {
         title in proptest::option::of(stamp()),
         options in (any::<bool>(), any::<bool>(), any::<bool>()),
     ) {
-        let block = Frontmatter::new(&text);
+        let block = Frontmatter::new(text.as_str());
         let (title_unset, category, order) = options;
         let options = RepairOptions { title: title_unset, category, order };
         let _ = block.repair(&name, &now, options);

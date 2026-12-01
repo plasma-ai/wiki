@@ -83,8 +83,8 @@ struct Shared {
 }
 
 impl Frontmatter {
-    /// Wraps the text of a block.
-    pub fn new(text: &str) -> Self {
+    /// Wraps the text of a block, which the value keeps.
+    pub fn new(text: impl Into<Box<str>>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 text: text.into(),
@@ -123,7 +123,7 @@ impl Frontmatter {
         edited.push_str(&block[..range.start]);
         edited.push_str(text);
         edited.push_str(&block[range.end..]);
-        Self::new(&edited)
+        Self::new(edited)
     }
 }
 
@@ -154,7 +154,7 @@ pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
         .position(|line| text::rstrip(line) == "---")?;
     let line_number = closing + 2;
     Some((
-        Frontmatter::new(&lines[..line_number].join("\n")),
+        Frontmatter::new(lines[..line_number].join("\n")),
         line_number,
     ))
 }

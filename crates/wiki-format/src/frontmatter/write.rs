@@ -547,7 +547,7 @@ pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -
         format!("updated: {}", quote(updated)),
         "---".to_owned(),
     ]);
-    Frontmatter::new(&lines.join("\n"))
+    Frontmatter::new(lines.join("\n"))
 }
 
 /// Returns whether the repair that wrote `after` from `before` broke the

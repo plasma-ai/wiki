@@ -71,7 +71,7 @@ proptest! {
     /// that the end of a block opens a line of it.
     #[test]
     fn no_block_panics_and_every_field_is_whole_lines(text in block(), other in block()) {
-        let block = Frontmatter::new(&text);
+        let block = Frontmatter::new(text.as_str());
         for key in ["name", "created", "desc", "k", "a"] {
             let span = block.field_span(key);
             if let Some(span) = &span {
@@ -87,7 +87,7 @@ proptest! {
         }
         let end = block.block_end();
         whole_lines(&text, &(end..end))?;
-        let other = Frontmatter::new(&other);
+        let other = Frontmatter::new(other);
         let _ = wiki_format::repair_breaks_frontmatter(&block, &other);
         let _ = wiki_format::repair_breaks_frontmatter(&other, &block);
         for field in text.split('\n') {
@@ -427,7 +427,7 @@ fn a_block_of_a_megabyte_line_is_read_as_v1_reads_it() {
     let repaired = Frontmatter::new("---\nname: N\ndesc: D.\ncreated: C\nupdated: U\n---");
     let mut wrong = Vec::new();
     for row in &rows {
-        let block = Frontmatter::new(&row.text);
+        let block = Frontmatter::new(row.text.as_str());
         let breaks = wiki_format::repair_breaks_frontmatter(&block, &repaired);
         if block.field_line("name") != Some(row.line) || breaks != Ok(row.breaks) {
             wrong.push(row.name);

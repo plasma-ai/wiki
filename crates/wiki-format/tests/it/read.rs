@@ -80,7 +80,7 @@ proptest! {
     /// end of its block.
     #[test]
     fn no_block_key_or_line_panics(text in block(), cut in 0..40_usize) {
-        let block = Frontmatter::new(&text);
+        let block = Frontmatter::new(text.as_str());
         let _ = (block.name(), block.title(), block.desc(), block.category());
         let _ = (block.comment_cuts_desc(), block.scalar_fields(), block.line_keys());
         for key in KEYS {
@@ -186,7 +186,7 @@ fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_fails() {
     assert!(!Frontmatter::new("---\ntags: [x]\n---").is_unset_field("tags"));
     assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
     let placed_early =
-        |key: &str| Frontmatter::new(&format!("---\n\u{feff}\u{feff}a: b\n# c\n{key}: [x]\n---"));
+        |key: &str| Frontmatter::new(format!("---\n\u{feff}\u{feff}a: b\n# c\n{key}: [x]\n---"));
     let no_key_line = |key: &str| ReadFieldError::NoKeyLine(key.to_owned());
     assert_eq!(
         placed_early("tags").read_field("tags"),
@@ -208,7 +208,7 @@ fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_fails() {
 fn the_longest_key_a_block_composes_reads_its_value() {
     let key = "\u{1F600}".repeat(1024);
     let line = format!("{key}: v");
-    let block = Frontmatter::new(&format!("---\n{line}\n---\n"));
+    let block = Frontmatter::new(format!("---\n{line}\n---\n"));
     assert_eq!(block.read_field_lines(&key), Some("v".to_owned()));
     assert_eq!(
         wiki_format::field_value(&line, LineKey::Composed(&key)),
