@@ -181,19 +181,27 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
 def refusal(command: Command, judge: Optional[Judge]) -> bool:
     """Return whether the second side refused input outside the supported set (D3).
 
-    v1 ran the command. The second side wrote nothing, printed one error
-    line and exited 2, and v1's own interpreter calls an input of the
-    command unsupported. A settings field is refused in a line that names
+    The second side wrote nothing, printed one error line and exited 2.
+    Either v1 ran the command, and v1's own interpreter calls an input of
+    the command unsupported; or v1 rejected a pattern as invalid, in its
+    last line, and the judge calls that pattern outside the set whatever
+    ``re`` makes of it. A settings field is refused in a line that names
     the field.
     """
     first, second = command.first.outcome, command.second.outcome
-    if (first.code not in (0, 1)) or (second.code != 2):
+    if second.code != 2:
         return False
     if second.stdout or command.second.touched or command.second.changes:
         return False
     if _REFUSAL.match(second.stderr) is None:
         return False
     settings = _settings(command.first.settings, judge)
+    if first.code == 2:
+        return _rejected(
+            first.stderr, second.stderr, settings, _pattern(command.args, judge)
+        )
+    if first.code not in (0, 1):
+        return False
     # hold the refusal of a settings field to the field's name: v1 checks the
     # fields in every command that reads policy, so any other error of those
     # commands would pass for one
@@ -201,6 +209,32 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
         return True
     pattern = _pattern(command.args, judge)
     return bool(pattern and pattern['outside'])
+
+
+def _rejected(
+    first: bytes,
+    second: bytes,
+    settings: Mapping[str, Any],
+    pattern: Optional[Mapping[str, Any]],
+) -> bool:
+    """Return whether v1 rejected a pattern the second side may refuse.
+
+    v1's stderr ``first`` ends in its line for an invalid pattern, behind
+    any hint lines, and the judge calls the pattern it rejects outside the
+    set though ``re`` rejects it too: where ``re`` raises, only a named
+    character or groups nested past the depth a parser reads put a pattern
+    outside the set, which a second engine cannot tell from the error
+    Python gives. The pattern of ``naming.pattern`` is refused in a line of
+    ``second`` that names the field.
+    """
+    last = first[first.rfind(b'\n', 0, len(first) - 1) + 1 :]
+    if (pattern is not None) and (_INVALID.match(last) is not None):
+        return (pattern['error'] is not None) and bool(pattern['outside'])
+    naming = settings['pattern']
+    if (naming is None) or not last.startswith(_NAMING):
+        return False
+    named = b'naming.pattern' in second
+    return named and (naming['error'] is not None) and bool(naming['outside'])
 
 
 def outside(

@@ -1236,11 +1236,11 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                               |
-| ----- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| D1    | `stderr` alone                                                      | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                            |
-| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.        |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected` | v1 exits 0 or 1. The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. The judge calls an input of the command unsupported. A refusal of a settings field names the field. |
+| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                                                                                                                                                                                       |
+| ----- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | `stderr` alone                                                      | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                    |
+| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.                                                                                                                                                                |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected` | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field. |
 
 - **D1, prefixes.** A text may follow four prefixes.
   `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
@@ -1315,6 +1315,14 @@ The supported set, as the judge decides it:
   `re` rejects is outside the set, and so is a range with a named end
   (`[b-\N{LATIN SMALL LETTER A}]`) and a pattern with any other error past the
   name. The warnings of a pattern a second engine refuses are not compared.
+- **A pattern v1 rejects.** Where `re` rejects a pattern, only a named character
+  and groups nested more than 100 deep put it outside the set, since the judge
+  walks only a pattern that compiles. v1 then exits 2 with its hint lines and
+  its line for an invalid pattern (`Error: Invalid regex <repr>: `, or the
+  `naming.pattern` line of a settings file), and D3 excuses a refusal of that
+  pattern on the other side against them, where its line names `naming.pattern`
+  for the settings field. A refusal of a pattern v1 rejects that is inside the
+  set is reported.
 - **Spellings the walk cannot see.** The judge decides from the parse tree, so a
   spelling the parser folds into a supported node is inside the set: a comment
   group `(?#...)`, which leaves no node; and `\z`, which Python 3.14 reads as
@@ -1423,6 +1431,8 @@ arguments, so one corpus proves them.
 | `supported nesting`         | D3    | `snapshot`  | `match` with groups 20 deep    | refuses                                  | `stderr`, `exit`, `unexpected`           |
 | `named character`           | D3    | `snapshot`  | `match` with `\N{...}`         | refuses                                  | registered                               |
 | `commented name`            | D3    | `snapshot`  | `match` with `(?#\N{...})`     | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `rejected name`             | D3    | `snapshot`  | `match '[\N{EM DASH}--]'`      | refuses                                  | registered                               |
+| `rejected pattern`          | D3    | `snapshot`  | `match '[a--]('`               | refuses                                  | `stderr`                                 |
 | `named zone`                | D3    | `zone`      | `lint`                         | refuses in a line that names the field   | registered                               |
 | `unnamed field`             | D3    | `zone`      | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 
