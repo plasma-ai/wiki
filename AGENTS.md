@@ -555,7 +555,9 @@ full-text table, so a binary whose C code does not work leaves none.
 - **Look-alike calls are disallowed in every crate.** The block of entries in
   `clippy.toml` disallows the calls whose results differ from Python's:
   trimming, whitespace splitting and tests, `lines`, the Unicode property and
-  case methods, `canonicalize`, and the constructors of `regex` and
+  case methods, `canonicalize`, a read of a file as text, which keeps a `\r`
+  that Python's text mode writes as `\n` (`wiki_pytext::codec::read_text` is
+  v1's `read_text(encoding='utf-8')`), and the constructors of `regex` and
   `fancy_regex`. An entry is in force before its helper is written, so that no
   look-alike call is written first, and until then its reason names the crate
   that holds Python's form, `wiki-pytext`. A change that writes a helper also

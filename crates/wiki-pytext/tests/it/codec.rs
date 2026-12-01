@@ -6,6 +6,18 @@ use proptest::prelude::*;
 use wiki_pytext::codec;
 use wiki_pytext::codec::DecodeReason;
 
+/// Checks that a read in text mode writes each line end as `\n` and keeps
+/// the text it is given where it holds no `\r`.
+#[test]
+fn a_read_in_text_mode_writes_each_line_end_as_a_newline() {
+    assert_eq!(codec::read_text(b"").as_deref(), Ok(""));
+    assert_eq!(
+        codec::read_text(b"a\r\nb\rc\n\r\r\n").as_deref(),
+        Ok("a\nb\nc\n\n\n")
+    );
+    assert!(codec::read_text(b"a\r\n\xff").is_err());
+}
+
 proptest! {
     /// Checks that no bytes make the decoder panic, and that its error
     /// places the bytes that do not decode inside the text, after the

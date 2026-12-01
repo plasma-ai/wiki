@@ -176,7 +176,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"str_len","rust":"wiki_pytext::text::len"}
     {"name":"str_slice","rust":"wiki_pytext::text::offset"}
     {"name":"py_repr","rust":"wiki_pytext::repr::py_repr"}
-    {"name":"read_text","rust":"wiki_pytext::codec::decode_utf8"}
+    {"name":"read_text","rust":"wiki_pytext::codec::read_text"}
     {"name":"decode_replace","rust":"alloc::string::String::from_utf8_lossy"}
     {"name":"os_strerror","rust":"wiki_pytext::codec::strerror"}
     {"name":"os_error","rust":"wiki_pytext::codec::OSError"}

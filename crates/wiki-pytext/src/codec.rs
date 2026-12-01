@@ -1,12 +1,14 @@
-//! What Python says of bytes that do not decode and of a failed call into the
-//! operating system: the message of its UTF-8 decoder, and the text of an
-//! `OSError`.
+//! What Python makes of bytes it reads and says of a failed call into the
+//! operating system: a read in text mode, the message of its UTF-8 decoder,
+//! and the text of an `OSError`.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io;
 use std::str;
 
 use crate::repr::py_repr;
+use crate::text::universal_newlines;
 
 /// Python's `UnicodeDecodeError` from its UTF-8 codec: the first bytes of a
 /// text that do not decode, and why.
@@ -116,6 +118,17 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
             reason,
         }
     })
+}
+
+/// Returns the text a read of `bytes` in text mode returns, as v1 reads a
+/// page or a settings file with `read_text(encoding='utf-8')`: decoded as
+/// UTF-8, with each `\r\n` and each other `\r` written as `\n`.
+///
+/// # Errors
+///
+/// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
+pub fn read_text(bytes: &[u8]) -> Result<Cow<'_, str>, UnicodeDecodeError> {
+    decode_utf8(bytes).map(universal_newlines)
 }
 
 /// Returns the message the platform gives for the error number `errno`, as

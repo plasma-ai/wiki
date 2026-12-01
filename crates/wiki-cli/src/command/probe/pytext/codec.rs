@@ -7,7 +7,6 @@ use std::any;
 use serde_json::Value;
 use wiki_pytext::codec;
 use wiki_pytext::codec::OSError;
-use wiki_pytext::text;
 
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
@@ -19,7 +18,7 @@ use crate::command::probe::request::InvalidRequestError;
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "read_text",
-        home: || any::type_name_of_val(&codec::decode_utf8),
+        home: || any::type_name_of_val(&codec::read_text),
         answer: read_text,
     },
     ProbeEntry {
@@ -43,10 +42,8 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
 /// file: decoded as UTF-8, with its line ends written as `\n`.
 fn read_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let data = arguments.bytes("data")?;
-    Ok(match codec::decode_utf8(&data) {
-        Ok(decoded) => ProbeOutcome::Returned(Value::String(
-            text::universal_newlines(decoded).into_owned(),
-        )),
+    Ok(match codec::read_text(&data) {
+        Ok(read) => ProbeOutcome::Returned(Value::String(read.into_owned())),
         Err(error) => ProbeOutcome::Raised {
             exception: PythonException::UnicodeDecodeError,
             text: error.to_string(),
