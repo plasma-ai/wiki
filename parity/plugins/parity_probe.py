@@ -5,9 +5,11 @@ usage: <a v1 venv's python> parity_probe.py NAMES [--list | --library | --bind |
 ``NAMES`` is a JSON file that maps each name a second engine's probe may
 answer under to the function of v1 that stands behind it, as its module and
 its name with a colon between them. The functions of :data:`OWN` stand
-behind their names without it, and each writer of a block :data:`CHECKED`
+behind their names without it, each writer of a block :data:`CHECKED`
 names stands behind a second name, with the check of v1 that a repair
-breaks a block put to what it writes.
+breaks a block put to what it writes, and the repair stands behind the name
+:data:`REPAIRED` gives it a second time, as v1's planners check and write
+it.
 
 With no option the script answers requests as a second engine's probe
 does. Each line of stdin is one request: an object of ``name`` and ``args``,
@@ -19,7 +21,8 @@ the request is not one the function takes.
 
 ``--list`` prints one line for each name: the ``name``, the function behind
 it as ``python``, and its ``parameters`` in order, with ``checks``, the name
-of the writer, for a writer checked. ``--library`` prints one
+of the writer, for a writer checked and for the repair as planned.
+``--library`` prints one
 line for each pattern of the loader v1 reads a block with: ``library``, where
 the loader holds it, with its text as ``pattern`` and its ``flags`` as
 letters. ``--bind`` reads calls as
@@ -70,6 +73,21 @@ _EXTRACT = 'extract_frontmatter'
 # checked against: the empty one, of a page that has none
 _CHECK = 'repair_breaks_frontmatter'
 _EMPTY = '---\n---'
+# what v1's planners put a repaired block to after the repair, in their order:
+# the restamp, the check, the order and the strip of stray blank lines that a
+# write makes, and the strict reader's findings; and what tells a block a
+# planner repairs: the cut of a block from the lines of a page, and the two
+# kinds of block a planner keeps as it is written
+_PLANNED = (
+    'restamp_updated',
+    _CHECK,
+    'order_frontmatter',
+    'strip_blank_lines',
+    'frontmatter_issues',
+    _EXTRACT,
+    'is_nonmapping_frontmatter',
+    'is_unaddressable_frontmatter',
+)
 # the flag a pattern is compiled under for each letter a request may give
 _FLAGS = {
     'i': re.IGNORECASE,
@@ -594,10 +612,24 @@ OWN: Mapping[str, Callable[..., Any]] = {
 #: whether it breaks the block the writer was given, its ``frontmatter``
 CHECKED: Mapping[str, str] = {
     'build_frontmatter_checked': 'build_frontmatter',
+    'strip_blank_lines_checked': 'strip_blank_lines',
+    'repair_frontmatter_checked': 'repair_frontmatter',
+    'order_frontmatter_checked': 'order_frontmatter',
+    'seed_frontmatter_title_checked': 'seed_frontmatter_title',
     'restamp_updated_checked': 'restamp_updated',
     'restamp_checked': 'restamp',
     '_fill_stamp_checked': '_fill_stamp',
 }
+
+#: v1's repair of a block, by the name that stands for it as v1's planners
+#: check and write it: a call answers a list of the block repaired, whether
+#: the check of the repair holds, put to that block restamped with the call's
+#: ``now``, the findings of the strict reader on the block given and on the
+#: block a write makes of the repaired one, restamped, ordered and rid of
+#: stray blank lines, and whether a planner repairs the block given: a block
+#: that is not empty, the whole block v1 cuts from its lines, neither valid
+#: YAML that is no mapping nor a mapping no writer can address
+REPAIRED: Mapping[str, str] = {'repaired': 'repair_frontmatter'}
 
 
 def main(argv: Sequence[str]) -> int:
@@ -611,8 +643,9 @@ def main(argv: Sequence[str]) -> int:
                 'python': f'{function.__module__}.{function.__qualname__}',
                 'parameters': list(_signature(function).parameters),
             }
-            if name in CHECKED:
-                listed['checks'] = CHECKED[name]
+            checks = CHECKED.get(name) or REPAIRED.get(name)
+            if checks:
+                listed['checks'] = checks
             print(_text(listed))
         return 0
     if mode == '--library':
@@ -695,24 +728,29 @@ def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
     """Return the function behind each name: Python's own, then v1's, then v1's writers checked.
 
     A writer of :data:`CHECKED` is checked where the file gives it and the
-    check.
+    check, and the repair of :data:`REPAIRED` is planned where the file gives
+    it and every function of :data:`_PLANNED`.
 
     Raises:
-        ValueError: If the file at ``path`` gives a name of :data:`OWN` or of
-            :data:`CHECKED`.
+        ValueError: If the file at ``path`` gives a name of :data:`OWN`, of
+            :data:`CHECKED` or of :data:`REPAIRED`.
 
     """
     functions = dict(OWN)
     for name, target in json.loads(path.read_text(encoding='utf-8')).items():
         if name in OWN:
             raise ValueError(f"{name!r} is a name of Python's own behavior.")
-        if name in CHECKED:
+        if (name in CHECKED) or (name in REPAIRED):
             raise ValueError(f'{name!r} is the name of a writer checked.')
         module, _, attribute = target.partition(':')
         functions[name] = getattr(importlib.import_module(module), attribute)
     for name, writer in CHECKED.items():
         if (writer in functions) and (_CHECK in functions):
             functions[name] = _checked(functions[writer], functions[_CHECK])
+    for name, repair in REPAIRED.items():
+        if all(part in functions for part in (repair, *_PLANNED)):
+            parts = [functions[part] for part in _PLANNED]
+            functions[name] = _planned(functions[repair], *parts)
     return functions
 
 
@@ -736,6 +774,48 @@ def _checked(
 
     checked.__qualname__ = f'{writer.__qualname__}+{check.__qualname__}'
     return checked
+
+
+def _planned(
+    repair: Callable[..., str],
+    restamp: Callable[[str, str], str],
+    check: Callable[[str, str], bool],
+    order: Callable[[str], str],
+    strip: Callable[[str], str],
+    issues: Callable[[str], list[Any]],
+    extract: Callable[[list[str]], tuple[str, int]],
+    nonmapping: Callable[[str], bool],
+    unaddressable: Callable[[str], bool],
+) -> Callable[..., list[Any]]:
+    """Return ``repair`` as v1's planners check and write what it repairs.
+
+    The block repaired is restamped with the call's ``now`` and ``check`` is
+    put to it and the block given, as a planner checks a repair; a write
+    restamps the block repaired, orders it and strips its stray blank lines.
+    A planner repairs a block that is not empty, that ``extract`` cuts whole
+    from its own lines and that is neither ``nonmapping`` nor
+    ``unaddressable``. The function
+    returned has the parameters of ``repair``, and answers the list
+    :data:`REPAIRED` states.
+    """
+    signature = _signature(repair)
+
+    @functools.wraps(repair)
+    def planned(*args: Any, **kwargs: Any) -> list[Any]:
+        bound = signature.bind(*args, **kwargs)
+        before, now = bound.arguments['frontmatter'], bound.arguments['now']
+        after = repair(*args, **kwargs)
+        restamped = restamp(after, now)
+        breaks = check(before, restamped)
+        written = strip(order(restamped))
+        cut, _ = extract(before.split('\n'))
+        kept = nonmapping(before) or unaddressable(before)
+        repaired = bool(before) and (cut == before) and not kept
+        return [after, breaks, issues(before), issues(written), repaired]
+
+    parts = (repair, restamp, check, order, strip, issues)
+    planned.__qualname__ = '+'.join(part.__qualname__ for part in parts)
+    return planned
 
 
 def _answer(

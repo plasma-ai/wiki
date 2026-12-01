@@ -2646,6 +2646,38 @@ turns on something its arguments do not hold shows as a difference.
   on the last line of a block with no closing fence, v1 splits its empty key
   line past its end and raises `IndexError`, which an engine answers as v1
   raises it.
+- **Repairs.** v1's writers that repair a block (`strip_blank_lines`,
+  `repair_frontmatter`, `order_frontmatter` and `seed_frontmatter_title`) take a
+  block drawn as a block is, and each stands behind a second name with
+  `_checked` after it, as a writer of a stamp does. `repair_frontmatter` takes a
+  page name and a stamp drawn as those of a new page are, and its three options,
+  each drawn either way and each set in a corpus case, as a planner sets them;
+  `seed_frontmatter_title` takes a title, none most often, which seeds the
+  placeholder, or `null`, words of a page or a value a plain scalar would
+  misread. The repair stands behind a third name, `repaired`, which the
+  reference side's script lists as checking it too, so an engine that answers
+  for the repair answers for it, and a recorded call of the repair is a suite
+  case of it. Its answer is the block repaired, whether
+  `repair_breaks_frontmatter` holds of the block given and the block repaired
+  and restamped with the call's `now`, which is the pair a planner checks, and
+  the findings of the strict reader on the block given and on the block a write
+  makes of the repaired one: restamped, ordered and rid of stray blank lines;
+  and whether a planner repairs the block given: a block that is not empty, the
+  whole block v1 cuts from its lines, neither valid YAML that is no mapping nor
+  a mapping no writer can address. The driver also fails a run (`unloadable`) on
+  a case of a block a planner repairs, under the planner's options, whose answer
+  on the reference side says the check holds, the block given has no finding and
+  the block written has one, since a planner writes such a block: that is v1
+  breaking the guarantee that a block it writes stays one its reader accepts.
+  Where the first line of the field of a key the repair edits holds no colon, v1
+  splits its key line past its end and raises `IndexError`, and an engine
+  answers as v1 raises it. That happens where the field spans no line in a block
+  with no closing fence, and in a closed block a planner repairs whose body
+  opens with a line of three byte order marks or more: the repair strips one,
+  the strict reader one more, and the mark left opens the body, so the reader
+  names each key line at the line above it. The repair's check, put to a block
+  whose body opens with two, and the restamp of the block repaired raise the
+  same way. A drawn block of the repair can open its body with such a line.
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index
@@ -2795,12 +2827,12 @@ turns on something its arguments do not hold shows as a difference.
   engine lists one whose `impl` stands outside the module of its type as that
   module, `<impl`, the type's path, `>` and the method, and the format map names
   it as the type's path and the method, whichever module holds it. An engine
-  that answers for a writer of a block answers for its checked form too
-  (`unchecked`, Writers above), at the path of the writer's row. A name of the
-  format map the engine does not answer for waits, and so does a test that the
-  routing table sends to the probe with no `target`; a `target` the engine does
-  not answer for is a finding (`routed`). The run prints how many wait, and
-  under `--every` each is an `unported` finding.
+  that answers for a writer of a block answers for each name that checks it too
+  (`unchecked`, Writers and Repairs above), at the path of the writer's row. A
+  name of the format map the engine does not answer for waits, and so does a
+  test that the routing table sends to the probe with no `target`; a `target`
+  the engine does not answer for is a finding (`routed`). The run prints how
+  many wait, and under `--every` each is an `unported` finding.
 - **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
   binds every call of a function the second side answers for by v1's own
   signature, so the case names each parameter, the defaults among them. A call

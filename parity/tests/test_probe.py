@@ -65,6 +65,9 @@ __all__ = [
     'test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given',
     'test_writer_is_held_to_its_checked_form',
     'test_recorded_call_of_a_writer_is_a_case_of_its_checked_form',
+    'test_repaired_answers_the_planners_check_and_the_findings_of_the_write',
+    'test_writer_is_held_to_every_name_that_checks_it',
+    'test_repair_whose_written_block_the_reader_rejects_is_a_finding',
     'test_sides_build_their_trees_in_one_folder',
     'test_run_gives_every_side_one_folder_for_temporary_files',
     'test_function_given_no_corpus_case_is_a_finding',
@@ -188,19 +191,25 @@ _FORMATS = (
         'tests': ['tests/test_core/test_format.py::test_repair'],
     },
 )
-# what the parameters of those two functions take
+# what the parameters of those two functions take, and of the two names that
+# check the repair
 _FLAG = inputs.Kind(name='flag', draw=lambda generator, known: generator.random() < 0.5)
+_REPAIR_ROW = {
+    'frontmatter': inputs.TEXT,
+    'name': inputs.LINE,
+    'now': inputs.LINE,
+    'title': _FLAG,
+    'category': _FLAG,
+    'order': _FLAG,
+}
 _ROWS = {
     'quote': {'value': inputs.LINE},
-    'repair_frontmatter': {
-        'frontmatter': inputs.TEXT,
-        'name': inputs.LINE,
-        'now': inputs.LINE,
-        'title': _FLAG,
-        'category': _FLAG,
-        'order': _FLAG,
-    },
+    'repair_frontmatter': _REPAIR_ROW,
+    'repair_frontmatter_checked': _REPAIR_ROW,
+    'repaired': _REPAIR_ROW,
 }
+# the names of the repair: its own, and the two that check it
+_REPAIRS = ('repair_frontmatter', 'repair_frontmatter_checked', 'repaired')
 # the request each of those calls makes, with every parameter by name
 _QUOTE = {'name': 'quote', 'args': {'value': '%percent'}}
 _REPAIR = {
@@ -221,7 +230,7 @@ def _engine(
     reference: side.Side,
     named: formatmap.Map,
     *,
-    listed: Sequence[str] = ('quote', 'repair_frontmatter'),
+    listed: Sequence[str] = ('quote', *_REPAIRS),
     twice: Sequence[str] = (),
     edits: Sequence[tuple[Mapping[str, Any], Any]] = (),
     tables: Optional[Mapping[str, Sequence[int]]] = None,
@@ -237,9 +246,9 @@ def _engine(
         tmp_path: Folder for the stand-in's script and settings.
         reference: The v1 side, whose interpreter the stand-in runs under.
         named: The format map, which gives each function its Rust path.
-        listed: The functions the stand-in lists, by probe name. The
-            checked form of a writer is listed at the writer's path, and
-            any other name the map does not hold at a path of its own.
+        listed: The functions the stand-in lists, by probe name. A name
+            that checks a writer is listed at the writer's path, and any
+            other name the map does not hold at a path of its own.
         twice: The functions the stand-in lists a second time.
         edits: Pairs of a request and the answer the stand-in gives it.
         tables: The character tables the stand-in answers for, each with
@@ -264,6 +273,7 @@ def _engine(
         home.probe: home.rust[0] for home in named.functions.values() if home.probe
     }
     homes.update({f'{name}_checked': rust for name, rust in list(homes.items())})
+    homes['repaired'] = homes['repair_frontmatter']
     names = tmp_path / 'standin-names.json'
     names.write_text(json.dumps(probe.counterparts(named)), encoding='utf-8')
     # a faithful engine lists a pattern as its row states it, and runs that text
@@ -386,6 +396,7 @@ def test_v1_answers_its_recorded_and_drawn_cases_alike_under_two_seeds(
     assert counts['repair_frontmatter'] == {
         **dict.fromkeys(probe.SOURCES, 0),
         'suite': 1,
+        'generated': 50,
     }
     assert counts['format_link'][probe.GENERATED] == 50
     assert counts['nfc'][probe.GENERATED] == 50
@@ -982,12 +993,13 @@ def test_stated_parameters_are_held_to_v1(
     )
     assert result.findings == (
         probe.Finding('parameters', 'quote', "['text'] stated, ['value'] in v1"),
-        probe.Finding(
-            'ungenerated', 'repair_frontmatter', 'no row states its parameters'
+        *(
+            probe.Finding('ungenerated', name, 'no row states its parameters')
+            for name in sorted(_REPAIRS)
         ),
     )
     cases = [tally['cases'] for tally in result.report['functions'].values()]
-    assert cases == [dict.fromkeys(probe.SOURCES, 0)] * 2
+    assert cases == [dict.fromkeys(probe.SOURCES, 0)] * 4
 
 
 def test_method_is_held_to_its_row_by_its_type(named: formatmap.Map) -> None:
@@ -1895,6 +1907,132 @@ def test_recorded_call_of_a_writer_is_a_case_of_its_checked_form(
     (shown,) = result.differences
     assert (shown.case.name, shown.case.source) == (request['name'], probe.SUITE)
     assert shown.expected == {'returned': [written, False]}
+
+
+def test_repaired_answers_the_planners_check_and_the_findings_of_the_write(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """The repair as v1's planners check and write it answers the block repaired, the verdict, two lists of findings and whether a planner repairs the block.
+
+    The verdict is v1's check put to the block given and the block repaired
+    and restamped; the findings are the strict reader's on the block given
+    and on the block written, restamped, ordered and rid of stray blank
+    lines; and a planner repairs a closed block that composes as a mapping a
+    writer can address, or that the reader rejects, and never an empty one.
+    The reference side lists the name as checking the repair, with the
+    repair's parameters, and an error of the repair is its answer.
+    """
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    options = {'title': True, 'category': True, 'order': True}
+    calls = [
+        {'frontmatter': '---\nk: v\n\nname: a\n---', 'name': 'n', 'now': 'x'},
+        {'frontmatter': '---\nk: [\n---', 'name': 'n', 'now': 'x'},
+        {'frontmatter': '---\nk: v\ndesc:', 'name': 'n', 'now': 'x'},
+        {'frontmatter': '---\n{k: v}\n---', 'name': 'n', 'now': 'x'},
+        {'frontmatter': '', 'name': 'n', 'now': 'x'},
+    ]
+    cases = [
+        probe.Case(name='repaired', args={**args, **options}, source=probe.GENERATED)
+        for args in calls
+    ]
+    answers = reference.ask(cases)
+    repaired = '---\nname: n\ndesc: ...\nk: v\ncreated: x\nupdated: x\n---'
+    assert answers[0] == {'returned': [repaired, False, [], [], True]}
+    _, breaks, before, written, planned = answers[1]['returned']
+    assert (breaks, bool(before), bool(written), planned) == (False, True, True, True)
+    assert answers[2] == {'raised': 'IndexError', 'text': 'list index out of range'}
+    assert answers[3]['returned'][4] is False
+    assert answers[4]['returned'][4] is False
+    listed = reference.listing()
+    assert listed['repaired']['checks'] == 'repair_frontmatter'
+    assert listed['repaired']['parameters'] == list(_REPAIR_ROW)
+
+
+def test_writer_is_held_to_every_name_that_checks_it(named: formatmap.Map) -> None:
+    """An engine that answers for the repair answers for both names that check it.
+
+    Each is held to the repair's row, and each name it does not answer for
+    is a finding of its own.
+    """
+    known = {name: {'checks': 'repair_frontmatter'} for name in _REPAIRS[1:]}
+    known['repair_frontmatter'] = {}
+    rust = 'wiki_format::frontmatter::Frontmatter::repair'
+    listed = {
+        name: {'name': name, 'rust': rust}
+        for name in ('repair_frontmatter', 'repaired')
+    }
+    findings, _ = probe.hold(listed, known, named, routes={})
+    assert findings == [
+        probe.Finding(
+            'unchecked',
+            'repair_frontmatter',
+            'the probe does not answer for repair_frontmatter_checked',
+        ),
+    ]
+
+
+@_needs_git
+def test_repair_whose_written_block_the_reader_rejects_is_a_finding(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A case whose expected answer breaks the guarantee of a write is a finding, whatever the other side answers.
+
+    The guarantee: where a planner repairs a block under its options, the
+    reader accepts the block given and the check of the repair holds, the
+    reader accepts the block written. The expected side here writes a block
+    its reader rejects, as a v1 that broke the guarantee would; a case where
+    the block given has a finding, where the check says the repair breaks
+    the block, where no planner repairs it, or where an option is off, is no
+    such case.
+    """
+    block = '---\nname: a\n---'
+    issue = {'~': 'tuple', 'items': [2, 'a finding', 'parse']}
+    answers = {
+        'first': [block, False, [], [issue], True],
+        'given': [block, False, [issue], [issue], True],
+        'broken': [block, True, [], [issue], True],
+        'kept': [block, False, [], [issue], False],
+        'unordered': [block, False, [], [issue], True],
+    }
+    options = {'title': True, 'category': True, 'order': True}
+    cases = []
+    edits = []
+    for tag, answer in answers.items():
+        args = {**_REPAIR['args'], **options, 'frontmatter': block, 'name': tag}
+        args['order'] = tag != 'unordered'
+        cases.append(probe.Case(name='repaired', args=args, source=probe.GIVEN))
+        edits.append(({'name': 'repaired', 'args': args}, {'returned': answer}))
+    standin = _engine(tmp_path, engine, named, edits=edits)
+    expecting, answering = (
+        probe.Probe(standin, work=tmp_path / name)
+        for name in ('expecting', 'answering')
+    )
+    tally = {
+        'cases': dict.fromkeys(probe.SOURCES, 0),
+        **dict.fromkeys(('unheld', 'excused', 'unasked', 'differences'), 0),
+    }
+    found, shown = probe._compare(
+        cases,
+        expecting,
+        answering,
+        text=True,
+        kinds=_REPAIR_ROW,
+        judge=None,
+        tally=tally,
+    )
+    (finding,) = found
+    assert (finding.kind, finding.subject) == ('unloadable', 'repaired')
+    assert '"name": "first"' in finding.detail
+    assert (shown, tally['differences']) == ([], 0)
 
 
 @_needs_git

@@ -118,8 +118,10 @@ fn repair_breaks_frontmatter(
 ///
 /// v1 reads such a field where the line grammar finds no key line for a
 /// key the block holds, as in a mapping no writer can address, and where
-/// the field's key line is the last line of a block with no closing fence.
-/// No caller of v1's repairs either block.
+/// the field's key line is the last line of a block with no closing fence;
+/// no planner repairs either block. It also reads one in a closed block a
+/// planner repairs, whose body opens with a line of two byte order marks
+/// or more: the strict reader names each key line at the line above it.
 pub(in crate::command::probe) fn splits_past_a_key_line(
     before: &Frontmatter,
     after: &Frontmatter,

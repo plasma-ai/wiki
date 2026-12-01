@@ -114,6 +114,15 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"_is_unset_field","rust":"wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::is_unset_field"}
     {"name":"build_frontmatter","rust":"wiki_format::frontmatter::write::build_frontmatter"}
     {"name":"build_frontmatter_checked","rust":"wiki_format::frontmatter::write::build_frontmatter"}
+    {"name":"strip_blank_lines","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::strip_blank_lines"}
+    {"name":"strip_blank_lines_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::strip_blank_lines"}
+    {"name":"repair_frontmatter","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::repair"}
+    {"name":"repair_frontmatter_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::repair"}
+    {"name":"repaired","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::repair"}
+    {"name":"order_frontmatter","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::order"}
+    {"name":"order_frontmatter_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::order"}
+    {"name":"seed_frontmatter_title","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::seed_title"}
+    {"name":"seed_frontmatter_title_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::seed_title"}
     {"name":"restamp_updated","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp_updated"}
     {"name":"restamp_updated_checked","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp_updated"}
     {"name":"restamp","rust":"wiki_format::frontmatter::write::<impl wiki_format::frontmatter::Frontmatter>::restamp"}
@@ -742,6 +751,115 @@ fn a_writer_answers_as_python_does() -> TestResult {
     {"returned":["---\n  name: \"v\"\ncreated: x\n---",true]}
     {"raised":"IndexError","text":"list index out of range"}
     {"raised":"IndexError","text":"list index out of range"}
+    "#);
+    Ok(())
+}
+
+/// Checks that a writer of the repair answers as v1 does: a block that keeps
+/// its last newlines keeping the blank lines before the next field and dropping
+/// the strays, a line of white space past a body whose indentation a digit
+/// states, an open quote and an open flow collection keeping theirs, an item
+/// that keeps its last newlines; a repair that drops the byte order marks that
+/// open lines, refreshes a block scalar's name with the comment at column 0
+/// kept, fills a blank `desc`, removes an unset title with its comments and the
+/// unset category before one with a value; a name and a `desc` added, a plain
+/// name's tail comment and comment lines kept and a quoted empty `desc` filled,
+/// a `desc` of node properties alone filled behind them; v1's `IndexError` for
+/// a field on the last line of a block with no closing fence and its
+/// `OverflowError` for a name; the repair checked and as a planner checks and
+/// writes it, with the findings of the block given and of the block written and
+/// whether a planner repairs it, the `IndexError` of the repair and the
+/// `OverflowError` of the restamp; in a closed block whose body a line of
+/// byte order marks opens, so that a strict reader names each key line at
+/// the line above it, v1's `IndexError` from the repair, from its check and
+/// from the restamp, and the field above the name written over (the answer
+/// holds the two marks the repair leaves, unescaped); an empty block, which
+/// no planner repairs; an aliased block kept as it is, a preamble,
+/// a key outside the grammar and the end of a document kept in place, and the
+/// keys of a block a strict reader rejects ordered by the line grammar; and a
+/// title kept, `null` quoted under a name with comments, the placeholder at the
+/// end of a block with no name and v1's `OverflowError` for a title. Each
+/// answer was checked against v1.
+#[test]
+fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let over = format!("1{}.5", ":30".repeat(180));
+    let overflow_name = format!(
+        r#"{{"name": "repair_frontmatter", "args": {{"frontmatter": "---\nk: v\n---", "name": "{over}", "now": "x", "title": true, "category": true, "order": true}}}}"#
+    );
+    let overflow_now = format!(
+        r#"{{"name": "repaired", "args": {{"frontmatter": "---\nname: a\ndesc: d\ncreated: c\nupdated: u\n---", "name": "n", "now": "{over}", "title": true, "category": true, "order": true}}}}"#
+    );
+    let overflow_title = format!(
+        r#"{{"name": "seed_frontmatter_title", "args": {{"frontmatter": "---\nname: n\n---", "title": "{over}"}}}}"#
+    );
+    let requests = [
+        r#"{"name": "strip_blank_lines", "args": {"frontmatter": "---\na: |+\n  x\n\n\nb: 1\n\n---"}}"#,
+        r#"{"name": "strip_blank_lines", "args": {"frontmatter": "---\na: |2\n   x\n     \nb: 1\n---"}}"#,
+        r#"{"name": "strip_blank_lines", "args": {"frontmatter": "---\na: \"open\n\n  more\"\n\nb: [x,\n\n y]\n\nc: &p !t >-\n  z\n\n  w\n---"}}"#,
+        r#"{"name": "strip_blank_lines", "args": {"frontmatter": "---\n- k: |+\n    v\n\n- j\n---\n\n"}}"#,
+        r#"{"name": "strip_blank_lines_checked", "args": {"frontmatter": "---\nname: n\n\ndesc: d\n---"}}"#,
+        r#"{"name": "repair_frontmatter", "args": {"frontmatter": "\ufeff---\n\ufeffname: |\n  old\n  # content\n# kept\ndesc:\ntitle: null # t\n  # tc\ncategory:\ncategory: real\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nk: v\n---", "name": "n", "now": "x", "title": true, "category": true, "order": false}}"#,
+        r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nname: old # tail\n  # below\n  more\ndesc: '' # d\n---", "name": "n", "now": "x", "title": false, "category": false, "order": false}}"#,
+        r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nname: a\ndesc: &d !t\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nk: v\nname:", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        overflow_name.as_str(),
+        r#"{"name": "repair_frontmatter_checked", "args": {"frontmatter": "---\nk: v\n\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\nk: v\n\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\nname: [\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\nk: v\ndesc:", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n{name: \"v\"}\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        overflow_now.as_str(),
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\nname: \"a\"\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nk: v\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---", "name": "a", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\ntitle: |0\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\ntitle: |0\n---", "name": "n", "now": "x", "title": true, "category": true, "order": false}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "order_frontmatter", "args": {"frontmatter": "---\nupdated: &u x\nname: *u\n---"}}"#,
+        r#"{"name": "order_frontmatter", "args": {"frontmatter": "---\n# pre\nzeta: 1\n\"a b\": 2\nupdated: u\nname: n\n...\n# end\n---"}}"#,
+        r#"{"name": "order_frontmatter", "args": {"frontmatter": "---\nk: [\nname: n\n---"}}"#,
+        r#"{"name": "order_frontmatter_checked", "args": {"frontmatter": "---\ncreated: c\nname: \"a\nb: x\"\n---"}}"#,
+        r#"{"name": "seed_frontmatter_title", "args": {"frontmatter": "---\nname: n\ntitle: t\n---", "title": "x"}}"#,
+        r#"{"name": "seed_frontmatter_title", "args": {"frontmatter": "---\nname: n # c\n  # d\nk: v\n---", "title": "null"}}"#,
+        r#"{"name": "seed_frontmatter_title", "args": {"frontmatter": "---\nk: v\n---", "title": null}}"#,
+        overflow_title.as_str(),
+        r#"{"name": "seed_frontmatter_title_checked", "args": {"frontmatter": "---\nname: n\n---", "title": "yes: no"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":"---\na: |+\n  x\n\n\nb: 1\n---"}
+    {"returned":"---\na: |2\n   x\n     \nb: 1\n---"}
+    {"returned":"---\na: \"open\n\n  more\"\nb: [x,\n\n y]\nc: &p !t >-\n  z\n\n  w\n---"}
+    {"returned":"---\n- k: |+\n    v\n\n- j\n---\n\n"}
+    {"returned":["---\nname: n\ndesc: d\n---",true]}
+    {"returned":"---\nname: n\n# kept\ndesc: ...\n# t\n# tc\ncategory: real\ncreated: x\nupdated: x\n---"}
+    {"returned":"---\nk: v\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---"}
+    {"returned":"---\nname: n # tail\n  # below\ndesc: ... # d\ncreated: x\nupdated: x\n---"}
+    {"returned":"---\nname: n\ndesc: &d !t ...\ncreated: x\nupdated: x\n---"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"returned":["---\nname: n\ndesc: ...\nk: v\ncreated: x\nupdated: x\n---",false]}
+    {"returned":["---\nname: n\ndesc: ...\nk: v\ncreated: x\nupdated: x\n---",false,[],[],true]}
+    {"returned":["---\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[{"items":[2,"did not find expected node content","parse"],"~":"tuple"}],[],true]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["---\n{name: \"v\"}\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",true,[],[{"items":[3,"did not find expected <document start>","parse"],"~":"tuple"}],false]}
+    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["---\n﻿﻿\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["name: n\ndesc: ...\ncreated: x\nupdated: x\n",false,[],[],false]}
+    {"returned":"---\nupdated: &u x\nname: *u\n---"}
+    {"returned":"---\n# pre\nname: n\nzeta: 1\n\"a b\": 2\nupdated: u\n...\n# end\n---"}
+    {"returned":"---\nname: n\nk: [\n---"}
+    {"returned":["---\nname: \"a\nb: x\"\ncreated: c\n---",true]}
+    {"returned":"---\nname: n\ntitle: t\n---"}
+    {"returned":"---\nname: n # c\n  # d\ntitle: 'null'\nk: v\n---"}
+    {"returned":"---\nk: v\ntitle: null\n---"}
+    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"returned":["---\nname: n\ntitle: 'yes: no'\n---",true]}
     "#);
     Ok(())
 }

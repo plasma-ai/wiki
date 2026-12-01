@@ -700,6 +700,31 @@ _STAMP_FIELD_BELOW = (
     '  more\n', 'x"\n',
 )  # fmt: skip
 _STAMP_FIELD_LINES = 3
+# the fields a repair reads in the spellings it tells apart: a name it writes
+# again, plain with a tail comment and comment lines below it, a block scalar
+# with comment lines inside and at column 0, quoted over lines, behind node
+# properties or with no value; a description it fills or keeps, with no
+# value, empty quotes, null, node properties over nothing, comments alone, an
+# empty block scalar, or a value; and a title or a category it removes or
+# keeps, unset with comments after it, quoted, a block scalar or text; and
+# values a quote or a bracket goes on with at column 0, over a line shaped as
+# a key, and keys outside the line grammar's spelling
+_REPAIR_FIELDS = (
+    'name: a # t\n  # c\n  more', 'name: |\n  x\n  # in\n# out', 'name: >-\n  x\n\n  y',
+    'name: "a\n  b" # t', "name: &n !t 'a' # c", 'name:', 'name: # c\n  # d', 'name: a',
+    'desc:', "desc: ''", 'desc: ""', 'desc: null', 'desc: ~', 'desc: # c\n  # d', 'desc: &d',
+    'desc: !t', 'desc: &d !!str # c', 'desc: |', 'desc: |\n  x', 'desc: text', 'desc: |+\n  x\n\n',
+    'title:', 'title: null', 'title: null # t\n  # c\n    # deeper', "title: ''", "title: 'null'",
+    'title: |', 'title: x', 'title: !!str null', 'title: &t', 'title: |\n  null',
+    'category:', 'category: null # t', 'category:\n# c', 'category: ~', 'category: "null"',
+    'category: >', 'category: x', 'category: null\n  null', 'desc: "a\nk: v"',
+    'tags: [a,\nk: v]', "k: 'a\nname: b'", '"quoted key": v', 'a b: v',
+)  # fmt: skip
+# the lines a repair's block takes between its fields: blank ones, white space
+# alone, and byte order marks that open a line, three of which leave the
+# strict reader a mark that opens the body once the repair strips one, where
+# the first line of the body holds them
+_REPAIR_BETWEEN = ('', '', '  ', '\t', '\ufeff# c', '\ufeff', '\ufeff\ufeff\ufeff')
 # what a timestamp format may hold with a backslash, which a writer writes
 # as it stands, and the offsets from UTC, in minutes, a rendered stamp takes
 _BACKSLASHED = ('\\', '\\n', '\\x41', 'C:\\t', '\\\\', '\\"', "\\'")
@@ -2514,6 +2539,44 @@ def stamped(generator: random.Random, known: Sequence[Any]) -> str:
     return _NEWLINE.join(lines)
 
 
+def repaired(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a block as a repair meets it, with fields of the keys a repair reads most often.
+
+    Half the blocks are drawn as a block is, most of which a strict reader
+    rejects; the others are fences around fields alone, most of which it
+    accepts, so a planner's case that composes is common. Most take a field
+    or a few of a name, a description, a title or a category, in the
+    spellings the repair tells apart, now and then the same field twice in a
+    row, as a repair of an unset title or category removes each copy up to
+    one with a value; and blank lines, lines of white space and lines a byte
+    order mark opens between the fields. Some end their document above the
+    closing fence, with comments after the end or none.
+    """
+    if generator.random() < 0.5:
+        lines = block(generator, known).split(_NEWLINE)
+    else:
+        lines = ['---', '---']
+    for _ in range(generator.choice((0, 1, 2, 2, 3))):
+        planted = [generator.choice(_REPAIR_FIELDS)]
+        if generator.random() < 0.2:
+            planted.append(generator.choice(_REPAIR_FIELDS))
+        if generator.random() < 0.15:
+            planted.append(planted[0])
+        if generator.random() < 0.3:
+            planted.insert(
+                generator.randint(0, len(planted)), generator.choice(_REPAIR_BETWEEN)
+            )
+        at = generator.randint(min(1, len(lines)), max(1, len(lines) - 1))
+        lines[at:at] = _NEWLINE.join(planted).split(_NEWLINE)
+    if (len(lines) > 1) and (generator.random() < 0.15):
+        ending = [generator.choice(_EPILOGUE[:5])]
+        ending.extend(
+            generator.choice(_EPILOGUE[5:9]) for _ in range(generator.randint(0, 2))
+        )
+        lines[-1:-1] = ending
+    return _NEWLINE.join(lines)
+
+
 def stamp_key(generator: random.Random, known: Sequence[Any], frontmatter: str) -> str:
     """Draw the key of the stamp a writer writes into ``frontmatter``: a stamp's most often, else a key of a field of the block."""
     if generator.random() < 0.7:
@@ -2538,6 +2601,21 @@ def stamp_before(
     if drawn < 0.9:
         return generator.choice(_STAMP_KEYS)
     return generator.choice(_BLOCK_KEYS)
+
+
+def seed_title(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw the title a block is seeded with: none for the placeholder, ``null``, a known one changed, words of a page, or a value a plain scalar would misread."""
+    drawn = generator.random()
+    if drawn < 0.4:
+        return None
+    if drawn < 0.45:
+        return 'null'
+    titles = [value for value in known if value]
+    if titles and (drawn < 0.55):
+        return _changed(generator, titles, breaks=False)
+    if drawn < 0.75:
+        return name(generator, ())
+    return scalar(generator, ())
 
 
 def index(generator: random.Random, known: Sequence[Any]) -> str:
@@ -2855,6 +2933,14 @@ STAMP_BEFORE = Kind(name='stamp before', draw=stamp_before, beside='key')
 NOW = Kind(name='now', draw=now)
 PAGE_NAME = Kind(name='page name', draw=page_name)
 BLOCK_DESC = Kind(name='block desc', draw=block_desc, pool=INDEXES, cut=cut_descs)
+#: a block a repair is given, which also takes every one a corpus holds; the
+#: three options of a repair, each set in a corpus case as a planner sets it;
+#: and the title a block is seeded with, or none for the placeholder
+REPAIRED = Kind(name='repaired block', draw=repaired, pool=BLOCKS)
+UNSET_TITLE = Kind(name='unset title', draw=boolean, fixed=True)
+UNSET_CATEGORY = Kind(name='unset category', draw=boolean, fixed=True)
+ORDER = Kind(name='order', draw=boolean, fixed=True)
+SEED_TITLE = Kind(name='seed title', draw=seed_title)
 #: the depth of flow collections a walk starts at, the depth it stops past,
 #: the quote a line above leaves open, and v1's tuples of the spellings of no
 #: value
@@ -2926,6 +3012,15 @@ FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file
 #: from, the index itself in a corpus case
 MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES)
 UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked', copied=True)
+# what each parameter of v1's repair of a block takes
+_REPAIR_ROW = {
+    'frontmatter': REPAIRED,
+    'name': PAGE_NAME,
+    'now': NOW,
+    'title': UNSET_TITLE,
+    'category': UNSET_CATEGORY,
+    'order': ORDER,
+}
 #: what each parameter of a function takes, by the name the probe answers
 #: for the function under and the name of the parameter
 PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
@@ -3012,6 +3107,15 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'updated': NOW,
         'desc': BLOCK_DESC,
     },
+    'strip_blank_lines': {'frontmatter': REPAIRED},
+    'strip_blank_lines_checked': {'frontmatter': REPAIRED},
+    'repair_frontmatter': _REPAIR_ROW,
+    'repair_frontmatter_checked': _REPAIR_ROW,
+    'repaired': _REPAIR_ROW,
+    'order_frontmatter': {'frontmatter': REPAIRED},
+    'order_frontmatter_checked': {'frontmatter': REPAIRED},
+    'seed_frontmatter_title': {'frontmatter': REPAIRED, 'title': SEED_TITLE},
+    'seed_frontmatter_title_checked': {'frontmatter': REPAIRED, 'title': SEED_TITLE},
     'restamp_updated': {'frontmatter': STAMPED, 'now': NOW},
     'restamp_updated_checked': {'frontmatter': STAMPED, 'now': NOW},
     'restamp': {'frontmatter': STAMPED, 'key': STAMP_KEY, 'now': NOW},

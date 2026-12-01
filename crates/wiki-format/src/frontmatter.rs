@@ -52,6 +52,8 @@ pub use crate::frontmatter::scalar::is_plain_safe;
 pub use crate::frontmatter::scalar::quote;
 pub use crate::frontmatter::scalar::short_escape;
 pub use crate::frontmatter::scalar::unquote;
+pub use crate::frontmatter::write::RepairError;
+pub use crate::frontmatter::write::RepairOptions;
 pub use crate::frontmatter::write::build_frontmatter;
 pub use crate::frontmatter::write::folds_structure;
 pub use crate::frontmatter::write::repair_breaks_frontmatter;

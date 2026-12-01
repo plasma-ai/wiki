@@ -135,7 +135,7 @@ pub(in crate::command::probe) fn fields(fields: &[Field]) -> Value {
 }
 
 /// Returns a finding as v1's tuple of its line, its reason and its cause.
-fn issue(issue: &BlockIssue) -> Value {
+pub(in crate::command::probe) fn issue(issue: &BlockIssue) -> Value {
     let cause = match issue.cause {
         IssueCause::Parse => "parse",
         IssueCause::Escape => "escape",

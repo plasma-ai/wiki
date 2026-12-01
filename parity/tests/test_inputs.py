@@ -75,6 +75,7 @@ __all__ = [
     'test_swallowed_quote_opens_where_a_value_starts',
     'test_stamps_meet_clocks_formats_backslashes_and_misread_scalars',
     'test_stamped_blocks_meet_each_field_a_writer_of_a_stamp_tells_apart',
+    'test_repaired_blocks_meet_each_field_a_repair_tells_apart',
     'test_key_before_a_missing_stamp_is_most_often_the_one_v1_pairs_it_with',
     'test_descriptions_meet_each_form_a_new_block_writes',
     'test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator',
@@ -1505,6 +1506,34 @@ def test_indexes_meet_escaped_rows_delimiters_and_the_unit_separator() -> None:
     kept = [value for value in changed if 'zebra' in value]
     assert _DRAWS * 0.3 < len(kept) < _DRAWS * 0.5
     assert all(value != known[0] for value in kept)
+
+
+def test_repaired_blocks_meet_each_field_a_repair_tells_apart() -> None:
+    """A block a repair is given holds the fields the repair tells apart.
+
+    Among them a name it writes again with a tail comment and comment lines
+    below it, a description with no value behind node properties, an unset
+    title with indented comment lines below it, a title or a category named
+    twice in a row, blank lines and a line a byte order mark opens between
+    fields, a value a quote goes on with at column 0, and a document that
+    ends above the closing fence.
+    """
+    generator = random.Random('0/r')
+    drawn = [inputs.repaired(generator, ()) for _ in range(_DRAWS)]
+    assert any('\nname: a # t\n  # c\n' in value for value in drawn)
+    assert any('\ndesc: &d !!str # c\n' in value for value in drawn)
+    assert any('\ntitle: null # t\n  # c\n    # deeper\n' in value for value in drawn)
+    assert any(
+        re.search(r'\n((?:title|category):[^\n]*)\n\1\n', value) for value in drawn
+    )
+    assert any(
+        re.search(r'\n\n(?:name|desc|title|category):', value) for value in drawn
+    )
+    assert any('\n\ufeff' in value for value in drawn)
+    assert any('\ndesc: "a\nk: v"' in value for value in drawn)
+    assert any(
+        re.search(r'\n\.\.\.[^\n]*(?:\n#[^\n]*)*\n[^\n]*$', value) for value in drawn
+    )
 
 
 def test_parts_of_an_index_meet_what_their_readers_and_writers_tell_apart() -> None:
