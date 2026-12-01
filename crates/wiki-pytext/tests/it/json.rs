@@ -18,6 +18,7 @@ use wiki_pytext::json::LoadError;
 use wiki_pytext::json::NESTING_LIMIT;
 use wiki_pytext::json::StrictLoadError;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// The stack of a thread the engine starts, which is smaller than the main
@@ -342,7 +343,7 @@ proptest! {
         indent in prop::option::of(0..4_usize),
     ) {
         let text = pieces.concat();
-        let _ = json::strict_loads(&text);
+        support::ran(json::strict_loads(&text));
         if let Ok(value) = json::loads(&text) {
             let options = DumpOptions { indent, ..DumpOptions::default() };
             let read_back = json::loads(&json::dumps(&value, options));

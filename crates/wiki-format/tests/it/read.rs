@@ -14,6 +14,8 @@ use wiki_format::Frontmatter;
 use wiki_format::LineKey;
 use wiki_format::ReadFieldError;
 
+use crate::support;
+
 /// The keys every reader is asked for: those v1 reads, and others a drawn
 /// block holds, one of them across two lines.
 const KEYS: [&str; 8] = ["name", "title", "desc", "category", "tags", "k", "", "a\nk"];
@@ -81,22 +83,22 @@ proptest! {
     #[test]
     fn no_block_key_or_line_panics(text in block(), cut in 0..40_usize) {
         let block = Frontmatter::new(text.as_str());
-        let _ = (block.name(), block.title(), block.desc(), block.category());
-        let _ = (block.comment_cuts_desc(), block.scalar_fields(), block.line_keys());
+        support::ran((block.name(), block.title(), block.desc(), block.category()));
+        support::ran((block.comment_cuts_desc(), block.scalar_fields(), block.line_keys()));
         for key in KEYS {
-            let _ = (block.read_field(key), block.read_field_lines(key));
-            let _ = (block.is_collection_field(key), block.quoted_controls(key));
+            support::ran((block.read_field(key), block.read_field_lines(key)));
+            support::ran((block.is_collection_field(key), block.quoted_controls(key)));
             // A key with a line break is the input it states it panics on.
             if !key.contains('\n') {
-                let _ = block.is_unset_field(key);
+                support::ran(block.is_unset_field(key));
             }
         }
         let lines: Vec<&str> = text.split('\n').collect();
         for line in &lines {
             for key in [LineKey::Grammar, LineKey::Unkeyed, LineKey::Composed("name")] {
-                let _ = wiki_format::field_value(line, key);
+                support::ran(wiki_format::field_value(line, key));
             }
-            let _ = wiki_format::join_lines(line);
+            support::ran(wiki_format::join_lines(line));
         }
         let given = &lines[..cut.min(lines.len())];
         let ranges = block.field_line_ranges(given, &KEYS);

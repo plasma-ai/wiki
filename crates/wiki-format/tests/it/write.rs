@@ -15,6 +15,8 @@ use wiki_format::RepairError;
 use wiki_format::RepairOptions;
 use wiki_pytext::text;
 
+use crate::support;
+
 /// Returns the pieces a drawn block is made of: fences, the keys of the
 /// stamps and their colons, values a writer fills, keeps or replaces,
 /// comments, node properties, quotes, carriage returns, and characters of
@@ -164,7 +166,7 @@ proptest! {
                 keeps_outside(filled.as_str(), &text, at, at)?;
             }
         }
-        let _ = wiki_format::build_frontmatter(&now, &now, &now, &desc);
+        support::ran(wiki_format::build_frontmatter(&now, &now, &now, &desc));
     }
 }
 
@@ -184,7 +186,7 @@ proptest! {
         let block = Frontmatter::new(text.as_str());
         let (title_unset, category, order) = options;
         let options = RepairOptions { title: title_unset, category, order };
-        let _ = block.repair(&name, &now, options);
+        support::ran(block.repair(&name, &now, options));
         let stripped = block.strip_blank_lines();
         let mut kept = stripped.as_str().split('\n');
         for line in text.split('\n') {
@@ -200,10 +202,10 @@ proptest! {
             moved.sort_unstable();
             prop_assert_eq!(lines, moved);
         }
-        let _ = match &title {
+        support::ran(match &title {
             Some(title) => block.seed_title(title),
             None => block.seed_title_placeholder(),
-        };
+        });
     }
 }
 

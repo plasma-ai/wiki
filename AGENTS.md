@@ -896,13 +896,16 @@ full-text table, so a binary whose C code does not work leaves none.
   test drives the entry point a fuzz target calls, and a fuzz find becomes a
   fixture under `tests/fixtures/fuzzed/`, with a test that replays every fixture
   there. A test that calls fallible code returns the `TestResult` of its
-  binary's `tests/it/support.rs` and uses `?`; a table of cases is
-  `#[test_case]` attributes, or a slice of a named struct whose test collects
-  every wrong row before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the
-  file to copy. A helper shared by the test binaries of two crates is written in
-  each of them, such as `oracle_side`, which reads `parity/oracle.toml`; a third
-  user moves it into a crate of test helpers, which the sdist must then ship as
-  the path dependency of a crate it holds.
+  binary's `tests/it/support.rs` and uses `?`; a property test that asks only
+  that a call returns hands the answer to `ran` of that module, which says why
+  it is dropped, as `wiki_format::fuzz` does, so every bare `let _` of the code
+  sits under its own reason; a table of cases is `#[test_case]` attributes, or a
+  slice of a named struct whose test collects every wrong row before it asserts.
+  `crates/wiki-pytext/tests/it/re.rs` is the file to copy. A helper shared by
+  the test binaries of two crates is written in each of them, such as
+  `oracle_side`, which reads `parity/oracle.toml`; a third user moves it into a
+  crate of test helpers, which the sdist must then ship as the path dependency
+  of a crate it holds.
 - **Every pattern runs through the regex gateway.** `wiki_pytext::re::Pattern`
   reads a pattern as Python's parser of the oracle's interpreter reads it, all
   of Python's syntax with its errors and its two warnings, and writes it out as

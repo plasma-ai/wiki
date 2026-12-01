@@ -26,6 +26,7 @@ use wiki_pytext::re::ParseWarningKind;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// A pattern built once and shared between threads, as a static of the
@@ -984,8 +985,8 @@ proptest! {
     ) {
         let text = pieces.concat();
         let flags = Flags { ignore_case, verbose, ..Flags::default() };
-        let _ = Pattern::new(&text, flags);
-        let _ = re::warnings(&text, flags);
+        support::ran(Pattern::new(&text, flags));
+        support::ran(re::warnings(&text, flags));
     }
 
     /// Checks that no text makes the reader of a replacement panic: every
@@ -998,7 +999,7 @@ proptest! {
         let pattern = Pattern::new("(?P<n>a)|(b)", Flags::default())
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(replacement) = Replacement::new(&pieces.concat(), &pattern) {
-            let _ = pattern.sub(&replacement, &text.concat());
+            support::ran(pattern.sub(&replacement, &text.concat()));
         }
     }
 

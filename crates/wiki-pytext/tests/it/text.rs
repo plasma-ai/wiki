@@ -4,6 +4,8 @@
 use proptest::prelude::*;
 use wiki_pytext::text;
 
+use crate::support;
+
 /// Pieces of a text that the helpers read otherwise than one character:
 /// white space, line ends, a tab, the sigma, letters whose case maps to more
 /// than one, a margin, and characters of each width in UTF-8.
@@ -94,24 +96,24 @@ proptest! {
     ) {
         let text = pieces.concat();
         let chars = chars.concat();
-        let _ = text::strip(&text);
-        let _ = text::lstrip(&text);
-        let _ = text::rstrip(&text);
-        let _ = text::strip_chars(&text, &chars);
-        let _ = text::lstrip_chars(&text, &chars);
-        let _ = text::rstrip_chars(&text, &chars);
-        let _ = text::split(&text).count();
-        let _ = text::splitlines(&text).count();
-        let _ = text::split_lines(&text).count();
-        let _ = text::expandtabs(&text, tabsize);
-        let _ = text::lower(&text);
-        let _ = text::casefold(&text);
-        let _ = text::isalpha(&text);
-        let _ = text::isalnum(&text);
-        let _ = text::isidentifier(&text);
-        let _ = text::isprintable(&text);
-        let _ = text::dedent(&text);
-        let _ = text::universal_newlines(&text);
-        let _ = &text[text::offset(&text, index)..];
+        support::ran(text::strip(&text));
+        support::ran(text::lstrip(&text));
+        support::ran(text::rstrip(&text));
+        support::ran(text::strip_chars(&text, &chars));
+        support::ran(text::lstrip_chars(&text, &chars));
+        support::ran(text::rstrip_chars(&text, &chars));
+        support::ran(text::split(&text).count());
+        support::ran(text::splitlines(&text).count());
+        support::ran(text::split_lines(&text).count());
+        support::ran(text::expandtabs(&text, tabsize));
+        support::ran(text::lower(&text));
+        support::ran(text::casefold(&text));
+        support::ran(text::isalpha(&text));
+        support::ran(text::isalnum(&text));
+        support::ran(text::isidentifier(&text));
+        support::ran(text::isprintable(&text));
+        support::ran(text::dedent(&text));
+        support::ran(text::universal_newlines(&text));
+        support::ran(&text[text::offset(&text, index)..]);
     }
 }

@@ -28,6 +28,7 @@ use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// The format a zone's stamps are written in, v1's default.
@@ -335,7 +336,7 @@ proptest! {
         let format = Format::new(&format.concat())
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(moment) = DateTime::strptime(&text.concat(), &format) {
-            let _ = moment.strftime(&format);
+            support::ran(moment.strftime(&format));
         }
     }
 
@@ -343,7 +344,7 @@ proptest! {
     /// datetime of UTC or out of range.
     #[test]
     fn any_instant_is_a_datetime_or_out_of_range(timestamp: i64) {
-        let _ = DateTime::fromtimestamp(timestamp, &TzInfo::UTC);
+        support::ran(DateTime::fromtimestamp(timestamp, &TzInfo::UTC));
     }
     /// Checks that no zone file makes `zoneinfo` panic, however it is cut
     /// or its bytes are changed: the counts of its first header, or any
@@ -377,7 +378,7 @@ proptest! {
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(tz) = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
             for (instant, _) in &transitions {
-                let _ = DateTime::fromtimestamp(*instant, &tz);
+                support::ran(DateTime::fromtimestamp(*instant, &tz));
             }
         }
     }

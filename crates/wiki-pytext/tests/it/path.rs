@@ -26,6 +26,7 @@ use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::path::RealpathError;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// The working folder a test gives `realpath` with an absolute path, which
@@ -397,13 +398,13 @@ proptest! {
         text in "[/. a\u{e9}\u{4e2d}\u{1f600}]{0,12}",
         other in "[/. a\u{e9}\u{4e2d}\u{1f600}]{0,12}",
     ) {
-        let _ = path::normpath(&text);
-        let _ = path::relpath(&format!("/{text}"), &format!("/{other}"));
+        support::ran(path::normpath(&text));
+        support::ran(path::relpath(&format!("/{text}"), &format!("/{other}")));
         let parsed = PurePath::new(&text);
-        let _ = (parsed.name(), parsed.stem(), parsed.suffix());
-        let _ = (parsed.parent(), parsed.parents().count(), parsed.parts().count());
-        let _ = (parsed.joinpath(&other), parsed.relative_to(&PurePath::new(&other)));
-        let _ = (parsed.with_name(&other), parsed.with_suffix(&other));
+        support::ran((parsed.name(), parsed.stem(), parsed.suffix()));
+        support::ran((parsed.parent(), parsed.parents().count(), parsed.parts().count()));
+        support::ran((parsed.joinpath(&other), parsed.relative_to(&PurePath::new(&other))));
+        support::ran((parsed.with_name(&other), parsed.with_suffix(&other)));
     }
 }
 
