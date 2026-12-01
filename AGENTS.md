@@ -830,7 +830,7 @@ full-text table, so a binary whose C code does not work leaves none.
   `NOTE` that gives its reason. The reader's own corrections stay in the reader:
   `src/reader.rs` gives the problem of a bad hex escape in libyaml's spelling.
   No advisory check reads a path crate, so whoever runs
-  `cargo deny --locked check advisories` (at a lock refresh, a phase exit or a
+  `cargo deny --locked check advisories` (at a lock refresh and before a
   release) also reads the RustSec entries for `unsafe-libyaml` and
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
   fix that applies into the copy. The copy's MIT license is in `license-files`

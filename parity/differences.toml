@@ -43,7 +43,7 @@ parameter error raised by wiki's own code keeps v1's message text. typer's \
 """
 reason = """
 The layout already differs across the typer versions v1 allows, so there is \
-no single target, and no v1 test or consumer reads the parser's usage \
+no single target, and no test of v1 and no script reads the parser's usage \
 sentences.\
 """
 status = "approved"

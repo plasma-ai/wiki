@@ -277,7 +277,7 @@ fn construct_float(value: &str) -> Result<(), ConstructError> {
     if (value == ".inf") || (value == ".nan") {
         Ok(())
     } else if value.contains(':') {
-        // The loader multiplies the place after the n-th colon from the end
+        // The loader multiplies the place before the n-th colon from the end
         // by `60**n`, an integer, whatever digits the place holds.
         if value.matches(':').count() >= SEXAGESIMAL_FLOAT_LIMIT {
             return Err(ConstructError::FloatOverflow);

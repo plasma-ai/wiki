@@ -340,7 +340,10 @@ def strftime(format: str, instant: int, zone: Optional[str]) -> Optional[str]:
     ``zoneinfo`` or ``None`` for UTC. ``None`` where ``zoneinfo`` gives no
     zone for the key, or where the instant falls outside the years
     ``datetime`` holds, which the C library's ``gmtime`` reports as an
-    ``OSError`` once it overflows: v1 reads each as a failure.
+    ``OSError`` once it overflows: v1 reads each as a failure. The catch of
+    ``OSError`` also answers ``None`` for a zone file that does not read,
+    where v1 prints Python's own error; a zone file shorter than its headers
+    count raises ``struct``'s error, here as in v1.
     """
     try:
         tz = dt.UTC if zone is None else zoneinfo.ZoneInfo(zone)

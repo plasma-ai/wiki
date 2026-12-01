@@ -704,9 +704,10 @@ fn a_construct_beside_the_line_compiles(pattern: &str) -> TestResult {
 /// as CPython 3.14 finds them. The rows are a repeat of a repeat, which the
 /// engine would read as one optional round, and a lazy repeat between
 /// repeats of one item, which it would move into an optional group with the
-/// repeat after it; the last row of the first kind is the drawn case that
-/// showed the rewrite, reduced. A pull request's run of the differential does
-/// not draw these patterns at its count, so the rows stand here.
+/// repeat after it; the last row of the first kind spells the star as a
+/// counted repeat and runs it over a newline. A pull request's run of the
+/// differential does not draw these patterns at its count, so the rows stand
+/// here.
 #[test_case(r"(a+?)*a(?=)", "aaaa", &[(0..4, Some(2..3))]; "lazy repeat in a group under a star")]
 #[test_case(r"(a+?)*?b(?=)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat in a group under a lazy star")]
 #[test_case(r"(a+?)*b|(?=x)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat beside a lookahead")]
