@@ -164,14 +164,20 @@ _SUBJECT = (
     '\u1e9e', '\U0001f600', '\xa0', '\u2028', '\r', '\x0b',
 )  # fmt: skip
 # the escapes of a pattern: the classes, the anchors, and the characters
-# named by number or escaped, in a class or outside one
+# named by number or escaped, in a class or outside one, the ends of each range
+# of numbers among them
 _ESCAPES = (
     r'\d', r'\D', r'\w', r'\W', r'\s', r'\S', r'\b', r'\B', r'\A', r'\Z', r'\z',
     r'\n', r'\t', r'\x41', r'\u00e9', r'\U0001F600', r'\101', r'\0', r'\\', r'\.',
-    r'\[', r'\-', r'\ ', r'\u212a', r'\a', r'\f', r'\v', r'\#',
+    r'\[', r'\-', r'\ ', r'\u212a', r'\a', r'\f', r'\v', r'\#', r'\377', r'\400',
+    r'\uffff', r'\U0010ffff', r'\U00110000',
 )  # fmt: skip
+# the quantifiers of the item a nested repeat repeats: lazy and greedy, with
+# and without bound
+_INNER = ('*', '+', '*?', '+?', '{1,}?', '{2,}', '?', '{1,2}?')
 _CLASS_MEMBERS = (
     r'\d', r'\D', r'\w', r'\W', r'\s', r'\S', r'\n', r'\b', r'\x41', r'\u00e9',
+    r'\377', r'\400',
     r'\\', r'\]', r'\-', 'a-c', 'A-Z', '0-9', 'x-\xe9', 'a-\u017f', r'\U00010400-\U0001044f',
     r'\ud800-\udfff', '--', '&&', '~~', '||', '[', '-', '^',
 )  # fmt: skip
@@ -790,7 +796,7 @@ _LAST_COUNT = 2**64 - 1
 # the pieces of a JSON text a value is built from: literals, numbers of every
 # form (past a double's range and Python's digit limit among them), and
 # strings with every escape, brackets, characters past ASCII and the halves of
-# a surrogate pair
+# a surrogate pair, the pairs at both ends of the range among them
 _JSON_LITERALS = ('null', 'true', 'false')
 _JSON_NUMBERS = (
     '0', '-0', '1', '-1', '42', '1.5', '-0.0', '0.1', '1e5', '1E5', '1e+5', '1e-5',
@@ -805,7 +811,8 @@ _JSON_STRINGS = (
     '""', '"a"', '"k"', '"name"', '"a b"', '"[["', '"]]"', '"{"', '"}"', '"[{"',
     r'"\""', r'"\\"', r'"\/"', r'"\b\f\n\r\t"', f'"{_U}0041"', f'"{_U}00e9"',
     f'"{_U}0000"', f'"{_U}001f"', f'"{_U}007f"', f'"{_U}2028"', f'"{_U}FFFF"',
-    f'"{_U}d83d{_U}de00"', f'"{_U}D83D{_U}DE00"', f'"{_U}4e2d"', r'"\x41"',
+    f'"{_U}d83d{_U}de00"', f'"{_U}D83D{_U}DE00"', f'"{_U}d800{_U}dc00"',
+    f'"{_U}dbff{_U}dfff"', f'"{_U}4e2d"', r'"\x41"',
     f'"{_U}12"', f'"{_U}12G4"', r'"\\["', r'"\"["', '"\xe9"', '"\U0001f600"',
     '"\U00004e2d"', '"\x7f"', '"\U00002028"', '"\'"',
 )  # fmt: skip
@@ -3760,6 +3767,8 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
         return generator.choice(pieces)
     if depth == 0:
         return _literal(generator)
+    if drawn < 0.73:
+        return _nested(generator, depth - 1, groups)
     if drawn < 0.80:
         groups.count += 1
         number = groups.count
@@ -3767,11 +3776,11 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
         if generator.random() < 0.25:
             name = f'n{number}'
             groups.names.append(name)
-        body = _body(generator, depth - 1, groups)
+        body = _alternation(generator, depth - 1, groups)
         groups.closed.append(number)
         return f'(?P<{name}>{body})' if name else f'({body})'
     if drawn < 0.85:
-        return f'(?:{_body(generator, depth - 1, groups)})'
+        return f'(?:{_alternation(generator, depth - 1, groups)})'
     if drawn < 0.90:
         look = generator.choice(('=', '!', '<=', '<!'))
         if look.startswith('<'):
@@ -3801,16 +3810,22 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
     return generator.choice(('(?#c)', '(?#a)b)'))
 
 
-def _body(generator: random.Random, depth: int, groups: _Groups) -> str:
-    """Draw the body of a group: a choice of sequences, or one repeated item.
+def _nested(generator: random.Random, depth: int, groups: _Groups) -> str:
+    """Draw a group around one repeated item, itself repeated.
 
-    A repeated item alone in a group that is repeated in turn is a repeat
-    of a repeat, which a second engine's backtracking library rewrites by
-    rules of its own; a sequence draws one too rarely to show it.
+    A repeat of a repeat is what a second engine's backtracking library
+    rewrites by rules of its own, and a lazy repeat inside a group repeated
+    without bound is where one of those rules is not Python's. A sequence
+    draws the shape too rarely to meet it, so it is an item of its own.
     """
-    if generator.random() < 0.2:
-        return _item(generator, depth, groups) + _quantifier(generator)
-    return _alternation(generator, depth, groups)
+    if generator.random() < 0.5:
+        item = _item(generator, depth, groups) + generator.choice(_INNER)
+        return f'(?:{item}){_quantifier(generator)}'
+    groups.count += 1
+    number = groups.count
+    item = _item(generator, depth, groups) + generator.choice(_INNER)
+    groups.closed.append(number)
+    return f'({item}){_quantifier(generator)}'
 
 
 def _literal(generator: random.Random) -> str:

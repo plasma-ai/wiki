@@ -288,7 +288,7 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     opening = [re.match(r'\(\?([imsxa]+)\)', value) for value in drawn]
     opened = {letter for found in opening if found for letter in found[1]}
     assert set('imsx') <= opened
-    assert nested > _PATTERNS * 0.02
+    assert nested > _PATTERNS * 0.03
 
 
 def test_deep_patterns_nest_either_side_of_each_limit() -> None:
