@@ -286,11 +286,26 @@ may include breaking changes, each listed under a Breaking heading.
   stays 0. Before, they skipped the file in silence, so the files it would map
   kept merging as plain text. `configure_git_merge_driver` returns the lines,
   where it returned `None`.
-- A heading or `desc` that YAML reads as a sexagesimal number too large for a
-  float, such as `1` followed by 174 `:0` groups and a `.`, is written quoted,
-  as is any other value a strict YAML reader cannot read plain. Before,
-  `wiki update`, `wiki lint` and `wiki new` stopped on it with
+- A heading or `desc` that YAML reads as a sexagesimal float of 175 or more
+  `:`-separated groups, such as `1` followed by 174 `:0` groups and a `.`, is
+  written quoted, as is any other value a strict YAML reader cannot read plain.
+  The place values of so many groups overflow a float, whatever the value.
+  Before, `wiki update`, `wiki lint` and `wiki new` stopped on it with
   `Error: int too large to convert to float`.
+- Frontmatter collections nested past 100 levels are refused in every shape,
+  with `collections nested deeper than 100 levels` on the line that passes the
+  bound, on every Python and PyYAML build. The levels are counted as YAML nests
+  them, from the top-level fields down: a mapping nested by indentation alone, a
+  flow collection that opens its line, and a collection under an item, an
+  explicit key or any kind of key all count, as do the levels that hold it, so
+  100 levels of `[` in a `- ` item nest 101 deep. Before, many such blocks
+  reached the YAML reader uncounted, which read them down to its own limit, a
+  limit that differs by build, and on some builds the process crashed. A wiki
+  that linted clean with such a block, such as 100 levels of `[` under a `- `
+  item, now exits 1 with `invalid_yaml` until the nesting is reduced. A wiki
+  with no such block draws no new issue. A valid block that only holds many
+  brackets or dashes as text is no longer refused. Before, some were, such as a
+  quoted value wrapped to column 0 holding more than 100 `[`.
 
 ## [1.10.0] - 2026-11-27
 

@@ -11,28 +11,28 @@ use std::sync::atomic::Ordering;
 
 use wiki_pytext::repr::py_repr;
 use wiki_pytext::text;
+use wiki_yaml::EventKind;
 use wiki_yaml::Mark;
+use wiki_yaml::Reader;
 use wiki_yaml::ScalarStyle;
+use wiki_yaml::TagText;
 
 use crate::frontmatter::compose;
 use crate::frontmatter::compose::ComposeError;
 use crate::frontmatter::compose::Content;
 use crate::frontmatter::compose::Graph;
-use crate::frontmatter::grammar;
-use crate::frontmatter::grammar::FlowDepth;
 use crate::patterns;
 
-/// The deepest nesting a block is read with, as [`nested_too_deep`] counts
-/// it: flow brackets from a value that opens with one, and chains of `-` and
-/// `?` indicators. The loader the Python tool reads with composes a
-/// collection by a call for each level, so the tool refuses a block that
-/// nests deeper before any loader reads it. Nesting the count leaves out,
-/// such as indentation, reaches the loader at any depth.
+/// The deepest level a collection of a block is read at, as
+/// [`nested_too_deep`] counts the levels: the collection the body is, which
+/// holds the fields, is level 0. The loader the Python tool reads with
+/// composes a collection by a call for each level, so the tool refuses a
+/// block that nests deeper before its composer reads it.
 const MAX_NESTING: usize = 100;
 
-/// The characters one of which opens every level of nesting: a flow bracket,
-/// or the indicator of a sequence item or of an explicit key.
-const NESTING_CHARS: [char; 4] = ['[', '{', '-', '?'];
+/// The characters one of which opens every collection: a flow bracket, the
+/// `-` of a sequence item, and the `?` or the `:` of a key.
+const NESTING_CHARS: [char; 5] = ['[', '{', '-', '?', ':'];
 
 /// The line that opens a block and closes it.
 const FENCE: &str = "---";
@@ -418,64 +418,65 @@ impl<'b> Lines<'b> {
 /// Returns the body line where the collections of `body` nest deeper than
 /// the bound of a block, or `None` where none does.
 ///
-/// Flow brackets nest from a value that opens with one, across the lines
-/// that continue it, with quoted scalars and comments left out; a run of `-`
-/// and `?` indicators that opens a line nests within the line. The body of a
-/// block scalar and the lines that continue a plain or quoted value are
-/// text, whatever they hold.
+/// The reader counts the levels: it gives an event where each collection
+/// opens and where it closes, so the count is the depth the composer would
+/// build, whatever spells the collections. The line is the one the
+/// collection past the bound starts on, at its anchor or its tag where it
+/// states one. The count ends where the Python tool's does: at a text the
+/// reader rejects before the bound, which is the composer's to report, and
+/// at a tag or a prefix of a tag directive that is no UTF-8.
 pub fn nested_too_deep(body: &str) -> Option<usize> {
-    // A level opens only at a bracket or an indicator, so a body with no
-    // more of those characters than the bound nests no deeper.
-    if body.matches(NESTING_CHARS).count() <= MAX_NESTING {
+    // Each collection opens at a character of its own, so a body with no
+    // more of them than the root and the bound nests no deeper.
+    if body.matches(NESTING_CHARS).count() <= MAX_NESTING + 1 {
         return None;
     }
-    let mut flow = FlowDepth::default();
-    // The indentation of the header of an open block scalar, and of a key
-    // whose value continues below it.
-    let mut body_indent = None;
-    let mut value_indent = None;
-    for (lineno, line) in body.split('\n').enumerate() {
-        if text::strip(line).is_empty() {
-            continue;
+    let mut open: usize = 0;
+    for event in Reader::new(body) {
+        let event = event.ok()?;
+        if !decodes(&event.kind) {
+            return None;
         }
-        let indent = text::len(line) - text::len(text::lstrip(line));
-        if body_indent.is_some_and(|body_indent| indent > body_indent) {
-            continue;
-        }
-        body_indent = None;
-        if value_indent.is_some_and(|value_indent| indent > value_indent) {
-            continue;
-        }
-        value_indent = None;
-        // Inside an open flow collection every line continues it.
-        if flow.depth > 0 {
-            flow = grammar::flow_depth_bounded(line, flow, MAX_NESTING);
-            if flow.depth > MAX_NESTING {
-                return Some(lineno);
+        match event.kind {
+            EventKind::SequenceStart { .. } | EventKind::MappingStart { .. } => {
+                open += 1;
+                // The root is level 0, so the collections open at the bound
+                // are one more than it.
+                if open > MAX_NESTING + 1 {
+                    return Some(newlines(&body[..place(body, event.start)]));
+                }
             }
-            continue;
-        }
-        let indicators = patterns::INDICATOR_CHAIN
-            .match_start(line)
-            .and_then(|chain| chain.get(1))
-            .expect("a pattern whose every part may be empty should match any line");
-        if text::split(indicators).count() > MAX_NESTING {
-            return Some(lineno);
-        }
-        let value = grammar::line_value(line);
-        let value = patterns::PROPERTIES_THEN_SPACE_OR_END.sub_with(&value, |_| "");
-        if patterns::COMMENTED_BLOCK_HEADER.fullmatch(&value).is_some() {
-            body_indent = Some(indent);
-        } else if value.starts_with(['[', '{']) {
-            flow = grammar::flow_depth_bounded(&value, FlowDepth::default(), MAX_NESTING);
-            if flow.depth > MAX_NESTING {
-                return Some(lineno);
-            }
-        } else if !value.is_empty() {
-            value_indent = Some(indent);
+            EventKind::SequenceEnd | EventKind::MappingEnd => open -= 1,
+            EventKind::StreamStart
+            | EventKind::StreamEnd
+            | EventKind::DocumentStart { .. }
+            | EventKind::DocumentEnd { .. }
+            | EventKind::Alias { .. }
+            | EventKind::Scalar { .. } => {}
         }
     }
     None
+}
+
+/// Returns whether the loader the Python tool reads with makes an event of
+/// `kind` where it reads the events one by one: it decodes the tag of a node
+/// and the prefix of each tag directive as it makes the event, and fails on
+/// one that is no UTF-8, which ends the count of [`nested_too_deep`] as a
+/// text the reader rejects does.
+fn decodes(kind: &EventKind) -> bool {
+    let decoded = |text: &TagText| matches!(text, TagText::Text(_));
+    match kind {
+        EventKind::DocumentStart { tags, .. } => tags.iter().all(|tag| decoded(&tag.prefix)),
+        EventKind::Scalar { tag, .. }
+        | EventKind::SequenceStart { tag, .. }
+        | EventKind::MappingStart { tag, .. } => tag.as_ref().is_none_or(decoded),
+        EventKind::StreamStart
+        | EventKind::StreamEnd
+        | EventKind::DocumentEnd { .. }
+        | EventKind::Alias { .. }
+        | EventKind::SequenceEnd
+        | EventKind::MappingEnd => true,
+    }
 }
 
 /// Returns whether a line of a body can only be the inside of a plain

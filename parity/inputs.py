@@ -469,10 +469,8 @@ _NULLS = (
     {'~': 'tuple', 'items': ['', "''", '""']},
     {'~': 'tuple', 'items': ['', 'null']},
 )
-# the depths a walk of flow text starts at, about the bound v1 gives among
-# them, and the bounds
+# the depths a walk of flow text starts at, shallow most often
 _DEPTHS = (0, 0, 0, 1, 2, 3, 99, 100, 101)
-_BOUNDS = (None, None, None, 0, 1, 2, 100)
 # the quote a line above leaves open, or none
 _QUOTES = (None, None, "'", '"')
 # how many lines a drawn field runs below its key line at most, and how many
@@ -740,12 +738,18 @@ _DESC_PIECES = (
 )  # fmt: skip
 _DESC_CONTROLS = ('\x01', '\r', '\x85', '\u2028', '\x7f', '\x1c', '\ufffe')
 _DESC_LINES_DRAWN = 5
-# how many parts a drawn block holds at most, the depths a drawn nest
-# reaches, either side of the deepest v1 reads, and how many lines of a nest
-# by indentation a drawn block holds
+# how many parts a drawn block holds at most, how many levels a drawn nest
+# opens, either side of the deepest v1 reads below the root and below one
+# level more, how many of them a nest by indentation opens above the rest,
+# where a nest of two halves often splits, so that what opens the second
+# half is the collection at the bound or next to it, and the byte order
+# marks that now and then open a body whose levels open at column 0: one,
+# and two for the body of a block, whose reader cuts one from each line
 _BLOCK_PARTS = 8
-_BLOCK_DEPTHS = (99, 100, 100, 101, 101, 102, 130)
+_BLOCK_DEPTHS = (99, 100, 100, 101, 101, 102, 102, 130)
 _BLOCK_INDENTED = (3, 30, 120)
+_BLOCK_SPLITS = (99, 100, 100, 101)
+_BLOCK_MARKS = ('', '\ufeff', '\ufeff\ufeff')
 # the characters a walk of a pattern draws where the pattern takes any of a
 # class: ones of each class `re` names, and the ones a page is marked up with
 _WALKED = (
@@ -1627,13 +1631,8 @@ def block_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
 
 
 def depth(generator: random.Random, known: Sequence[Any]) -> int:
-    """Draw the depth of flow collections a walk starts at, either side of v1's bound among them."""
+    """Draw the depth of flow collections a walk starts at, shallow most often."""
     return generator.choice(_DEPTHS)
-
-
-def bound(generator: random.Random, known: Sequence[Any]) -> Optional[int]:
-    """Draw the depth a walk stops past, or most often none."""
-    return generator.choice(_BOUNDS)
 
 
 def quote(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
@@ -2941,11 +2940,9 @@ UNSET_TITLE = Kind(name='unset title', draw=boolean, fixed=True)
 UNSET_CATEGORY = Kind(name='unset category', draw=boolean, fixed=True)
 ORDER = Kind(name='order', draw=boolean, fixed=True)
 SEED_TITLE = Kind(name='seed title', draw=seed_title)
-#: the depth of flow collections a walk starts at, the depth it stops past,
-#: the quote a line above leaves open, and v1's tuples of the spellings of no
-#: value
+#: the depth of flow collections a walk starts at, the quote a line above
+#: leaves open, and v1's tuples of the spellings of no value
 DEPTH = Kind(name='depth', draw=depth)
-BOUND = Kind(name='bound', draw=bound)
 QUOTE = Kind(name='quote', draw=quote)
 NULLS = Kind(name='nulls', draw=nulls)
 #: a text with what ``repr`` escapes, what a strip strips, a word for the
@@ -3051,7 +3048,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'fold_lines': {'text': FIELD_BODY},
     '_uncommented': {'text': BLOCK_LINE, 'quote': QUOTE},
     '_properties': {'indicator': KEY_LINE},
-    '_flow_depth': {'text': BLOCK_LINE, 'depth': DEPTH, 'quote': QUOTE, 'bound': BOUND},
+    '_flow_depth': {'text': BLOCK_LINE, 'depth': DEPTH, 'quote': QUOTE},
     '_collection_text': {'text': FIELD},
     '_line_value': {'line': BLOCK_LINE},
     '_is_valueless': {'indicator': KEY_LINE, 'body': FIELD_BODY, 'nulls': NULLS},
@@ -3392,44 +3389,124 @@ def _block_parts(generator: random.Random, count: int) -> str:
 def _block_nest(generator: random.Random) -> str:
     """Draw a body whose collections nest about as deep as v1 reads, among other fields.
 
-    The nest is of flow brackets on one line or across lines, of the
-    indicators of items or of explicit keys, or of both, where v1 counts
-    it; or it is inside a quoted scalar, a block scalar, a continued plain
-    value or a comment, or made by indentation alone, where v1 does not.
+    v1 counts every collection its loader's parser opens, the root at
+    level 0. So the nest is of flow brackets on one line, across lines or
+    one to a line, of the indicators of items or of explicit keys, of
+    mappings by indentation alone, or of several of these: under a key, an
+    item, an explicit key or value, a key that is quoted, holds a colon or
+    is a flow collection, behind an anchor or a tag on its own line or the
+    line above, after a second document starts, and across each character
+    the parser breaks a line at. Or it is where v1 counts none: inside a
+    quoted scalar, a block scalar, a continued plain value or a comment,
+    and behind a no-break space, which separates nothing. Or the parser
+    stops before the nest: at a tag or a tag directive that is no UTF-8.
+    Now and then every level opens at column 0 of a line of its own, in a
+    body a byte order mark may open, where v1 reads each place a character
+    early and so names the line above.
     """
     depth = generator.choice(_BLOCK_DEPTHS)
     half = generator.randint(0, depth)
+    if generator.random() < 0.4:
+        half = min(depth, generator.choice(_BLOCK_SPLITS))
     opened, closed = generator.choice((('[', ']'), ('{a: ', '}'), ('[', ''), ('{', '')))
+    whole = f'{opened * depth}x{closed * depth}'
+    items = '- ' * depth
+    indented = ''.join(f'{" " * level}a{level % 3}:\n' for level in range(depth))
     nests = (
-        f'k: {opened * depth}x{closed * depth}',
-        f'{opened * depth}x{closed * depth}',
+        f'k: {whole}',
+        whole,
         f'k: {opened * half}\n  {opened * (depth - half)}x{closed * depth}',
         f'k: {opened * half}"{closed}" # ]\n  {opened * (depth - half)}x',
         f'k: [{opened * half}\n\n  # {opened * depth}\n  {opened * (depth - half - 1)}',
-        f'k: !!seq &a {opened * depth}x{closed * depth}',
+        f'k: !!seq &a {whole}',
         f'- {opened * (depth - 1)}x{closed * (depth - 1)}',
-        '- ' * depth + 'x',
+        f'{items}x',
         '? ' * depth + 'x',
         '-\t' * depth + 'x',
         '- ' * half + '? ' * (depth - half) + 'x',
         '  ' + '-   ' * depth,
-        'k:\n' + '- ' * depth + 'x',
+        f'k:\n{items}x',
         f'k: "{opened * depth}"',
         f"k: '{opened * half}\n  {opened * (depth - half)}'",
-        f'k: |\n  {opened * depth}\n  {"- " * depth}',
+        f'k: |\n  {opened * depth}\n  {items}',
         f'k: >-\n  {opened * depth}\nj: {opened * half}',
-        f'k: v\n  {opened * depth}\n  {"- " * depth}',
+        f'k: v\n  {opened * depth}\n  {items}',
         f'# {opened * depth}\nk: {opened * 3}x{closed * 3}',
         f'k: v # {opened * depth}',
         f'k: x{opened * depth}',
         ''.join(' ' * level + '? -\n' for level in range(depth)),
+        # a level to a line, and a nest that opens the line below its key
+        'k:\n' + f'  {opened}\n' * depth + f'  x{closed * depth}',
+        'k:\r\n' + f'  {opened}\r\n' * depth + f'  x{closed * depth}',
+        f'k:\n  {whole}',
+        f'k:\n  &a {whole}',
+        f'k: {opened * half} &a\n  {opened * (depth - half)}x{closed * depth}',
+        f'k: {opened * half}\n  !t\n  {opened * (depth - half)}x{closed * depth}',
+        # mappings by indentation alone, with a value or none
+        f'{indented}{" " * depth}x',
+        indented,
+        # below an item, an explicit key or value, and each kind of key
+        f'k:\n- a: v\n  l: {whole}',
+        'k:\n- a: v\n  l:\n' + f'    {opened}\n' * depth + f'    x{closed * depth}',
+        f'k:\n- {whole}',
+        f'k:\n-\n  {whole}',
+        f'k:\n- - x\n  {items}x',
+        f'k:\n- a: |\n    x\n  l: {whole}',
+        f'? {whole}',
+        f'? k\n: {whole}',
+        f'? k\n: {items}x',
+        f'a:b: {whole}',
+        f'"a\\"b": {whole}',
+        f"'a''b': {whole}",
+        f'{{a: b}}:\n  {whole}',
+        f'{{"a}}": b}}: {whole}',
+        f'k:\n  {{a: x,\n    b: {whole}}}',
+        f'k: "a\nb"\nj: {whole}',
+        f'a: &a [x]\nk: {"[*a, " * depth}x',
+        # after a second document starts, and behind a tab the parser reads
+        f'a: 1\n---\nk: {whole}',
+        f'--- {{k: {whole}}}',
+        f'k: b\t#c\nj: {whole}',
+        f'k: [x,\ty]\nj: {whole}',
+        # across each character the parser alone breaks a line at
+        f'k:\n-\x85{items}x',
+        f'k:\n{"- " * half}\u2028{"- " * (depth - half)}x',
+        f'k:\n{"- " * half}\u2029  {"- " * (depth - half)}x',
+        # text that only looks nested: quotes and comments in each place, and
+        # a no-break space where a blank would separate
+        f'k: "a\n{opened * depth} b"',
+        f"k: 'a\n''\n{opened * depth}'",
+        f'k: "a\n\\"\n{opened * depth}"',
+        f'k: {{"x}}: {opened * depth}\n  "}}',
+        f'k: {{a: b # }}: {opened * depth}\n  }}',
+        f'k:\n- a: "v\n  {opened * depth} b"',
+        f'k:\n- a: |\n    {opened * depth}\n  l: x',
+        f'a\xa0#b: {whole}',
+        f'{{a: b\xa0#c}}: {whole}',
+        f'k: a:\xa0{opened * depth}',
+        f'k: a:\u3000{opened * depth}',
+        f'k: -\xa0{opened * depth}',
+        f'k:\n- -\xa0{items}x',
+        f'k:\n-\n \xa0{opened * depth}x',
+        # a text that is no UTF-8, which ends the parser's events before the
+        # nest, at it or past it
+        f'%TAG !e! tag:%C0%80\n--- {{k: {whole}}}',
+        f'%TAG !e! tag:x\n--- {{k: {whole}}}',
+        f'a: !<%C0%80> x\nk: {whole}',
+        f'k: {opened * half}!<%FF> {opened * (depth - half)}x',
     )
     nest = generator.choice(nests)
-    if generator.random() < 0.15:
+    if generator.random() < 0.1:
         lines = generator.choice(_BLOCK_INDENTED)
+        rest = max(depth - lines - 1, 0)
         nest = ''.join(f'{" " * level}a{level % 3}:\n' for level in range(lines))
-        nest += f'{" " * lines}- {"[" * depth}'
-    before = _block_parts(generator, generator.randint(0, 2))
+        nest += f'{" " * lines}- {"[" * rest}x'
+    if generator.random() < 0.06:
+        mark = generator.choice(_BLOCK_MARKS)
+        return mark + f'{opened}\n' * depth + f'x{closed * depth}\n'
+    # a directive opens its document, so nothing stands before it
+    count = 0 if nest.startswith('%') else generator.randint(0, 2)
+    before = _block_parts(generator, count)
     after = _block_parts(generator, generator.randint(0, 1))
     return f'{before}{nest}\n{after}'
 

@@ -227,8 +227,6 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"PROPERTIES_THEN_BLANK","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK"}
     {"flags":"","name":"DOUBLE_QUOTED_ESCAPE","operations":["search","match","fullmatch","finditer"],"pattern":"\\\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))","rust":"wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"}
     {"flags":"","name":"PROPERTIES_RUN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[&!]\\S*\\s*)+)","rust":"wiki_format::patterns::PROPERTIES_RUN"}
-    {"flags":"","name":"INDICATOR_CHAIN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[-?]\\s+)*)","rust":"wiki_format::patterns::INDICATOR_CHAIN"}
-    {"flags":"","name":"COMMENTED_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::COMMENTED_BLOCK_HEADER"}
     {"flags":"","name":"ITEM_MARKERS","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:-[ \\t]+)+","rust":"wiki_format::patterns::ITEM_MARKERS"}
     {"flags":"","name":"KEY_PREFIX","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:\"[^\"]*\"|\\'[^\\']*\\'|[^\\s#\"\\'][^:]*)[ \\t]*:(?:[ \\t]+|$)","rust":"wiki_format::patterns::KEY_PREFIX"}
     {"flags":"","name":"BARE_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*","rust":"wiki_format::patterns::BARE_BLOCK_HEADER"}
@@ -398,9 +396,9 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
         r##"{"name": "_uncommented", "args": {"text": "rock 'n roll #c", "quote": null}}"##,
         r##"{"name": "_properties", "args": {"indicator": "k: &a  !t　v"}}"##,
         r##"{"name": "_properties", "args": {"indicator": "k v"}}"##,
-        r##"{"name": "_flow_depth", "args": {"text": "[{\"a # ]\", b] # ]", "depth": 0, "quote": null, "bound": null}}"##,
-        r##"{"name": "_flow_depth", "args": {"text": "x' [[[", "depth": 1, "quote": "'", "bound": 2}}"##,
-        r##"{"name": "_flow_depth", "args": {"text": "] 'open", "depth": 0, "quote": null, "bound": null}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "[{\"a # ]\", b] # ]", "depth": 0, "quote": null}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "x' [[[", "depth": 1, "quote": "'"}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "] 'open", "depth": 0, "quote": null}}"##,
         r##"{"name": "_collection_text", "args": {"text": "tags: &t [a, \"b #c\n  d\" # e\n# f\n  g]\n"}}"##,
         r##"{"name": "_collection_text", "args": {"text": "tags:\n"}}"##,
         r##"{"name": "_collection_text", "args": {"text": "tags\n"}}"##,
@@ -444,7 +442,7 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"returned":"&a !t "}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":{"items":[1,null],"~":"tuple"}}
-    {"returned":{"items":[3,null],"~":"tuple"}}
+    {"returned":{"items":[4,null],"~":"tuple"}}
     {"returned":{"items":[0,null],"~":"tuple"}}
     {"returned":"[a, \"b #c d\" g]"}
     {"returned":null}
@@ -489,13 +487,18 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
 /// style and tag or to null for a collection, the findings with their
 /// causes, the key lines with the empty text for a key that is no scalar,
 /// and whether a node is aliased; the findings alone as a list; the body
-/// line that nests too deep, or null; and the three verdicts.
+/// line that nests too deep, which is the line of the anchor of a collection
+/// that states one above its bracket, or null; and the three verdicts.
 #[test]
 fn a_block_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let deep = format!(
         r#"{{"name": "_nested_too_deep", "args": {{"body": "k: v\nj: {}\n"}}}}"#,
         "[".repeat(101)
+    );
+    let anchored = format!(
+        r#"{{"name": "_nested_too_deep", "args": {{"body": "k: v\nj: {} &a\n  [x]\n"}}}}"#,
+        "[".repeat(100)
     );
     let requests = [
         r#"{"name": "_compose_block", "args": {"frontmatter": "---\nname: page\ntitle: 'Q'\ndesc: \"d\\u00e9\"\nnote: |\n  lit\nfold: >\n  ed\ntags: [a, b]\nwhen: !!str 2026-01-02\n[x]: y\n---"}}"#,
@@ -510,6 +513,7 @@ fn a_block_function_answers_as_python_does() -> TestResult {
         r#"{"name": "is_unaddressable_frontmatter", "args": {"frontmatter": "---\n{name: a}\n---"}}"#,
         r#"{"name": "is_unaddressable_frontmatter", "args": {"frontmatter": "---\nname: a\n---"}}"#,
         deep.as_str(),
+        anchored.as_str(),
         r#"{"name": "_nested_too_deep", "args": {"body": "k: [[v]]\n"}}"#,
         r#"{"name": "_continues_a_scalar", "args": {"line": "  more text"}}"#,
         r#"{"name": "_continues_a_scalar", "args": {"line": "key: value"}}"#,
@@ -527,6 +531,7 @@ fn a_block_function_answers_as_python_does() -> TestResult {
     {"returned":false}
     {"returned":true}
     {"returned":false}
+    {"returned":1}
     {"returned":1}
     {"returned":null}
     {"returned":true}

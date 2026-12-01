@@ -133,17 +133,12 @@ fn properties(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
 }
 
 /// Answers the depth and the quote as Python's tuple, the quote as its
-/// character or `None`; v1's optional bound is the bounded walk.
+/// character or `None`.
 fn flow_depth(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let depth = arguments.count("depth")?;
     let quote = quote(arguments, "quote")?;
-    let bound = arguments.optional_count("bound")?;
-    let from = FlowDepth { depth, quote };
-    let reached = match bound {
-        None => wiki_format::flow_depth(text, from),
-        Some(bound) => wiki_format::flow_depth_bounded(text, from, bound),
-    };
+    let reached = wiki_format::flow_depth(text, FlowDepth { depth, quote });
     let quote = reached.quote.map(|quote| quote.as_char().to_string());
     Ok(ProbeOutcome::Returned(tuple(vec![
         json!(reached.depth),

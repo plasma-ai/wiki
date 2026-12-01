@@ -226,14 +226,6 @@ pub static DOUBLE_QUOTED_ESCAPE: LazyLock<Pattern> = LazyLock::new(|| {
 pub static PROPERTIES_RUN: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"\s*((?:[&!]\S*\s*)+)", Flags::default()));
 
-/// The sequence and mapping indicators that open a line.
-pub static INDICATOR_CHAIN: LazyLock<Pattern> =
-    LazyLock::new(|| compiled(r"\s*((?:[-?]\s+)*)", Flags::default()));
-
-/// The header of a block scalar, with a comment after it.
-pub static COMMENTED_BLOCK_HEADER: LazyLock<Pattern> =
-    LazyLock::new(|| compiled(r"[|>][-+0-9]*(?:[ \t]+#.*)?", Flags::default()));
-
 /// The markers of the sequence items that open a line.
 pub static ITEM_MARKERS: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"^(?:-[ \t]+)+", Flags::default()));

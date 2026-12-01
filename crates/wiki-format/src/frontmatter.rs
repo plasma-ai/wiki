@@ -35,7 +35,6 @@ pub use crate::frontmatter::grammar::end_line;
 pub use crate::frontmatter::grammar::field_comments;
 pub use crate::frontmatter::grammar::flow_close;
 pub use crate::frontmatter::grammar::flow_depth;
-pub use crate::frontmatter::grammar::flow_depth_bounded;
 pub use crate::frontmatter::grammar::fold_lines;
 pub use crate::frontmatter::grammar::is_valueless;
 pub use crate::frontmatter::grammar::key_of;

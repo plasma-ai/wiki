@@ -28,7 +28,6 @@ use crate::frontmatter::field_comments;
 use crate::frontmatter::field_value;
 use crate::frontmatter::flow_close;
 use crate::frontmatter::flow_depth;
-use crate::frontmatter::flow_depth_bounded;
 use crate::frontmatter::fold_lines;
 use crate::frontmatter::folds_structure;
 use crate::frontmatter::is_plain_safe;
@@ -188,8 +187,7 @@ fn read_line(line: &str, key: Option<&str>) {
     ran(line_value(line));
     for quote in [None, Some(Quote::Single), Some(Quote::Double)] {
         ran(uncommented(line, quote));
-        let from = FlowDepth { depth: 1, quote };
-        ran((flow_depth(line, from), flow_depth_bounded(line, from, 1)));
+        ran(flow_depth(line, FlowDepth { depth: 1, quote }));
     }
     ran((
         quote_close(line),

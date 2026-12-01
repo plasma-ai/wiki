@@ -2440,10 +2440,13 @@ turns on something its arguments do not hold shows as a difference.
   `yaml_resolve`, the tag its resolver gives a `value` whose text states none;
   and `yaml_constructs`, the name of the class of the error its safe constructor
   raises on that value under that tag, or null where it builds one), or a writer
-  of v1's checked (Writers, below). The script lists each name with its function
-  and that function's parameters, binds a recorded call to the request that
-  makes it, and cuts the frontmatter block from a file as v1 reads and splits
-  it.
+  of v1's checked (Writers, below). A function of v1 that takes the loader a
+  block is composed with (`_nested_too_deep`) stands behind its name with that
+  parameter given: the loader v1's reader of a block chooses, PyYAML's C loader,
+  so the function is listed without the parameter and a request states the other
+  arguments alone. The script lists each name with its function and that
+  function's parameters, binds a recorded call to the request that makes it, and
+  cuts the frontmatter block from a file as v1 reads and splits it.
 - **Patterns.** Python's `re` stands behind eight names of the reference side.
   `re_search`, `re_match`, `re_fullmatch`, `re_finditer`, `re_findall` and
   `re_split` take `pattern`, `flags` and `text`, `re_sub` takes `repl` after
@@ -2560,16 +2563,29 @@ turns on something its arguments do not hold shows as a difference.
   the file, a key named twice in a nested mapping. In the others one part in
   three is one the reader rejects, by itself or by what one line is to another.
   A part states an anchor no part before it states, and an alias names one of
-  those. A nest is 99 to 130 levels deep, either side of the deepest v1 reads,
-  of flow brackets on one line or across lines and of the indicators of items
-  and of explicit keys, where v1 counts a level, and inside a quoted scalar, a
-  block scalar, a continued value and a comment, or made by indentation alone,
-  where it counts none. A few bodies end with lines of white space alone, where
-  a finding past the end of the content names the last line that holds any. The
-  fences are plain most often, and some blocks have none, one after a byte order
-  mark, or a body a second mark opens. `_nested_too_deep` takes the body of a
-  block: a drawn one, and the lines between the fences of each block of the
-  pool.
+  those. A nest opens 99 to 130 levels, either side of the deepest v1 reads
+  below the root and below one level more, since v1 counts every collection its
+  loader's parser opens, the root at level 0: flow brackets on one line, across
+  lines or one to a line, the indicators of items and of explicit keys, and
+  mappings by indentation alone; under a key, an item, an explicit key or value
+  and a key that is quoted, holds a colon or is a flow collection; behind an
+  anchor or a tag on its own line or the line above, which is the line v1 then
+  names; after a second document starts; and across each character the parser
+  alone breaks a line at. A nest is also drawn where v1 counts no level: inside
+  a quoted scalar, a block scalar, a continued value and a comment, and behind a
+  no-break space, which separates nothing. And it is drawn behind what ends the
+  parser's events before the bound, a part the reader rejects and a tag or a tag
+  directive whose escapes spell no UTF-8, where v1 leaves the block to its
+  composer. A nest of two halves often splits at the bound, so that what opens
+  the second half, behind its anchor or its tag, is the collection at the bound
+  or next to it. Now and then every level of a nest opens at column 0 of a line
+  of its own, behind a byte order mark or two, since v1 reads each place a
+  character early in a body such a mark opens and so names the line above. A few
+  bodies end with lines of white space alone, where a finding past the end of
+  the content names the last line that holds any. The fences are plain most
+  often, and some blocks have none, one after a byte order mark, or a body a
+  second mark opens. `_nested_too_deep` takes the body of a block: a drawn one,
+  and the lines between the fences of each block of the pool.
 - **Fields and repairs.** v1's span of a field (`_field_span`, and `field_text`
   and `field_line`, which read it), its key lines (`_key_at`) and the end of a
   block (`_block_end`) take a block, and the three that take a `key` are given

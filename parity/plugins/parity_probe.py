@@ -9,7 +9,8 @@ behind their names without it, each writer of a block :data:`CHECKED`
 names stands behind a second name, with the check of v1 that a repair
 breaks a block put to what it writes, and the repair stands behind the name
 :data:`REPAIRED` gives it a second time, as v1's planners check and write
-it.
+it. A function :data:`LOADED` names stands behind its name with the loader
+v1 composes a block with in the place of the parameter that takes one.
 
 With no option the script answers requests as a second engine's probe
 does. Each line of stdin is one request: an object of ``name`` and ``args``,
@@ -607,6 +608,11 @@ OWN: Mapping[str, Callable[..., Any]] = {
 }
 
 
+#: v1's functions that take the loader a block is composed with, each with
+#: the parameter that takes it: a call is given the loader v1's reader of a
+#: block chooses, so a request states the other arguments alone
+LOADED: Mapping[str, str] = {'_nested_too_deep': 'loader'}
+
 #: v1's writers of a block, each by the second name that stands for it with
 #: the check of what it writes: a call answers a list of the block written and
 #: whether it breaks the block the writer was given, its ``frontmatter``
@@ -727,9 +733,10 @@ def _match(found: re.Match[str]) -> list[Any]:
 def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
     """Return the function behind each name: Python's own, then v1's, then v1's writers checked.
 
-    A writer of :data:`CHECKED` is checked where the file gives it and the
-    check, and the repair of :data:`REPAIRED` is planned where the file gives
-    it and every function of :data:`_PLANNED`.
+    A function of :data:`LOADED` is given its loader where the file gives
+    the function. A writer of :data:`CHECKED` is checked where the file
+    gives it and the check, and the repair of :data:`REPAIRED` is planned
+    where the file gives it and every function of :data:`_PLANNED`.
 
     Raises:
         ValueError: If the file at ``path`` gives a name of :data:`OWN`, of
@@ -744,6 +751,9 @@ def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
             raise ValueError(f'{name!r} is the name of a writer checked.')
         module, _, attribute = target.partition(':')
         functions[name] = getattr(importlib.import_module(module), attribute)
+    for name, parameter in LOADED.items():
+        if name in functions:
+            functions[name] = _loaded(functions[name], parameter)
     for name, writer in CHECKED.items():
         if (writer in functions) and (_CHECK in functions):
             functions[name] = _checked(functions[writer], functions[_CHECK])
@@ -752,6 +762,34 @@ def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
             parts = [functions[part] for part in _PLANNED]
             functions[name] = _planned(functions[repair], *parts)
     return functions
+
+
+def _loaded(function: Callable[..., Any], parameter: str) -> Callable[..., Any]:
+    """Return ``function`` with the loader v1 composes a block with as its ``parameter``.
+
+    The loader is PyYAML's C loader where the package has one and its pure
+    loader where it has none, as v1's reader of a block chooses it. The
+    function returned has the other parameters of ``function``.
+    """
+    # NOTE: PyYAML is a package of v1's sides, and the harness's own
+    #   interpreter collects this module for its doctests without it
+    yaml = importlib.import_module('yaml')
+    loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    signature = _signature(function)
+    others = [
+        stated for name, stated in signature.parameters.items() if name != parameter
+    ]
+    stated = signature.replace(parameters=others)
+
+    @functools.wraps(function)
+    def loaded(*args: Any, **kwargs: Any) -> Any:
+        bound = stated.bind(*args, **kwargs)
+        return function(**bound.arguments, **{parameter: loader})
+
+    # NOTE: the signature set here is the one `inspect` reads, ahead of the
+    #   wrapped function's
+    loaded.__signature__ = stated  # type: ignore[attr-defined]
+    return loaded
 
 
 def _checked(

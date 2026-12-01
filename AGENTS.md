@@ -652,13 +652,21 @@ full-text table, so a binary whose C code does not work leaves none.
   opens, every mark is read one character early, as v1 reads it (`place` in
   `frontmatter/block.rs`). What only the pure Python loader reaches is not
   ported: the bare `ValueError` of an escape past U+10FFFF, a lone surrogate in
-  a value, and its wording of a bad escape. Nor is the recursion limit: v1
-  reaches it only where the interpreter's stack runs out, which no fixed depth
-  names. The bound on nesting (`nested_too_deep`) counts brackets from a value
-  and chains of indicators, so a flow collection opened one per line behind a
-  key the line grammar reads (`{a: ` on a line of its own) passes it, and the
-  composer reads such a block at any depth. libyaml's memory error, which a text
-  meets only past 2 GiB and which v1 does not catch, is a finding on the block.
+  a value, and its wording of a bad escape. The bound on nesting
+  (`nested_too_deep`) counts the collections the reader's events open, the root
+  at level 0, as v1 counts them from the events of the loader's parser, and it
+  ends where that parser's events end: at a text the reader rejects, and at a
+  tag or a prefix of a tag directive that is no UTF-8, which the loader fails to
+  decode as it makes the event. So the line of a refusal is where the collection
+  past the bound starts, at its anchor or its tag where it states one. libyaml
+  0.2.5, which the oracle's loader is built on and the reader reproduces, has no
+  limit on nesting of its own, so v1's second count, under the pure parser where
+  a later libyaml stops at 1,000 levels, has no counterpart. Nor is the
+  recursion limit ported: v1 reaches it only where the interpreter's stack runs
+  out, which no fixed depth names, and only behind a tag directive that does not
+  decode, which ends the count and not the composer's reading; the composer
+  reads such a block at any depth. libyaml's memory error, which a text meets
+  only past 2 GiB and which v1 does not catch, is a finding on the block.
 - **A position is a byte offset, and a width is a count of code points.** A
   position that slices a text is a byte offset on a character boundary. A width
   that is compared or added, such as an indentation, a column or the length of a
@@ -715,7 +723,11 @@ full-text table, so a binary whose C code does not work leaves none.
   foresee, where the function errs at v1's step instead (the repair of a block);
   the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
   and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
-  parameter, with a new kind where none draws what a parameter takes. Where one
+  parameter, with a new kind where none draws what a parameter takes. A
+  parameter of v1's that takes the loader a block is composed with has no JSON
+  form: `LOADED` of `parity/plugins/parity_probe.py` names the function with
+  that parameter, the reference side gives it the loader v1's reader chooses,
+  and the adapter and the row state the other parameters alone. Where one
   argument is what v1 makes of another, such as the block a repair writes of the
   block it read, the row is a joint row (`inputs.Joint`), whose draw makes the
   whole case and asks the reference side for v1's part of it. A writer of a

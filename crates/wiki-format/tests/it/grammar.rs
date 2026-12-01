@@ -53,8 +53,7 @@ fn closes(line: &str, at: Option<usize>, quote: char) -> Result<(), TestCaseErro
 
 proptest! {
     /// Checks that a quote closes at a character boundary, wherever in a
-    /// line the scalar opens, that the readers of a line take any line, and
-    /// that the bounded walk is the walk until it nests past its bound.
+    /// line the scalar opens, and that the readers of a line take any line.
     #[test]
     fn no_line_panics_and_every_close_is_a_boundary(line in line(), quote in quote()) {
         for (start, opening) in line.char_indices() {
@@ -69,11 +68,7 @@ proptest! {
         wiki_format::line_value(&line);
         wiki_format::key_of(&line);
         wiki_format::fold_lines(&line);
-        let from = FlowDepth { depth: 1, quote };
-        let walked = wiki_format::flow_depth(&line, from);
-        let bounded = wiki_format::flow_depth_bounded(&line, from, 1);
-        let stopped = FlowDepth { depth: 2, quote: None };
-        prop_assert!(bounded == walked || bounded == stopped, "{bounded:?} and {walked:?}");
+        wiki_format::flow_depth(&line, FlowDepth { depth: 1, quote });
     }
 
     /// Checks that the readers of a field take any key line that holds a
