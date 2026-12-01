@@ -1780,8 +1780,6 @@ def _flow_depth(
     text: str,
     depth: int,
     quote: Optional[str] = None,
-    *,
-    bound: Optional[int] = None,
 ) -> tuple[int, Optional[str]]:
     """Return the flow-collection nesting depth after ``text`` and the quote it leaves open.
 
@@ -1789,9 +1787,7 @@ def _flow_depth(
     scalar -- one opening where a value starts on this line (the line
     start, or after ``[``, ``{``, ``,``, ``:``, ``-``, ``?``), or
     ``quote`` left open by the line above -- is text up to its closing
-    quote, and a ``#`` after whitespace ends the line as a comment. With
-    ``bound`` the walk stops at the first bracket nesting past it, depth
-    past the bound returned.
+    quote, and a ``#`` after whitespace ends the line as a comment.
     """
     index = 0
     prev = None  # the last non-whitespace character; None where a value starts
@@ -1814,8 +1810,6 @@ def _flow_depth(
             return depth, None
         if char in ('[', '{'):
             depth += 1
-            if (bound is not None) and (depth > bound):
-                return depth, None
         elif char in (']', '}'):
             depth = max(depth - 1, 0)
         if not char.isspace():
@@ -1824,51 +1818,44 @@ def _flow_depth(
     return depth, None
 
 
-def _nested_too_deep(body: str) -> Optional[int]:
+def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     """Return the body line where collections nest past :data:`_MAX_NESTING`, or ``None``.
 
-    Flow brackets nest from a value opening with one, across the lines
-    that continue it (quoted spans and comments skipped); a run of
-    ``- ``/``? `` indicators opening a line nests within it. A block
-    scalar's body and the continuation lines of a plain or quoted value
-    are text, whatever they hold.
+    ``loader``'s parser counts the levels: it emits an event as each
+    collection opens and closes, holding the open ones on a stack where
+    the composer recurses, so the count is the depth that loader would
+    compose, whatever the shape. The root collection, which holds the
+    fields, is level 0. A parse error before the bound returns ``None``,
+    left for the composer to report. libyaml's own 1000-level cap is not
+    such an error: that body is refused on the line that passes the bound.
     """
-    # a level opens only on a bracket or on a `- `/`? ` indicator, so a body
-    # holding no more of those characters than the bound cannot nest past it
-    if sum(body.count(char) for char in '[{-?') <= _MAX_NESTING:
+    # each collection opens on a character of its own -- a bracket, a `-`
+    # item, or a key's `?` or `:` -- so a body holding no more of them than
+    # the root and the bound cannot nest past it
+    if sum(body.count(char) for char in '[{-?:') <= _MAX_NESTING + 1:
         return None
-    depth = 0
-    quote = None
-    body_indent = None  # the header indentation of an open block scalar
-    value_indent = None  # the indentation of a key whose value continues below
-    for lineno, line in enumerate(body.split('\n')):
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip())
-        if (body_indent is not None) and (indent > body_indent):
-            continue
-        body_indent = None
-        if (value_indent is not None) and (indent > value_indent):
-            continue
-        value_indent = None
-        # inside an open flow collection every line continues it
-        if depth:
-            depth, quote = _flow_depth(line, depth, quote, bound=_MAX_NESTING)
-            if depth > _MAX_NESTING:
-                return lineno
-            continue
-        chain = re.match(r'\s*((?:[-?]\s+)*)', line)
-        if len(chain.group(1).split()) > _MAX_NESTING:
-            return lineno
-        value = re.sub(r'^(?:[&!]\S*(?:\s+|$))+', '', _line_value(line))
-        if re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', value):
-            body_indent = indent
-        elif value[:1] in ('[', '{'):
-            depth, quote = _flow_depth(value, 0, bound=_MAX_NESTING)
-            if depth > _MAX_NESTING:
-                return lineno
-        elif value:
-            value_indent = indent
+    import yaml
+
+    depth = -1  # the root collection opens level 0
+    try:
+        for event in yaml.parse(body, Loader=loader):
+            if isinstance(event, yaml.CollectionStartEvent):
+                depth += 1
+                if depth > _MAX_NESTING:
+                    return body.count('\n', 0, event.start_mark.index)
+            elif isinstance(event, yaml.CollectionEndEvent):
+                depth -= 1
+    except (yaml.YAMLError, UnicodeEncodeError, ValueError) as e:
+        # libyaml stops at 1000 levels, and scanning ahead to resolve a key it
+        # can stop before emitting the event past the bound: the pure parser,
+        # which has no cap, counts that body, and where it stops first on a
+        # character libyaml accepts, the cap's own line holds the opener, as
+        # libyaml holds back only the tokens of the line it scans
+        if getattr(e, 'problem', None) == 'exceeded maximum nesting depth':
+            line = _nested_too_deep(body, yaml.SafeLoader)
+            if line is None:
+                line = body.count('\n', 0, e.problem_mark.index)
+            return line
     return None
 
 
@@ -2161,18 +2148,18 @@ def _compose_block(
     # reader only at the stream start, so they go before the parse and both
     # loaders mark the same stream (a line count the marks index by)
     body = re.sub(r'^\ufeff', '', '\n'.join(lines) + '\n', flags=re.MULTILINE)
-    # nesting past the bound is refused before it reaches either loader's
-    # recursion (see _MAX_NESTING), on the line that passes it
-    deep = _nested_too_deep(body)
-    if deep is not None:
-        reason = f'collections nested deeper than {_MAX_NESTING} levels'
-        return 'invalid', {}, ((deep + offset + 1, reason, 'parse'),), (), False
     # the C loader is a build-time option of the PyYAML wheel; values and
     # styles match the pure loader's, which raises RecursionError on nesting
     # the C loader composes, while the C loader raises UnicodeEncodeError,
     # not a YAML error, encoding a lone surrogate for libyaml, and an escape
     # past U+10FFFF raises ValueError from the pure loader's chr()
     loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    # nesting past the bound is refused before it reaches either loader's
+    # recursion (see _MAX_NESTING), on the line that passes it
+    deep = _nested_too_deep(body, loader)
+    if deep is not None:
+        reason = f'collections nested deeper than {_MAX_NESTING} levels'
+        return 'invalid', {}, ((deep + offset + 1, reason, 'parse'),), (), False
     try:
         root = yaml.compose(body, Loader=loader)
     except (yaml.YAMLError, RecursionError, UnicodeEncodeError, ValueError) as e:
@@ -2678,15 +2665,17 @@ def _is_plain_safe(value: str) -> bool:
         return False
     # a value a strict reader resolves as a typed scalar and then cannot
     # construct -- a date no calendar has (2024-02-30), a numeral of
-    # underscores alone (0x_) -- is one it rejects; yaml loads here, after
-    # the cheap tests above, so the common plain value stays import-free
+    # underscores alone (0x_), a sexagesimal float whose place values pass
+    # the largest double (1:0:...:0.) -- is one it rejects; yaml loads here,
+    # after the cheap tests above, so the common plain value stays
+    # import-free
     import yaml
 
     resolved = yaml.resolver.Resolver().resolve(yaml.ScalarNode, value, (True, False))
     if resolved != 'tag:yaml.org,2002:str':
         try:
             yaml.safe_load(f'k: {value}\n')
-        except (yaml.YAMLError, ValueError):
+        except (yaml.YAMLError, ValueError, OverflowError):
             return False
     return True
 

@@ -31,7 +31,7 @@ from wiki.core import format
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
 
-from ._helpers import _make_wiki
+from ._helpers import _SEXAGESIMAL_OVERFLOW, _make_wiki
 from ._oracle import (
     EXTRAS,
     KEYS,
@@ -1145,39 +1145,179 @@ def test_compose_walks_an_alias_graph_once(body: str) -> None:
     assert format.read_frontmatter_name(text) == NAME
 
 
+# the nesting bound, which a block reaches and still composes
+_BOUND = format._MAX_NESTING
 # one level past the nesting bound, however the collections nest
-_DEEP = format._MAX_NESTING + 1
+_DEEP = _BOUND + 1
 # a flow sequence nested exactly to the bound
-_AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
+_AT_BOUND = '[' * _BOUND + 'x' + ']' * _BOUND
 
 
 @pytest.mark.parametrize(
     argnames=('body', 'line'),
     argvalues=[
+        # refused: a collection past the bound, whatever its shape or the key
+        # above it
         ('desc: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
         ('desc: ' + '{a: ' * _DEEP + 'x' + '}' * _DEEP, 3),
         ('tags:\n' + '- ' * _DEEP + 'x', 4),
-        ('tags:\n' + '? ' * _DEEP + 'x', 4),
+        ('tags:\n  ' + '? ' * _DEEP + 'x', 4),
+        ("desc: rock 'n roll\ntags: " + '[' * _DEEP + 'x' + ']' * _DEEP, 4),
+        # a line per level: the opener past the bound sits _DEEP lines down
+        ('desc:\n' + '  {a: \n' * _DEEP + '  x' + '}' * _DEEP, 3 + _DEEP),
+        ('desc:\n  ' + '{a: ' * _DEEP + 'x' + '}' * _DEEP, 4),
+        ('desc:\n  &k ' + '{a: ' * _DEEP + 'x' + '}' * _DEEP, 4),
+        ('? ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        ('tags:\n- k: v\n  l: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 5),
+        # the item's sequence and mapping are two of the levels
+        (
+            'tags:\n- k: v\n  l:\n' + '    {a: \n' * _DEEP + '    x' + '}' * _DEEP,
+            5 + _DEEP - 2,
+        ),
+        ('tags:\n- k: v\n  l: ' + _AT_BOUND, 5),
+        ('tags:\n- ' + _AT_BOUND, 4),
+        ('tags:\n-\n  ' + '[' * _DEEP + 'x' + ']' * _DEEP, 5),
+        ('tags:\n- - x\n  ' + '- ' * _DEEP + 'x', 5),
+        ('tags:\n- k: |\n    x\n  l: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 6),
+        ('? k\n: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 4),
+        ('? k\n: ' + '- ' * _DEEP + 'x', 4),
+        ('a:b: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        ('a:b:\n' + '  {a: \n' * _DEEP + '  x' + '}' * _DEEP, 3 + _DEEP),
+        ('"a\\"b": ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        ("'a''b': " + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        ('{a: b}:\n  ' + '[' * _DEEP + 'x' + ']' * _DEEP, 4),
+        ('{a: b}:\n' + '  {a: \n' * _DEEP + '  x' + '}' * _DEEP, 3 + _DEEP),
+        ('{"a}": b}: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        ('desc:\n  {a: x,\n    b: ' + _AT_BOUND + '}', 5),
+        ('desc:\n  {a: [\n    ' + '[' * (_BOUND - 1) + 'x' + ']' * _BOUND + '}', 5),
+        (
+            '\n'.join(' ' * level + f'k{level}:' for level in range(_DEEP + 1)),
+            3 + _DEEP,
+        ),
+        ('desc: "a\nb"\ntags: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 5),
+        # past libyaml's own cap of 1000 levels, which it reaches scanning ahead
+        ('desc: ' + '[' * 1001 + 'x' + ']' * 1001, 3),
+        # refused: NEL and CRLF break lines, and a no-break space separates
+        # nothing
+        ('a\u00a0#b: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        ('tags:\n-\x85' + '- ' * _DEEP + 'x', 4),
+        ('desc:\r\n' + '  {a:\r\n' * _DEEP + '  x' + '}' * _DEEP, 3 + _DEEP),
+        ('{a: b\u00a0#c}: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
+        # composes: nesting exactly at the bound
         ('tags: ' + _AT_BOUND, None),
         ('tags: ' + _AT_BOUND + '\nmore: [x]', None),
-        ("desc: rock 'n roll\ntags: " + '[' * _DEEP + 'x' + ']' * _DEEP, 4),
+        ('desc:\n  ' + '[' * _BOUND + '\n  x' + ']' * _BOUND + '\nmore: [x]', None),
+        ('desc:\n  ' + '{a: ' * _BOUND + 'x' + '}' * _BOUND + '\nmore: [x]', None),
+        ('desc:\n' + '  {a: \n' * _BOUND + '  x' + '}' * _BOUND + '\nmore: [x]', None),
+        ('tags:\n' + '- ' * _BOUND + 'x\nmore: [x]', None),
+        ('? k\n: ' + '- ' * _BOUND + 'x\nmore: [x]', None),
+        (
+            'tags:\n- k: v\n  l: ' + '[' * (_BOUND - 2) + 'x' + ']' * (_BOUND - 2),
+            None,
+        ),
+        ('\n'.join(' ' * level + f'k{level}:' for level in range(_DEEP)), None),
+        ('tags:\n' + '- ' * _BOUND + '\u2028' + '- ' * _BOUND + 'x', None),
+        ('tags:\n  {a: b\u00a0#c}: x\nmore: ' + _AT_BOUND, None),
+        ('desc: [\u00a0"a]\nmore: "x"\nlast: ' + _AT_BOUND, None),
+        # composes: brackets and dashes held as text (block scalars,
+        # continuations, quotes, comments, no-break spaces)
         ('desc: a ' + '[' * _DEEP, None),
         ('desc: |\n' + '\n'.join('  [ x' for _ in range(_DEEP)), None),
         ('desc: |\n  ' + '- ' * _DEEP + 'x', None),
         ('desc: plain\n  ' + '[' * _DEEP, None),
+        (
+            'tags:\n- k: |\n' + '\n'.join('    [ x' for _ in range(_DEEP)) + '\n  l: x',
+            None,
+        ),
+        ('tags:\n  [k]: |\n' + '\n'.join('    [ x' for _ in range(_DEEP)), None),
+        ('tags:\n- &a k: plain\n   ' + '[' * _DEEP, None),
+        ('desc: "a\n  ' + '[' * _DEEP + '"', None),
+        ('tags:\n- k: "a\n  ' + '[' * _DEEP + ' b"', None),
+        ("tags:\n- k: 'a\n  " + '[' * _DEEP + " b'", None),
+        ('tags:\n- k: "a\n  ' + '- ' * _DEEP + 'b"', None),
+        ('tags:\n- - "a\n  ' + '[' * _DEEP + ' b"', None),
+        ('desc: "a\n' + '[' * _DEEP + ' b"', None),
+        ("desc: 'a\n''\n" + '[' * _DEEP + "'", None),
+        ('desc: "a\n\\"\n' + '[' * _DEEP + '"', None),
+        ('desc: {"x}: ' + '[' * _DEEP + '\n  "}', None),
+        ('tags: # see: ' + '[' * _DEEP, None),
+        ('desc: {a: b # }: ' + '[' * _DEEP + '\n  }', None),
+        ('desc: a:\u00a0' + '[' * _DEEP, None),
+        ('desc: a:\u3000' + '[' * _DEEP, None),
+        ('desc: -\u00a0' + '[' * _DEEP, None),
+        ('tags:\n- -\u00a0' + '- ' * _DEEP + 'x', None),
+        ('tags:\n-\n \u00a0' + '[' * _DEEP + 'x', None),
     ],
     ids=[
         'flow-sequence',
         'flow-mapping',
         'item-chain',
         'explicit-key-chain',
+        'apostrophe-before-deep',
+        'flow-mapping-opened-on-each-line',
+        'flow-mapping-opening-its-line',
+        'anchored-flow-mapping-opening-its-line',
+        'flow-sequence-as-explicit-key',
+        'flow-sequence-under-a-later-key-of-an-item',
+        'flow-mapping-opened-on-each-line-under-a-later-key-of-an-item',
+        'flow-sequence-of-bound-depth-under-a-later-key-of-an-item',
+        'flow-sequence-of-bound-depth-under-an-item',
+        'flow-sequence-under-an-empty-item',
+        'item-chain-under-a-nested-item',
+        'flow-sequence-under-a-key-after-a-block-scalar-of-an-item',
+        'flow-sequence-as-explicit-value',
+        'item-chain-as-explicit-value',
+        'flow-sequence-under-a-key-holding-a-colon',
+        'flow-mapping-opened-on-each-line-under-a-key-holding-a-colon',
+        'flow-sequence-under-a-double-quoted-key',
+        'flow-sequence-under-a-single-quoted-key',
+        'flow-sequence-under-a-flow-key',
+        'flow-mapping-opened-on-each-line-under-a-flow-key',
+        'flow-sequence-under-a-flow-key-holding-a-quoted-bracket',
+        'flow-mapping-continued-past-the-bound-after-a-plain-value',
+        'flow-mapping-continued-past-the-bound-after-a-bracket',
+        'mapping-nested-by-indentation',
+        'flow-sequence-after-a-quoted-continuation-closes',
+        'flow-sequence-past-the-libyaml-cap',
+        'flow-sequence-under-a-key-holding-a-no-break-space-and-hash',
+        'item-chain-after-a-next-line-break',
+        'flow-mapping-opened-on-each-crlf-line',
+        'flow-sequence-under-a-flow-key-holding-a-no-break-space-and-hash',
         'at-the-bound',
         'at-the-bound-with-another-collection',
-        'apostrophe-before-deep',
+        'flow-sequence-left-open-at-the-bound',
+        'flow-mapping-opening-its-line-at-the-bound',
+        'flow-mapping-opened-on-each-line-at-the-bound',
+        'item-chain-at-the-bound',
+        'item-chain-as-explicit-value-at-the-bound',
+        'at-the-bound-under-a-later-key-of-an-item',
+        'mapping-nested-by-indentation-at-the-bound',
+        'item-chain-split-by-a-line-separator',
+        'at-the-bound-after-a-flow-key-holding-a-no-break-space-and-hash',
+        'at-the-bound-after-a-flow-sequence-holding-a-no-break-space-and-quote',
         'brackets-in-plain-value',
         'brackets-in-block-body',
         'chain-in-block-body',
         'brackets-in-continuation',
+        'brackets-in-block-body-of-an-item',
+        'brackets-in-block-body-under-a-flow-key',
+        'brackets-in-continuation-of-an-anchored-key',
+        'brackets-in-quoted-continuation',
+        'brackets-in-quoted-continuation-at-the-key-column-of-an-item',
+        'brackets-in-single-quoted-continuation-at-the-key-column-of-an-item',
+        'item-chain-in-quoted-continuation-at-the-key-column-of-an-item',
+        'brackets-in-quoted-continuation-at-the-column-of-a-nested-item',
+        'brackets-in-quoted-continuation-at-column-0',
+        'brackets-after-a-doubled-quote-in-single-quoted-continuation',
+        'brackets-after-an-escaped-quote-in-quoted-continuation',
+        'brackets-in-quote-left-open-in-a-flow-mapping',
+        'brackets-in-comment',
+        'brackets-in-comment-in-a-flow-mapping',
+        'brackets-after-a-colon-and-no-break-space-in-plain-value',
+        'brackets-after-a-colon-and-ideographic-space-in-plain-value',
+        'brackets-after-a-dash-and-no-break-space-in-plain-value',
+        'item-chain-in-plain-value-after-a-dash-and-no-break-space',
+        'brackets-in-plain-value-led-by-a-no-break-space',
     ],
 )
 @pytest.mark.usefixtures('_vary_loader')
@@ -1187,6 +1327,9 @@ def test_compose_refuses_nesting_past_the_bound(body: str, line: Optional[int]) 
     The pure loader raises RecursionError a few hundred levels down and the
     C loader recurses unchecked, so both refuse the block the same way,
     naming the line that passes the bound; a block at the bound composes.
+    Every collection counts from the root's fields down, whatever its
+    shape -- flow, an item, an explicit key, a mapping nested by
+    indentation alone -- while brackets and dashes in text nest nothing.
     """
     text = f'---\nname: {NAME}\n{body}\n---'
     issues = format.frontmatter_issues(text)
@@ -1195,6 +1338,24 @@ def test_compose_refuses_nesting_past_the_bound(body: str, line: Optional[int]) 
         assert issues == []
     else:
         assert issues == [(line, reason, 'parse')]
+
+
+@pytest.mark.skipif(not hasattr(yaml, 'CSafeLoader'), reason='requires the C loader')
+@pytest.mark.parametrize(
+    argnames='above',
+    argvalues=['desc: b\t#c', 'desc: [x,\ty]'],
+    ids=['tab-before-a-comment', 'tab-in-a-flow-sequence'],
+)
+def test_c_loader_refuses_nesting_past_its_cap_after_a_tab(above: str) -> None:
+    """Nesting past libyaml's own cap is refused on its line though the pure parser stops earlier.
+
+    libyaml accepts the tab, which the pure parser rejects before the
+    bound, so the pure loader names the tab instead.
+    """
+    body = f'{above}\ntags: ' + '[' * 1001 + 'x' + ']' * 1001
+    issues = format.frontmatter_issues(f'---\nname: {NAME}\n{body}\n---')
+    reason = f'collections nested deeper than {format._MAX_NESTING} levels'
+    assert issues == [(4, reason, 'parse')]
 
 
 @pytest.mark.usefixtures('_vary_loader')
@@ -1723,6 +1884,7 @@ def test_title_reader_applies_the_null_idiom(field: str, expected: str) -> None:
         '0x_',
         '0b_',
         '-0x_',
+        _SEXAGESIMAL_OVERFLOW,
     ],
 )
 def test_quote_round_trips_through_yaml(value: str) -> None:

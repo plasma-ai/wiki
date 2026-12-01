@@ -23,6 +23,7 @@ __all__ = [
     '_make_wiki',
     '_make_category_folder',
     '_set_exclude_patterns',
+    '_SEXAGESIMAL_OVERFLOW',
 ]
 
 page_index = pytest.mark.parametrize('kind', ['page', 'index'])
@@ -31,6 +32,9 @@ bare_anchored = pytest.mark.parametrize(
     argvalues=['', '#context'],
     ids=['bare', 'anchored'],
 )
+
+#: a sexagesimal float whose leading digit weighs 60**174, past the largest double
+_SEXAGESIMAL_OVERFLOW = '1' + ':0' * 174 + '.'
 
 
 def _git(cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
