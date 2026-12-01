@@ -4,8 +4,8 @@
 //! to the oracle's loader. These tests pin the reader's own contract: the
 //! units of a mark, the end of a stream, what an event keeps of a tag that is
 //! no UTF-8, the limit of a simple key, and that a reader frees libyaml's
-//! memory and does not panic, wherever it stops. Every text is small, so the
-//! tests run under Miri.
+//! memory and does not panic, wherever it stops. Every text is small enough
+//! for Miri, and one passes the end of libyaml's raw buffer of 16,384 bytes.
 
 use proptest::prelude::*;
 use test_case::test_case;
@@ -300,6 +300,30 @@ fn simple_key_holds_at_most_1024_code_points(character: char) {
     );
 }
 
+/// Checks that a character cut by the end of libyaml's raw buffer of 16,384
+/// bytes is read whole once the buffer is filled again, with the marks after
+/// it counted in bytes across the refill. The megabyte tests of `wiki-format`
+/// refill on ASCII text; these cut a character after its first, second and
+/// third byte.
+#[test_case(1 ; "after its first byte")]
+#[test_case(2 ; "after its second byte")]
+#[test_case(3 ; "after its third byte")]
+fn character_cut_by_the_end_of_the_raw_buffer_is_read_whole(before: usize) -> TestResult {
+    const RAW_BUFFER: usize = 16_384;
+    let text = format!("#{}😀\nk: 中\n", "x".repeat(RAW_BUFFER - before - 1));
+    let events: Vec<Event> = read(&text).into_iter().collect::<Result<_, _>>()?;
+    let scalars: Vec<(&str, usize)> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Scalar { value, .. } => Some((value.as_str(), event.start.offset)),
+            _ => None,
+        })
+        .collect();
+    let key = RAW_BUFFER - before + "😀\n".len();
+    assert_eq!(scalars, [("k", key), ("中", key + "k: ".len())]);
+    Ok(())
+}
+
 /// Checks that a tag and a directive prefix whose escapes spell bytes that
 /// are no UTF-8 are kept with their bytes, with the rest of their event, and
 /// that the reader reads on to the end of the stream.
@@ -418,6 +442,21 @@ proptest! {
             prop_assert!(text.is_char_boundary(event.start.offset));
             prop_assert!(text.is_char_boundary(event.end.offset));
             prop_assert!(event.start.offset <= event.end.offset);
+        }
+        match read.last() {
+            Some(Err(
+                ReadError::Scanner { problem_mark, context, .. }
+                | ReadError::Parser { problem_mark, context, .. },
+            )) => {
+                prop_assert!(text.is_char_boundary(problem_mark.offset));
+                if let Some(context) = context {
+                    prop_assert!(text.is_char_boundary(context.mark.offset));
+                }
+            }
+            Some(Err(ReadError::Reader { offset, .. })) => {
+                prop_assert!(text.is_char_boundary(*offset));
+            }
+            _ => {}
         }
     }
 }

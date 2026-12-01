@@ -505,8 +505,9 @@ fn as_libyaml_words(problem: String) -> String {
     }
 }
 
-/// Converts a mark of libyaml's, which counts its index in bytes from the end
-/// of the `bom` bytes of a byte order mark that opens the text.
+/// Converts a mark of the dependency's, which counts its index in bytes where
+/// libyaml counts code points, from the end of the `bom` bytes of a byte order
+/// mark that opens the text.
 fn mark(mark: yaml_mark_t, bom: usize) -> Mark {
     Mark {
         // The sum is an offset into the text, so it cannot overflow.

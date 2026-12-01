@@ -106,7 +106,7 @@ cargo +<RUST_NIGHTLY> miri nextest run -p wiki-yaml --locked
 # fuzz the YAML reader under AddressSanitizer, from the committed seeds
 mkdir -p crates/wiki-yaml/fuzz/corpus/reader
 cargo +<RUST_NIGHTLY> fuzz run --fuzz-dir crates/wiki-yaml/fuzz reader \
-  crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader -- -max_len=16384
+  crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader -- -max_len=65536
 
 # fuzz the entry points of the format the same way
 mkdir -p crates/wiki-format/fuzz/corpus/entry_points
@@ -823,27 +823,35 @@ full-text table, so a binary whose C code does not work leaves none.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
-  names; the sdist ships neither. Each has one target, which reads a text of at
-  most 16 KiB. `reader` reads it with `Reader::new` and nothing more.
-  `entry_points` is one call to `wiki_format::fuzz::check`, which runs every
-  public entry point of `wiki-format` on the text as a page, as its block, as an
-  index and line by line, and which the crate's property test drives on the
-  stable toolchain. The check is public in `wiki-format`, where a crate of test
-  helpers would otherwise hold it, because one of its two callers is the fuzz
-  crate outside the workspace, and a crate of test helpers would have to ship in
-  the sdist; no code of the binary calls it, so the linker drops it. The seeds
-  in `seeds/<target>/` are drawn from the grammars of `parity/inputs.py` (the
-  `YAML` kind for `reader`; pages, indexes, Markdown and the blocks a repair
-  meets for `entry_points`) and never hold text of a wiki; libFuzzer writes what
-  it finds into `corpus/`, which git ignores. libFuzzer starts its length limit
-  at the longest input it is given and raises it slowly, so four seeds of
-  `entry_points` run to between 8 and 16 KiB (a long page, a long index, a key
-  past libyaml's 1,024 characters and a long folded value beside a deep flow
-  value): each run then mutates texts near the bound from its start, and the
-  length control stays on, where `-len_control=0` would drop it. The jobs name
-  the target, `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs
-  in CI is a musl build, whose own target links libc statically, which
-  AddressSanitizer refuses.
+  names; the sdist ships neither. Each has one target. `reader` reads a text of
+  at most 64 KiB with `Reader::new` and nothing more: libyaml reads its input
+  through a raw buffer of 16 KiB, and a longer text fills it again, where a
+  character the buffer's end cuts is carried into the next fill. The megabyte
+  tests of `wiki-format` refill on ASCII text; a test of the reader's own and
+  four long seeds cover a character cut by the buffer's end. `entry_points`
+  reads a text of at most 16 KiB, the bound `wiki_format::fuzz::LONGEST` sets
+  and two rows of its test pin, since the refill is the reader's own path and
+  `reader` reaches it. `entry_points` is one call to `wiki_format::fuzz::check`,
+  which runs every public entry point of `wiki-format` on the text as a page, as
+  its block, as an index and line by line, and which the crate's property test
+  drives on the stable toolchain. The check is public in `wiki-format`, where a
+  crate of test helpers would otherwise hold it, because one of its two callers
+  is the fuzz crate outside the workspace, and a crate of test helpers would
+  have to ship in the sdist; no code of the binary calls it, so the linker drops
+  it. The seeds in `seeds/<target>/` are drawn from the grammars of
+  `parity/inputs.py` (the `YAML` kind for `reader`; pages, indexes, Markdown and
+  the blocks a repair meets for `entry_points`) and never hold text of a wiki;
+  libFuzzer writes what it finds into `corpus/`, which git ignores. libFuzzer
+  starts its length limit at the longest input it is given and raises it slowly,
+  so four seeds of `reader` run to between 17 and 50 KiB, each with a character
+  of two to four bytes across byte 16,384 after a stream the reader reads
+  without an error, and four seeds of `entry_points` run to between 8 and 16 KiB
+  (a long page, a long index, a key past libyaml's 1,024 characters and a long
+  folded value beside a deep flow value): each run then mutates texts near the
+  bound from its start, and the length control stays on, where `-len_control=0`
+  would drop it. The jobs name the target, `--target x86_64-unknown-linux-gnu`:
+  the cargo-fuzz that installs in CI is a musl build, whose own target links
+  libc statically, which AddressSanitizer refuses.
 - **A fuzz target asserts no property v1 breaks.** The one assertion of a target
   is that nothing panics. The engine answers as v1 does, so a property of its
   answers joins a target's check only once v1's own functions are shown to hold
