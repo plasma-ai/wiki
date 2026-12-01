@@ -593,7 +593,13 @@ full-text table, so a binary whose C code does not work leaves none.
   names of different crates names each by its module. A function that ports a
   method of Python's `str` keeps the method's name (`text::isalpha`,
   `text::splitlines`), as the gateway's operations keep `re`'s
-  (`Pattern::findall`), so a call reads as the call it ports.
+  (`Pattern::findall`) and `difflib::SequenceMatcher` keeps `difflib`'s
+  (`get_opcodes`, though `get_` otherwise names a keyed lookup), so a call reads
+  as the call it ports. An error whose text v1 prints, or a Python exception the
+  probe answers, keeps the words of v1 or of Python as its message, capital
+  letter and all (`RegionError`, `UnicodeDecodeError`, `OSError`,
+  `StrictLoadError`, the composer's errors), and says so in its doc comment; the
+  engine's own refusals take the Rust form of a message.
 - **The format map names every home.** `parity/format_map.toml` gives each
   function of v1's `wiki.core.format` and `wiki.util.markdown`, and of its
   helpers of text in `wiki.util` (`str`, `json`, `re` and `glob`), and each
