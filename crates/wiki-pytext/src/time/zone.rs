@@ -7,8 +7,11 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use jiff::Timestamp;
 use jiff::tz::Offset;
 use jiff::tz::TimeZone;
+
+use crate::time::datetime::CYCLE;
 
 /// The search path the oracle's interpreter is built with, `sysconfig`'s
 /// `TZPATH`, which is CPython's default on both hosts it runs on.
@@ -204,8 +207,12 @@ pub enum ZoneInfoError {
     /// where `zoneinfo` fails at each instant of it; or the two dates are
     /// within three days of each other or of an end of the year in some
     /// year, where `zoneinfo` takes an instant's type from the dates of its
-    /// year in UTC and its offset from those of its local year. No file of
-    /// the IANA database is such.
+    /// year in UTC and its offset from those of its local year. Or a
+    /// transition comes after 9599-12-30T22:00:00Z, 400 years before jiff's
+    /// last instant, where the engine reads an instant past that last one:
+    /// it would give such an instant the type before the transition, where
+    /// `zoneinfo` gives the type after it. No file of the IANA database is
+    /// such.
     #[error("the file {path:?} holds a zone that zoneinfo reads otherwise than RFC 8536")]
     Unsupported {
         /// The file.
@@ -331,6 +338,10 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 /// transitions for an instant's type, which finds another type than jiff
 /// where an instant is below the one before it. And it reads some rules of
 /// a footer otherwise, as [`rule_agrees`] gives.
+///
+/// The engine also refuses a transition later than 400 years before jiff's
+/// last instant, since `DateTime::fromtimestamp` reads an instant past that
+/// last one 400 years before.
 fn reading(data: &[u8]) -> Option<Reading> {
     let (block, time_size) = if *data.get(4)? == 0 {
         (HEADER, 4)
@@ -377,6 +388,15 @@ fn reading(data: &[u8]) -> Option<Reading> {
         // instants of the transitions, and jiff by its own search, so the two
         // agree only where no instant is below the one before it.
         if transitions.windows(2).any(|pair| pair[1].0 < pair[0].0) {
+            return Some(Reading::Otherwise);
+        }
+        // NOTE: `fromtimestamp` reads an instant past jiff's last 400 years
+        // before, where a transition after that earlier instant would give
+        // it the type before the transition, and `zoneinfo` gives the type
+        // after it. jiff also moves a transition past its last instant to
+        // that instant.
+        let last = transitions.last()?.0;
+        if last > Timestamp::MAX.as_second() - CYCLE {
             return Some(Reading::Otherwise);
         }
         // NOTE: This is the rule of `zoneinfo`'s C module, which the

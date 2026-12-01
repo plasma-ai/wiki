@@ -210,7 +210,9 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// of daylight time has a zero-based day, which `zoneinfo` reads a day
 /// early, with no transition and after one, or `J59`, which it reads as 29
 /// February in a leap year, or daylight time a day from standard time, or
-/// dates next to the end of a year or that change order between years.
+/// dates next to the end of a year or that change order between years; and
+/// one with a transition in the last 400 years jiff holds, where an instant
+/// past them is read 400 years before.
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)], ""; "a clock set back past the transition before")]
 #[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours meet")]
@@ -223,6 +225,7 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 #[test_case(&[], &[(0, false)], "ABC12XYZ-13,M3.2.0,M11.1.0"; "daylight time a day from standard time in the rule")]
 #[test_case(&[], &[(0, false)], "ABC0XYZ,M12.5.0/48,M12.2.0"; "dates of the rule next to the end of the year")]
 #[test_case(&[], &[(0, false)], "ABC0XYZ,J56/-1,M2.5.3"; "dates of the rule that change order between years")]
+#[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], ""; "a transition in 9700")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],
@@ -429,7 +432,10 @@ fn tzif(transitions: &[(i64, u8)], types: &[(i32, bool)], footer: Option<&str>) 
             if wide {
                 block.extend(instant.to_be_bytes());
             } else {
-                block.extend(i32::try_from(*instant).expect("a time fits").to_be_bytes());
+                // NOTE: A reader of data of version 2 skips the first block,
+                // so a time past four bytes is cut to them there.
+                let narrow = (*instant).clamp(i32::MIN.into(), i32::MAX.into());
+                block.extend(i32::try_from(narrow).expect("a time fits").to_be_bytes());
             }
         }
         block.extend(transitions.iter().map(|(_, index)| index));

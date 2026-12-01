@@ -1035,7 +1035,7 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in nine ways.
+  on every file of the IANA database. A file outside it can differ in ten ways.
   `zoneinfo` reads the version of each header with `int`: a version byte that is
   neither NUL nor a digit gives no zone, and the engine reads the versions first
   and finds none either. `zoneinfo` reads the first block where the first
@@ -1064,8 +1064,12 @@ full-text table, so a binary whose C code does not work leaves none.
   one whose dates are `Mm.w.d` or `Jn` other than `J59`, whose daylight time is
   less than a day from standard time, and whose dates stay more than three days
   from each other and from either end of the year in every year (`RULE_MARGIN`),
-  and refuses any other, with transitions or without. And jiff refuses some
-  files `zoneinfo` reads: a rule in the footer that disagrees with the last
+  and refuses any other, with transitions or without. jiff's instants end about
+  a day before the last second of 9999, and the engine reads an instant past
+  them 400 years before, so it refuses a file with a transition after
+  9599-12-30T22:00:00Z, where the instant read would find the type before that
+  transition and `zoneinfo` finds the type after it. And jiff refuses some files
+  `zoneinfo` reads: a rule in the footer that disagrees with the last
   transition, a name of fewer than three letters in that rule, an offset of 26
   hours or more, no abbreviation, or data shorter than its headers count; the
   engine refuses each as `Unparsed`. `Damaged` guards only the engine's own

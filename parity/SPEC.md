@@ -2842,10 +2842,12 @@ turns on something its arguments do not hold shows as a difference.
   day or more from standard time, where it fails; or with dates that come within
   three days of each other or of an end of the year in some year, where it takes
   an instant's type from the dates of its year in UTC and the offset from those
-  of its local year. It may also refuse a file its own reader of TZif data
-  refuses, which `zoneinfo` may read, and a format whose pattern is past its
-  regex engine's size limit. The judge excuses none of them: no file of the IANA
-  database and no drawn format is such.
+  of its local year. It may refuse one with a transition in the last 400 years
+  its own instants reach, where it reads an instant past them 400 years before.
+  It may also refuse a file its own reader of TZif data refuses, which
+  `zoneinfo` may read, and a format whose pattern is past its regex engine's
+  size limit. The judge excuses none of them: no file of the IANA database and
+  no drawn format is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
