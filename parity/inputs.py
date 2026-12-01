@@ -173,8 +173,8 @@ _ESCAPES = (
     r'\uffff', r'\U0010ffff', r'\U00110000',
 )  # fmt: skip
 # the quantifiers of the item a nested repeat repeats: lazy and greedy, with
-# and without bound
-_INNER = ('*', '+', '*?', '+?', '{1,}?', '{2,}', '?', '{1,2}?')
+# and without bound, each of a round at least
+_INNER = ('+', '+?', '{1,}?', '{2,}', '{1,3}', '{1,2}?')
 # the quantifiers of the group a nested repeat repeats, most of them without
 # an upper bound
 _OUTER = ('*', '*?', '{0,}', '{0,}?', '+', '?', '{1,3}')
@@ -3771,7 +3771,7 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
     if depth == 0:
         return _literal(generator)
     if drawn < 0.73:
-        return _nested(generator, depth - 1, groups)
+        return _nested(generator, groups)
     if drawn < 0.80:
         groups.count += 1
         number = groups.count
@@ -3813,20 +3813,23 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
     return generator.choice(('(?#c)', '(?#a)b)'))
 
 
-def _nested(generator: random.Random, depth: int, groups: _Groups) -> str:
+def _nested(generator: random.Random, groups: _Groups) -> str:
     """Draw a group around one repeated item, itself repeated.
 
     A repeat of a repeat is what a second engine's backtracking library
     rewrites by rules of its own, and a lazy repeat inside a group repeated
     without bound is where one of those rules is not Python's. A sequence
-    draws the shape too rarely to meet it, so it is an item of its own.
+    draws the shape too rarely to meet it, so it is an item of its own. The
+    item is one character, a class or an escape, and takes a round at least,
+    so the group never matches the empty text: Python's backtracking over a
+    repeat of what can is what grows without bound on a short text.
     """
     if generator.random() < 0.5:
-        item = _item(generator, depth, groups) + generator.choice(_INNER)
+        item = _item(generator, 0, groups) + generator.choice(_INNER)
         return f'(?:{item}){generator.choice(_OUTER)}'
     groups.count += 1
     number = groups.count
-    item = _item(generator, depth, groups) + generator.choice(_INNER)
+    item = _item(generator, 0, groups) + generator.choice(_INNER)
     groups.closed.append(number)
     return f'({item}){generator.choice(_OUTER)}'
 
