@@ -474,8 +474,10 @@ class Probe:
         cases would otherwise keep every request it wrote.
 
         Raises:
-            RuntimeError: If the probe writes more lines than it reads, or
-                a line that is no JSON.
+            RuntimeError: If the probe runs past ``_TIMEOUT``, which keeps the
+                folder of the run with its requests and the one the probe
+                hung on, or writes more lines than it reads, or a line that
+                is no JSON.
 
         """
         folder = self._work / f'{next(self._runs)}'
@@ -488,20 +490,38 @@ class Probe:
         trace = folder / 'trace'
         if self.item.identity and not self.scripted:
             env[side.TRACE] = f'{trace}'
-        with (
-            open(asked, 'rb') as stdin,
-            open(folder / 'out.jsonl', 'wb') as stdout,
-            open(folder / 'err.txt', 'wb') as stderr,
-        ):
-            done = subprocess.run(
-                [*self._command, *options],
-                cwd=self._home,
-                env=env,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                timeout=_TIMEOUT,
-            )
+        try:
+            with (
+                open(asked, 'rb') as stdin,
+                open(folder / 'out.jsonl', 'wb') as stdout,
+                open(folder / 'err.txt', 'wb') as stderr,
+            ):
+                done = subprocess.run(
+                    [*self._command, *options],
+                    cwd=self._home,
+                    env=env,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    timeout=_TIMEOUT,
+                )
+        except subprocess.TimeoutExpired:
+            # each answer is flushed as it is written, so the first request
+            # with none is the one the probe hung on
+            answered = (folder / 'out.jsonl').read_bytes().count(b'\n')
+            stopped = f'Side {self.item.name!r}: the probe ran past {_TIMEOUT:,} s'
+            if answered >= len(lines):
+                raise RuntimeError(
+                    f'{stopped} after it answered all {len(lines):,} requests'
+                    f' and was stopped; the requests are kept in {asked}'
+                ) from None
+            hung = folder / 'hung.jsonl'
+            hung.write_text(json.dumps(lines[answered]) + '\n', encoding='utf-8')
+            raise RuntimeError(
+                f'{stopped} on request {answered + 1:,} of {len(lines):,},'
+                f' {json.dumps(lines[answered])[:200]}, and was stopped; the'
+                f' request is kept in {hung} and all of them in {asked}'
+            ) from None
         if (side.TRACE in env) and not side._identified(trace, self.item.identity):
             detail = f'a run left no record of {dict(self.item.identity)}'
             self.findings.add(Finding('identity', self.item.name, detail))

@@ -256,7 +256,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: differential-out-${{ matrix.shard }}
-          path: ${{ runner.temp }}/probe-out
+          path: |
+            ${{ runner.temp }}/probe-out
+            ${{ runner.temp }}/probe-work/probe/cases
           if-no-files-found: ignore
   fuzz:
     name: fuzz

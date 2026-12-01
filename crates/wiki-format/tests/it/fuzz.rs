@@ -12,7 +12,7 @@ use wiki_format::fuzz::LONGEST;
 /// quotes, flow brackets, indicators and node properties, index rows and the
 /// delimiter, Markdown's fences, code spans, comments and headings, byte
 /// order marks, line breaks of every kind, characters of every width in
-/// UTF-8, and whatever else a text holds.
+/// UTF-8 and a combining mark beside them, and whatever else a text holds.
 fn text() -> impl Strategy<Value = Vec<u8>> {
     let marks = vec![
         "---",
@@ -80,6 +80,11 @@ fn text() -> impl Strategy<Value = Vec<u8>> {
         "\u{1f600}",
         "\u{3000}",
         "\u{fffd}",
+        "\u{301}",
+        "\u{2029}",
+        "\u{b}",
+        "\u{c}",
+        "\u{1d}",
     ];
     let piece = prop_oneof![
         8 => prop::sample::select(marks).prop_map(str::to_owned),

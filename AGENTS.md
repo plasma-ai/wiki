@@ -887,14 +887,16 @@ full-text table, so a binary whose C code does not work leaves none.
   own tests pin only what the oracle cannot show: that no text panics, that a
   value frees what it holds wherever it is dropped, the boundaries of a limit,
   the units of a position, and an invariant the Rust shape adds. A case the
-  differential already compares is not repeated as a Rust test. There are two
+  differential already compares is not repeated as a Rust test. There are three
   exceptions. Coverage is measured on these tests alone, so a module may hold
-  one table that reaches each path of its functions once, with v1's answers. And
-  where a test of v1's is routed to the crate, its cases are a table here. A
-  property test drives the entry point a fuzz target calls, and a fuzz find
-  becomes a fixture under `tests/fixtures/fuzzed/`, with a test that replays
-  every fixture there. A test that calls fallible code returns the `TestResult`
-  of its binary's `tests/it/support.rs` and uses `?`; a table of cases is
+  one table that reaches each path of its functions once, with v1's answers.
+  Where a test of v1's is routed to the crate, its cases are a table here. And a
+  find of a long run of the differential that the pull request's run does not
+  draw at its count is a row of a table, with the oracle's answer. A property
+  test drives the entry point a fuzz target calls, and a fuzz find becomes a
+  fixture under `tests/fixtures/fuzzed/`, with a test that replays every fixture
+  there. A test that calls fallible code returns the `TestResult` of its
+  binary's `tests/it/support.rs` and uses `?`; a table of cases is
   `#[test_case]` attributes, or a slice of a named struct whose test collects
   every wrong row before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the
   file to copy. A helper shared by the test binaries of two crates is written in
@@ -914,10 +916,12 @@ full-text table, so a binary whose C code does not work leaves none.
   `CompileError::Unsupported` and names its `Construct`, and a pattern the
   native engine does not compile is `CompileError::Native`: both are refusals
   under registry entry D3, never a pattern run by rules that are not Python's.
-  The differential excuses a refusal only where the judge (`parity/judge.py`)
-  calls the pattern outside the set, so a construct the gateway comes to refuse
-  goes into the judge's walk and the spec's table, under the Decision that puts
-  it outside, in the same change.
+  So the backtracking engine runs a pattern as it is written, without the
+  rewrites it makes first by default, two of which read a pattern by rules that
+  are not Python's. The differential excuses a refusal only where the judge
+  (`parity/judge.py`) calls the pattern outside the set, so a construct the
+  gateway comes to refuse goes into the judge's walk and the spec's table, under
+  the Decision that puts it outside, in the same change.
 - **A search on the backtracking engine can run out of its stack.** The
   backtracking engine keeps at most 1,000,000 places to go back to, and Python's
   has no such limit: a greedy repeat it runs keeps one for each round and one
@@ -1155,22 +1159,25 @@ pattern (`re.error`, `OverflowError`, `RecursionError`), an engine that raised
 agrees whatever type and text it gives, since the words are the library's; any
 other exception, such as the `IndexError` of a replacement that names no group,
 is compared whole. The pattern functions draw from the kinds `pattern`, `flags`,
-`subject`, `replacement`, `user flags` and `texts`, which keep a drawn pattern
-and its text small enough that Python's backtracking ends at once; now and then
-a drawn pattern nests a level either side of a limit the judge holds
-(`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants
-of the same names), so the differential meets both sides of each on every pull
-request. A pattern of v1 the engine answers for has no function behind it: its
-text does, which the reference side runs under `re` through `pattern_spans`, and
-each operation its row of the format map lists (all four, or the ones a hand
-scanner offers) is compared in spans and groups. A pattern v1 builds for a key
-needs a row in `PARAMETERS`; the harness builds v1's text for each case from the
-template and the pieces of the format map (`_PIECES` in `parity/probe.py` names
-the piece of each brace), and the engine's answer must state that text. A
-pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant
-a text the pattern takes and run the characters it names, and a pattern no drawn
-case matches is a finding. A change to a rule of the differential changes the
-spec and its test in `parity/tests/test_probe.py` in the same commit.
+`subject`, `replacement`, `user flags` and `texts`. Python's backtracking over a
+pattern that nests repeats takes several times as long for each character more,
+so `subject` and `texts` are drawn beside the pattern and cut the text where any
+reading of it nests repeats, and cut it shorter where one repeats what can match
+the empty text, which the gateway refuses; now and then a drawn pattern nests a
+level either side of a limit the judge holds (`NESTING_LIMIT` and `PARSE_LIMIT`
+of `parity/judge.py`, the gateway's constants of the same names), so the
+differential meets both sides of each on every pull request. A pattern of v1 the
+engine answers for has no function behind it: its text does, which the reference
+side runs under `re` through `pattern_spans`, and each operation its row of the
+format map lists (all four, or the ones a hand scanner offers) is compared in
+spans and groups. A pattern v1 builds for a key needs a row in `PARAMETERS`; the
+harness builds v1's text for each case from the template and the pieces of the
+format map (`_PIECES` in `parity/probe.py` names the piece of each brace), and
+the engine's answer must state that text. A pattern v1 holds whole is put to the
+texts `inputs.reaching` draws, which plant a text the pattern takes and run the
+characters it names, and a pattern no drawn case matches is a finding. A change
+to a rule of the differential changes the spec and its test in
+`parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

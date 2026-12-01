@@ -824,7 +824,16 @@ fn never_matches(error: &NativeError) -> bool {
 }
 
 /// Compiles a native pattern. Python has no limit on backtracking, so the
-/// backtracking engine is given none.
+/// backtracking engine is given none. Nor does that engine rewrite the
+/// pattern before it runs it: its rewrites keep its own reading of a
+/// pattern, and two of them change what a pattern matches by Python's
+/// reading. One takes `(a+?)*a` for `(a+?)?a`, which matches `aa` where
+/// Python's matches `aaaa`; the other takes `a{2,}b*?a*` for
+/// `a{2,}(?:b+?a*)?`, which matches `aab` where Python's matches `aa`. The
+/// rewrite that saves the most moves a lookahead that ends a pattern out of
+/// it: without it a `$` outside the multiline flag, spelled for a text of
+/// several lines, runs about a thousand times slower on such a text, so a
+/// static of a crate states the text it is given.
 #[expect(
     clippy::disallowed_methods,
     reason = "the gateway is where a translated pattern is compiled"
@@ -843,6 +852,7 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
                 .delegate_size_limit(size_limit)
                 .delegate_dfa_size_limit(SIZE_LIMIT)
                 .find_not_empty(not_empty)
+                .optimize(false)
                 .build()?,
         )),
     }

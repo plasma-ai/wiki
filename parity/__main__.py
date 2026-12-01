@@ -2112,6 +2112,10 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         )
     except ValueError as e:
         parser.error(f'{e}')
+    except RuntimeError:
+        # a run a side stops prints its seed first, which brings its cases back
+        print(f'{_PROBE}: seed {seed}, under Python {platform.python_version()}')
+        raise
     # a test of v1 that does not pass has made calls no engine is held to
     findings = [
         probe.Finding(item.kind, item.subject)

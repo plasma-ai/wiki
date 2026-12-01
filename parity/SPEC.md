@@ -2435,7 +2435,12 @@ turns on something its arguments do not hold shows as a difference.
   the function takes. A probe that ends before it has answered a request died on
   that request, which is a difference, and the requests after it are asked
   again. After twenty deaths on the cases of one function its other cases are
-  not asked: the run counts them, and that is a finding (`unasked`).
+  not asked: the run counts them, and that is a finding (`unasked`). A run of a
+  probe that takes an hour has hung: it is stopped, and the run of the harness
+  fails with an error that names the side and the request it hung on, the first
+  with no answer, and the files that keep that request and all of the run's,
+  after a line that prints the seed. So a probe writes out each answer before it
+  reads the next request.
 - **Values.** An argument and a returned value have the JSON form of a recorded
   format call (Replay, Format Calls), so a value is spelled as Python holds it:
   a tuple, a set and a mapping as their marked objects, a position as a count of

@@ -127,6 +127,9 @@ for line in sys.stdin.buffer:
         sys.stdout.flush()
         print('the engine met a bug', file=sys.stderr, flush=True)
         os._exit(101)
+    if edit == 'hang':
+        import time
+        time.sleep(60)
     if edit is not None:
         answer = edit
     elif request['name'] in held:
@@ -623,6 +626,57 @@ def test_engine_that_dies_often_is_not_asked_the_rest(
     assert result.findings == (probe.Finding('unasked', 'quote', detail),)
     left = [path.name for path in (tmp_path / 'work' / 'standin').iterdir()]
     assert left == ['home']
+
+
+@_needs_git
+def test_probe_that_hangs_stops_the_run_and_keeps_its_requests(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A probe that runs past the limit stops the run and keeps what it was asked.
+
+    The engine hangs on the second of three calls. The run fails with an
+    error that names the side and the request it hung on, which is kept in
+    a file of its own beside the file of every request, so the case can be
+    put to both sides again with ``--requests``.
+    """
+    monkeypatch.setattr(probe, '_TIMEOUT', 2)
+    calls = [
+        {**_FORMATS[0], 'args': [value], 'tests': [f't::{value}']}
+        for value in ('one', 'two', 'three')
+    ]
+    hanging = {'name': 'quote', 'args': {'value': 'two'}}
+    second = _engine(
+        tmp_path, engine, named, listed=['quote'], edits=[(hanging, 'hang')]
+    )
+    with pytest.raises(
+        RuntimeError, match=r"'standin': the probe ran past 2 s on request 2 of 3, "
+    ) as raised:
+        probe.run(
+            engine,
+            second,
+            python=_python(engine),
+            named=named,
+            formats=calls,
+            parameters=_ROWS,
+            work=tmp_path / 'work',
+        )
+    error = f'{raised.value}'
+    assert json.dumps(hanging) in error
+    hung, _, every = error.rpartition(' is kept in ')[2].partition(
+        ' and all of them in '
+    )
+    kept = [
+        [
+            json.loads(line)
+            for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()
+        ]
+        for path in (hung, every)
+    ]
+    assert kept[0] == [hanging]
+    assert hanging in kept[1]
 
 
 @_needs_git

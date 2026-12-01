@@ -4,9 +4,13 @@
 //! so these tests pin the rest: the place Python names for an error and the
 //! construct a refusal names, which no answer compares; both sides of each
 //! limit; the parser's warnings; that no text panics; and what the Rust
-//! shape adds, a fallible search and a pattern shared between threads.
+//! shape adds, a fallible search and a pattern shared between threads. One
+//! table holds what a long run of the differential found and a pull
+//! request's run does not draw: the patterns the backtracking engine would
+//! rewrite.
 
 use std::error::Error as _;
+use std::ops::Range;
 use std::sync::LazyLock;
 use std::thread;
 
@@ -648,6 +652,36 @@ fn a_construct_outside_the_set_is_refused(pattern: &str, construct: Construct, n
 #[test_case(r"(?i)(?-i:(a)\1)"; "backreference in a group without i")]
 fn a_construct_beside_the_line_compiles(pattern: &str) -> TestResult {
     Pattern::new(pattern, Flags::default())?;
+    Ok(())
+}
+
+/// Checks that a pattern the backtracking engine would rewrite by a rule of
+/// its own matches as Python's does: each row is a pattern that runs on that
+/// engine, a text, and the spans of the match and of group 1 of each match,
+/// as CPython 3.14 finds them. The rows are a repeat of a repeat, which the
+/// engine would read as one optional round, and a lazy repeat between
+/// repeats of one item, which it would move into an optional group with the
+/// repeat after it; the last row of the first kind is the drawn case that
+/// showed the rewrite, reduced. A pull request's run of the differential does
+/// not draw these patterns at its count, so the rows stand here.
+#[test_case(r"(a+?)*a(?=)", "aaaa", &[(0..4, Some(2..3))]; "lazy repeat in a group under a star")]
+#[test_case(r"(a+?)*?b(?=)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat in a group under a lazy star")]
+#[test_case(r"(a+?)*b|(?=x)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat beside a lookahead")]
+#[test_case(r"(?:a+?)*a(?=)", "aaab", &[(0..3, None)]; "lazy repeat in a group that does not capture")]
+#[test_case(r"(?s)(.+?){0,}.(?=)", "ab\ncd", &[(0..5, Some(3..4))]; "counted star over a newline")]
+#[test_case(r"a{2,}b*?a*(?=)", "aab", &[(0..2, None)]; "lazy repeat between repeats")]
+#[test_case(r"(b+.*?b*)(?=)", "bab", &[(0..1, Some(0..1)), (2..3, Some(2..3))]; "lazy repeat between repeats in a group")]
+fn a_pattern_the_engine_would_rewrite_matches_as_python_does(
+    pattern: &str,
+    text: &str,
+    expected: &[(Range<usize>, Option<Range<usize>>)],
+) -> TestResult {
+    let pattern = Pattern::new(pattern, Flags::default())?;
+    let found: Vec<_> = pattern
+        .try_finditer(text)
+        .map(|found| found.map(|found| (found.range(), found.span(1))))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(found, expected);
     Ok(())
 }
 
