@@ -152,12 +152,13 @@ pub enum ZoneInfoError {
     /// has another offset: `zoneinfo` gives that later type's offset to an
     /// instant before the first transition, and the first type's to the
     /// local time it writes near that transition. A transition sets the clock
-    /// back by more than the time since the one before it: `zoneinfo` finds
-    /// an instant's type by the instant and the offset it writes by the local
-    /// time, in a table that is then out of order. Or a daylight type is a
-    /// day or more from standard time, by the transitions around it:
-    /// `zoneinfo` fails at each instant of that type. No file of the IANA
-    /// database is such.
+    /// back by more than the time since the one before it, or two in a row
+    /// set it back and the local times the first repeats reach the smaller
+    /// wall-clock time of the second: `zoneinfo` finds an instant's type by
+    /// the instant and the offset it writes by the local time, in a table
+    /// that then finds another type. Or a daylight type is a day or more from
+    /// standard time, by the transitions around it: `zoneinfo` fails at each
+    /// instant of that type. No file of the IANA database is such.
     #[error("the file {path:?} holds a zone that zoneinfo reads otherwise than RFC 8536")]
     Unsupported {
         /// The file.
@@ -203,11 +204,13 @@ fn is_key(key: &str) -> bool {
 /// `zoneinfo` also reads two more things otherwise. It finds the offset of a
 /// local time in two tables of the wall-clock times of the transitions, one
 /// for each fold, which hold each transition at the larger and at the
-/// smaller of the offsets before and after it; a transition that sets the
+/// smaller of the offsets before and after it. A transition that sets the
 /// clock back by more than the time since the one before it puts a table out
-/// of order, and the offset written is then another row's. And it gives each
-/// daylight type an offset from standard time, from the transitions around
-/// one of its own; one of a day or more fails each datetime of that type.
+/// of order, and two in a row whose repeated local times overlap have a local
+/// time the first repeats looked up past the second: the offset written is
+/// then another row's. And it gives each daylight type an offset from
+/// standard time, from the transitions around one of its own; one of a day or
+/// more fails each datetime of that type.
 fn reading(data: &[u8]) -> Option<Reading> {
     let (block, time_size) = if *data.get(4)? == 0 {
         (HEADER, 4)
@@ -247,7 +250,7 @@ fn reading(data: &[u8]) -> Option<Reading> {
         if offset(before)? != offset(0)? {
             return Some(Reading::Otherwise);
         }
-        if !walls_ascend(&transitions, offset)? {
+        if !walls_agree(&transitions, offset)? {
             return Some(Reading::Otherwise);
         }
         for daylight_offset in daylight_offsets(&transitions, counts.types, offset, daylight)? {
@@ -282,17 +285,22 @@ fn instant(bytes: &[u8]) -> i64 {
 }
 
 /// Returns whether the two tables of wall-clock times `zoneinfo` finds a
-/// local time in are in order: each transition of `transitions`, an instant
-/// and the index of its type, at the larger and at the smaller of the
-/// offsets before and after it, the offset before the first being type 0's,
-/// as `ts_to_local` of `zoneinfo`'s C module builds them. `None` where a
-/// type has no offset in the data.
-fn walls_ascend(
+/// local time in give each local time the offset of its instant: each
+/// transition of `transitions`, an instant and the index of its type, at the
+/// larger and at the smaller of the offsets before and after it, the offset
+/// before the first being type 0's, as `ts_to_local` of `zoneinfo`'s C
+/// module builds them. They do where both are in order, and no transition
+/// that sets the clock back follows another that does at a wall-clock time
+/// below the end of the local times the other repeats: a local time the
+/// first repeats is looked up in the table of the second fold, which finds
+/// the type of the second. `None` where a type has no offset in the data.
+fn walls_agree(
     transitions: &[(i64, usize)],
     offset: impl Fn(usize) -> Option<i32>,
 ) -> Option<bool> {
     let mut last: Option<[i128; 2]> = None;
     let mut previous = 0;
+    let mut set_back = false;
     for &(time, index) in transitions {
         let (one, other) = (offset(previous)?, offset(index)?);
         let walls = [
@@ -302,8 +310,13 @@ fn walls_ascend(
         if last.is_some_and(|last| (walls[0] < last[0]) || (walls[1] < last[1])) {
             return Some(false);
         }
+        let sets_back = one > other;
+        if set_back && sets_back && last.is_some_and(|last| last[0] > walls[1]) {
+            return Some(false);
+        }
         last = Some(walls);
         previous = index;
+        set_back = sets_back;
     }
     Some(true)
 }

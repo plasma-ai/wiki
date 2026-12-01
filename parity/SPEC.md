@@ -2820,11 +2820,18 @@ turns on something its arguments do not hold shows as a difference.
   `PYTHONTZPATH` names, or where it is not set on those the interpreter is built
   with, as `zoneinfo` does, so on one host both sides read one file; a key no
   folder holds a file of is a refusal, which the judge excuses where it finds no
-  such file either. An engine may also refuse a zone file whose first local time
-  type is daylight time while a later type that is not has another offset, which
-  `zoneinfo` reads in two ways at once before its first transition, and a format
-  whose pattern is past its regex engine's size limit. The judge excuses
-  neither: no file of the IANA database and no drawn format is such.
+  such file either. An engine may also refuse a zone file that `zoneinfo` reads
+  otherwise than RFC 8536: one whose first local time type is daylight time
+  while a later type that is not has another offset, which `zoneinfo` reads in
+  two ways at once before its first transition; one with a transition that sets
+  the clock back by more than the time since the one before it, or with two in a
+  row that set it back where the local times the first repeats reach the smaller
+  wall-clock time of the second, where `zoneinfo` writes the offset of another
+  type than the instant's; and one with a daylight type a day or more from
+  standard time, by the transitions around it, where `zoneinfo` fails. It may
+  also refuse a format whose pattern is past its regex engine's size limit. The
+  judge excuses none of them: no file of the IANA database and no drawn format
+  is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
