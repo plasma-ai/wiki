@@ -961,7 +961,7 @@ def run(
                 for operation in formatmap.OPERATIONS
                 if operation in (listed[name].get('operations') or ())
             ]
-            tally.update(operations=operations, matched=0)
+            tally.update(operations=operations, matched=0, drawn_matched=0)
             if not operations:
                 continue
             seeds = {
@@ -986,7 +986,7 @@ def run(
                 tally=tally,
                 stated=stated[name],
             )
-            if tally['cases'][GENERATED] and not tally['matched']:
+            if tally['cases'][GENERATED] and not tally['drawn_matched']:
                 detail = (
                     f'none of {tally["cases"][GENERATED]:,} drawn cases held a match'
                 )
@@ -1189,7 +1189,10 @@ def _compare(
                 same, kind, detail, expected = _spans(
                     stated, tally['operations'], got, expected, runs
                 )
-                tally['matched'] += _matched(expected)
+                matched = _matched(expected)
+                tally['matched'] += matched
+                if case.source == GENERATED:
+                    tally['drawn_matched'] += matched
                 if kind:
                     found.setdefault(kind, Finding(kind, case.name, detail))
             if same:

@@ -1468,24 +1468,29 @@ def test_pattern_no_drawn_case_reaches_is_a_finding(
 
     A row that states what a pattern is put to takes the place of the draws
     that plant a text the pattern takes, so it has to reach the pattern
-    itself.
+    itself. A given case that matches leaves the draws held to nothing all
+    the same, and counts among the matches of the pattern.
     """
     second = _engine(tmp_path, engine, named, listed=[], patterns={'LINK_ROW': {}})
     rows = {'LINK_ROW': {'text': _turns('text', ['no link row', 'nor here'])}}
-    result = probe.run(
-        engine,
-        second,
-        python=_python(engine),
-        named=named,
-        parameters={**inputs.PARAMETERS, **rows},
-        cases=30,
-        work=tmp_path / 'work',
+    unmatched = probe.Finding(
+        'unmatched', 'LINK_ROW', 'none of 30 drawn cases held a match'
     )
-    assert result.findings == (
-        probe.Finding('unmatched', 'LINK_ROW', 'none of 30 drawn cases held a match'),
-    )
-    assert result.differences == ()
-    assert result.report['functions']['LINK_ROW']['matched'] == 0
+    asked = probe.Case('LINK_ROW', {'text': '[[a|b]]: c'}, probe.GIVEN, 'line 1')
+    for given, matched in (((), 0), ((asked,), 1)):
+        result = probe.run(
+            engine,
+            second,
+            python=_python(engine),
+            named=named,
+            parameters={**inputs.PARAMETERS, **rows},
+            cases=30,
+            given=given,
+            work=tmp_path / f'work{matched}',
+        )
+        assert result.findings == (unmatched,)
+        assert result.differences == ()
+        assert result.report['functions']['LINK_ROW']['matched'] == matched
 
 
 def test_template_is_built_from_the_pieces_of_the_format_map(
