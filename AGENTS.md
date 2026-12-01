@@ -822,10 +822,15 @@ full-text table, so a binary whose C code does not work leaves none.
   in `seeds/<target>/` are drawn from the grammars of `parity/inputs.py` (the
   `YAML` kind for `reader`; pages, indexes, Markdown and the blocks a repair
   meets for `entry_points`) and never hold text of a wiki; libFuzzer writes what
-  it finds into `corpus/`, which git ignores. The jobs name the target,
-  `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs in CI is a
-  musl build, whose own target links libc statically, which AddressSanitizer
-  refuses.
+  it finds into `corpus/`, which git ignores. libFuzzer starts its length limit
+  at the longest input it is given and raises it slowly, so four seeds of
+  `entry_points` run to between 8 and 16 KiB (a long page, a long index, a key
+  past libyaml's 1,024 characters and a long folded value beside a deep flow
+  value): each run then mutates texts near the bound from its start, and the
+  length control stays on, where `-len_control=0` would drop it. The jobs name
+  the target, `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs
+  in CI is a musl build, whose own target links libc statically, which
+  AddressSanitizer refuses.
 - **A fuzz target asserts no property v1 breaks.** The one assertion of a target
   is that nothing panics. The engine answers as v1 does, so a property of its
   answers joins a target's check only once v1's own functions are shown to hold
