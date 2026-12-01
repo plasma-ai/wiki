@@ -2883,21 +2883,24 @@ turns on something its arguments do not hold shows as a difference.
   (`parameters`), and a function an engine answers for with no row is
   `ungenerated`: no ported function goes without drawn cases. `--seed` names the
   seed, zero by default, and `--fresh` draws one. A draw turns on the seed, on
-  the recorded calls and, with `--corpora`, on a sample of each pool that the
-  seed chooses. So one seed gives the same cases again wherever the recorded
-  calls and the corpora are the same. A kind may be drawn beside another
-  parameter of the case, which it names: it is drawn after the others and handed
-  that parameter's value, as a stamp is written in the format the case reads it
-  by and the second sequence of a diff is a changed copy of the first. The case
-  still names its parameters in the order of the row. A row may instead be a
-  joint row, which draws all the arguments of a case at once, so that one
-  argument is what v1 makes of another: its draw may ask the reference side what
-  a function of v1's returns, and goes on from the answer. The draws of a batch
-  of cases run side by side, and their questions go to the reference side
-  together, in a run for each round of them, so one seed still gives one
-  sequence of cases. Each parameter of a joint row still has a kind, which names
-  its pool and the values it is known to take, and the case names its parameters
-  in the order of the row.
+  the recorded calls, with `--corpora`, on a sample of each pool that the seed
+  chooses, and on the interpreter that runs the harness, since some kinds walk a
+  pattern with its `re` parser or write a stamp with its `strftime`. So one seed
+  gives the same cases again wherever the recorded calls, the corpora and that
+  interpreter are the same. `.python-version` names the interpreter, the line
+  that prints the seed prints its version, and the result file records it as
+  `host.python`. A kind may be drawn beside another parameter of the case, which
+  it names: it is drawn after the others and handed that parameter's value, as a
+  stamp is written in the format the case reads it by and the second sequence of
+  a diff is a changed copy of the first. The case still names its parameters in
+  the order of the row. A row may instead be a joint row, which draws all the
+  arguments of a case at once, so that one argument is what v1 makes of another:
+  its draw may ask the reference side what a function of v1's returns, and goes
+  on from the answer. The draws of a batch of cases run side by side, and their
+  questions go to the reference side together, in a run for each round of them,
+  so one seed still gives one sequence of cases. Each parameter of a joint row
+  still has a kind, which names its pool and the values it is known to take, and
+  the case names its parameters in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

@@ -1140,28 +1140,31 @@ runs on the schedule, draws 250,000 for each function from a fresh seed. The job
 is its own, so its hours are not the perturbation loop's; when the functions
 outgrow them, the job gets more shards, each with some of the functions
 (`--name`), and no longer limit. A draw turns on the seed, on the calls the run
-records and, with `--corpora`, on the pools: the run records the format tests
-under one fixed clock, so a seed gives the same cases again wherever the
-recorded calls and the corpora are the same, which is how the seed a failed run
-prints brings its cases back. Give a kind whose values an engine may refuse
-under registry entry D3 its `judged` input, and the judge then decides each
-refusal; any other refusal is a difference. A pattern is judged under the flags
-of its case, which the parameter whose kind is judged as `flags` gives. Where
-the reference side raised an error of `re`'s own on a pattern (`re.error`,
-`OverflowError`, `RecursionError`), an engine that raised agrees whatever type
-and text it gives, since the words are the library's; any other exception, such
-as the `IndexError` of a replacement that names no group, is compared whole. The
-pattern functions draw from the kinds `pattern`, `flags`, `subject`,
-`replacement`, `user flags` and `texts`, which keep a drawn pattern and its text
-small enough that Python's backtracking ends at once; now and then a drawn
-pattern nests a level either side of a limit the judge holds (`NESTING_LIMIT`
-and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants of the same
-names), so the differential meets both sides of each on every pull request. A
-pattern of v1 the engine answers for has no function behind it: its text does,
-which the reference side runs under `re` through `pattern_spans`, and each
-operation its row of the format map lists (all four, or the ones a hand scanner
-offers) is compared in spans and groups. A pattern v1 builds for a key needs a
-row in `PARAMETERS`; the harness builds v1's text for each case from the
+records, with `--corpora`, on the pools, and on the interpreter that runs the
+harness, whose `re` parser and `strftime` some kinds draw with: the run records
+the format tests under one fixed clock, so a seed gives the same cases again
+wherever the recorded calls, the corpora and that interpreter are the same,
+which is how the seed a failed run prints brings its cases back.
+`.python-version` names the interpreter, the line that prints the seed prints
+its version, and the result file records it as `host.python`. Give a kind whose
+values an engine may refuse under registry entry D3 its `judged` input, and the
+judge then decides each refusal; any other refusal is a difference. A pattern is
+judged under the flags of its case, which the parameter whose kind is judged as
+`flags` gives. Where the reference side raised an error of `re`'s own on a
+pattern (`re.error`, `OverflowError`, `RecursionError`), an engine that raised
+agrees whatever type and text it gives, since the words are the library's; any
+other exception, such as the `IndexError` of a replacement that names no group,
+is compared whole. The pattern functions draw from the kinds `pattern`, `flags`,
+`subject`, `replacement`, `user flags` and `texts`, which keep a drawn pattern
+and its text small enough that Python's backtracking ends at once; now and then
+a drawn pattern nests a level either side of a limit the judge holds
+(`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants
+of the same names), so the differential meets both sides of each on every pull
+request. A pattern of v1 the engine answers for has no function behind it: its
+text does, which the reference side runs under `re` through `pattern_spans`, and
+each operation its row of the format map lists (all four, or the ones a hand
+scanner offers) is compared in spans and groups. A pattern v1 builds for a key
+needs a row in `PARAMETERS`; the harness builds v1's text for each case from the
 template and the pieces of the format map (`_PIECES` in `parity/probe.py` names
 the piece of each brace), and the engine's answer must state that text. A
 pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant

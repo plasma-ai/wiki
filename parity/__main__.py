@@ -2140,7 +2140,8 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     print(
         f'{_PROBE}: {answering}: {len(functions)} functions, {total:,} cases: {by_source}'
     )
-    print(f'{_PROBE}: seed {seed}, {options.cases:,} cases drawn for each function')
+    drawn = f'{options.cases:,} cases drawn for each function'
+    print(f'{_PROBE}: seed {seed}, {drawn}, under Python {platform.python_version()}')
     spanned = [tally['matched'] for tally in functions.values() if 'matched' in tally]
     if spanned:
         print(
