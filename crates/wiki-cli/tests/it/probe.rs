@@ -227,8 +227,6 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"PROPERTIES_THEN_BLANK","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK"}
     {"flags":"","name":"DOUBLE_QUOTED_ESCAPE","operations":["search","match","fullmatch","finditer"],"pattern":"\\\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))","rust":"wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"}
     {"flags":"","name":"PROPERTIES_RUN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[&!]\\S*\\s*)+)","rust":"wiki_format::patterns::PROPERTIES_RUN"}
-    {"flags":"","name":"INDICATOR_CHAIN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[-?]\\s+)*)","rust":"wiki_format::patterns::INDICATOR_CHAIN"}
-    {"flags":"","name":"COMMENTED_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::COMMENTED_BLOCK_HEADER"}
     {"flags":"","name":"ITEM_MARKERS","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:-[ \\t]+)+","rust":"wiki_format::patterns::ITEM_MARKERS"}
     {"flags":"","name":"KEY_PREFIX","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:\"[^\"]*\"|\\'[^\\']*\\'|[^\\s#\"\\'][^:]*)[ \\t]*:(?:[ \\t]+|$)","rust":"wiki_format::patterns::KEY_PREFIX"}
     {"flags":"","name":"BARE_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*","rust":"wiki_format::patterns::BARE_BLOCK_HEADER"}
@@ -267,9 +265,10 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
 /// Checks that each request gets the value its function returns, on a line
 /// of its own and in the order of the requests: a text for a text, the code
 /// points a set holds as ranges, those a mapping holds with what each maps
-/// to, the events of a YAML text up to the tag that is no UTF-8, a value
-/// quoted, read and resolved, and the `OverflowError` of a sexagesimal float
-/// of 175 places, which a writer passes on.
+/// to, the events of a YAML text up to the tag that is no UTF-8, and a value
+/// quoted, read and resolved, a sexagesimal float of 175 places among them,
+/// which the loader's constructor raises `OverflowError` on and a writer
+/// quotes.
 #[test]
 fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -287,7 +286,6 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
         r#"{"name": "yaml_events", "args": {"text": "a: !<%C0%80> [b]"}}"#,
         r#"{"name": "quote", "args": {"value": "a: b"}}"#,
         r#"{"name": "quote", "args": {"value": "a\u0001\"\\b\n"}}"#,
-        &overflow("quote"),
         r#"{"name": "unquote", "args": {"value": "\"\\x41\\U00110000\\q\""}}"#,
         r#"{"name": "_is_plain_safe", "args": {"value": "2001-02-30"}}"#,
         &overflow("_is_plain_safe"),
@@ -309,10 +307,9 @@ fn each_request_is_answered_with_what_its_function_returns() -> TestResult {
     {"returned":[["StreamStartEvent",[0,0,0],[0,0,0]],["DocumentStartEvent",[0,0,0],[0,0,0],false,null,null],["MappingStartEvent",[0,0,0],[0,0,0],null,null,true,false],["ScalarEvent",[0,0,0],[1,0,1],null,null,[true,false],"","a"],["UnicodeDecodeError",[192,128],0,1]]}
     {"returned":"'a: b'"}
     {"returned":"\"a\\u0001\\\"\\\\b\\n\""}
-    {"raised":"OverflowError","text":"int too large to convert to float"}
     {"returned":"A\\U00110000\\q"}
     {"returned":false}
-    {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"returned":false}
     {"returned":"tag:yaml.org,2002:str"}
     {"returned":"tag:yaml.org,2002:int"}
     {"returned":"ConstructorError"}
@@ -399,9 +396,9 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
         r##"{"name": "_uncommented", "args": {"text": "rock 'n roll #c", "quote": null}}"##,
         r##"{"name": "_properties", "args": {"indicator": "k: &a  !t　v"}}"##,
         r##"{"name": "_properties", "args": {"indicator": "k v"}}"##,
-        r##"{"name": "_flow_depth", "args": {"text": "[{\"a # ]\", b] # ]", "depth": 0, "quote": null, "bound": null}}"##,
-        r##"{"name": "_flow_depth", "args": {"text": "x' [[[", "depth": 1, "quote": "'", "bound": 2}}"##,
-        r##"{"name": "_flow_depth", "args": {"text": "] 'open", "depth": 0, "quote": null, "bound": null}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "[{\"a # ]\", b] # ]", "depth": 0, "quote": null}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "x' [[[", "depth": 1, "quote": "'"}}"##,
+        r##"{"name": "_flow_depth", "args": {"text": "] 'open", "depth": 0, "quote": null}}"##,
         r##"{"name": "_collection_text", "args": {"text": "tags: &t [a, \"b #c\n  d\" # e\n# f\n  g]\n"}}"##,
         r##"{"name": "_collection_text", "args": {"text": "tags:\n"}}"##,
         r##"{"name": "_collection_text", "args": {"text": "tags\n"}}"##,
@@ -445,7 +442,7 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
     {"returned":"&a !t "}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":{"items":[1,null],"~":"tuple"}}
-    {"returned":{"items":[3,null],"~":"tuple"}}
+    {"returned":{"items":[4,null],"~":"tuple"}}
     {"returned":{"items":[0,null],"~":"tuple"}}
     {"returned":"[a, \"b #c d\" g]"}
     {"returned":null}
@@ -490,13 +487,18 @@ fn a_grammar_function_answers_as_python_does() -> TestResult {
 /// style and tag or to null for a collection, the findings with their
 /// causes, the key lines with the empty text for a key that is no scalar,
 /// and whether a node is aliased; the findings alone as a list; the body
-/// line that nests too deep, or null; and the three verdicts.
+/// line that nests too deep, which is the line of the anchor of a collection
+/// that states one above its bracket, or null; and the three verdicts.
 #[test]
 fn a_block_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let deep = format!(
         r#"{{"name": "_nested_too_deep", "args": {{"body": "k: v\nj: {}\n"}}}}"#,
         "[".repeat(101)
+    );
+    let anchored = format!(
+        r#"{{"name": "_nested_too_deep", "args": {{"body": "k: v\nj: {} &a\n  [x]\n"}}}}"#,
+        "[".repeat(100)
     );
     let requests = [
         r#"{"name": "_compose_block", "args": {"frontmatter": "---\nname: page\ntitle: 'Q'\ndesc: \"d\\u00e9\"\nnote: |\n  lit\nfold: >\n  ed\ntags: [a, b]\nwhen: !!str 2026-01-02\n[x]: y\n---"}}"#,
@@ -511,6 +513,7 @@ fn a_block_function_answers_as_python_does() -> TestResult {
         r#"{"name": "is_unaddressable_frontmatter", "args": {"frontmatter": "---\n{name: a}\n---"}}"#,
         r#"{"name": "is_unaddressable_frontmatter", "args": {"frontmatter": "---\nname: a\n---"}}"#,
         deep.as_str(),
+        anchored.as_str(),
         r#"{"name": "_nested_too_deep", "args": {"body": "k: [[v]]\n"}}"#,
         r#"{"name": "_continues_a_scalar", "args": {"line": "  more text"}}"#,
         r#"{"name": "_continues_a_scalar", "args": {"line": "key: value"}}"#,
@@ -528,6 +531,7 @@ fn a_block_function_answers_as_python_does() -> TestResult {
     {"returned":false}
     {"returned":true}
     {"returned":false}
+    {"returned":1}
     {"returned":1}
     {"returned":null}
     {"returned":true}
@@ -690,13 +694,12 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
 }
 
 /// Checks that a writer answers as v1 does: a new page's block whose name,
-/// stamps and description a plain scalar would misread, whose description
+/// stamps and description a plain scalar would misread, and whose description
 /// is a literal block, one that states its indentation or a double-quoted
-/// scalar, and whose name a strict reader's constructor overflows on; a
-/// stamp written over a field of a CRLF block with node properties, a tail
-/// comment, a continued line and a comment line below it, with a backslash
-/// written as it stands; a stamp added to a block with none, before the
-/// field of the key v1 pairs it with or at the end; a field with no value
+/// scalar; a stamp written over a field of a CRLF block with node properties,
+/// a tail comment, a continued line and a comment line below it, with a
+/// backslash written as it stands; a stamp added to a block with none, before
+/// the field of the key v1 pairs it with or at the end; a field with no value
 /// filled in place and one with a value kept; v1's `IndexError` for a field
 /// on the last line of a block with no closing fence; and each writer
 /// checked, the check finding a block broken, and v1's `IndexError` from
@@ -704,16 +707,11 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
 #[test]
 fn a_writer_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let name = format!("1{}.5", ":30".repeat(180));
-    let overflow = format!(
-        r#"{{"name": "build_frontmatter", "args": {{"name": "{name}", "created": "c", "updated": "u", "desc": "d"}}}}"#
-    );
     let requests = [
         r#"{"name": "build_frontmatter", "args": {"name": "yes: no", "created": "2026-01-02T03:04:05Z", "updated": "2026\\01\\02", "desc": "..."}}"#,
         r##"{"name": "build_frontmatter", "args": {"name": "café", "created": "1:30", "updated": "# x", "desc": "\n  first\t\nsecond "}}"##,
         r#"{"name": "build_frontmatter", "args": {"name": "x", "created": "c", "updated": "u", "desc": "one\ntwo"}}"#,
         r#"{"name": "build_frontmatter", "args": {"name": "x", "created": "c", "updated": "u", "desc": "one\ntwo\u0085"}}"#,
-        overflow.as_str(),
         r#"{"name": "restamp_updated", "args": {"frontmatter": "---\r\nname: a\r\nupdated: &u !!str 2026 # kept\r\n  continued\r\n  # below\r\n---\r", "now": "2026\\n01"}}"#,
         r#"{"name": "restamp_updated", "args": {"frontmatter": "---\nname: é\n---", "now": "it's"}}"#,
         r#"{"name": "restamp", "args": {"frontmatter": "---\ncreated: \"a # b\" # c\nname: x\n---", "key": "created", "now": "null"}}"#,
@@ -735,7 +733,6 @@ fn a_writer_answers_as_python_does() -> TestResult {
     {"returned":"---\nname: café\ndesc: |2\n\n    first\n  second\ntags: []\nsources: []\ncreated: 1:30\nupdated: '# x'\n---"}
     {"returned":"---\nname: x\ndesc: |\n  one\n  two\ntags: []\nsources: []\ncreated: c\nupdated: u\n---"}
     {"returned":"---\nname: x\ndesc: \"one\\ntwo\\N\"\ntags: []\nsources: []\ncreated: c\nupdated: u\n---"}
-    {"raised":"OverflowError","text":"int too large to convert to float"}
     {"returned":"---\r\nname: a\r\nupdated: &u !!str 2026\\n01 # kept\r\n  # below\r\n---\r"}
     {"returned":"---\nname: é\nupdated: it's\n---"}
     {"returned":"---\ncreated: null # c\nname: x\n---"}
@@ -765,11 +762,10 @@ fn a_writer_answers_as_python_does() -> TestResult {
 /// unset category before one with a value; a name and a `desc` added, a plain
 /// name's tail comment and comment lines kept and a quoted empty `desc` filled,
 /// a `desc` of node properties alone filled behind them; v1's `IndexError` for
-/// a field on the last line of a block with no closing fence and its
-/// `OverflowError` for a name; the repair checked and as a planner checks and
-/// writes it, with the findings of the block given and of the block written and
-/// whether a planner repairs it, the `IndexError` of the repair and the
-/// `OverflowError` of the restamp; in a closed block whose body a line of
+/// a field on the last line of a block with no closing fence; the repair
+/// checked and as a planner checks and writes it, with the findings of the
+/// block given and of the block written and whether a planner repairs it, and
+/// the `IndexError` of the repair; in a closed block whose body a line of
 /// byte order marks opens, so that a strict reader names each key line at
 /// the line above it, v1's `IndexError` from the repair, from its check and
 /// from the restamp, and the field above the name written over (the answer
@@ -777,22 +773,11 @@ fn a_writer_answers_as_python_does() -> TestResult {
 /// no planner repairs; an aliased block kept as it is, a preamble,
 /// a key outside the grammar and the end of a document kept in place, and the
 /// keys of a block a strict reader rejects ordered by the line grammar; and a
-/// title kept, `null` quoted under a name with comments, the placeholder at the
-/// end of a block with no name and v1's `OverflowError` for a title. Each
-/// answer was checked against v1.
+/// title kept, `null` quoted under a name with comments and the placeholder at
+/// the end of a block with no name. Each answer was checked against v1.
 #[test]
 fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let over = format!("1{}.5", ":30".repeat(180));
-    let overflow_name = format!(
-        r#"{{"name": "repair_frontmatter", "args": {{"frontmatter": "---\nk: v\n---", "name": "{over}", "now": "x", "title": true, "category": true, "order": true}}}}"#
-    );
-    let overflow_now = format!(
-        r#"{{"name": "repaired", "args": {{"frontmatter": "---\nname: a\ndesc: d\ncreated: c\nupdated: u\n---", "name": "n", "now": "{over}", "title": true, "category": true, "order": true}}}}"#
-    );
-    let overflow_title = format!(
-        r#"{{"name": "seed_frontmatter_title", "args": {{"frontmatter": "---\nname: n\n---", "title": "{over}"}}}}"#
-    );
     let requests = [
         r#"{"name": "strip_blank_lines", "args": {"frontmatter": "---\na: |+\n  x\n\n\nb: 1\n\n---"}}"#,
         r#"{"name": "strip_blank_lines", "args": {"frontmatter": "---\na: |2\n   x\n     \nb: 1\n---"}}"#,
@@ -804,13 +789,11 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
         r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nname: old # tail\n  # below\n  more\ndesc: '' # d\n---", "name": "n", "now": "x", "title": false, "category": false, "order": false}}"#,
         r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nname: a\ndesc: &d !t\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repair_frontmatter", "args": {"frontmatter": "---\nk: v\nname:", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
-        overflow_name.as_str(),
         r#"{"name": "repair_frontmatter_checked", "args": {"frontmatter": "---\nk: v\n\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\nk: v\n\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\nname: [\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\nk: v\ndesc:", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\n{name: \"v\"}\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
-        overflow_now.as_str(),
         r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\nname: \"a\"\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nk: v\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---", "name": "a", "now": "x", "title": true, "category": true, "order": true}}"#,
@@ -824,7 +807,6 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
         r#"{"name": "seed_frontmatter_title", "args": {"frontmatter": "---\nname: n\ntitle: t\n---", "title": "x"}}"#,
         r#"{"name": "seed_frontmatter_title", "args": {"frontmatter": "---\nname: n # c\n  # d\nk: v\n---", "title": "null"}}"#,
         r#"{"name": "seed_frontmatter_title", "args": {"frontmatter": "---\nk: v\n---", "title": null}}"#,
-        overflow_title.as_str(),
         r#"{"name": "seed_frontmatter_title_checked", "args": {"frontmatter": "---\nname: n\n---", "title": "yes: no"}}"#,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
@@ -838,13 +820,11 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     {"returned":"---\nname: n # tail\n  # below\ndesc: ... # d\ncreated: x\nupdated: x\n---"}
     {"returned":"---\nname: n\ndesc: &d !t ...\ncreated: x\nupdated: x\n---"}
     {"raised":"IndexError","text":"list index out of range"}
-    {"raised":"OverflowError","text":"int too large to convert to float"}
     {"returned":["---\nname: n\ndesc: ...\nk: v\ncreated: x\nupdated: x\n---",false]}
     {"returned":["---\nname: n\ndesc: ...\nk: v\ncreated: x\nupdated: x\n---",false,[],[],true]}
     {"returned":["---\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[{"items":[2,"did not find expected node content","parse"],"~":"tuple"}],[],true]}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":["---\n{name: \"v\"}\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",true,[],[{"items":[3,"did not find expected <document start>","parse"],"~":"tuple"}],false]}
-    {"raised":"OverflowError","text":"int too large to convert to float"}
     {"raised":"IndexError","text":"list index out of range"}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":["---\n﻿﻿\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
@@ -858,7 +838,6 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     {"returned":"---\nname: n\ntitle: t\n---"}
     {"returned":"---\nname: n # c\n  # d\ntitle: 'null'\nk: v\n---"}
     {"returned":"---\nk: v\ntitle: null\n---"}
-    {"raised":"OverflowError","text":"int too large to convert to float"}
     {"returned":["---\nname: n\ntitle: 'yes: no'\n---",true]}
     "#);
     Ok(())

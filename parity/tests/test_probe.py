@@ -1796,7 +1796,7 @@ def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
         ),
         (
             'restamp_updated_checked',
-            {'frontmatter': whole, 'now': '1' + ':30' * 180 + '.5'},
+            {'frontmatter': '---\nname: n\nupdated:', 'now': 'x'},
         ),
     ]
     cases = [
@@ -1811,7 +1811,7 @@ def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
         {'returned': ['---\nname: n\nupdated: x\n---', True]},
         {'returned': [built, False]},
     ]
-    assert answers[3]['raised'] == 'OverflowError'
+    assert answers[3]['raised'] == 'IndexError'
     listed = reference.listing()
     assert listed['_fill_stamp_checked']['parameters'] == [
         'frontmatter',
@@ -1822,6 +1822,38 @@ def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
     assert listed['restamp_checked']['python'] == (
         'wiki.core.format.restamp+repair_breaks_frontmatter'
     )
+
+
+def test_function_that_takes_a_loader_is_given_the_one_v1_composes_with(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """v1's count of nesting stands behind its name without its loader parameter.
+
+    The reference side gives it the loader v1's reader of a block chooses,
+    so it is listed with the body alone and a request states no loader: a
+    body nested a level past the bound names its line, and one at the
+    bound none.
+    """
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    listed = reference.listing()['_nested_too_deep']
+    assert listed['parameters'] == ['body']
+    assert listed['python'] == 'wiki.core.format._nested_too_deep'
+    cases = [
+        probe.Case(
+            name='_nested_too_deep',
+            args={'body': f'a: 1\nk: {"[" * depth}x\n'},
+            source=probe.GENERATED,
+        )
+        for depth in (100, 101)
+    ]
+    assert reference.ask(cases) == [{'returned': None}, {'returned': 1}]
 
 
 def test_writer_is_held_to_its_checked_form(named: formatmap.Map) -> None:

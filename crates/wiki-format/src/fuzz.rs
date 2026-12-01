@@ -28,7 +28,6 @@ use crate::frontmatter::field_comments;
 use crate::frontmatter::field_value;
 use crate::frontmatter::flow_close;
 use crate::frontmatter::flow_depth;
-use crate::frontmatter::flow_depth_bounded;
 use crate::frontmatter::fold_lines;
 use crate::frontmatter::folds_structure;
 use crate::frontmatter::is_plain_safe;
@@ -188,8 +187,7 @@ fn read_line(line: &str, key: Option<&str>) {
     ran(line_value(line));
     for quote in [None, Some(Quote::Single), Some(Quote::Double)] {
         ran(uncommented(line, quote));
-        let from = FlowDepth { depth: 1, quote };
-        ran((flow_depth(line, from), flow_depth_bounded(line, from, 1)));
+        ran(flow_depth(line, FlowDepth { depth: 1, quote }));
     }
     ran((
         quote_close(line),
@@ -225,9 +223,7 @@ fn write(block: &Frontmatter, content: &str) {
             continue;
         };
         ran(repair_breaks_frontmatter(block, &repaired));
-        let restamped = repaired
-            .restamp_updated(NOW)
-            .expect("a stamp of digits should be no float a reader overflows on");
+        let restamped = repaired.restamp_updated(NOW);
         ran(repair_breaks_frontmatter(block, &restamped));
         ran(restamped.order().strip_blank_lines().issues());
     }

@@ -109,8 +109,6 @@ pub(in crate::command::probe) const ENTRIES: &[PatternEntry] = &[
     gateway!(PROPERTIES_THEN_BLANK),
     gateway!(DOUBLE_QUOTED_ESCAPE),
     gateway!(PROPERTIES_RUN),
-    gateway!(INDICATOR_CHAIN),
-    gateway!(COMMENTED_BLOCK_HEADER),
     gateway!(ITEM_MARKERS),
     gateway!(KEY_PREFIX),
     gateway!(BARE_BLOCK_HEADER),

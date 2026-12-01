@@ -225,12 +225,8 @@ rust = "wiki_format::frontmatter::grammar::properties"
 probe = "_properties"
 
 [function."wiki.core.format._flow_depth"]
-rust = [
-    "wiki_format::frontmatter::grammar::flow_depth",
-    "wiki_format::frontmatter::grammar::flow_depth_bounded",
-]
+rust = "wiki_format::frontmatter::grammar::flow_depth"
 probe = "_flow_depth"
-note = "Split in two at the optional bound, which every caller gives as a fixed value or not at all."
 
 [function."wiki.core.format._nested_too_deep"]
 rust = "wiki_format::frontmatter::block::nested_too_deep"
@@ -631,7 +627,6 @@ sites = [
     "wiki.core.format._collection_text",
     "wiki.core.format._field_span",
     "wiki.core.format._is_valueless",
-    "wiki.core.format._nested_too_deep",
     "wiki.core.format.repair_breaks_frontmatter",
 ]
 rust = "wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"
@@ -700,18 +695,6 @@ literal = '\s*((?:[&!]\S*\s*)+)'
 sites = ["wiki.core.format._properties"]
 rust = "wiki_format::patterns::PROPERTIES_RUN"
 probe = "PROPERTIES_RUN"
-
-[[pattern]]
-literal = '\s*((?:[-?]\s+)*)'
-sites = ["wiki.core.format._nested_too_deep"]
-rust = "wiki_format::patterns::INDICATOR_CHAIN"
-probe = "INDICATOR_CHAIN"
-
-[[pattern]]
-literal = '[|>][-+0-9]*(?:[ \t]+#.*)?'
-sites = ["wiki.core.format._nested_too_deep"]
-rust = "wiki_format::patterns::COMMENTED_BLOCK_HEADER"
-probe = "COMMENTED_BLOCK_HEADER"
 
 [[pattern]]
 literal = '^(?:-[ \t]+)+'

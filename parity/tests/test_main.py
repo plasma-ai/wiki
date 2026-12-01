@@ -633,8 +633,8 @@ def test_registry_command_proves_the_classifiers(
 
     Every fixture of a classifier is excused under its entry or reported,
     as its tree's check expects, and the result file holds both lists with
-    the status of every entry. An entry that names no test yet is printed
-    and fails the command only under ``--release``.
+    the status of every entry. An entry that is proposed or names no test
+    yet is printed and fails the command only under ``--release``.
     """
     corpora = _corpora_file(tmp_path, corpus)
     out = tmp_path / 'out'
@@ -646,7 +646,9 @@ def test_registry_command_proves_the_classifiers(
     ]
     assert cli.main(argv) == 0
     waits = [
-        line for line in capsys.readouterr().out.splitlines() if 'names no' in line
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith('registry: ')
     ]
     document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
     entries = registry.load()

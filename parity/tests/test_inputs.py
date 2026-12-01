@@ -144,7 +144,6 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.BLOCK_LINES,
         inputs.BODY,
         inputs.DEPTH,
-        inputs.BOUND,
         inputs.QUOTE,
         inputs.NULLS,
         inputs.SCALAR,
@@ -1042,9 +1041,10 @@ def test_scalars_meet_each_limit_of_the_loader() -> None:
 
     The resolver's first character decides a line break alone, the null
     words before a line break and the empty text, so each run draws them. A
-    sexagesimal float overflows at 174 colons and a run of decimal digits
-    at 4,301, so both sides of each are drawn. A value is quoted with
-    escapes or doubled quotes, and opens or ends with white space.
+    sexagesimal float is past a double at 174 colons, where a writer quotes
+    it, and a run of decimal digits past an integer at 4,301, so both sides
+    of each are drawn. A value is quoted with escapes or doubled quotes, and
+    opens or ends with white space.
     """
     generator = random.Random('0/quote')
     drawn = [inputs.scalar(generator, ()) for _ in range(5 * _DRAWS)]
@@ -1104,28 +1104,76 @@ def test_blocks_meet_what_a_strict_reader_finds_in_one() -> None:
 
 
 def test_bodies_nest_either_side_of_the_deepest_v1_reads() -> None:
-    """Drawn bodies nest to the deepest level v1 reads and one past it, in each form that nests.
+    """Drawn bodies nest to the deepest level v1 reads and past it, in each form that nests.
 
-    The nest is of brackets on one line and across two, of the indicators
-    of items and of explicit keys, and inside a quoted scalar, a block
-    scalar and a comment, which v1 does not count. A body ends with a
-    newline, as the one v1 hands its reader does, but for a few.
+    v1 counts every collection from the root, so a nest opens the levels
+    either side of the bound below the root and below one level more. It
+    is of brackets on one line, across two and one to a line, of the
+    indicators of items and of explicit keys and of indentation alone,
+    under each kind of key and item, behind an anchor on the line above,
+    in a second document and across a line break of the parser's own;
+    inside a quoted scalar, a block scalar and a comment and behind a
+    no-break space, which v1 does not count; and behind a tag directive or
+    a tag that is no UTF-8, where v1's count ends, a tag on the collection
+    at the bound or next to it among them. A nest of two
+    halves often splits at the bound, and some open every level at column
+    0 behind a byte order mark or two. A body ends with a newline, as the
+    one v1 hands its reader does, but for a few.
     """
     generator = random.Random('0/_nested_too_deep')
-    drawn = [inputs.body(generator, ()) for _ in range(5 * _DRAWS)]
+    drawn = [inputs.body(generator, ()) for _ in range(20 * _DRAWS)]
     for opened in ('[', '{a: ', '- ', '? '):
         runs = {
             len(run) // len(opened)
             for value in drawn
             for run in re.findall(f'(?:{re.escape(opened)})+', value)
         }
-        assert {100, 101} <= runs, opened
+        assert {100, 101, 102} <= runs, opened
+    indented = {
+        value.count(':\n')
+        for value in drawn
+        if re.search(r'(?m)^a0:\n a1:\n  a2:\n(?: +a\d:\n)+ +x?$', value)
+    }
+    assert {100, 101, 102} <= indented
     reached = (
         r'(?m)^k: \[+\n  \[+x',
+        r'(?m)^k:\n(?:  \[\n){99,}  x',
+        r'(?m)^k:\r\n(?:  \{a: \r\n){99,}  x',
+        r'(?m)^k:\n  &a [\[{]',
+        r'(?m)^k: \[* &a\n  \[',
+        r'(?m)^k: \[{100} &a\n  \[',
+        r'(?m)^k: (?:\{a: ){100}\n  !t\n  \{',
+        r'\A(?:\[\n){102,}x',
+        r'\A\ufeff(?:\[\n){102,}x',
+        r'\A\ufeff\ufeff(?:\{a: \n){102,}x',
+        r'(?m)^k: (?:\{a: )*\n  !t\n  \{',
+        r'(?m)^k:\n- a: v\n  l: \[{99,}',
+        r'(?m)^k:\n- a: v\n  l:\n(?:    \[\n){99,}',
+        r'(?m)^k:\n-\n  \[{99,}',
+        r'(?m)^\? k\n: (?:- ){99,}x',
+        r'(?m)^\? \[{99,}x',
+        r'(?m)^a:b: [\[{]',
+        r'(?m)^"a\\"b": [\[{]',
+        r"(?m)^'a''b': [\[{]",
+        r'(?m)^\{a: b\}:\n  [\[{]',
+        r'(?m)^\{"a\}": b\}: [\[{]',
+        r'(?m)^a: 1\n---\nk: [\[{]',
+        r'(?m)^--- \{k: [\[{]',
+        r'(?m)^k: b\t#c\nj: [\[{]',
+        r'(?m)^k:\n-\x85(?:- ){99,}x',
+        r'(?m)^k:\n(?:- )*\u2028(?:- )*x',
         r'(?m)^k: "\[{99,}"$',
+        r'(?m)^k: "a\n\[{99,} b"$',
         r'(?m)^k: \|\n  \[{99,}$',
         r'(?m)^# \[{99,}$',
-        r'(?m)^ {29}a\d:\n {30}- \[{99,}',
+        r'(?m)^k: a:\xa0\[{99,}$',
+        r'(?m)^a\xa0#b: [\[{]',
+        r'(?m)^%TAG !e! tag:%C0%80\n--- \{k: [\[{]',
+        r'(?m)^a: !<%C0%80> x\nk: [\[{]',
+        r'(?m)^k: \[{100}!<%C0%80> \[',
+        r'(?m)^k: (?:\{a: ){100}!<%C0%80> \{',
+        r'(?m)^k: \[*!<%FF> \[',
+        r'(?m)^ {29}a\d:\n {30}- \[{60,}x',
     )
     for pattern in reached:
         assert any(re.search(pattern, value) for value in drawn), pattern
@@ -1206,7 +1254,7 @@ def test_read_blocks_meet_what_the_readers_of_a_field_tell_apart() -> None:
     header of a block scalar and no closing fence.
     """
     generator = random.Random('0/f')
-    drawn = [inputs.read_block(generator, ()) for _ in range(_DRAWS)]
+    drawn = [inputs.read_block(generator, ()) for _ in range(5 * _DRAWS)]
     lines = [line for value in drawn for line in value.split('\n')]
     assert any(re.fullmatch(r'\w+: "[^"]*\\[tfx0][^"]*"', line) for line in lines)
     assert any(re.fullmatch(r'desc: \S+ # c', line) for line in lines)
@@ -1348,7 +1396,7 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
         'changed', 'folded', 'unplanned', 'unset',
     }  # fmt: skip
     assert forms['planned'] > forms['other options']
-    raised = {'raised': 'OverflowError', 'text': 'int too large to convert to float'}
+    raised = {'raised': 'IndexError', 'text': 'list index out of range'}
     for _ in range(50):
         asked, case = _drive(generator, known, {}, lambda question: raised)
         if asked:

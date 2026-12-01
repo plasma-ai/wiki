@@ -15,6 +15,5 @@ wiki-pytext.workspace = true
 wiki-yaml.workspace = true
 
 [dev-dependencies]
-anyhow.workspace = true
 proptest.workspace = true
 test-case.workspace = true

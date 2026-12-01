@@ -10,13 +10,10 @@
 
 use proptest::prelude::*;
 use test_case::test_case;
-use wiki_format::ConstructError;
 use wiki_format::Frontmatter;
 use wiki_format::RepairError;
 use wiki_format::RepairOptions;
 use wiki_pytext::text;
-
-use crate::support::TestResult;
 
 /// Returns the pieces a drawn block is made of: fences, the keys of the
 /// stamps and their colons, values a writer fills, keeps or replaces,
@@ -141,10 +138,9 @@ fn keeps_outside(written: &str, text: &str, start: usize, end: usize) -> Result<
 }
 
 proptest! {
-    /// Checks that every writer takes any block, key and stamp, failing on
-    /// none but a stamp a strict reader's constructor overflows on, and
-    /// that a stamp written into a block leaves its bytes outside the field
-    /// of the key, or outside the place a missing one is added.
+    /// Checks that every writer takes any block, key and stamp, and that a
+    /// stamp written into a block leaves its bytes outside the field of the
+    /// key, or outside the place a missing one is added.
     #[test]
     fn no_block_panics_a_writer_and_each_keeps_what_lies_outside_its_field(
         text in block(),
@@ -153,14 +149,8 @@ proptest! {
     ) {
         let block = Frontmatter::new(&text);
         for (key, before) in [("created", Some("updated")), ("updated", None), ("name", Some("k"))] {
-            let (restamped, filled) = match (block.restamp(key, &now), block.fill_stamp(key, &now, before)) {
-                (Ok(restamped), Ok(filled)) => (restamped, filled),
-                (restamped, filled) => {
-                    prop_assert!(restamped.err().is_none_or(|error| error == ConstructError::FloatOverflow));
-                    prop_assert!(filled.err().is_none_or(|error| error == ConstructError::FloatOverflow));
-                    continue;
-                }
-            };
+            let restamped = block.restamp(key, &now);
+            let filled = block.fill_stamp(key, &now, before);
             if let Some(span) = block.field_span(key) {
                 keeps_outside(restamped.as_str(), &text, span.start, span.end)?;
                 keeps_outside(filled.as_str(), &text, span.start, span.end)?;
@@ -171,18 +161,15 @@ proptest! {
                 keeps_outside(filled.as_str(), &text, at, at)?;
             }
         }
-        let built = wiki_format::build_frontmatter(&now, &now, &now, &desc);
-        prop_assert!(built.err().is_none_or(|error| error == ConstructError::FloatOverflow));
+        let _ = wiki_format::build_frontmatter(&now, &now, &now, &desc);
     }
 }
 
 proptest! {
-    /// Checks that no block, name or stamp panics a writer of the repair, that
-    /// the repair fails on none but a value a strict reader's constructor
-    /// overflows on and a field that spans no line, that the strip of blank
-    /// lines keeps every other line in its order, and that the order of the
-    /// fields of a block of more than one line moves its lines and keeps
-    /// every one of them.
+    /// Checks that no block, name or stamp panics a writer of the repair,
+    /// that the strip of blank lines keeps every other line in its order, and
+    /// that the order of the fields of a block of more than one line moves
+    /// its lines and keeps every one of them.
     #[test]
     fn no_block_panics_a_repair_and_each_writer_keeps_its_lines(
         text in repaired_block(),
@@ -194,10 +181,7 @@ proptest! {
         let block = Frontmatter::new(&text);
         let (title_unset, category, order) = options;
         let options = RepairOptions { title: title_unset, category, order };
-        match block.repair(&name, &now, options) {
-            Ok(_) | Err(RepairError::Construct(ConstructError::FloatOverflow) | RepairError::NoKeyLine(_)) => {}
-            Err(error) => prop_assert!(false, "{error:?} of {text:?}"),
-        }
+        let _ = block.repair(&name, &now, options);
         let stripped = block.strip_blank_lines();
         let mut kept = stripped.as_str().split('\n');
         for line in text.split('\n') {
@@ -213,11 +197,10 @@ proptest! {
             moved.sort_unstable();
             prop_assert_eq!(lines, moved);
         }
-        let seeded = match &title {
+        let _ = match &title {
             Some(title) => block.seed_title(title),
-            None => Ok(block.seed_title_placeholder()),
+            None => block.seed_title_placeholder(),
         };
-        prop_assert!(seeded.err().is_none_or(|error| error == ConstructError::FloatOverflow));
     }
 }
 
@@ -267,11 +250,10 @@ fn a_repair_writes_where_every_key_line_it_edits_holds_a_colon(text: &str, title
 /// closed block whose body a byte order mark opens.
 #[test_case("---\nname: a\nupdated:"; "on the last line of an open block")]
 #[test_case("---\n\u{feff}\u{feff}\nname: n\ncreated: c\n  more\nupdated: u\n---"; "a line early in a closed block")]
-fn a_field_whose_key_line_holds_no_colon_is_left_as_it_is(text: &str) -> TestResult {
+fn a_field_whose_key_line_holds_no_colon_is_left_as_it_is(text: &str) {
     let block = Frontmatter::new(text);
     let field = block.field_text("updated").unwrap_or_default();
     assert!(!field.split('\n').next().unwrap_or_default().contains(':'));
-    assert_eq!(block.restamp_updated("2026-01-02")?, block);
-    assert_eq!(block.fill_stamp("updated", "2026-01-02", None)?, block);
-    Ok(())
+    assert_eq!(block.restamp_updated("2026-01-02"), block);
+    assert_eq!(block.fill_stamp("updated", "2026-01-02", None), block);
 }

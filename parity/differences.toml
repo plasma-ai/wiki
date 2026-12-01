@@ -167,3 +167,24 @@ status = "approved"
 question = [7]
 check = "test"
 tests = []
+
+[D11]
+scope = """
+A block behind a `%TAG` directive whose prefix spells no UTF-8, with \
+collections nested so deep that v1's composer runs out of the interpreter's \
+stack: some tens of thousands of levels. v1 reports `collections nested too \
+deep to read`, or its interpreter crashes; the Rust engine composes the block \
+with no finding. Below that depth the two agree.\
+"""
+reason = """
+v1's answer turns on the interpreter's stack, not on the text, so no fixed \
+depth names it. The alternative to the entry is a 1.x change that refuses \
+such a block in v1's bound on nesting, which the Rust engine would then \
+follow.\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-format::it block::block_behind_a_tag_directive_that_does_not_decode_composes_at_any_depth",
+]

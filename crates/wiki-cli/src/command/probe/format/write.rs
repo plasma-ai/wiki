@@ -25,7 +25,6 @@ use wiki_format::RepairOptions;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::format::block;
-use crate::command::probe::format::scalar;
 use crate::command::probe::format::span;
 use crate::command::probe::past_list;
 use crate::command::probe::request::Arguments;
@@ -168,8 +167,10 @@ fn build_frontmatter(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRe
     let created = arguments.text("created")?;
     let updated = arguments.text("updated")?;
     let desc = arguments.text("desc")?;
-    let built = wiki_format::build_frontmatter(name, created, updated, desc);
-    Ok(written(Frontmatter::new(EMPTY), built))
+    Ok(Written::Block {
+        before: Frontmatter::new(EMPTY),
+        after: wiki_format::build_frontmatter(name, created, updated, desc),
+    })
 }
 
 fn strip_blank_lines(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
@@ -197,7 +198,6 @@ fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), Inval
             before: block,
             after,
         },
-        Err(RepairError::Construct(error)) => Written::Raised(scalar::raised(error)),
         Err(RepairError::NoKeyLine(_)) => Written::Raised(past_list()),
     };
     Ok((written, now))
@@ -221,10 +221,7 @@ fn repaired(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     if splits_its_key_line(&after, "updated") {
         return Ok(past_list());
     }
-    let restamped = match after.restamp_updated(now) {
-        Ok(restamped) => restamped,
-        Err(error) => return Ok(scalar::raised(error)),
-    };
+    let restamped = after.restamp_updated(now);
     if span::splits_past_a_key_line(&before, &restamped) {
         return Ok(past_list());
     }
@@ -256,11 +253,14 @@ fn order(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> 
 /// Seeds the title of a request, or the placeholder where it gives none.
 fn seed_title(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
-    let seeded = match arguments.optional_text("title")? {
+    let after = match arguments.optional_text("title")? {
         Some(title) => block.seed_title(title),
-        None => Ok(block.seed_title_placeholder()),
+        None => block.seed_title_placeholder(),
     };
-    Ok(written(block, seeded))
+    Ok(Written::Block {
+        before: block,
+        after,
+    })
 }
 
 fn restamp_updated(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
@@ -269,8 +269,11 @@ fn restamp_updated(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequ
     if splits_its_key_line(&block, "updated") {
         return Ok(Written::Raised(past_list()));
     }
-    let restamped = block.restamp_updated(now);
-    Ok(written(block, restamped))
+    let after = block.restamp_updated(now);
+    Ok(Written::Block {
+        before: block,
+        after,
+    })
 }
 
 fn restamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
@@ -280,8 +283,11 @@ fn restamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError
     if splits_its_key_line(&block, key) {
         return Ok(Written::Raised(past_list()));
     }
-    let restamped = block.restamp(key, now);
-    Ok(written(block, restamped))
+    let after = block.restamp(key, now);
+    Ok(Written::Block {
+        before: block,
+        after,
+    })
 }
 
 fn fill_stamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
@@ -292,20 +298,11 @@ fn fill_stamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestEr
     if splits_its_key_line(&block, key) {
         return Ok(Written::Raised(past_list()));
     }
-    let filled = block.fill_stamp(key, now, before);
-    Ok(written(block, filled))
-}
-
-/// Returns what a writer did, from the block it was given and what it
-/// returned.
-fn written(
-    before: Frontmatter,
-    after: Result<Frontmatter, wiki_format::ConstructError>,
-) -> Written {
-    match after {
-        Ok(after) => Written::Block { before, after },
-        Err(error) => Written::Raised(scalar::raised(error)),
-    }
+    let after = block.fill_stamp(key, now, before);
+    Ok(Written::Block {
+        before: block,
+        after,
+    })
 }
 
 /// Returns whether v1 splits the key line of the field of `key` past its

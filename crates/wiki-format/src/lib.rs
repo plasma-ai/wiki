@@ -45,7 +45,6 @@ pub use crate::frontmatter::field_comments;
 pub use crate::frontmatter::field_value;
 pub use crate::frontmatter::flow_close;
 pub use crate::frontmatter::flow_depth;
-pub use crate::frontmatter::flow_depth_bounded;
 pub use crate::frontmatter::fold_lines;
 pub use crate::frontmatter::folds_structure;
 pub use crate::frontmatter::is_plain_safe;

@@ -5,10 +5,11 @@
 //! blocks and on every block of the corpora. These tests pin the rest: that
 //! no text panics and every line a block names is a line of its text, both
 //! sides of the bound on nesting, what a line is counted from and which line
-//! a key names, that a text nests as deep as it likes where the bound counts
-//! no level, and that the clones of a value share what is composed. Two
-//! tables reach each form of a finding and each line the bound reads past,
-//! with v1's answers, so the suite meets every path the differential holds.
+//! a key names, that a text nests as deep as it likes where the count of the
+//! bound ends early, and that the clones of a value share what is composed.
+//! Two tables reach each form of a finding and each shape the bound counts
+//! or reads past, with v1's answers, so the suite meets every path the
+//! differential holds.
 
 use std::ptr;
 use std::thread;
@@ -125,11 +126,16 @@ struct Nesting {
 }
 
 /// The forms of nesting the bound counts.
-const NESTINGS: [Nesting; 3] = [
+const NESTINGS: [Nesting; 4] = [
     Nesting {
         name: "flow sequence",
         opened: "[",
         closed: "]",
+    },
+    Nesting {
+        name: "flow mapping",
+        opened: "{a: ",
+        closed: "}",
     },
     Nesting {
         name: "sequence items",
@@ -265,45 +271,422 @@ fn each_form_of_a_finding_is_raised_as_v1_raises_it() {
     assert_eq!(wrong, Vec::<&str>::new());
 }
 
-/// A body with the line where v1 finds its collections nested too deep.
+/// A body below the name of a block, with the line of the file where v1
+/// finds its collections nested too deep, or `None` where v1 reads it.
 struct Depth {
     name: &'static str,
     body: String,
-    deep: Option<usize>,
+    line: Option<usize>,
 }
 
-/// Checks the lines the bound reads past, the body of a block scalar and a
-/// value that continues below its key, and a flow collection open across
-/// lines, against the line v1 answers.
+impl Depth {
+    fn new(name: &'static str, body: String, line: Option<usize>) -> Self {
+        Self { name, body, line }
+    }
+}
+
+/// Checks the bound on each shape v1 counts a level of, at the bound and
+/// past it, and on each text v1 counts none in, against the one finding v1
+/// raises or the none: a collection past the bound whatever spells it and
+/// whatever key stands above it, a block that nests to the bound, and
+/// brackets and dashes that a scalar or a comment holds.
 #[test]
-fn nesting_is_counted_across_the_lines_v1_counts_it_on() {
-    let opened = "[".repeat(MAX_NESTING);
-    let closed = "]".repeat(MAX_NESTING);
+fn nesting_is_counted_in_every_shape_v1_counts_it_in() {
+    let bound = MAX_NESTING;
+    let deep = bound + 1;
+    let past_cap = 1_001;
+    let sequence = |depth: usize| format!("{}x{}", "[".repeat(depth), "]".repeat(depth));
+    let mapping = |depth: usize| format!("{}x{}", "{a: ".repeat(depth), "}".repeat(depth));
+    let on_each_line = |indent: &str, depth: usize| {
+        let opened = format!("{indent}{{a: \n").repeat(depth);
+        format!("{opened}{indent}x{}", "}".repeat(depth))
+    };
+    let indented = |levels: usize| {
+        let keys: Vec<String> = (0..levels)
+            .map(|level| format!("{}k{level}:", " ".repeat(level)))
+            .collect();
+        keys.join("\n")
+    };
+    let block_body = |indent: &str| vec![format!("{indent}[ x"); deep].join("\n");
+    let brackets = "[".repeat(deep);
+    let items = "- ".repeat(deep);
     let rows = [
-        Depth {
-            name: "body of a block scalar",
-            body: format!("k: |\n  {opened}[\n"),
-            deep: None,
-        },
-        Depth {
-            name: "value continued below its key",
-            body: format!("k: v\n  {opened}[\n"),
-            deep: None,
-        },
-        Depth {
-            name: "flow collection open across lines",
-            body: format!("k: [\n  a,\n  {opened}x{closed}]\n"),
-            deep: Some(2),
-        },
-        Depth {
-            name: "flow collection closed above the bound",
-            body: format!("k: [\n  a]\nj: {opened}x{closed}\n"),
-            deep: None,
-        },
+        // A collection past the bound, whatever its shape or the key above
+        // it.
+        Depth::new(
+            "flow sequence",
+            format!("desc: {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new("flow mapping", format!("desc: {}", mapping(deep)), Some(3)),
+        Depth::new("item chain", format!("tags:\n{items}x"), Some(4)),
+        Depth::new(
+            "explicit key chain",
+            format!("tags:\n  {}x", "? ".repeat(deep)),
+            Some(4),
+        ),
+        Depth::new(
+            "apostrophe before deep",
+            format!("desc: rock 'n roll\ntags: {}", sequence(deep)),
+            Some(4),
+        ),
+        Depth::new(
+            "flow mapping opened on each line",
+            format!("desc:\n{}", on_each_line("  ", deep)),
+            Some(3 + deep),
+        ),
+        Depth::new(
+            "flow mapping opening its line",
+            format!("desc:\n  {}", mapping(deep)),
+            Some(4),
+        ),
+        Depth::new(
+            "anchored flow mapping opening its line",
+            format!("desc:\n  &k {}", mapping(deep)),
+            Some(4),
+        ),
+        Depth::new(
+            "flow sequence as explicit key",
+            format!("? {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new(
+            "flow sequence under a later key of an item",
+            format!("tags:\n- k: v\n  l: {}", sequence(deep)),
+            Some(5),
+        ),
+        // The item's sequence and mapping are two of the levels.
+        Depth::new(
+            "flow mapping opened on each line under a later key of an item",
+            format!("tags:\n- k: v\n  l:\n{}", on_each_line("    ", deep)),
+            Some(5 + deep - 2),
+        ),
+        Depth::new(
+            "flow sequence of bound depth under a later key of an item",
+            format!("tags:\n- k: v\n  l: {}", sequence(bound)),
+            Some(5),
+        ),
+        Depth::new(
+            "flow sequence of bound depth under an item",
+            format!("tags:\n- {}", sequence(bound)),
+            Some(4),
+        ),
+        Depth::new(
+            "flow sequence under an empty item",
+            format!("tags:\n-\n  {}", sequence(deep)),
+            Some(5),
+        ),
+        Depth::new(
+            "item chain under a nested item",
+            format!("tags:\n- - x\n  {items}x"),
+            Some(5),
+        ),
+        Depth::new(
+            "flow sequence under a key after a block scalar of an item",
+            format!("tags:\n- k: |\n    x\n  l: {}", sequence(deep)),
+            Some(6),
+        ),
+        Depth::new(
+            "flow sequence as explicit value",
+            format!("? k\n: {}", sequence(deep)),
+            Some(4),
+        ),
+        Depth::new(
+            "item chain as explicit value",
+            format!("? k\n: {items}x"),
+            Some(4),
+        ),
+        Depth::new(
+            "flow sequence under a key holding a colon",
+            format!("a:b: {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new(
+            "flow mapping opened on each line under a key holding a colon",
+            format!("a:b:\n{}", on_each_line("  ", deep)),
+            Some(3 + deep),
+        ),
+        Depth::new(
+            "flow sequence under a double-quoted key",
+            format!("\"a\\\"b\": {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new(
+            "flow sequence under a single-quoted key",
+            format!("'a''b': {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new(
+            "flow sequence under a flow key",
+            format!("{{a: b}}:\n  {}", sequence(deep)),
+            Some(4),
+        ),
+        Depth::new(
+            "flow mapping opened on each line under a flow key",
+            format!("{{a: b}}:\n{}", on_each_line("  ", deep)),
+            Some(3 + deep),
+        ),
+        Depth::new(
+            "flow sequence under a flow key holding a quoted bracket",
+            format!("{{\"a}}\": b}}: {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new(
+            "flow mapping continued past the bound after a plain value",
+            format!("desc:\n  {{a: x,\n    b: {}}}", sequence(bound)),
+            Some(5),
+        ),
+        Depth::new(
+            "flow mapping continued past the bound after a bracket",
+            format!(
+                "desc:\n  {{a: [\n    {}x{}}}",
+                "[".repeat(bound - 1),
+                "]".repeat(bound)
+            ),
+            Some(5),
+        ),
+        Depth::new(
+            "mapping nested by indentation",
+            indented(deep + 1),
+            Some(3 + deep),
+        ),
+        Depth::new(
+            "flow sequence after a quoted continuation closes",
+            format!("desc: \"a\nb\"\ntags: {}", sequence(deep)),
+            Some(5),
+        ),
+        // Past the 1,000 levels at which a later libyaml stops.
+        Depth::new(
+            "flow sequence past a later libyaml's cap",
+            format!("desc: {}", sequence(past_cap)),
+            Some(3),
+        ),
+        Depth::new(
+            "flow sequence past the cap after a tab before a comment",
+            format!("desc: b\t#c\ntags: {}", sequence(past_cap)),
+            Some(4),
+        ),
+        Depth::new(
+            "flow sequence past the cap after a tab in a flow sequence",
+            format!("desc: [x,\ty]\ntags: {}", sequence(past_cap)),
+            Some(4),
+        ),
+        // U+0085 and a carriage return with its line feed break a line, and
+        // a no-break space separates nothing.
+        Depth::new(
+            "flow sequence under a key holding a no-break space and hash",
+            format!("a\u{a0}#b: {}", sequence(deep)),
+            Some(3),
+        ),
+        Depth::new(
+            "item chain after a next-line break",
+            format!("tags:\n-\u{85}{items}x"),
+            Some(4),
+        ),
+        Depth::new(
+            "flow mapping opened on each CRLF line",
+            format!(
+                "desc:\r\n{}  x{}",
+                "  {a:\r\n".repeat(deep),
+                "}".repeat(deep)
+            ),
+            Some(3 + deep),
+        ),
+        Depth::new(
+            "flow sequence under a flow key holding a no-break space and hash",
+            format!("{{a: b\u{a0}#c}}: {}", sequence(deep)),
+            Some(3),
+        ),
+        // Nesting exactly at the bound.
+        Depth::new("at the bound", format!("tags: {}", sequence(bound)), None),
+        Depth::new(
+            "at the bound with another collection",
+            format!("tags: {}\nmore: [x]", sequence(bound)),
+            None,
+        ),
+        Depth::new(
+            "flow sequence left open at the bound",
+            format!(
+                "desc:\n  {}\n  x{}\nmore: [x]",
+                "[".repeat(bound),
+                "]".repeat(bound)
+            ),
+            None,
+        ),
+        Depth::new(
+            "flow mapping opening its line at the bound",
+            format!("desc:\n  {}\nmore: [x]", mapping(bound)),
+            None,
+        ),
+        Depth::new(
+            "flow mapping opened on each line at the bound",
+            format!("desc:\n{}\nmore: [x]", on_each_line("  ", bound)),
+            None,
+        ),
+        Depth::new(
+            "item chain at the bound",
+            format!("tags:\n{}x\nmore: [x]", "- ".repeat(bound)),
+            None,
+        ),
+        Depth::new(
+            "item chain as explicit value at the bound",
+            format!("? k\n: {}x\nmore: [x]", "- ".repeat(bound)),
+            None,
+        ),
+        Depth::new(
+            "at the bound under a later key of an item",
+            format!("tags:\n- k: v\n  l: {}", sequence(bound - 2)),
+            None,
+        ),
+        Depth::new(
+            "mapping nested by indentation at the bound",
+            indented(deep),
+            None,
+        ),
+        Depth::new(
+            "item chain split by a line separator",
+            format!(
+                "tags:\n{}\u{2028}{}x",
+                "- ".repeat(bound),
+                "- ".repeat(bound)
+            ),
+            None,
+        ),
+        Depth::new(
+            "at the bound after a flow key holding a no-break space and hash",
+            format!("tags:\n  {{a: b\u{a0}#c}}: x\nmore: {}", sequence(bound)),
+            None,
+        ),
+        Depth::new(
+            "at the bound after a flow sequence holding a no-break space and quote",
+            format!("desc: [\u{a0}\"a]\nmore: \"x\"\nlast: {}", sequence(bound)),
+            None,
+        ),
+        // Brackets and dashes held as text: block scalars, continued values,
+        // quotes, comments and no-break spaces.
+        Depth::new(
+            "brackets in plain value",
+            format!("desc: a {brackets}"),
+            None,
+        ),
+        Depth::new(
+            "brackets in block body",
+            format!("desc: |\n{}", block_body("  ")),
+            None,
+        ),
+        Depth::new("chain in block body", format!("desc: |\n  {items}x"), None),
+        Depth::new(
+            "brackets in continuation",
+            format!("desc: plain\n  {brackets}"),
+            None,
+        ),
+        Depth::new(
+            "brackets in block body of an item",
+            format!("tags:\n- k: |\n{}\n  l: x", block_body("    ")),
+            None,
+        ),
+        Depth::new(
+            "brackets in block body under a flow key",
+            format!("tags:\n  [k]: |\n{}", block_body("    ")),
+            None,
+        ),
+        Depth::new(
+            "brackets in continuation of an anchored key",
+            format!("tags:\n- &a k: plain\n   {brackets}"),
+            None,
+        ),
+        Depth::new(
+            "brackets in quoted continuation",
+            format!("desc: \"a\n  {brackets}\""),
+            None,
+        ),
+        Depth::new(
+            "brackets in quoted continuation at the key column of an item",
+            format!("tags:\n- k: \"a\n  {brackets} b\""),
+            None,
+        ),
+        Depth::new(
+            "brackets in single-quoted continuation at the key column of an item",
+            format!("tags:\n- k: 'a\n  {brackets} b'"),
+            None,
+        ),
+        Depth::new(
+            "item chain in quoted continuation at the key column of an item",
+            format!("tags:\n- k: \"a\n  {items}b\""),
+            None,
+        ),
+        Depth::new(
+            "brackets in quoted continuation at the column of a nested item",
+            format!("tags:\n- - \"a\n  {brackets} b\""),
+            None,
+        ),
+        Depth::new(
+            "brackets in quoted continuation at column 0",
+            format!("desc: \"a\n{brackets} b\""),
+            None,
+        ),
+        Depth::new(
+            "brackets after a doubled quote in single-quoted continuation",
+            format!("desc: 'a\n''\n{brackets}'"),
+            None,
+        ),
+        Depth::new(
+            "brackets after an escaped quote in quoted continuation",
+            format!("desc: \"a\n\\\"\n{brackets}\""),
+            None,
+        ),
+        Depth::new(
+            "brackets in quote left open in a flow mapping",
+            format!("desc: {{\"x}}: {brackets}\n  \"}}"),
+            None,
+        ),
+        Depth::new(
+            "brackets in comment",
+            format!("tags: # see: {brackets}"),
+            None,
+        ),
+        Depth::new(
+            "brackets in comment in a flow mapping",
+            format!("desc: {{a: b # }}: {brackets}\n  }}"),
+            None,
+        ),
+        Depth::new(
+            "brackets after a colon and no-break space in plain value",
+            format!("desc: a:\u{a0}{brackets}"),
+            None,
+        ),
+        Depth::new(
+            "brackets after a colon and ideographic space in plain value",
+            format!("desc: a:\u{3000}{brackets}"),
+            None,
+        ),
+        Depth::new(
+            "brackets after a dash and no-break space in plain value",
+            format!("desc: -\u{a0}{brackets}"),
+            None,
+        ),
+        Depth::new(
+            "item chain in plain value after a dash and no-break space",
+            format!("tags:\n- -\u{a0}{items}x"),
+            None,
+        ),
+        Depth::new(
+            "brackets in plain value led by a no-break space",
+            format!("tags:\n-\n \u{a0}{brackets}x"),
+            None,
+        ),
     ];
     let wrong: Vec<&str> = rows
         .iter()
-        .filter(|row| wiki_format::nested_too_deep(&row.body) != row.deep)
+        .filter(|row| {
+            let refusal = row.line.map(|line| BlockIssue {
+                line,
+                reason: "collections nested deeper than 100 levels".to_owned(),
+                cause: IssueCause::Parse,
+            });
+            let block = Block::compose(&format!("---\nname: page\n{}\n---", row.body));
+            block.issues != Vec::from_iter(refusal)
+        })
         .map(|row| row.name)
         .collect();
     assert_eq!(wrong, Vec::<&str>::new());
@@ -356,39 +739,76 @@ fn alias_of_the_root_as_a_key_names_the_root_line() {
     assert_eq!(lines, [(Some("a"), 2), (None, 1)]);
 }
 
-/// Checks that a mapping nested by indentation alone composes however deep
-/// it goes: the composer holds the collections that are open in a list of
-/// its own, and a composed block drops no node inside another.
+/// Checks that a flow mapping that is the root, opened on each line behind a
+/// key the line grammar reads, `{a: ` on a line of its own, is read to the
+/// bound and refused on the line of the mapping past it.
 #[test]
-fn mapping_nested_by_indentation_composes_at_any_depth() {
-    let depth = 2_000;
-    let mut text = String::from("---\n");
-    for level in 0..depth {
-        text.push_str(&" ".repeat(level));
-        text.push_str("a:\n");
-    }
-    text.push_str(&" ".repeat(depth));
-    text.push_str("x\n---");
-    let block = Block::compose(&text);
-    assert_eq!(block.kind, BlockKind::Mapping);
-    assert!(block.issues.is_empty(), "{:?}", block.issues);
-    assert_eq!(block.keys.len(), 1);
+fn flow_mapping_opened_behind_a_key_on_each_line_is_refused_past_the_bound() {
+    let nest = |depth: usize| format!("---\n{}x{}\n---", "{a: \n".repeat(depth), "}".repeat(depth));
+    // The root mapping is level 0, so one mapping more than the bound nests
+    // to it, and one more again nests past it.
+    let at_bound = Block::compose(&nest(MAX_NESTING + 1));
+    assert!(at_bound.issues.is_empty(), "{:?}", at_bound.issues);
+    let block = Block::compose(&nest(MAX_NESTING + 2));
+    assert_eq!(block.kind, BlockKind::Invalid);
+    let [issue] = block.issues.as_slice() else {
+        panic!(
+            "nesting past the bound should give one finding: {:?}",
+            block.issues
+        );
+    };
+    // The root mapping is level 0 on the line below the fence, so the
+    // mapping at level 101 opens 101 lines below it.
+    assert_eq!(issue.line, 2 + MAX_NESTING + 1);
+    assert_eq!(issue.reason, "collections nested deeper than 100 levels");
 }
 
-/// Checks that a flow mapping opened on each line behind a key the line
-/// grammar reads, `{a: ` on a line of its own, composes at a depth no
-/// interpreter's stack refuses. This states what the engine does for nesting
-/// the bound does not count, so it is the test that changes if the bound
-/// comes to count it.
+/// Checks where the count of the bound ends before the composer's reading
+/// does, as v1's ends: a tag directive whose prefix is no UTF-8 fails the
+/// loader where it reads the events one by one, and not where it composes,
+/// so the block is composed however deep it nests. The composer holds the
+/// collections that are open in a list of its own, and a composed block
+/// drops no node inside another, so the depth costs no stack.
 #[test]
-fn flow_mapping_opened_behind_a_key_on_each_line_passes_the_bound() {
+fn block_behind_a_tag_directive_that_does_not_decode_composes_at_any_depth() {
     let depth = 3_000;
-    let text = format!("---\n{}x{}\n---", "{a: \n".repeat(depth), "}".repeat(depth));
+    let nest = format!("{}x{}", "[".repeat(depth), "]".repeat(depth));
+    let text = format!("---\n%TAG !e! tag:%C0%80\n--- {{k: {nest}}}\n---");
     let block = Block::compose(&text);
     assert_eq!(block.kind, BlockKind::Mapping);
     assert!(block.issues.is_empty(), "{:?}", block.issues);
     assert_eq!(block.fields.len(), 1);
-    assert!(block.keys.is_empty());
+}
+
+/// Checks that a tag that is no UTF-8 ends the count before the collection
+/// it is on is counted, as the loader fails to make that collection's event
+/// before v1 counts it: on the collection past the bound, the block is left
+/// to the composer, which reports the tag; on a scalar one level deeper, the
+/// collection past the bound is counted first and refused.
+#[test]
+fn tag_that_does_not_decode_ends_the_count_before_its_collection() {
+    let tag = "!<%C0%80>";
+    let closed = "]".repeat(MAX_NESTING + 1);
+    let on_collection = format!("---\nk: {}{tag} [x{closed}\n---", "[".repeat(MAX_NESTING));
+    let block = Block::compose(&on_collection);
+    assert_eq!(block.kind, BlockKind::Invalid);
+    let reasons: Vec<&str> = block
+        .issues
+        .iter()
+        .map(|issue| issue.reason.as_str())
+        .collect();
+    assert_eq!(reasons, ["invalid start byte"]);
+    let on_scalar = format!(
+        "---\nk: {}{tag} x{closed}\n---",
+        "[".repeat(MAX_NESTING + 1)
+    );
+    let block = Block::compose(&on_scalar);
+    let reasons: Vec<&str> = block
+        .issues
+        .iter()
+        .map(|issue| issue.reason.as_str())
+        .collect();
+    assert_eq!(reasons, ["collections nested deeper than 100 levels"]);
 }
 
 /// Checks that the clones of a value share the one block composed from

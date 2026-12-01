@@ -178,21 +178,6 @@ pub fn properties(indicator: &str) -> String {
 /// its closing quote, and a `#` after white space ends the line as a
 /// comment.
 pub fn flow_depth(text: &str, from: FlowDepth) -> FlowDepth {
-    walk(text, from, None)
-}
-
-/// Returns what [`flow_depth`] returns, or stops at the first bracket that
-/// nests past `bound` and returns its depth, past the bound, with no quote.
-///
-/// Together with [`flow_depth`] it ports v1's `_flow_depth`, whose bound is
-/// optional.
-pub fn flow_depth_bounded(text: &str, from: FlowDepth, bound: usize) -> FlowDepth {
-    walk(text, from, Some(bound))
-}
-
-/// Walks `text` as [`flow_depth`] does, stopping past `bound` where one is
-/// given.
-fn walk(text: &str, from: FlowDepth, bound: Option<usize>) -> FlowDepth {
     let mut depth = from.depth;
     let mut index = 0;
     let mut prev = None;
@@ -223,9 +208,6 @@ fn walk(text: &str, from: FlowDepth, bound: Option<usize>) -> FlowDepth {
         }
         if matches!(char, '[' | '{') {
             depth += 1;
-            if bound.is_some_and(|bound| depth > bound) {
-                return FlowDepth { depth, quote: None };
-            }
         } else if matches!(char, ']' | '}') {
             // A bracket that closes no level leaves the depth at none.
             depth = depth.saturating_sub(1);
