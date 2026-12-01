@@ -6,7 +6,6 @@ use std::borrow::Cow;
 use wiki_pytext::re::Match;
 use wiki_pytext::text;
 
-use crate::frontmatter::resolve::ConstructError;
 use crate::frontmatter::resolve::ScalarTag;
 use crate::patterns;
 
@@ -56,21 +55,17 @@ const UNWRITTEN_ESCAPES: [char; 5] = ['\t', ' ', '"', '/', '\\'];
 /// same text when it is plain ([`is_plain_safe`]) is written single-quoted,
 /// with each single quote doubled. Any other value is written as it is.
 /// [`unquote`] reads back every value this writes.
-///
-/// # Errors
-///
-/// Returns [`ConstructError::FloatOverflow`] where [`is_plain_safe`] does.
-pub fn quote(value: &str) -> Result<Cow<'_, str>, ConstructError> {
+pub fn quote(value: &str) -> Cow<'_, str> {
     if patterns::ESCAPED_CHARS.search(value).is_some() {
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
         let escaped = patterns::ESCAPED_CHARS.sub_with(&escaped, escape);
-        return Ok(Cow::Owned(format!("\"{escaped}\"")));
+        return Cow::Owned(format!("\"{escaped}\""));
     }
-    if !is_plain_safe(value)? {
+    if !is_plain_safe(value) {
         let escaped = value.replace('\'', "''");
-        return Ok(Cow::Owned(format!("'{escaped}'")));
+        return Cow::Owned(format!("'{escaped}'"));
     }
-    Ok(Cow::Borrowed(value))
+    Cow::Borrowed(value)
 }
 
 /// Reads a scalar that one pair of matching quotes may surround.
@@ -106,45 +101,37 @@ pub fn unquote(value: &str) -> Cow<'_, str> {
 /// a node property or a quoted scalar, and white space at either end, or a
 /// tab anywhere, is dropped or rejected. A value that passes those tests and
 /// that the reader resolves to a type it then cannot build, such as a date no
-/// calendar has, is rejected too.
-///
-/// # Errors
-///
-/// Returns [`ConstructError::FloatOverflow`] for a value shaped like a
-/// sexagesimal float of 175 places or more, where the Python tool's reader
-/// raises an `OverflowError` that the tool does not catch.
-pub fn is_plain_safe(value: &str) -> Result<bool, ConstructError> {
+/// calendar has or a sexagesimal float past the range of a double, is
+/// rejected too.
+pub fn is_plain_safe(value: &str) -> bool {
     if value.is_empty() {
-        return Ok(true);
+        return true;
     }
     if value != text::strip(value) {
-        return Ok(false);
+        return false;
     }
     if value.contains(": ") || value.ends_with(':') || value.contains(" #") || value.contains('\t')
     {
-        return Ok(false);
+        return false;
     }
     if patterns::ESCAPED_CHARS.search(value).is_some() {
-        return Ok(false);
+        return false;
     }
     if value.starts_with(|first| INDICATOR_CHARS.contains(first)) {
-        return Ok(false);
+        return false;
     }
     if STRUCTURE.contains(&value)
         || STRUCTURE_OPENERS
             .iter()
             .any(|opener| value.starts_with(opener))
     {
-        return Ok(false);
+        return false;
     }
-    // NOTE: A value with a line break at its end has failed the test of white
-    // space above, so the one error that reaches here and that the Python
-    // tool does not catch is the overflow.
-    match ScalarTag::construct(value) {
-        Ok(_) => Ok(true),
-        Err(error) if error.is_rejection() => Ok(false),
-        Err(error) => Err(error),
-    }
+    // NOTE: The Python tool takes every error of the loader for a value it
+    // cannot write plain but the `KeyError` of a boolean with a line break
+    // after it, and a value with a line break at its end has failed the test
+    // of white space above.
+    ScalarTag::construct(value).is_ok()
 }
 
 /// Returns the letter the writer spells `character` with after a backslash

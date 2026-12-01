@@ -1042,9 +1042,10 @@ def test_scalars_meet_each_limit_of_the_loader() -> None:
 
     The resolver's first character decides a line break alone, the null
     words before a line break and the empty text, so each run draws them. A
-    sexagesimal float overflows at 174 colons and a run of decimal digits
-    at 4,301, so both sides of each are drawn. A value is quoted with
-    escapes or doubled quotes, and opens or ends with white space.
+    sexagesimal float is past a double at 174 colons, where a writer quotes
+    it, and a run of decimal digits past an integer at 4,301, so both sides
+    of each are drawn. A value is quoted with escapes or doubled quotes, and
+    opens or ends with white space.
     """
     generator = random.Random('0/quote')
     drawn = [inputs.scalar(generator, ()) for _ in range(5 * _DRAWS)]
@@ -1348,7 +1349,7 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
         'changed', 'folded', 'unplanned', 'unset',
     }  # fmt: skip
     assert forms['planned'] > forms['other options']
-    raised = {'raised': 'OverflowError', 'text': 'int too large to convert to float'}
+    raised = {'raised': 'IndexError', 'text': 'list index out of range'}
     for _ in range(50):
         asked, case = _drive(generator, known, {}, lambda question: raised)
         if asked:

@@ -171,7 +171,7 @@ mod tests {
     /// count is the process's own, so this is the one test of its binary
     /// that composes a block.
     #[test]
-    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() -> anyhow::Result<()> {
+    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() {
         let before = Block::compose_count();
         let read = Frontmatter::new("---\nname: page\n---");
         let kept = read.clone();
@@ -191,8 +191,8 @@ mod tests {
         }
         assert_eq!(Block::compose_count() - before, 2);
 
-        let restamped = edited.restamp_updated("2026-01-02")?;
-        let restamped_again = restamped.restamp_updated("2026-01-02")?;
+        let restamped = edited.restamp_updated("2026-01-02");
+        let restamped_again = restamped.restamp_updated("2026-01-02");
         assert_eq!(
             restamped_again.as_str(),
             "---\nname: note\nupdated: 2026-01-02\n---"
@@ -201,6 +201,5 @@ mod tests {
             assert!(block.issues().is_empty());
         }
         assert_eq!(Block::compose_count() - before, 3);
-        Ok(())
     }
 }

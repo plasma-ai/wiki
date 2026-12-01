@@ -4,8 +4,8 @@
 //! The differential holds the tag of a value, and the class of the error a
 //! loader raises on it, to PyYAML on drawn values. These tests pin the rest:
 //! both sides of each limit, the cause an error names where one Python class
-//! stands for several, which errors a caller of the loader expects, the
-//! order of the checks of a timestamp, and that no text panics.
+//! stands for several, the order of the checks of a timestamp, and that no
+//! text panics.
 
 use proptest::prelude::*;
 use wiki_format::ConstructError;
@@ -208,63 +208,6 @@ fn construct_names_the_cause_of_each_error() {
         ),
     ];
     assert_eq!(wrong(&rows), Vec::<&str>::new());
-}
-
-/// An error with whether a caller of the loader expects it.
-struct Expected {
-    error: ConstructError,
-    rejection: bool,
-}
-
-/// Checks which errors a caller of the loader expects: those of the
-/// loader's own and Python's `ValueError`, and not the `OverflowError` of a
-/// sexagesimal float or the `KeyError` of a boolean before a line break.
-#[test]
-fn a_caller_expects_the_errors_of_the_loader_and_value_errors() {
-    let rows = [
-        Expected {
-            error: ConstructError::NoDigits,
-            rejection: true,
-        },
-        Expected {
-            error: ConstructError::TooManyDigits,
-            rejection: true,
-        },
-        Expected {
-            error: ConstructError::FloatOverflow,
-            rejection: false,
-        },
-        Expected {
-            error: ConstructError::Date,
-            rejection: true,
-        },
-        Expected {
-            error: ConstructError::Time,
-            rejection: true,
-        },
-        Expected {
-            error: ConstructError::Offset,
-            rejection: true,
-        },
-        Expected {
-            error: ConstructError::NoConstructor,
-            rejection: true,
-        },
-        Expected {
-            error: ConstructError::UnreadBool,
-            rejection: false,
-        },
-        Expected {
-            error: ConstructError::UnreadFloat,
-            rejection: true,
-        },
-    ];
-    let wrong: Vec<ConstructError> = rows
-        .iter()
-        .filter(|row| row.error.is_rejection() != row.rejection)
-        .map(|row| row.error)
-        .collect();
-    assert_eq!(wrong, Vec::new());
 }
 
 /// The pieces a drawn value is made of: the texts the resolvers' patterns

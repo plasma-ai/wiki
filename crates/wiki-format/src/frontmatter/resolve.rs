@@ -171,8 +171,7 @@ impl ScalarTag {
 /// Why a strict loader builds no value from a scalar it has resolved.
 ///
 /// Each variant stands for one error the loader's constructor raises, and
-/// its doc comment names the Python class. [`Self::is_rejection`] tells the
-/// classes a caller of the loader expects from the two it does not.
+/// its doc comment names the Python class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConstructError {
     /// An integer has a base prefix, `0b` or `0x`, and only underscores
@@ -215,28 +214,6 @@ pub enum ConstructError {
     /// raises `ValueError`.
     #[error("an infinity or a NaN with a line break after it")]
     UnreadFloat,
-}
-
-impl ConstructError {
-    /// Returns whether the error is one a caller of the loader expects: an
-    /// error of the loader's own or Python's `ValueError`, which the Python
-    /// tool takes for a value it cannot write plain.
-    ///
-    /// The two others, the `OverflowError` of [`Self::FloatOverflow`] and
-    /// the `KeyError` of [`Self::UnreadBool`], pass through that reading as
-    /// errors of the program.
-    pub const fn is_rejection(self) -> bool {
-        match self {
-            Self::NoDigits
-            | Self::TooManyDigits
-            | Self::Date
-            | Self::Time
-            | Self::Offset
-            | Self::NoConstructor
-            | Self::UnreadFloat => true,
-            Self::FloatOverflow | Self::UnreadBool => false,
-        }
-    }
 }
 
 /// Checks a boolean as `construct_yaml_bool` of the loader builds one: it

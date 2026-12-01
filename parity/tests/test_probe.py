@@ -1796,7 +1796,7 @@ def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
         ),
         (
             'restamp_updated_checked',
-            {'frontmatter': whole, 'now': '1' + ':30' * 180 + '.5'},
+            {'frontmatter': '---\nname: n\nupdated:', 'now': 'x'},
         ),
     ]
     cases = [
@@ -1811,7 +1811,7 @@ def test_writer_checked_answers_its_block_and_whether_it_breaks_the_one_given(
         {'returned': ['---\nname: n\nupdated: x\n---', True]},
         {'returned': [built, False]},
     ]
-    assert answers[3]['raised'] == 'OverflowError'
+    assert answers[3]['raised'] == 'IndexError'
     listed = reference.listing()
     assert listed['_fill_stamp_checked']['parameters'] == [
         'frontmatter',

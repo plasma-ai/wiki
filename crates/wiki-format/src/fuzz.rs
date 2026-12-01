@@ -225,9 +225,7 @@ fn write(block: &Frontmatter, content: &str) {
             continue;
         };
         ran(repair_breaks_frontmatter(block, &repaired));
-        let restamped = repaired
-            .restamp_updated(NOW)
-            .expect("a stamp of digits should be no float a reader overflows on");
+        let restamped = repaired.restamp_updated(NOW);
         ran(repair_breaks_frontmatter(block, &restamped));
         ran(restamped.order().strip_blank_lines().issues());
     }

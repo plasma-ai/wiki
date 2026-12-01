@@ -14,7 +14,6 @@ use crate::frontmatter::grammar::Comments;
 use crate::frontmatter::grammar::FlowDepth;
 use crate::frontmatter::grammar::Nulls;
 use crate::frontmatter::grammar::Quote;
-use crate::frontmatter::resolve::ConstructError;
 use crate::frontmatter::scalar::quote;
 use crate::patterns;
 
@@ -55,9 +54,6 @@ pub struct RepairOptions {
 /// Why a repair of a block writes none.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RepairError {
-    /// A value the repair writes is one [`quote`] refuses.
-    #[error(transparent)]
-    Construct(#[from] ConstructError),
     /// The first line of the field of a key the repair edits holds no colon,
     /// where v1 raises `IndexError`.
     ///
@@ -218,8 +214,7 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`RepairError::Construct`] where [`quote`] refuses `name` or
-    /// `now`, and [`RepairError::NoKeyLine`] where the field of a key the
+    /// Returns [`RepairError::NoKeyLine`] where the field of a key the
     /// repair edits holds no colon on its first line: in a block with no
     /// closing fence, and in a closed block whose body a line of marks
     /// opens. A planner turns it into the `IndexError` with which v1 ends
@@ -245,10 +240,10 @@ impl Frontmatter {
             };
             let (tail, _) = grammar::field_comments(indicator, "");
             let lines = grammar::comment_lines(body, comments);
-            (span, format!("name: {}{tail}\n{lines}", quote(name)?))
+            (span, format!("name: {}{tail}\n{lines}", quote(name)))
         } else {
             let at = block.block_end();
-            (at..at, format!("name: {}\n", quote(name)?))
+            (at..at, format!("name: {}\n", quote(name)))
         };
         let name_end = span.start + fresh.len();
         block = block.splice(span, &fresh);
@@ -269,7 +264,7 @@ impl Frontmatter {
             if let Some(field) = block.field_text(key) {
                 key_line(field, key)?;
             }
-            block = block.fill_stamp(key, now, before)?;
+            block = block.fill_stamp(key, now, before);
         }
         for (key, unset) in [("category", options.category), ("title", options.title)] {
             if !unset {
@@ -364,21 +359,17 @@ impl Frontmatter {
     ///
     /// Together with [`Self::seed_title_placeholder`] it ports v1's
     /// `seed_frontmatter_title`, whose title is optional.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on
-    /// `title`.
-    pub fn seed_title(&self, title: &str) -> Result<Self, ConstructError> {
+    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
+    pub fn seed_title(&self, title: &str) -> Self {
         if self.field_span("title").is_some() {
-            return Ok(self.clone());
+            return self.clone();
         }
         let value = if title == "null" {
             Cow::Borrowed("'null'")
         } else {
-            quote(title)?
+            quote(title)
         };
-        Ok(self.seeded_title(&value))
+        self.seeded_title(&value)
     }
 
     /// Returns the block with the placeholder `title: null` under its name,
@@ -393,12 +384,8 @@ impl Frontmatter {
 
     /// Returns the block with its `updated` stamp written as `now`, as
     /// [`Self::restamp`] writes a stamp.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on
-    /// `now`.
-    pub fn restamp_updated(&self, now: &str) -> Result<Self, ConstructError> {
+    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
+    pub fn restamp_updated(&self, now: &str) -> Self {
         self.restamp("updated", now)
     }
 
@@ -425,15 +412,11 @@ impl Frontmatter {
     /// planner restamps once it has repaired it. v1 raises `IndexError` on
     /// both, so a planner tests the field's first line for a colon first.
     ///
-    /// # Errors
-    ///
-    /// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on
-    /// `now`.
-    ///
     /// # Panics
     ///
     /// Panics where [`Self::field_span`] does on `key`.
-    pub fn restamp(&self, key: &str, now: &str) -> Result<Self, ConstructError> {
+    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
+    pub fn restamp(&self, key: &str, now: &str) -> Self {
         let Some(span) = self.field_span(key) else {
             return self.fill_stamp(key, now, None);
         };
@@ -445,13 +428,13 @@ impl Frontmatter {
             .strip_suffix('\r')
             .map_or((indicator, "\n"), |indicator| (indicator, "\r\n"));
         if !indicator.contains(':') {
-            return Ok(self.clone());
+            return self.clone();
         }
         let (tail, comments) = grammar::field_comments(indicator, body);
         let properties = grammar::properties(indicator);
-        let now = quote(now)?;
+        let now = quote(now);
         let stamp = format!("{key}: {properties}{now}{tail}{eol}{comments}");
-        Ok(self.splice(span, &stamp))
+        self.splice(span, &stamp)
     }
 
     /// Returns the block with the stamp of `key` written as `now` where the
@@ -471,37 +454,28 @@ impl Frontmatter {
     /// does. A field whose key line is the last line of a block with no
     /// closing fence spans no line, and the block is returned as it is.
     ///
-    /// # Errors
-    ///
-    /// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on
-    /// `now`.
-    ///
     /// # Panics
     ///
     /// Panics where [`Self::field_span`] does on `key` or `before`.
-    pub fn fill_stamp(
-        &self,
-        key: &str,
-        now: &str,
-        before: Option<&str>,
-    ) -> Result<Self, ConstructError> {
+    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
+    pub fn fill_stamp(&self, key: &str, now: &str, before: Option<&str>) -> Self {
         if let Some(span) = self.field_span(key) {
             let field = &self.as_str()[span.clone()];
             let (indicator, body) = field.split_once('\n').unwrap_or((field, ""));
             if !indicator.contains(':') || !grammar::is_valueless(indicator, body, Nulls::Blank) {
-                return Ok(self.clone());
+                return self.clone();
             }
             let (tail, comments) = grammar::field_comments(indicator, body);
             let properties = grammar::properties(indicator);
-            let now = quote(now)?;
+            let now = quote(now);
             let stamp = format!("{key}: {properties}{now}{tail}\n{comments}");
-            return Ok(self.splice(span, &stamp));
+            return self.splice(span, &stamp);
         }
         let at = before
             .and_then(|before| self.field_span(before))
             .map_or_else(|| self.block_end(), |span| span.start);
-        let now = quote(now)?;
-        Ok(self.splice(at..at, &format!("{key}: {now}\n")))
+        let now = quote(now);
+        self.splice(at..at, &format!("{key}: {now}\n"))
     }
 
     /// Returns the block with the field `title: value` on the line after the
@@ -532,17 +506,7 @@ impl Frontmatter {
 /// tab), so such a block states its indentation. A caller with no
 /// description gives `...`, the placeholder lint holds open until one is
 /// written.
-///
-/// # Errors
-///
-/// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on a
-/// value.
-pub fn build_frontmatter(
-    name: &str,
-    created: &str,
-    updated: &str,
-    desc: &str,
-) -> Result<Frontmatter, ConstructError> {
+pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -> Frontmatter {
     let literal = desc.contains('\n')
         && patterns::ESCAPED_CHARS
             .search(&desc.replace('\n', ""))
@@ -566,18 +530,18 @@ pub fn build_frontmatter(
             .chain(body)
             .collect()
     } else {
-        vec![format!("desc: {}", quote(desc)?)]
+        vec![format!("desc: {}", quote(desc))]
     };
-    let mut lines = vec!["---".to_owned(), format!("name: {}", quote(name)?)];
+    let mut lines = vec!["---".to_owned(), format!("name: {}", quote(name))];
     lines.extend(desc_lines);
     lines.extend([
         "tags: []".to_owned(),
         "sources: []".to_owned(),
-        format!("created: {}", quote(created)?),
-        format!("updated: {}", quote(updated)?),
+        format!("created: {}", quote(created)),
+        format!("updated: {}", quote(updated)),
         "---".to_owned(),
     ]);
-    Ok(Frontmatter::new(&lines.join("\n")))
+    Frontmatter::new(&lines.join("\n"))
 }
 
 /// Returns whether the repair that wrote `after` from `before` broke the
