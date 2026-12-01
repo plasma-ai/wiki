@@ -73,6 +73,10 @@ impl Frontmatter {
     /// lines that continue it, or `None` where the block has no such field.
     ///
     /// The field is the one [`Self::field_span`] bounds.
+    ///
+    /// # Panics
+    ///
+    /// Panics where [`Self::field_span`] does.
     pub fn field_text(&self, key: &str) -> Option<&str> {
         let span = self.field_span(key)?;
         Some(&self.as_str()[span])
@@ -83,6 +87,10 @@ impl Frontmatter {
     ///
     /// The field is the one [`Self::field_span`] bounds. The block opens the
     /// file, so a line of the block is a line of the file.
+    ///
+    /// # Panics
+    ///
+    /// Panics where [`Self::field_span`] does.
     pub fn field_line(&self, key: &str) -> Option<usize> {
         let span = self.field_span(key)?;
         Some(self.as_str()[..span.start].matches('\n').count() + 1)
@@ -171,6 +179,12 @@ impl Frontmatter {
     /// A collection whose key line, as the composed block places it, holds
     /// no colon reads as no value, where v1 fails the command: in a body two
     /// byte order marks open, each key line is placed on the line above it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the line grammar reads the block and the pattern built
+    /// for `key` is past the gateway's size limit, as it is for a key of about 514,000
+    /// bytes or more.
     pub fn read_field(&self, key: &str) -> Option<Cow<'_, str>> {
         let Some(fields) = self.scalar_fields() else {
             return self
@@ -368,6 +382,12 @@ impl Frontmatter {
     /// [`patterns::VALUED_EXTENT`] where the key line holds a value, after
     /// which a sequence item at column 0 is text. The last field runs to the
     /// line [`grammar::end_line`] names.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the line grammar bounds the field and the pattern built
+    /// for `key` is past the gateway's size limit, as it is for a key of about 514,000
+    /// bytes or more.
     pub fn field_span(&self, key: &str) -> Option<Range<usize>> {
         let block = self.block();
         let text = self.as_str();
@@ -435,6 +455,11 @@ impl Frontmatter {
     /// value where no indented body follows. A bare `key:` over an indented
     /// body is a plain scalar of several lines and folds as `>` does. An
     /// empty block body reads as the empty text.
+    ///
+    /// # Panics
+    ///
+    /// Panics where the pattern built for `key` is past the gateway's size limit, as it is for a key of about 514,000
+    /// bytes or more.
     pub fn read_field_lines(&self, key: &str) -> Option<String> {
         let frontmatter = self.as_str();
         // The key line: its colon followed by a blank or the end of the line,
@@ -513,7 +538,9 @@ impl Frontmatter {
     ///
     /// Panics where the line grammar reads the block and `key` holds a line
     /// break: the field's first line is then no key line, and a key line
-    /// holds the colon after its key.
+    /// holds the colon after its key. Panics there too where the pattern
+    /// built for `key` is past the gateway's size limit, as it is for a key of about 514,000
+    /// bytes or more.
     pub fn is_unset_field(&self, key: &str) -> bool {
         if let Some(fields) = self.scalar_fields() {
             return match field_of(fields, key) {

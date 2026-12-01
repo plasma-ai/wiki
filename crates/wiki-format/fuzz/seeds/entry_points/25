@@ -1,0 +1,18 @@
+--- 
+!t (k):a.b:"é"'a'[a, b] 
+"tags": - -  "é"!!str 
+(k): \"	"a\
+---
+　
+#
+[[a/b|[cat]a]]:	A desc.
+
+	
+[[a__b_|é/]]:é 😀
+more of it
+[[a]|[store] db/]]: [[a|b]]: c
+***
+[[a|[cat]a]]
+[\[a|b]]
+\[\[a|b]
+[[a|a_b]] : a_b

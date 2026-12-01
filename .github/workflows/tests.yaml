@@ -178,14 +178,18 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
         run: cargo miri nextest run -p wiki-yaml --locked
-      - name: Fetch the dependencies of the fuzz crate
+      - name: Fetch the dependencies of the fuzz crates
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
-        run: cargo fetch --locked --manifest-path crates/wiki-yaml/fuzz/Cargo.toml
-      - name: Build the fuzz target
+        run: |
+          cargo fetch --locked --manifest-path crates/wiki-yaml/fuzz/Cargo.toml
+          cargo fetch --locked --manifest-path crates/wiki-format/fuzz/Cargo.toml
+      - name: Build the fuzz targets
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
-        run: cargo fuzz build --fuzz-dir crates/wiki-yaml/fuzz --target x86_64-unknown-linux-gnu
+        run: |
+          cargo fuzz build --fuzz-dir crates/wiki-yaml/fuzz --target x86_64-unknown-linux-gnu
+          cargo fuzz build --fuzz-dir crates/wiki-format/fuzz --target x86_64-unknown-linux-gnu
   nightly:
     name: nightly
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -258,6 +262,14 @@ jobs:
     name: fuzz
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: wiki-yaml
+            target: reader
+          - crate: wiki-format
+            target: entry_points
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust nightly toolchain
@@ -269,23 +281,25 @@ jobs:
       - name: Fetch the dependencies of the fuzz crate
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
-        run: cargo fetch --locked --manifest-path crates/wiki-yaml/fuzz/Cargo.toml
-      - name: Fuzz the YAML reader for an hour under AddressSanitizer
+        run: cargo fetch --locked --manifest-path crates/${{ matrix.crate }}/fuzz/Cargo.toml
+      - name: Fuzz the target for an hour under AddressSanitizer
         timeout-minutes: 90
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
+          FUZZ_DIR: crates/${{ matrix.crate }}/fuzz
+          TARGET: ${{ matrix.target }}
         run: |
-          mkdir -p crates/wiki-yaml/fuzz/corpus/reader
-          cargo fuzz run --fuzz-dir crates/wiki-yaml/fuzz --sanitizer address \
-            --target x86_64-unknown-linux-gnu reader \
-            crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader \
+          mkdir -p "$FUZZ_DIR/corpus/$TARGET"
+          cargo fuzz run --fuzz-dir "$FUZZ_DIR" --sanitizer address \
+            --target x86_64-unknown-linux-gnu "$TARGET" \
+            "$FUZZ_DIR/corpus/$TARGET" "$FUZZ_DIR/seeds/$TARGET" \
             -- -max_total_time=3600 -max_len=16384
       - name: Keep the input of a crash
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-artifacts
-          path: crates/wiki-yaml/fuzz/artifacts
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: crates/${{ matrix.crate }}/fuzz/artifacts
           if-no-files-found: ignore
   issue:
     name: issue

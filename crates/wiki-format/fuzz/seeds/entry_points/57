@@ -1,0 +1,11 @@
+---
+updated: ~
+tags: "a\u0007\x1f"
+updated: a	# c
+created: >
+  a
+
+  b
+updated: "a\rb\r\nc\0d"
+---
+1e3?  

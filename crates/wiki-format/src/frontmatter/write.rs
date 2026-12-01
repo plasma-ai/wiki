@@ -429,6 +429,10 @@ impl Frontmatter {
     ///
     /// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on
     /// `now`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where [`Self::field_span`] does on `key`.
     pub fn restamp(&self, key: &str, now: &str) -> Result<Self, ConstructError> {
         let Some(span) = self.field_span(key) else {
             return self.fill_stamp(key, now, None);
@@ -471,6 +475,10 @@ impl Frontmatter {
     ///
     /// Returns [`ConstructError::FloatOverflow`] where [`quote`] does on
     /// `now`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where [`Self::field_span`] does on `key` or `before`.
     pub fn fill_stamp(
         &self,
         key: &str,

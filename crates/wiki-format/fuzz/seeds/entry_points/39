@@ -1,0 +1,10 @@
+x <!-- y
+<!-- start: no-lint -->
+  <!-- start: x -->  
+	```<!-- a
+b -->
+end-　
+`a``b`
+
+<!-- end: no-lint -->
+#hashtag

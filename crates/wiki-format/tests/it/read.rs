@@ -5,9 +5,11 @@
 //! block of the corpora, through the composed block and through the line
 //! grammar. These tests pin that no block, key or line makes a reader panic,
 //! including the lines v1 reads past the end of, but for the one input
-//! `is_unset_field` states it panics on, and each branch of the line
-//! grammar's reader and the answers the draws seldom reach, with v1's
-//! answers.
+//! `is_unset_field` states it panics on, each branch of the line grammar's
+//! reader and the answers the draws seldom reach, with v1's answers, and the
+//! longest key a reader takes.
+
+use std::panic;
 
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
@@ -186,4 +188,27 @@ fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_reads_not
     assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
     let placed_early = Frontmatter::new("---\n\u{feff}\u{feff}a: b\n# c\ntags: [x]\n---");
     assert_eq!(placed_early.read_field("tags"), None);
+}
+
+/// Checks both sides of the size limit of the regex gateway for the pattern
+/// built for a key, which Python's engine does not have: a key of 500,000
+/// bytes reads as v1 reads it, and the reader panics on one of 700,000,
+/// with the message that the gateway compiles no such pattern, where v1
+/// still reads `v`.
+#[test]
+fn the_size_limit_of_a_key_holds_on_both_sides() {
+    let read = |length: usize| {
+        let key = "a".repeat(length);
+        let block = Frontmatter::new(&format!("---\n{key}: v\n---\n"));
+        panic::catch_unwind(|| block.read_field_lines(&key))
+    };
+    assert_eq!(read(500_000).ok(), Some(Some("v".to_owned())));
+    let Err(payload) = read(700_000) else {
+        panic!("the pattern should be past the size limit");
+    };
+    let message = payload.downcast_ref::<String>().map(String::as_str);
+    assert!(
+        message.is_some_and(|message| message.starts_with("the gateway should compile")),
+        "{message:?}"
+    );
 }
