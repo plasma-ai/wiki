@@ -4,6 +4,7 @@
 
 mod block;
 mod frontmatter;
+mod fuzz;
 mod grammar;
 mod index;
 mod link;

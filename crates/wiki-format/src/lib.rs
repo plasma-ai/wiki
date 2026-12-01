@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod frontmatter;
+pub mod fuzz;
 mod index;
 mod markdown;
 mod page;
