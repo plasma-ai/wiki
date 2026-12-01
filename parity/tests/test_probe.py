@@ -638,9 +638,9 @@ def test_probe_that_hangs_stops_the_run_and_keeps_its_requests(
     """A probe that runs past the limit stops the run and keeps what it was asked.
 
     The engine hangs on the second of three calls. The run fails with an
-    error that names the side, the function and the file of the requests,
-    which stays, so the cases can be put to both sides again with
-    ``--requests``.
+    error that names the side and the request it hung on, which is kept in
+    a file of its own beside the file of every request, so the case can be
+    put to both sides again with ``--requests``.
     """
     monkeypatch.setattr(probe, '_TIMEOUT', 2)
     calls = [
@@ -652,7 +652,7 @@ def test_probe_that_hangs_stops_the_run_and_keeps_its_requests(
         tmp_path, engine, named, listed=['quote'], edits=[(hanging, 'hang')]
     )
     with pytest.raises(
-        RuntimeError, match=r"'standin': the probe ran past 2 s on 3 requests of quote"
+        RuntimeError, match=r"'standin': the probe ran past 2 s on request 2 of 3, "
     ) as raised:
         probe.run(
             engine,
@@ -663,9 +663,20 @@ def test_probe_that_hangs_stops_the_run_and_keeps_its_requests(
             parameters=_ROWS,
             work=tmp_path / 'work',
         )
-    kept = pathlib.Path(f'{raised.value}'.rpartition(' kept in ')[2])
-    asked = [json.loads(line) for line in kept.read_text(encoding='utf-8').splitlines()]
-    assert hanging in asked
+    error = f'{raised.value}'
+    assert json.dumps(hanging) in error
+    hung, _, every = error.rpartition(' is kept in ')[2].partition(
+        ' and all of them in '
+    )
+    kept = [
+        [
+            json.loads(line)
+            for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()
+        ]
+        for path in (hung, every)
+    ]
+    assert kept[0] == [hanging]
+    assert hanging in kept[1]
 
 
 @_needs_git

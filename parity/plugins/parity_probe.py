@@ -662,8 +662,10 @@ def main(argv: Sequence[str]) -> int:
             print(_text(held))
         return 0
     answer = {'': _answer, '--bind': _bind, '--blocks': _block}[mode]
+    # a harness lays a crash or a hang to the first request with no answer, so
+    # no answer may wait in the buffer while the next request runs
     for line in sys.stdin.buffer:
-        print(_text(answer(functions, json.loads(line))))
+        print(_text(answer(functions, json.loads(line))), flush=True)
     return 0
 
 

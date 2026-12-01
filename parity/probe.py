@@ -475,8 +475,9 @@ class Probe:
 
         Raises:
             RuntimeError: If the probe runs past ``_TIMEOUT``, which keeps the
-                folder of the run with its requests, or writes more lines
-                than it reads, or a line that is no JSON.
+                folder of the run with its requests and the one the probe
+                hung on, or writes more lines than it reads, or a line that
+                is no JSON.
 
         """
         folder = self._work / f'{next(self._runs)}'
@@ -505,17 +506,21 @@ class Probe:
                     timeout=_TIMEOUT,
                 )
         except subprocess.TimeoutExpired:
-            names = sorted(
-                {
-                    line['name']
-                    for line in lines
-                    if isinstance(line, dict) and 'name' in line
-                }
-            )
+            # each answer is flushed as it is written, so the first request
+            # with none is the one the probe hung on
+            answered = (folder / 'out.jsonl').read_bytes().count(b'\n')
+            stopped = f'Side {self.item.name!r}: the probe ran past {_TIMEOUT:,} s'
+            if answered >= len(lines):
+                raise RuntimeError(
+                    f'{stopped} after it answered all {len(lines):,} requests'
+                    f' and was stopped; the requests are kept in {asked}'
+                ) from None
+            hung = folder / 'hung.jsonl'
+            hung.write_text(json.dumps(lines[answered]) + '\n', encoding='utf-8')
             raise RuntimeError(
-                f'Side {self.item.name!r}: the probe ran past {_TIMEOUT:,} s on'
-                f' {len(lines):,} requests of {", ".join(names)} and was stopped;'
-                f' the requests are kept in {asked}'
+                f'{stopped} on request {answered + 1:,} of {len(lines):,},'
+                f' {json.dumps(lines[answered])[:200]}, and was stopped; the'
+                f' request is kept in {hung} and all of them in {asked}'
             ) from None
         if (side.TRACE in env) and not side._identified(trace, self.item.identity):
             detail = f'a run left no record of {dict(self.item.identity)}'
