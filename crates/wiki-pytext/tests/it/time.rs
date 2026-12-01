@@ -40,6 +40,9 @@ const FIRST_INSTANT: i64 = -62_135_596_800;
 /// The last instant Python's `datetime` holds, the last second of 9999 UTC.
 const LAST_INSTANT: i64 = 253_402_300_799;
 
+/// The first instant of 2023, 2023-01-01T00:00:00Z.
+const YEAR_2023: i64 = 1_672_531_200;
+
 /// The instant of the one transition of a drawn zone file.
 const TRANSITION: i64 = 1_000_000_000;
 
@@ -397,25 +400,38 @@ proptest! {
     }
     /// Checks that no zone file makes `zoneinfo` panic, however it is cut
     /// or its bytes are changed: the counts of its first header, or any
-    /// bytes. A file that reads gives each instant a datetime or none.
+    /// bytes, with a drawn rule in its footer or none. A file that reads
+    /// gives each instant a datetime or none: at its transitions, across a
+    /// year, and at the first and the last instant Python holds.
     #[test]
     fn any_zone_file_reads_or_fails(
         transitions in prop::collection::vec((any::<i32>(), 0..4_u8), 0..4),
         types in prop::collection::vec((-90_000..90_000_i32, any::<bool>()), 1..4),
-        wide in any::<bool>(),
-        count in prop::option::of((0..6_usize, any::<u32>())),
-        bytes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
-        cut in prop::option::of(any::<prop::sample::Index>()),
+        footer in prop::option::weighted(0.8, prop::option::weighted(0.75, rule())),
+        bare in prop::bool::weighted(0.75),
+        count in prop::option::weighted(0.2, (0..6_usize, any::<u32>())),
+        bytes in prop::option::weighted(
+            0.4,
+            prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..4),
+        ),
+        cut in prop::option::weighted(0.2, any::<prop::sample::Index>()),
     ) {
-        let transitions: Vec<(i64, u8)> = transitions
+        let mut transitions: Vec<(i64, u8)> = transitions
             .into_iter()
             .map(|(instant, index)| (i64::from(instant), index))
             .collect();
-        let mut data = tzif(&transitions, &types, wide.then_some(""));
+        // NOTE: jiff refuses a rule that disagrees with the last transition,
+        // so a drawn rule reaches the engine's own reader of it mostly on a
+        // file with no transition.
+        if bare && matches!(footer, Some(Some(_))) {
+            transitions.clear();
+        }
+        let footer = footer.map(Option::unwrap_or_default);
+        let mut data = tzif(&transitions, &types, footer.as_deref());
         if let Some((index, value)) = count {
             data[20 + 4 * index..24 + 4 * index].copy_from_slice(&value.to_be_bytes());
         }
-        for (at, value) in bytes {
+        for (at, value) in bytes.into_iter().flatten() {
             let at = at.index(data.len());
             data[at] = value;
         }
@@ -426,11 +442,49 @@ proptest! {
         fs::write(folder.path().join("Zone"), &data)
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(tz) = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
-            for (instant, _) in &transitions {
-                support::ran(DateTime::fromtimestamp(*instant, &tz));
+            let across = (0..12).map(|month| YEAR_2023 + month * 31 * 86_400);
+            let instants = transitions
+                .iter()
+                .map(|(instant, _)| *instant)
+                .chain(across)
+                .chain([FIRST_INSTANT, LAST_INSTANT]);
+            for instant in instants {
+                support::ran(DateTime::fromtimestamp(instant, &tz));
             }
         }
     }
+}
+
+/// Returns a rule of a footer as POSIX writes the `TZ` variable, drawn from
+/// the names, offsets, dates and times it takes and one of each it refuses:
+/// of standard time alone, or with daylight time and the two dates it runs
+/// between, each with the local time it changes the clock at or none.
+fn rule() -> impl Strategy<Value = String> {
+    let name = || prop::sample::select(vec!["ABC", "XYZ", "<+0330>", "<A-1>", "AB"]);
+    let clock = || {
+        prop::sample::select(vec![
+            "0", "5", "-1", "+3:30", "4:30:15", "-12:00", "24:59:59", "167", "1:5",
+        ])
+    };
+    let date = || {
+        (
+            prop::sample::select(vec![
+                "M3.2.0", "M11.1.0", "M12.5.6", "M1.1.0", "M2.5.3", "J1", "J59", "J60", "J365",
+                "0", "100", "365", "M13.1.0",
+            ]),
+            prop::option::of(clock()),
+        )
+            .prop_map(|(date, time)| time.map_or(date.to_owned(), |time| format!("{date}/{time}")))
+    };
+    let daylight =
+        prop::option::weighted(0.75, (name(), prop::option::of(clock()), date(), date()));
+    (name(), clock(), daylight).prop_map(|(name, offset, daylight)| match daylight {
+        None => format!("{name}{offset}"),
+        Some((other, shift, start, end)) => {
+            let shift = shift.unwrap_or_default();
+            format!("{name}{offset}{other}{shift},{start},{end}")
+        }
+    })
 }
 
 /// Returns TZif data with the transitions `transitions`, each an instant
