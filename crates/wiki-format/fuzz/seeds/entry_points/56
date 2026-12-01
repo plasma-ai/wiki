@@ -1,0 +1,11 @@
+---
+true: v
+'<<': &a !t v
+
+- item
+next: v
+true: w
+category: 2026-01-02T03:04:05Z
+updated: a value
+--- 
+.

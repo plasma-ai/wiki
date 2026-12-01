@@ -1,0 +1,15 @@
+---
+!t k*: 'open		}a
+!!str	"desc":  ? a\" # c
+!t n²:  # \\"
+---
+
+
+#	Title
+[[a|b]] : c
+ [[a|b]]: c 
+# a heading
+
+`[[a|b]]`
+
+* [[a|b]]: c

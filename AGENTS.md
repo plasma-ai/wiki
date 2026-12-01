@@ -108,6 +108,11 @@ mkdir -p crates/wiki-yaml/fuzz/corpus/reader
 cargo +<RUST_NIGHTLY> fuzz run --fuzz-dir crates/wiki-yaml/fuzz reader \
   crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader -- -max_len=16384
 
+# fuzz the entry points of the format the same way
+mkdir -p crates/wiki-format/fuzz/corpus/entry_points
+cargo +<RUST_NIGHTLY> fuzz run --fuzz-dir crates/wiki-format/fuzz entry_points \
+  crates/wiki-format/fuzz/corpus/entry_points crates/wiki-format/fuzz/seeds/entry_points -- -max_len=16384
+
 # build the oracle checkout (v1 at the commit parity/oracle.toml names), and
 # check that the file is level with v1
 git fetch origin
@@ -767,15 +772,16 @@ full-text table, so a binary whose C code does not work leaves none.
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
   `RUST_NIGHTLY` names in `tests.yaml` with `miri` and `rust-src`, which the
-  minimal profile lacks. It also builds the fuzz target on that nightly, so a
-  change that breaks the target fails its pull request, and the `fuzz` job runs
-  the target for an hour on the schedule and on a dispatch.
+  minimal profile lacks. It also builds both fuzz targets on that nightly, so a
+  change that breaks a target fails its pull request, and the `fuzz` job runs
+  each target for an hour on the schedule and on a dispatch, one leg of its
+  matrix for each.
 - **One crate holds `unsafe`.** The template's lint table forbids `unsafe_code`,
   and a crate cannot relax `forbid`, so the root manifest lowers it to `deny`:
   `wiki-yaml` wraps libyaml's translation, whose interface is C's. Every crate
   root of the four other crates declares `#![forbid(unsafe_code)]` (each
   library, the binary, each test binary and each build script), and so do the
-  test binary of `wiki-yaml` and the fuzz target, so none of them can take an
+  test binary of `wiki-yaml` and both fuzz targets, so none of them can take an
   exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item, each under
   `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block holds one
   operation under a `// SAFETY:` comment.
@@ -799,16 +805,33 @@ full-text table, so a binary whose C code does not work leaves none.
   release) also reads the RustSec entries for `unsafe-libyaml` and
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
   fix that applies into the copy.
-- **The fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` is a
-  `cargo fuzz` crate with its own `[workspace]` table and `Cargo.lock`, built on
-  the nightly `RUST_NIGHTLY` names; the sdist does not ship it. Its one target,
-  `reader`, reads a text of at most 16 KiB with `Reader::new` and nothing more.
-  Its seeds in `seeds/reader/` are drawn from the `YAML` kind of
-  `parity/inputs.py` and never hold text of a wiki; libFuzzer writes what it
-  finds into `corpus/`, which git ignores. The jobs name the target,
+- **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
+  `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
+  `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
+  names; the sdist ships neither. Each has one target, which reads a text of at
+  most 16 KiB. `reader` reads it with `Reader::new` and nothing more.
+  `entry_points` is one call to `wiki_format::fuzz::check`, which runs every
+  public entry point of `wiki-format` on the text as a page, as its block, as an
+  index and line by line, and which the crate's property test drives on the
+  stable toolchain. The check is public in `wiki-format`, where a crate of test
+  helpers would otherwise hold it, because one of its two callers is the fuzz
+  crate outside the workspace, and a crate of test helpers would have to ship in
+  the sdist; no code of the binary calls it, so the linker drops it. The seeds
+  in `seeds/<target>/` are drawn from the grammars of `parity/inputs.py` (the
+  `YAML` kind for `reader`; pages, indexes, Markdown and the blocks a repair
+  meets for `entry_points`) and never hold text of a wiki; libFuzzer writes what
+  it finds into `corpus/`, which git ignores. The jobs name the target,
   `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs in CI is a
   musl build, whose own target links libc statically, which AddressSanitizer
   refuses.
+- **A fuzz target asserts no property v1 breaks.** The one assertion of a target
+  is that nothing panics. The engine answers as v1 does, so a property of its
+  answers joins a target's check only once v1's own functions are shown to hold
+  it, on the harness's draws and on every corpus block. "A repair that does not
+  break a block is idempotent" stays out: v1 breaks it on blocks a planner
+  repairs, where a line that two byte order marks open loses one mark each run,
+  and where the second run drops a comment that holds a quote after a name the
+  first run wrote quoted.
 - **The differential is the proof of a ported crate, and its tests pin the
   rest.** `python -m parity probe` holds a function of `wiki-yaml`,
   `wiki-pytext` or `wiki-format` to v1 on every case it draws, so the crate's

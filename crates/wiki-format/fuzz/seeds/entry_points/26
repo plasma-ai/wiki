@@ -1,0 +1,18 @@
+ ---
+!t "😀":   [&a !t "q k": '中' 
+"q":  ~}, \"	>-😀
+	---
+
+
+See [[a|b]] here.
+## Sub
+
+	
+[[a||b]]: c
+# a heading
+more of it
+\[[a b|a/]]:  x
+***
+[[a|b]] : c
+___
+[[a_b|_a_]]: A desc.

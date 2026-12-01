@@ -1,0 +1,17 @@
+---	
+
+true: 	=
+? tags
+: [&a0 x, *a0]
+# c
+null: a b: c
+
+x: &a1 1
+*a1 : w
+a.b: ! |
+  12
+---
+	<!-- end: no-lint -->
+	
+	code
+- item
