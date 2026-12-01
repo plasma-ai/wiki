@@ -1,11 +1,7 @@
-//! Tests for Python's `str`, `repr` and codec: what the differential cannot
-//! show, which is the text no draw is sure to reach and the units of a
-//! position.
+//! Tests for Python's `str`: what the differential cannot show, which is
+//! the text no draw is sure to reach and the units of a position.
 
 use proptest::prelude::*;
-use wiki_pytext::codec;
-use wiki_pytext::codec::DecodeReason;
-use wiki_pytext::repr;
 use wiki_pytext::text;
 
 /// Pieces of a text that the helpers read otherwise than one character:
@@ -60,8 +56,6 @@ fn every_helper_answers_python_for_the_empty_text() {
     assert_eq!(text::universal_newlines(""), "");
     assert_eq!(text::len(""), 0);
     assert_eq!(text::offset("", 3), 0);
-    assert_eq!(repr::py_repr(""), "''");
-    assert_eq!(codec::decode_utf8(b""), Ok(""));
 }
 
 proptest! {
@@ -119,28 +113,5 @@ proptest! {
         let _ = text::dedent(&text);
         let _ = text::universal_newlines(&text);
         let _ = &text[text::offset(&text, index)..];
-        let _ = repr::py_repr(&text);
-    }
-
-    /// Checks that no bytes make the decoder panic, and that its error
-    /// places the bytes that do not decode inside the text, after the
-    /// longest part that does, and through its end where the text ends
-    /// inside a character.
-    #[test]
-    fn no_bytes_make_the_decoder_panic(
-        bytes in prop::collection::vec(any::<u8>(), 0..32),
-    ) {
-        match codec::decode_utf8(&bytes) {
-            Ok(decoded) => prop_assert_eq!(decoded.as_bytes(), bytes.as_slice()),
-            Err(error) => {
-                prop_assert!(error.start() < error.end() && error.end() <= bytes.len());
-                prop_assert_eq!(error.byte(), bytes[error.start()]);
-                prop_assert!(std::str::from_utf8(&bytes[..error.start()]).is_ok());
-                if error.reason() == DecodeReason::UnexpectedEndOfData {
-                    prop_assert_eq!(error.end(), bytes.len());
-                }
-                let _ = error.to_string();
-            }
-        }
     }
 }

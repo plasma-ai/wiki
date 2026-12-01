@@ -193,6 +193,14 @@ fn a_relative_path_is_read_from_the_working_folder() -> TestResult {
     Ok(())
 }
 
+/// A change of a path, with the port's answer and Python's: `None` where
+/// Python raises a `ValueError`.
+struct Changed {
+    label: &'static str,
+    answer: Option<String>,
+    expected: Option<&'static str>,
+}
+
 /// Checks one answer of each form the text functions and `pathlib`'s
 /// changes give: a path that comes to nothing, the parent of a path of no
 /// name, a join onto the root and onto a relative path, a path relative to
@@ -203,127 +211,152 @@ fn a_path_is_changed_as_pathlib_changes_it() {
     let parsed = PurePath::new;
     let text = |path: Option<PurePath>| path.map(|path| path.to_string());
     let answers = [
-        ("normpath ''", Some(path::normpath("")), Some(".")),
-        ("normpath 'a/..'", Some(path::normpath("a/..")), Some(".")),
-        (
-            "relpath '/a/b' '/a/b/'",
-            Some(path::relpath("/a/b", "/a/b/")),
-            Some("."),
-        ),
-        (
-            "parent '/'",
-            Some(parsed("/").parent().to_string()),
-            Some("/"),
-        ),
-        (
-            "parent ''",
-            Some(parsed("").parent().to_string()),
-            Some("."),
-        ),
-        (
-            "parents 'a/b'",
-            Some(
+        Changed {
+            label: "normpath ''",
+            answer: Some(path::normpath("")),
+            expected: Some("."),
+        },
+        Changed {
+            label: "normpath 'a/..'",
+            answer: Some(path::normpath("a/..")),
+            expected: Some("."),
+        },
+        Changed {
+            label: "relpath '/a/b' '/a/b/'",
+            answer: Some(path::relpath("/a/b", "/a/b/")),
+            expected: Some("."),
+        },
+        Changed {
+            label: "parent '/'",
+            answer: Some(parsed("/").parent().to_string()),
+            expected: Some("/"),
+        },
+        Changed {
+            label: "parent ''",
+            answer: Some(parsed("").parent().to_string()),
+            expected: Some("."),
+        },
+        Changed {
+            label: "parents 'a/b'",
+            answer: Some(
                 parsed("a/b")
                     .parents()
                     .map(|parent| parent.to_string())
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
-            Some("a ."),
-        ),
-        (
-            "'a' / 'b'",
-            Some(parsed("a").joinpath("b").to_string()),
-            Some("a/b"),
-        ),
-        (
-            "'/' / 'b'",
-            Some(parsed("/").joinpath("b").to_string()),
-            Some("/b"),
-        ),
-        (
-            "'a' / '/b'",
-            Some(parsed("a").joinpath("/b").to_string()),
-            Some("/b"),
-        ),
-        (
-            "'/a/b' relative to '/a'",
-            text(parsed("/a/b").relative_to(&parsed("/a"))),
-            Some("b"),
-        ),
-        (
-            "'/a/b' relative to '/a/b'",
-            text(parsed("/a/b").relative_to(&parsed("/a/b"))),
-            Some("."),
-        ),
-        (
-            "'/a/b' relative to '/c'",
-            text(parsed("/a/b").relative_to(&parsed("/c"))),
-            None,
-        ),
-        (
-            "'a' relative to '/a'",
-            text(parsed("a").relative_to(&parsed("/a"))),
-            None,
-        ),
-        (
-            "'a' relative to 'a/b'",
-            text(parsed("a").relative_to(&parsed("a/b"))),
-            None,
-        ),
-        (
-            "'a/b.md' with name 'c'",
-            text(parsed("a/b.md").with_name("c")),
-            Some("a/c"),
-        ),
-        (
-            "'b' with name 'c'",
-            text(parsed("b").with_name("c")),
-            Some("c"),
-        ),
-        ("'a' with name ''", text(parsed("a").with_name("")), None),
-        (
-            "'a' with name 'b/c'",
-            text(parsed("a").with_name("b/c")),
-            None,
-        ),
-        ("'a' with name '.'", text(parsed("a").with_name(".")), None),
-        ("'/' with name 'x'", text(parsed("/").with_name("x")), None),
-        (
-            "'a/b.md' with suffix ''",
-            text(parsed("a/b.md").with_suffix("")),
-            Some("a/b"),
-        ),
-        (
-            "'a/b' with suffix '.md'",
-            text(parsed("a/b").with_suffix(".md")),
-            Some("a/b.md"),
-        ),
-        (
-            "'a/b' with suffix 'md'",
-            text(parsed("a/b").with_suffix("md")),
-            None,
-        ),
-        (
-            "'a/b' with suffix '.'",
-            text(parsed("a/b").with_suffix(".")),
-            Some("a/b."),
-        ),
-        (
-            "'/' with suffix '.md'",
-            text(parsed("/").with_suffix(".md")),
-            None,
-        ),
-        (
-            "'a/..md' with suffix ''",
-            text(parsed("a/..md").with_suffix("")),
-            Some("a/..md"),
-        ),
+            expected: Some("a ."),
+        },
+        Changed {
+            label: "'a' / 'b'",
+            answer: Some(parsed("a").joinpath("b").to_string()),
+            expected: Some("a/b"),
+        },
+        Changed {
+            label: "'/' / 'b'",
+            answer: Some(parsed("/").joinpath("b").to_string()),
+            expected: Some("/b"),
+        },
+        Changed {
+            label: "'a' / '/b'",
+            answer: Some(parsed("a").joinpath("/b").to_string()),
+            expected: Some("/b"),
+        },
+        Changed {
+            label: "'/a/b' relative to '/a'",
+            answer: text(parsed("/a/b").relative_to(&parsed("/a"))),
+            expected: Some("b"),
+        },
+        Changed {
+            label: "'/a/b' relative to '/a/b'",
+            answer: text(parsed("/a/b").relative_to(&parsed("/a/b"))),
+            expected: Some("."),
+        },
+        Changed {
+            label: "'/a/b' relative to '/c'",
+            answer: text(parsed("/a/b").relative_to(&parsed("/c"))),
+            expected: None,
+        },
+        Changed {
+            label: "'a' relative to '/a'",
+            answer: text(parsed("a").relative_to(&parsed("/a"))),
+            expected: None,
+        },
+        Changed {
+            label: "'a' relative to 'a/b'",
+            answer: text(parsed("a").relative_to(&parsed("a/b"))),
+            expected: None,
+        },
+        Changed {
+            label: "'a/b.md' with name 'c'",
+            answer: text(parsed("a/b.md").with_name("c")),
+            expected: Some("a/c"),
+        },
+        Changed {
+            label: "'b' with name 'c'",
+            answer: text(parsed("b").with_name("c")),
+            expected: Some("c"),
+        },
+        Changed {
+            label: "'a' with name ''",
+            answer: text(parsed("a").with_name("")),
+            expected: None,
+        },
+        Changed {
+            label: "'a' with name 'b/c'",
+            answer: text(parsed("a").with_name("b/c")),
+            expected: None,
+        },
+        Changed {
+            label: "'a' with name '.'",
+            answer: text(parsed("a").with_name(".")),
+            expected: None,
+        },
+        Changed {
+            label: "'/' with name 'x'",
+            answer: text(parsed("/").with_name("x")),
+            expected: None,
+        },
+        Changed {
+            label: "'a/b.md' with suffix ''",
+            answer: text(parsed("a/b.md").with_suffix("")),
+            expected: Some("a/b"),
+        },
+        Changed {
+            label: "'a/b' with suffix '.md'",
+            answer: text(parsed("a/b").with_suffix(".md")),
+            expected: Some("a/b.md"),
+        },
+        Changed {
+            label: "'a/b' with suffix 'md'",
+            answer: text(parsed("a/b").with_suffix("md")),
+            expected: None,
+        },
+        Changed {
+            label: "'a/b' with suffix '.'",
+            answer: text(parsed("a/b").with_suffix(".")),
+            expected: Some("a/b."),
+        },
+        Changed {
+            label: "'/' with suffix '.md'",
+            answer: text(parsed("/").with_suffix(".md")),
+            expected: None,
+        },
+        Changed {
+            label: "'a/..md' with suffix ''",
+            answer: text(parsed("a/..md").with_suffix("")),
+            expected: Some("a/..md"),
+        },
     ];
     let wrong: Vec<String> = answers
         .iter()
-        .filter(|(_, got, expected)| got.as_deref() != *expected)
-        .map(|(label, got, expected)| format!("{label}: {got:?}, not {expected:?}"))
+        .filter(|changed| changed.answer.as_deref() != changed.expected)
+        .map(|changed| {
+            format!(
+                "{}: {:?}, not {:?}",
+                changed.label, changed.answer, changed.expected
+            )
+        })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
