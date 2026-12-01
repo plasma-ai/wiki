@@ -408,10 +408,13 @@ _NAME_WORDS = 3
 # from a pattern whose repeats nest to a match too long to draw
 _WALK_WIDTH = 1_000
 # how many characters a text holds that a pattern with a repeat inside a
-# repeat runs over: Python's engine tries every way to share such a text out
-# between the rounds, which takes about five times as long for each character
-# more where the inner repeat can match the empty text
+# repeat runs over, and one with a repeat of two rounds or more of what can
+# match the empty text: Python's engine tries every way to share such a text
+# out between the rounds, which takes five to ten times as long for each
+# character more where what is repeated can match the empty text. The gateway
+# refuses a pattern of the second kind, so its shorter text costs no comparison
 _NESTED_LENGTH = 8
+_EMPTY_LENGTH = 5
 # the keys of a frontmatter block: the ones an engine writes, ones that hold
 # a character a pattern reads otherwise than a key does, ones a block spells
 # in quotes or not at all, and ones past ASCII
@@ -1333,10 +1336,16 @@ def user_flags(generator: random.Random, known: Sequence[Any]) -> str:
     return 'i' if (generator.random() < 0.5) else ''
 
 
-def subject(generator: random.Random, known: Sequence[Any]) -> str:
-    """Draw a short text for a pattern to run over, of the characters of its literals."""
-    count = generator.randint(0, _SUBJECT_LENGTH)
-    return ''.join(generator.choice(_SUBJECT) for _ in range(count))
+def subject(generator: random.Random, known: Sequence[Any], pattern: str = '') -> str:
+    """Draw a short text for a pattern to run over, of the characters of its literals.
+
+    The text is shorter where ``pattern`` nests repeats, read under no flag
+    or under ``x``, since the flags of its case may hold ``x``. A few of the
+    characters it is drawn from come in runs, so it is cut to its length.
+    """
+    length = _length(pattern, ('', 'x'))
+    count = generator.randint(0, length)
+    return ''.join(generator.choice(_SUBJECT) for _ in range(count))[:length]
 
 
 def name(generator: random.Random, known: Sequence[Any]) -> str:
@@ -1362,11 +1371,10 @@ def texts(
     engine's line filter, the pattern with its boundaries and lookarounds
     left out, takes the text where no anchor of the pattern stands in the
     way, and the pattern itself may not. Each is cut to the length of a text
-    a pattern runs over, or shorter where the pattern holds a repeat inside
-    a repeat.
+    a pattern runs over, or shorter where the pattern nests repeats.
     """
-    parsed = _readable(pattern)
-    length = _NESTED_LENGTH if _nests_repeats(parsed) else _SUBJECT_LENGTH
+    parsed = _readable(pattern, '')
+    length = _length(pattern, ('',))
     kinds = (line, name, subject)
     drawn = []
     for _ in range(generator.randint(0, _TEXTS)):
@@ -2947,11 +2955,11 @@ INDEX = Kind(name='index', draw=index, pool=INDEXES)
 YAML = Kind(name='yaml', draw=yaml, pool=BLOCKS)
 #: a pattern, which an engine may refuse where the judge calls it outside
 #: the supported set; the flags it is judged and compiled under; a text it
-#: runs over; a replacement of its matches; and the flags of a pattern a user
-#: wrote and the lines and page names it is put to
+#: runs over, drawn beside it; a replacement of its matches; and the flags of
+#: a pattern a user wrote and the lines and page names it is put to
 PATTERN = Kind(name='pattern', draw=pattern, judged='regex')
 FLAGS = Kind(name='flags', draw=flags, judged='flags')
-SUBJECT = Kind(name='subject', draw=subject)
+SUBJECT = Kind(name='subject', draw=subject, beside='pattern')
 REPLACEMENT = Kind(name='replacement', draw=replacement)
 USER_FLAGS = Kind(name='user flags', draw=user_flags, judged='flags')
 TEXTS = Kind(name='texts', draw=texts, beside='pattern')
@@ -3975,12 +3983,27 @@ def _walked(generator: random.Random, items: Any, groups: dict[int, str]) -> str
     return ''.join(parts)
 
 
-def _readable(pattern: str) -> Any:
-    """Return what the parser of ``re`` reads ``pattern`` as under no flag, or ``None`` where it rejects it."""
+def _readable(pattern: str, flags: str) -> Any:
+    """Return what the parser of ``re`` reads ``pattern`` as under ``flags``, or ``None`` where it rejects it."""
     try:
-        return _parsed(pattern, '')
+        return _parsed(pattern, flags)
     except (re.error, OverflowError):
         return None
+
+
+def _length(pattern: str, readings: Sequence[str]) -> int:
+    """Return how many characters a text ``pattern`` runs over holds at most.
+
+    ``readings`` are the flag letters the pattern may be read under. Where
+    one reading nests repeats, the text is shorter, and shorter still where
+    one repeats what can match the empty text.
+    """
+    parsed = [_readable(pattern, flags) for flags in readings]
+    if any(_repeats_empty(items) for items in parsed):
+        return _EMPTY_LENGTH
+    if any(_nests_repeats(items) for items in parsed):
+        return _NESTED_LENGTH
+    return _SUBJECT_LENGTH
 
 
 def _nests_repeats(items: Any, inside: bool = False) -> bool:
@@ -4008,6 +4031,36 @@ def _nests_repeats(items: Any, inside: bool = False) -> bool:
                 return True
         elif op is _constants.GROUPREF_EXISTS:
             if any(_nests_repeats(arm, inside) for arm in value[1:]):
+                return True
+    return False
+
+
+def _repeats_empty(items: Any) -> bool:
+    """Return whether a run of items of a parsed pattern holds a repeat of two rounds or more of what can match the empty text."""
+    for op, value in items or ():
+        if op in (
+            _constants.MAX_REPEAT,
+            _constants.MIN_REPEAT,
+            _constants.POSSESSIVE_REPEAT,
+        ):
+            if (int(value[1]) > 1) and (value[2].getwidth()[0] == 0):
+                return True
+            if _repeats_empty(value[2]):
+                return True
+        elif op is _constants.BRANCH:
+            if any(_repeats_empty(arm) for arm in value[1]):
+                return True
+        elif op is _constants.SUBPATTERN:
+            if _repeats_empty(value[3]):
+                return True
+        elif op in (_constants.ASSERT, _constants.ASSERT_NOT):
+            if _repeats_empty(value[1]):
+                return True
+        elif op is _constants.ATOMIC_GROUP:
+            if _repeats_empty(value):
+                return True
+        elif op is _constants.GROUPREF_EXISTS:
+            if any(_repeats_empty(arm) for arm in value[1:]):
                 return True
     return False
 

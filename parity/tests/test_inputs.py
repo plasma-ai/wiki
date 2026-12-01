@@ -345,6 +345,32 @@ def test_texts_hold_what_a_line_filter_takes() -> None:
         assert max(len(text) for text in nested) == inputs._NESTED_LENGTH
 
 
+@pytest.mark.parametrize(
+    ('pattern', 'length'),
+    [
+        (r'(?s)(?P<n1>(b+||#*)+)+(?x:)\[{1}', inputs._EMPTY_LENGTH),
+        ('(a*#)\n)*b', inputs._EMPTY_LENGTH),
+        ('(?:a+)+b', inputs._NESTED_LENGTH),
+        ('a+b', inputs._SUBJECT_LENGTH),
+    ],
+    ids=['repeats-empty', 'nests-under-x', 'nests', 'plain'],
+)
+def test_subject_is_short_where_its_pattern_nests_repeats(
+    pattern: str,
+    length: int,
+) -> None:
+    """The text a pattern runs over is cut where the pattern nests repeats, under no flag or ``x``.
+
+    Python takes seconds over the first pattern, a drawn one, on a text of
+    six characters, and ten times as long for each character more; under
+    ``x`` the second reads as ``(a*)*b``, as the rest of its first line is a
+    comment. A nest whose group cannot match the empty text is cut less.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.subject(generator, (), pattern) for _ in range(_DRAWS)]
+    assert max(len(text) for text in drawn) == length
+
+
 def test_every_pattern_of_the_format_map_is_reached() -> None:
     """The texts a pattern of v1 is put to hold a match of it, for every such pattern.
 
