@@ -117,7 +117,7 @@ pub enum ZoneInfoError {
         key: String,
     },
     /// The file of the key does not read.
-    #[error("cannot read the zone file {}", .path.display())]
+    #[error("cannot read the zone file {path:?}")]
     Unreadable {
         /// The file.
         path: PathBuf,
@@ -130,7 +130,7 @@ pub enum ZoneInfoError {
     /// footer that gives another offset than its last transition, a name of
     /// fewer than three letters in that rule, an offset of 26 hours or more,
     /// or no abbreviation at all.
-    #[error("the file {} holds no zone", .path.display())]
+    #[error("the file {path:?} holds no zone")]
     InvalidFile {
         /// The file.
         path: PathBuf,
@@ -141,7 +141,7 @@ pub enum ZoneInfoError {
     /// The file of the key holds data jiff reads and the counts of its
     /// headers do not fit: data that `zoneinfo` takes for damaged, as it
     /// takes a file jiff does not read.
-    #[error("the file {} is shorter than its headers count", .path.display())]
+    #[error("the file {path:?} is shorter than its headers count")]
     Damaged {
         /// The file.
         path: PathBuf,
@@ -158,10 +158,7 @@ pub enum ZoneInfoError {
     /// day or more from standard time, by the transitions around it:
     /// `zoneinfo` fails at each instant of that type. No file of the IANA
     /// database is such.
-    #[error(
-        "the file {} holds a zone that zoneinfo reads otherwise than RFC 8536",
-        .path.display()
-    )]
+    #[error("the file {path:?} holds a zone that zoneinfo reads otherwise than RFC 8536")]
     Unsupported {
         /// The file.
         path: PathBuf,
