@@ -2540,15 +2540,20 @@ def stamped(generator: random.Random, known: Sequence[Any]) -> str:
 def repaired(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw a block as a repair meets it, with fields of the keys a repair reads most often.
 
-    The block is drawn as a block is. Most take a field or a few of a name, a
-    description, a title or a category, in the spellings the repair tells
-    apart, now and then the same field twice in a row, as a repair of an
-    unset title or category removes each copy up to one with a value; and
-    blank lines, lines of white space and lines a byte order mark opens
-    between the fields. Some end their document above the closing fence,
-    with comments after the end or none.
+    Half the blocks are drawn as a block is, most of which a strict reader
+    rejects; the others are fences around fields alone, most of which it
+    accepts, so a planner's case that composes is common. Most take a field
+    or a few of a name, a description, a title or a category, in the
+    spellings the repair tells apart, now and then the same field twice in a
+    row, as a repair of an unset title or category removes each copy up to
+    one with a value; and blank lines, lines of white space and lines a byte
+    order mark opens between the fields. Some end their document above the
+    closing fence, with comments after the end or none.
     """
-    lines = block(generator, known).split(_NEWLINE)
+    if generator.random() < 0.5:
+        lines = block(generator, known).split(_NEWLINE)
+    else:
+        lines = ['---', '---']
     for _ in range(generator.choice((0, 1, 2, 2, 3))):
         planted = [generator.choice(_REPAIR_FIELDS)]
         if generator.random() < 0.2:
