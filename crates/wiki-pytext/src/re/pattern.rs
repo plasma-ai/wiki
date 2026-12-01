@@ -503,10 +503,7 @@ impl Pattern {
             };
             compile(
                 &native,
-                Native::Backtracking {
-                    not_empty: false,
-                    rewrites: rewrites(&self.tree),
-                },
+                Native::Backtracking { not_empty: false },
                 size_limit,
             )
         } else {
@@ -719,9 +716,8 @@ enum Native {
     /// The automaton of the `regex` crate.
     Automaton,
     /// The backtracking engine of the `fancy-regex` crate, which under
-    /// `not_empty` passes over each match of the empty text, and under
-    /// `rewrites` first rewrites the pattern into one it runs faster.
-    Backtracking { not_empty: bool, rewrites: bool },
+    /// `not_empty` passes over each match of the empty text.
+    Backtracking { not_empty: bool },
 }
 
 /// A compiled native pattern.
@@ -808,28 +804,13 @@ fn advancing(tree: &Tree) -> Result<Option<Engine>, CompileError> {
     let native = translate::translate(tree, Boundary::Spelled, Dollar::Spelled);
     match compile(
         &native,
-        Native::Backtracking {
-            not_empty: true,
-            rewrites: rewrites(tree),
-        },
+        Native::Backtracking { not_empty: true },
         SIZE_LIMIT,
     ) {
         Ok(engine) => Ok(Some(engine)),
         Err(error) if never_matches(&error) => Ok(None),
         Err(error) => Err(CompileError::Native(Box::new(error))),
     }
-}
-
-/// Returns whether the backtracking engine may rewrite the pattern of
-/// `tree` before it runs it. Its rewrites keep its own reading of a
-/// pattern, and one of them reads a repeat of a repeat by another rule than
-/// Python's: it takes `(a+?)*a` for `(a+?)?a`, which matches `aa` where
-/// Python's matches `aaaa`. So a pattern that holds such a repeat runs as
-/// written. Every other pattern keeps the rewrites: one of them moves a
-/// lookahead that ends a pattern out of it, so that a `$` spelled for a text
-/// of several lines runs on the automaton, a thousand times faster.
-fn rewrites(tree: &Tree) -> bool {
-    !tree.uses.nested_repeat
 }
 
 /// Returns whether `error` is the backtracking engine's refusal of a pattern
@@ -843,7 +824,16 @@ fn never_matches(error: &NativeError) -> bool {
 }
 
 /// Compiles a native pattern. Python has no limit on backtracking, so the
-/// backtracking engine is given none.
+/// backtracking engine is given none. Nor does that engine rewrite the
+/// pattern before it runs it: its rewrites keep its own reading of a
+/// pattern, and two of them change what a pattern matches by Python's
+/// reading. One takes `(a+?)*a` for `(a+?)?a`, which matches `aa` where
+/// Python's matches `aaaa`; the other takes `a{2,}b*?a*` for
+/// `a{2,}(?:b+?a*)?`, which matches `aab` where Python's matches `aa`. The
+/// rewrite that saves the most moves a lookahead that ends a pattern out of
+/// it: without it a `$` outside the multiline flag, spelled for a text of
+/// several lines, runs about a thousand times slower on such a text, so a
+/// static of a crate states the text it is given.
 #[expect(
     clippy::disallowed_methods,
     reason = "the gateway is where a translated pattern is compiled"
@@ -856,16 +846,13 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
                 .dfa_size_limit(SIZE_LIMIT)
                 .build()?,
         )),
-        Native::Backtracking {
-            not_empty,
-            rewrites,
-        } => Ok(Engine::Backtracking(
+        Native::Backtracking { not_empty } => Ok(Engine::Backtracking(
             fancy_regex::RegexBuilder::new(native)
                 .backtrack_limit(usize::MAX)
                 .delegate_size_limit(size_limit)
                 .delegate_dfa_size_limit(SIZE_LIMIT)
                 .find_not_empty(not_empty)
-                .optimize(rewrites)
+                .optimize(false)
                 .build()?,
         )),
     }
@@ -1149,10 +1136,7 @@ mod tests {
         assert!(
             compile(
                 &native,
-                Native::Backtracking {
-                    not_empty: false,
-                    rewrites: rewrites(&tree),
-                },
+                Native::Backtracking { not_empty: false },
                 SIZE_LIMIT
             )
             .is_err()

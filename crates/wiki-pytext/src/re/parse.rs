@@ -113,8 +113,6 @@ pub(super) struct Uses {
     pub(super) boundary: bool,
     /// A `$` outside the multiline flag.
     pub(super) dollar: bool,
-    /// A repeat of a repeat, alone or inside groups.
-    pub(super) nested_repeat: bool,
 }
 
 /// One node of a tree. Every flag that changes what a node matches is
@@ -1111,7 +1109,6 @@ impl Parser<'_> {
         if max.is_none_or(|max| max >= 2) && item.width.lo == 0 {
             self.refuse(Construct::EmptyRepeat);
         }
-        self.uses.nested_repeat |= is_repeat(&item.node);
         let hi = match max {
             None if item.width.hi > 0 => MAX_WIDTH,
             None => 0,
@@ -1659,24 +1656,6 @@ fn literal(code: u32, scope: Scope) -> Item {
         },
         width: Width::ONE,
         kind: ItemKind::Other,
-    }
-}
-
-/// Returns whether `node` is a repeat, alone or inside groups.
-fn is_repeat(node: &Node) -> bool {
-    match node {
-        Node::Repeat { .. } => true,
-        Node::Group(node) => is_repeat(node),
-        Node::Concat(nodes) | Node::Branch(nodes) => {
-            matches!(nodes.as_slice(), [node] if is_repeat(node))
-        }
-        Node::Literal { .. }
-        | Node::Any { .. }
-        | Node::Class(_)
-        | Node::At(_)
-        | Node::Look { .. }
-        | Node::Backreference(_)
-        | Node::Failure => false,
     }
 }
 

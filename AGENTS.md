@@ -914,13 +914,12 @@ full-text table, so a binary whose C code does not work leaves none.
   `CompileError::Unsupported` and names its `Construct`, and a pattern the
   native engine does not compile is `CompileError::Native`: both are refusals
   under registry entry D3, never a pattern run by rules that are not Python's.
-  So a pattern that holds a repeat of a repeat runs on the backtracking engine
-  without the rewrites that engine makes first, since one of them reads such a
-  repeat by a rule of its own; every other pattern keeps them. The differential
-  excuses a refusal only where the judge (`parity/judge.py`) calls the pattern
-  outside the set, so a construct the gateway comes to refuse goes into the
-  judge's walk and the spec's table, under the Decision that puts it outside, in
-  the same change.
+  So the backtracking engine runs a pattern as it is written, without the
+  rewrites it makes first by default, two of which read a pattern by rules that
+  are not Python's. The differential excuses a refusal only where the judge
+  (`parity/judge.py`) calls the pattern outside the set, so a construct the
+  gateway comes to refuse goes into the judge's walk and the spec's table, under
+  the Decision that puts it outside, in the same change.
 - **A search on the backtracking engine can run out of its stack.** The
   backtracking engine keeps at most 1,000,000 places to go back to, and Python's
   has no such limit: a greedy repeat it runs keeps one for each round and one

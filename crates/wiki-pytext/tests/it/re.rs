@@ -652,17 +652,22 @@ fn a_construct_beside_the_line_compiles(pattern: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a repeat of a repeat, which the backtracking engine would
-/// rewrite by a rule of its own, matches as Python's does: each row is a
-/// pattern that runs on that engine, a text, and the spans of the match
-/// and of group 1 of each match, as CPython 3.14 finds them. The last row is
-/// the drawn case that showed the rewrite, reduced.
+/// Checks that a pattern the backtracking engine would rewrite by a rule of
+/// its own matches as Python's does: each row is a pattern that runs on that
+/// engine, a text, and the spans of the match and of group 1 of each match,
+/// as CPython 3.14 finds them. The rows are a repeat of a repeat, which the
+/// engine would read as one optional round, and a lazy repeat between
+/// repeats of one item, which it would move into an optional group with the
+/// repeat after it; the last row of the first kind is the drawn case that showed
+/// the rewrite, reduced.
 #[test_case(r"(a+?)*a(?=)", "aaaa", &[(0..4, Some(2..3))]; "lazy repeat in a group under a star")]
 #[test_case(r"(a+?)*?b(?=)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat in a group under a lazy star")]
 #[test_case(r"(a+?)*b|(?=x)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat beside a lookahead")]
 #[test_case(r"(?:a+?)*a(?=)", "aaab", &[(0..3, None)]; "lazy repeat in a group that does not capture")]
 #[test_case(r"(?s)(.+?){0,}.(?=)", "ab\ncd", &[(0..5, Some(3..4))]; "counted star over a newline")]
-fn a_repeat_of_a_repeat_matches_as_python_does(
+#[test_case(r"a{2,}b*?a*(?=)", "aab", &[(0..2, None)]; "lazy repeat between repeats")]
+#[test_case(r"(b+.*?b*)(?=)", "bab", &[(0..1, Some(0..1)), (2..3, Some(2..3))]; "lazy repeat between repeats in a group")]
+fn a_pattern_the_engine_would_rewrite_matches_as_python_does(
     pattern: &str,
     text: &str,
     expected: &[(Range<usize>, Option<Range<usize>>)],
