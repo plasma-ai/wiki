@@ -591,6 +591,48 @@ fn a_replacement_python_rejects_is_invalid_where_python_says() -> TestResult {
     Ok(())
 }
 
+/// The `ValueError` Python's `int` raises for a run of 4,301 digits.
+const PAST_INT: &str = "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit";
+
+/// Checks that a number of a pattern longer than Python's `int` reads is its
+/// `ValueError`, at the step Python reads it: a count at the limit reads, a
+/// zero counts as a digit, the first count is checked before the second is
+/// read, a brace that does not close is no count, a condition is read before
+/// it is checked, and a named character before the number is refused.
+#[test_case(&format!("a{{{}}}", "1".repeat(4_300)), Some("the repetition number is too large"); "a count at the limit")]
+#[test_case(&format!("a{{{}}}", "1".repeat(4_301)), Some(PAST_INT); "a count past the limit")]
+#[test_case(&format!("a{{{}1}}", "0".repeat(4_300)), Some(PAST_INT); "zeros before a count")]
+#[test_case(&format!("a{{99999999999,{}}}", "1".repeat(4_301)), Some("the repetition number is too large"); "a first count past its range")]
+#[test_case(&format!("a{{5,{}}}", "1".repeat(4_301)), Some(PAST_INT); "a second count past the limit")]
+#[test_case(&format!("a{{{},", "1".repeat(4_301)), None; "a brace that does not close")]
+#[test_case(&format!("(a)(?({})a)", "1".repeat(4_301)), Some(PAST_INT); "a condition past the limit")]
+#[test_case(&format!("(?({}0)a)", "0".repeat(4_300)), Some(PAST_INT); "a condition of zeros")]
+#[test_case(&format!(r"\N{{LATIN SMALL LETTER A}}a{{{}}}", "1".repeat(4_301)), Some("unsupported construct: named character"); "after a named character")]
+fn a_number_past_the_limit_of_int_raises_as_python_does(pattern: &str, error: Option<&str>) {
+    let compiled = Pattern::new(pattern, Flags::default());
+    let said = compiled.as_ref().err().map(ToString::to_string);
+    assert_eq!(said.as_deref(), error);
+    assert_eq!(
+        matches!(compiled, Err(CompileError::Digits(4_301))),
+        error == Some(PAST_INT)
+    );
+}
+
+/// Checks that a group number of a replacement longer than Python's `int`
+/// reads is its `ValueError`.
+#[test]
+fn a_group_number_past_the_limit_of_int_raises_as_python_does() -> TestResult {
+    let pattern = Pattern::new("(a)", Flags::default())?;
+    let read = Replacement::new(&format!(r"\g<{}>", "1".repeat(4_301)), &pattern);
+    assert!(
+        matches!(&read, Err(InvalidReplacementError::Digits(4_301))),
+        "{read:?}"
+    );
+    let said = read.err().map(|error| error.to_string());
+    assert_eq!(said.as_deref(), Some(PAST_INT));
+    Ok(())
+}
+
 /// Checks that Python's error names the line and the column of its place
 /// where the pattern or the replacement holds a newline, and only there.
 #[test_case("a\n(", "missing ), unterminated subpattern at position 2 (line 2, column 1)"; "pattern")]

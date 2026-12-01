@@ -988,6 +988,7 @@ fn yaml_events_are_listed_as_the_oracles_loader_lists_them() -> TestResult {
 #[test]
 fn a_pattern_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
+    let digits = "1".repeat(4_301);
     let requests = [
         r#"{"name": "re_search", "args": {"pattern": "(?P<w>\\w+)(x)?", "flags": "", "text": "é n²"}}"#,
         r#"{"name": "re_match", "args": {"pattern": "b", "flags": "i", "text": "Ba"}}"#,
@@ -1004,6 +1005,12 @@ fn a_pattern_function_answers_as_python_does() -> TestResult {
         r#"{"name": "re_search", "args": {"pattern": "a**", "flags": "", "text": "a"}}"#,
         r#"{"name": "re_search", "args": {"pattern": "a*+", "flags": "", "text": "a"}}"#,
         r#"{"name": "re_search", "args": {"pattern": "a", "flags": "u", "text": "a"}}"#,
+        &format!(
+            r#"{{"name": "re_search", "args": {{"pattern": "a{{{digits}}}", "flags": "", "text": "a"}}}}"#
+        ),
+        &format!(
+            r#"{{"name": "re_sub", "args": {{"pattern": "a", "flags": "", "text": "a", "repl": "\\g<{digits}>"}}}}"#
+        ),
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":[[[0,1],[0,1],null],[["w",[0,1]]]]}
@@ -1021,6 +1028,8 @@ fn a_pattern_function_answers_as_python_does() -> TestResult {
     {"raised":"PatternError","text":"multiple repeat at position 2"}
     {"refused":"unsupported construct: possessive quantifier"}
     {"invalid":"the argument for `flags` is not letters of i, m, s and x"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
     "#);
     Ok(())
 }
@@ -1028,14 +1037,17 @@ fn a_pattern_function_answers_as_python_does() -> TestResult {
 /// Checks the answers about a pattern a user wrote: the lines its hints
 /// print, then whether it finds each text and is the whole of it; the hint
 /// lines alone, in their order, where Python does not compile the pattern;
-/// a refusal of groups nested deeper than the gateway compiles; and one of
-/// a text the backtracking engine runs out of its stack on, where Python
-/// answers.
+/// a refusal of groups nested deeper than the gateway compiles; one of a
+/// text the backtracking engine runs out of its stack on, where Python
+/// answers; and the `ValueError` of a number longer than Python's `int`
+/// reads, which v1 lets through, before any hint line, whether the compile
+/// under no flag or under the flags of the request meets it.
 #[test]
 fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
     let sandbox = Sandbox::new()?;
     let deep = format!("{}a{}", "(".repeat(21), ")".repeat(21));
     let long = "a".repeat(1_000_000);
+    let digits = "1".repeat(4_301);
     let requests = [
         r#"{"name": "regex_verdict", "args": {"pattern": "[[a]|b", "flags": "i", "texts": ["A", "xb", "ab"]}}"#,
         r#"{"name": "regex_verdict", "args": {"pattern": "[ --a][[a](", "flags": "", "texts": ["a"]}}"#,
@@ -1046,6 +1058,12 @@ fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
         &format!(
             r#"{{"name": "regex_verdict", "args": {{"pattern": "(?:(?=a)a)*b", "flags": "", "texts": ["{long}"]}}}}"#
         ),
+        &format!(
+            r#"{{"name": "regex_verdict", "args": {{"pattern": "[[a]a{{{digits}}}", "flags": "", "texts": ["a"]}}}}"#
+        ),
+        &format!(
+            r##"{{"name": "regex_verdict", "args": {{"pattern": "#)\na{{{digits}}}", "flags": "x", "texts": ["a"]}}}}"##
+        ),
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
     {"returned":[["An unescaped '[[' opens a character class; match a wikilink with '\\[\\['."],[[true,true,true],[true,true,false],[true,true,false]]]}
@@ -1053,6 +1071,8 @@ fn a_users_pattern_is_answered_with_its_hints_and_verdicts() -> TestResult {
     {"refused":"unsupported construct: groups nested too deep"}
     {"invalid":"the argument for `texts` is not a list of strings"}
     {"refused":"the backtracking engine ran out of its stack: Error executing regex: Max stack size exceeded for backtracking"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
     "#);
     Ok(())
 }

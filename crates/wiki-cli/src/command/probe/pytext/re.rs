@@ -142,6 +142,7 @@ fn sub(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErro
         Err(error) => {
             let exception = match error {
                 InvalidReplacementError::Invalid { .. } => PythonException::PatternError,
+                InvalidReplacementError::Digits(_) => PythonException::ValueError,
                 InvalidReplacementError::UnknownGroup { .. } => PythonException::IndexError,
             };
             return Ok(ProbeOutcome::Raised {
@@ -168,17 +169,24 @@ fn escape(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
 /// line filter, as `match` asks of a line, and whether it matches the whole
 /// text, as `naming.pattern` asks of a name. Where Python does not compile
 /// the pattern there are no such verdicts, and its error is not part of the
-/// answer: the words are the library's.
+/// answer: the words are the library's. The `ValueError` of a number longer
+/// than Python's `int` reads is the answer, as v1 lets it through.
 fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
     let texts = arguments.texts("texts")?;
+    // NOTE: v1 reads the hints first, by a compile under no flag that raises
+    // where the number is too long, before any compile under the flags.
+    if let Err(error @ CompileError::Digits(_)) = Pattern::new(source, Flags::default()) {
+        return Ok(uncompiled(&error));
+    }
     let hints: Vec<&str> = re::hints(source).into_iter().map(line).collect();
     let pattern = match Pattern::new(source, flags) {
         Ok(pattern) => pattern,
         Err(CompileError::Invalid { .. }) => {
             return Ok(ProbeOutcome::Returned(json!([hints, null])));
         }
+        Err(error @ CompileError::Digits(_)) => return Ok(uncompiled(&error)),
         Err(error) => return Ok(ProbeOutcome::Refused(chain(&error))),
     };
     let search = LineSearch::new(pattern);
@@ -257,6 +265,10 @@ fn uncompiled(error: &CompileError) -> ProbeOutcome {
     match error {
         CompileError::Invalid { .. } => ProbeOutcome::Raised {
             exception: PythonException::PatternError,
+            text: error.to_string(),
+        },
+        CompileError::Digits(_) => ProbeOutcome::Raised {
+            exception: PythonException::ValueError,
             text: error.to_string(),
         },
         CompileError::Unsupported { .. } | CompileError::Native(_) => {

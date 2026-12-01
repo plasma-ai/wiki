@@ -907,12 +907,14 @@ full-text table, so a binary whose C code does not work leaves none.
   reads a pattern as Python's parser of the oracle's interpreter reads it, all
   of Python's syntax with its errors and its two warnings, and writes it out as
   a native pattern with nothing passed through: every class, `\b`, `$` and case
-  fold is spelled from the character tables. A pattern Python rejects is
-  `CompileError::Invalid`, whatever else it holds, and the probe answers it as
-  Python's error, with one exception: the gateway holds no table of names, so it
-  cannot tell which error Python gives once its parser has read a named
-  character `\N{...}`, and it refuses every pattern that names one, whatever
-  else it holds. A construct outside the supported set is
+  fold is spelled from the character tables. A pattern Python rejects with an
+  error of `re`'s own is `CompileError::Invalid`, and one with a number longer
+  than Python's `int` reads is `CompileError::Digits`, the `ValueError` that
+  v1's callers do not catch; either holds whatever else the pattern holds, and
+  the probe answers it as Python's error, with one exception: the gateway holds
+  no table of names, so it cannot tell which error Python gives once its parser
+  has read a named character `\N{...}`, and it refuses every pattern that names
+  one, whatever else it holds. A construct outside the supported set is
   `CompileError::Unsupported` and names its `Construct`, and a pattern the
   native engine does not compile is `CompileError::Native`: both are refusals
   under registry entry D3, never a pattern run by rules that are not Python's.

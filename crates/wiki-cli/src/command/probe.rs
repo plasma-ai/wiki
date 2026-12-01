@@ -112,7 +112,8 @@ enum PythonException {
     /// decode.
     UnicodeDecodeError,
     /// `ValueError`, which a reader of JSON raises for a text it refuses,
-    /// and `os.path.realpath` for a path that holds a NUL.
+    /// `os.path.realpath` for a path that holds a NUL, and `int` for a
+    /// number of a pattern longer than it reads.
     ValueError,
     /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
     /// error.

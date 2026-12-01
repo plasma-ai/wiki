@@ -2493,9 +2493,12 @@ turns on something its arguments do not hold shows as a difference.
   has no filter, so the reference side's second item is its first, and an engine
   whose filter changes a verdict, or whose two finds differ, shows. So the hints
   of a pattern `re` rejects are compared too, as far as its parse reached, and
-  its error is not: the words are the library's. A pattern nested past the
-  interpreter's own stack raises that `RecursionError`, which no engine's hints
-  can follow, so it is judged as a refusal is (below).
+  its error is not: the words are the library's. A number in the pattern longer
+  than Python's `int` reads raises its `ValueError`, which v1 does not catch, so
+  that error is the answer, and v1 meets it before any hint line, as its hints
+  come first. A pattern nested past the interpreter's own stack raises that
+  `RecursionError`, which no engine's hints can follow, so it is judged as a
+  refusal is (below).
 - **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
   under the name the format map gives the text as `probe`. No function of v1
   stands behind such a name: the text does. The reference side runs it under
@@ -2957,7 +2960,8 @@ turns on something its arguments do not hold shows as a difference.
   that `re` itself rejects but one nested deeper than a second engine's parser
   reads (Registry, Classifiers), so any other such refusal is a difference. An
   engine that returned a value is a difference, and so is one that raised where
-  the reference side returned.
+  the reference side returned. The `ValueError` of `int` for a number longer
+  than it reads is not one of `re`'s own, so it is compared whole.
 - **A JSON text `json` does not take.** Where a parameter of the function takes
   a JSON text and both sides raised a `JSONDecodeError`, they agree, whatever
   text each gives: the reference side's text is then the one plain `json.loads`

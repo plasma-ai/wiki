@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use crate::json::INT_MAX_STR_DIGITS;
 use crate::re::CompileError;
 use crate::re::Construct;
 use crate::re::Flags;
@@ -260,9 +261,11 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
         named: false,
     };
     let tree = match parser.pattern() {
-        Err(CompileError::Invalid { .. }) if parser.named => Err(CompileError::Unsupported {
-            construct: Construct::NamedCharacter,
-        }),
+        Err(CompileError::Invalid { .. } | CompileError::Digits(_)) if parser.named => {
+            Err(CompileError::Unsupported {
+                construct: Construct::NamedCharacter,
+            })
+        }
         tree => tree,
     };
     Parsed {
@@ -1375,7 +1378,7 @@ impl Parser<'_> {
         let name = self.source.get_until(')', "group name")?;
         let offset = name.chars().count() + 1;
         let group = if name.bytes().all(|byte| byte.is_ascii_digit()) {
-            let number = name.parse::<u64>().unwrap_or(u64::MAX);
+            let number = int(&name).map_err(CompileError::Digits)?;
             if number == 0 {
                 return Err(self.error("bad group number", offset));
             }
@@ -1549,7 +1552,7 @@ pub(super) fn template(
                 let name = source.get_until('>', "group name")?;
                 let offset = name.chars().count() + 1;
                 if name.bytes().all(|byte| byte.is_ascii_digit()) {
-                    let number = name.parse::<u64>().unwrap_or(u64::MAX);
+                    let number = int(&name).map_err(InvalidReplacementError::Digits)?;
                     if number >= MAX_GROUPS {
                         return Err(source
                             .error(
@@ -1712,7 +1715,8 @@ fn octal(first: char, rest: &str) -> u32 {
 
 /// Reads a repeat count, which may not reach [`MAX_REPEAT`].
 fn count(digits: &str) -> Result<u32, CompileError> {
-    match digits.parse::<u32>() {
+    let number = int(digits).map_err(CompileError::Digits)?;
+    match u32::try_from(number) {
         Ok(number) if number < MAX_REPEAT => Ok(number),
         _ => Err(CompileError::Invalid {
             message: String::from("the repetition number is too large"),
@@ -1720,6 +1724,17 @@ fn count(digits: &str) -> Result<u32, CompileError> {
             line_column: None,
         }),
     }
+}
+
+/// Reads a run of ASCII digits as Python's `int` reads it, before any check
+/// of the number: `Err` holds how many digits a run of more than
+/// [`INT_MAX_STR_DIGITS`] has, which `int` refuses with a `ValueError`, and a
+/// number past `u64` reads as `u64::MAX`, which every check refuses.
+fn int(digits: &str) -> Result<u64, usize> {
+    if digits.len() > INT_MAX_STR_DIGITS {
+        return Err(digits.len());
+    }
+    Ok(digits.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 /// Returns the line and the column Python names for the place `position`, a
