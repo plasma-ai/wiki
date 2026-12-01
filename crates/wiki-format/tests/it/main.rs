@@ -7,7 +7,6 @@ mod frontmatter;
 mod fuzz;
 mod grammar;
 mod index;
-mod link;
 mod markdown;
 mod page;
 mod patterns;

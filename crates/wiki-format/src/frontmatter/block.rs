@@ -1,8 +1,8 @@
 //! What a strict YAML reader makes of a frontmatter block.
 //!
-//! The Python tool composes a block with PyYAML's C loader and reads the
-//! node graph itself: [`Block::compose`] ports that reading, `_compose_block`,
-//! step for step, over the graph the `compose` module builds.
+//! v1 composes a block with PyYAML's C loader and reads the node graph itself:
+//! [`Block::compose`] ports that reading, `_compose_block`, step for step, over
+//! the graph the `compose` module builds.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -21,13 +21,14 @@ use crate::frontmatter::compose;
 use crate::frontmatter::compose::ComposeError;
 use crate::frontmatter::compose::Content;
 use crate::frontmatter::compose::Graph;
+use crate::frontmatter::resolve::ScalarTag;
 use crate::patterns;
 
-/// The deepest level a collection of a block is read at, as
-/// [`nested_too_deep`] counts the levels: the collection the body is, which
-/// holds the fields, is level 0. The loader the Python tool reads with
-/// composes a collection by a call for each level, so the tool refuses a
-/// block that nests deeper before its composer reads it.
+/// The deepest level a collection of a block is read at, as [`nested_too_deep`]
+/// counts the levels: the collection the body is, which holds the fields, is
+/// level 0. The loader v1 reads with composes a collection by a call for each
+/// level, so the tool refuses a block that nests deeper before its composer
+/// reads it.
 const MAX_NESTING: usize = 100;
 
 /// The characters one of which opens every collection: a flow bracket, the
@@ -39,9 +40,6 @@ const FENCE: &str = "---";
 
 /// The mark that may open a text to state its encoding.
 const BYTE_ORDER_MARK: &str = "\u{feff}";
-
-/// The tag of the merge key `<<`, which folds another mapping into its own.
-const MERGE_TAG: &str = "tag:yaml.org,2002:merge";
 
 /// How the context of a parser error opens where the problem is found past
 /// the construct at fault, in libyaml's words: a simple key that never meets
@@ -207,7 +205,7 @@ impl Block {
             let file_line = line + 1;
             let merge_key = matches!(
                 &key_node.content,
-                Content::Scalar { tag, .. } if tag.as_str() == MERGE_TAG
+                Content::Scalar { tag, .. } if tag.as_str() == ScalarTag::Merge.as_str()
             );
             let shared_line = keys.last().is_some_and(|last| last.line == line);
             if merge_key || shared_line || key_node.start.column != 0 {
@@ -331,7 +329,8 @@ pub struct Scalar {
     /// How the block spells the scalar.
     pub style: ScalarStyle,
     /// The tag the scalar resolves to, in YAML's spelling, such as
-    /// `tag:yaml.org,2002:str`.
+    /// `tag:yaml.org,2002:str`. It is text, not [`ScalarTag`]: a tag a block
+    /// states is any text, and v1 reads the tag by its text.
     pub tag: String,
 }
 
@@ -418,13 +417,13 @@ impl<'b> Lines<'b> {
 /// Returns the body line where the collections of `body` nest deeper than
 /// the bound of a block, or `None` where none does.
 ///
-/// The reader counts the levels: it gives an event where each collection
-/// opens and where it closes, so the count is the depth the composer would
-/// build, whatever spells the collections. The line is the one the
-/// collection past the bound starts on, at its anchor or its tag where it
-/// states one. The count ends where the Python tool's does: at a text the
-/// reader rejects before the bound, which is the composer's to report, and
-/// at a tag or a prefix of a tag directive that is no UTF-8.
+/// The reader counts the levels: it gives an event where each collection opens
+/// and where it closes, so the count is the depth the composer would build,
+/// whatever spells the collections. The line is the one the collection past the
+/// bound starts on, at its anchor or its tag where it states one. The count
+/// ends where v1's does: at a text the reader rejects before the bound, which
+/// is the composer's to report, and at a tag or a prefix of a tag directive
+/// that is no UTF-8.
 pub fn nested_too_deep(body: &str) -> Option<usize> {
     // Each collection opens at a character of its own, so a body with no
     // more of them than the root and the bound nests no deeper.
@@ -458,11 +457,11 @@ pub fn nested_too_deep(body: &str) -> Option<usize> {
     None
 }
 
-/// Returns whether the loader the Python tool reads with makes an event of
-/// `kind` where it reads the events one by one: it decodes the tag of a node
-/// and the prefix of each tag directive as it makes the event, and fails on
-/// one that is no UTF-8, which ends the count of [`nested_too_deep`] as a
-/// text the reader rejects does.
+/// Returns whether the loader v1 reads with makes an event of `kind` where it
+/// reads the events one by one: it decodes the tag of a node and the prefix of
+/// each tag directive as it makes the event, and fails on one that is no UTF-8,
+/// which ends the count of [`nested_too_deep`] as a text the reader rejects
+/// does.
 fn decodes(kind: &EventKind) -> bool {
     let decoded = |text: &TagText| matches!(text, TagText::Text(_));
     match kind {
@@ -634,7 +633,7 @@ fn nested_findings(graph: &Graph, lines: &Lines<'_>, issues: &mut Vec<BlockIssue
     aliased
 }
 
-/// Returns where the Python tool reads `mark` in `body`, as a byte offset.
+/// Returns where v1 reads `mark` in `body`, as a byte offset.
 ///
 /// libyaml counts the index of a mark from the end of a byte order mark
 /// that opens the text, and the tool reads the index as a position in the

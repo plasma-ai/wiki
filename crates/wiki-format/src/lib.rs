@@ -1,8 +1,8 @@
 //! The on-disk page format of `wiki`: frontmatter, index rows and page text.
 //!
-//! The crate ports two modules of the Python tool, `wiki.core.format` and
-//! `wiki.util.markdown`. `parity/format_map.toml` names the home of each of
-//! their functions and of every pattern text the Python tool holds.
+//! The crate ports two modules of v1, the Python tool, `wiki.core.format`
+//! and `wiki.util.markdown`. `parity/format_map.toml` names the home of each
+//! of their functions and of every pattern text v1 holds.
 
 #![forbid(unsafe_code)]
 

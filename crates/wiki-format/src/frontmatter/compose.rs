@@ -1,10 +1,10 @@
 //! The nodes a strict YAML reader composes from the events of a text.
 //!
-//! The Python tool reads a block with `yaml.compose` under PyYAML's C loader:
-//! the loader builds a graph of nodes from libyaml's events, gives each scalar
-//! its tag, and constructs no value. [`compose`] builds that graph from the
-//! events of [`wiki_yaml::Reader`], in the loader's order, so the first error
-//! of a text is the loader's first error.
+//! v1 reads a block with `yaml.compose` under PyYAML's C loader: the loader
+//! builds a graph of nodes from libyaml's events, gives each scalar its tag,
+//! and constructs no value. [`compose`] builds that graph from the events of
+//! [`wiki_yaml::Reader`], in the loader's order, so the first error of a text
+//! is the loader's first error.
 //!
 //! A node is named by its [`NodeId`]. An alias composes as the node its
 //! anchor names, so a graph reaches one node by several paths, and two paths

@@ -1,20 +1,18 @@
 //! The patterns of the page format.
 //!
-//! Each item stands for one pattern text the Python tool hands to `re`, under
-//! the name `parity/format_map.toml` gives the text, and finds what `re` finds
-//! with it. A pattern v1 holds whole is a static, compiled through the regex
-//! gateway from v1's text when it is first used; three that look around the
-//! text they match are hand scanners. A pattern v1 builds for a key is built
-//! by a function, which keeps what it builds. A piece, a text v1 runs only
-//! inside other patterns, is a `const` text or a function that builds one for
-//! a key.
+//! Each item stands for one pattern text v1 hands to `re`, under the name
+//! `parity/format_map.toml` gives the text, and finds what `re` finds with it.
+//! A pattern v1 holds whole is a static, compiled through the regex gateway
+//! from v1's text when it is first used; three that look around the text they
+//! match are hand scanners. A pattern v1 builds for a key is built by a
+//! function, which keeps what it builds. A piece, a text v1 runs only inside
+//! other patterns, is a `const` text or a function that builds one for a key.
 //!
-//! The last statics are a strict YAML reader's own. The Python tool reads a
-//! block through PyYAML, and these hold that loader's texts: the patterns
-//! that resolve a scalar with no tag to one, [`IMPLICIT_BOOL`] to
-//! [`IMPLICIT_YAML`] in the loader's order, [`TIMESTAMP_REGEXP`], by which it
-//! builds a timestamp, and [`NON_PRINTABLE`], the characters its reader
-//! refuses.
+//! The last statics are a strict YAML reader's own. v1 reads a block through
+//! PyYAML, and these hold that loader's texts: the patterns that resolve a
+//! scalar with no tag to one, [`IMPLICIT_BOOL`] to [`IMPLICIT_YAML`] in the
+//! loader's order, [`TIMESTAMP_REGEXP`], by which it builds a timestamp, and
+//! [`NON_PRINTABLE`], the characters its reader refuses.
 //!
 //! A pattern that holds a lookaround or a `$` outside the multiline flag
 //! states which text v1 runs it on: the gateway runs it on the backtracking
@@ -266,6 +264,11 @@ pub static DOCUMENT_END: LazyLock<Pattern> =
 /// a whole block runs on the automaton; the backtracking engine runs out of
 /// its stack on a line of about a million characters that opens with `&` or
 /// `!`, which v1 reads.
+///
+/// # Panics
+///
+/// Panics where `key` is so long, about 514,000 bytes or more, that the
+/// pattern built for it is past the gateway's size limit.
 pub fn field_extent(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
@@ -283,6 +286,11 @@ pub fn field_extent(key: &str) -> Arc<Pattern> {
 /// v1's text is `{key_pattern(key)}.*\n{VALUED_EXTENT}`. This one writes
 /// the lookahead after the colon out, as `(?:[ \t].*|)\n`, for the reason
 /// [`field_extent`] gives.
+///
+/// # Panics
+///
+/// Panics where `key` is so long, about 514,000 bytes or more, that the
+/// pattern built for it is past the gateway's size limit.
 pub fn valued_extent(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
@@ -319,6 +327,11 @@ fn key_colon(key: &str) -> String {
 /// lookahead after the colon and the white space after it,
 /// `(?=[ \t]|$)[^\S\n]*`, out as `(?:[ \t][^\S\n]*|$)`, which matches what
 /// that matches, for the reason [`field_extent`] gives.
+///
+/// # Panics
+///
+/// Panics where `key` is so long, about 514,000 bytes or more, that the
+/// pattern built for it is past the gateway's size limit.
 pub fn key_value(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
@@ -345,6 +358,11 @@ pub const ITEM_ARM: &str = r"|-(?:[ \t].*)?\n";
 ///
 /// v1 writes the white space after the colon as `(?=[ \t]|$)[^\S\n]*`, and
 /// this one as [`key_value`] writes it.
+///
+/// # Panics
+///
+/// Panics where `key` is so long, about 514,000 bytes or more, that the
+/// pattern built for it is past the gateway's size limit.
 pub fn plain_body(key: &str, items: bool) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     static ITEMS: Store = Store::new();
@@ -371,6 +389,11 @@ pub fn plain_body(key: &str, items: bool) -> Arc<Pattern> {
 ///
 /// v1 writes the white space after the colon as `(?=[ \t]|$)[^\S\n]*`, and
 /// this one as [`key_value`] writes it.
+///
+/// # Panics
+///
+/// Panics where `key` is so long, about 514,000 bytes or more, that the
+/// pattern built for it is past the gateway's size limit.
 pub fn block_body(key: &str) -> Arc<Pattern> {
     static KEYS: Store = Store::new();
     KEYS.get(key, || {
@@ -523,8 +546,8 @@ pub static TIMESTAMP_REGEXP: LazyLock<Pattern> = LazyLock::new(|| {
 
 /// A character a strict reader allows in no stream: a control character
 /// but the tab, the line feed and the carriage return, a lone surrogate, and
-/// U+FFFE and U+FFFF. The loader's own reader holds the class, and the
-/// Python tool searches a whole body with it for the first such character.
+/// U+FFFE and U+FFFF. The loader's own reader holds the class, and v1
+/// searches a whole body with it for the first such character.
 pub static NON_PRINTABLE: LazyLock<Pattern> = LazyLock::new(|| {
     compiled(
         "[^\t\n\r -~\u{85}\u{a0}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]",

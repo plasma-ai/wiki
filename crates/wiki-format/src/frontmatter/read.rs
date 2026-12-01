@@ -188,10 +188,10 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] for a collection whose key line, as
-    /// the composed block places it, holds no colon, where v1 reads the text
-    /// after that colon and raises: in a body two byte order marks open, each
-    /// key line is placed on the line above it.
+    /// Returns [`ReadFieldError::NoKeyLine`] for a collection whose key line,
+    /// as the composed block places it, holds no colon, where v1 reads the
+    /// text after that colon and raises: in a body two byte order marks open,
+    /// each key line is placed on the line above it.
     ///
     /// # Panics
     ///
@@ -420,8 +420,8 @@ impl Frontmatter {
     /// # Panics
     ///
     /// Panics where the line grammar bounds the field and the pattern built
-    /// for `key` is past the gateway's size limit, as it is for a key of about 514,000
-    /// bytes or more.
+    /// for `key` is past the gateway's size limit, as it is for a key of
+    /// about 514,000 bytes or more.
     pub fn field_span(&self, key: &str) -> Option<Range<usize>> {
         let block = self.block();
         let text = self.as_str();
@@ -492,8 +492,8 @@ impl Frontmatter {
     ///
     /// # Panics
     ///
-    /// Panics where the pattern built for `key` is past the gateway's size limit, as it is for a key of about 514,000
-    /// bytes or more.
+    /// Panics where the pattern built for `key` is past the gateway's size
+    /// limit, as it is for a key of about 514,000 bytes or more.
     pub fn read_field_lines(&self, key: &str) -> Option<String> {
         let frontmatter = self.as_str();
         // The key line: its colon followed by a blank or the end of the line,
@@ -573,8 +573,8 @@ impl Frontmatter {
     /// Panics where the line grammar reads the block and `key` holds a line
     /// break: the field's first line is then no key line, and a key line
     /// holds the colon after its key. Panics there too where the pattern
-    /// built for `key` is past the gateway's size limit, as it is for a key of about 514,000
-    /// bytes or more.
+    /// built for `key` is past the gateway's size limit, as it is for a key
+    /// of about 514,000 bytes or more.
     pub fn is_unset_field(&self, key: &str) -> bool {
         if let Some(fields) = self.scalar_fields() {
             return match field_of(fields, key) {
