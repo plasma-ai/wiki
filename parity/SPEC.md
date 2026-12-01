@@ -2314,8 +2314,9 @@ piece = true
 - **Operations.** `operations` lists the operations of `re` the probe answers a
   pattern by, one or more of `search`, `match`, `fullmatch` and `finditer`, each
   once; a row with a probe that states none is put to all four. A hand scanner
-  offers the operations v1 calls on its pattern, and its row names them, so a
-  pattern held by fewer than four is a committed row that says why in its note.
+  offers the operations v1 calls on its pattern or, for `sub`, the `finditer` it
+  steps by, and its row names them, so a pattern held by fewer than four is a
+  committed row that says why in its note.
 - **Rewrite.** `rewrite` is a pair: a piece of v1's text, and the piece the
   engine's text holds in its place, which matches what v1's piece matches, with
   the same groups. A row states one where v1's form would run the engine on a

@@ -847,7 +847,7 @@ sites = [
 rust = "wiki_format::patterns::CODE_SPAN"
 probe = "CODE_SPAN"
 operations = ["finditer"]
-note = "A hand scanner stands for the pattern, since it looks around the text it matches. It offers the one operation v1 calls on it."
+note = "A hand scanner stands for the pattern, since it looks around the text it matches. v1 calls sub on the pattern, and the scanner offers finditer, the matches sub replaces."
 
 [[pattern]]
 literal = ' {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)'

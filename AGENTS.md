@@ -695,14 +695,14 @@ full-text table, so a binary whose C code does not work leaves none.
   it is a `const` text of the module, or a function that builds one for a key,
   and it has no compiled static and no probe. A hand scanner that stands for a
   pattern carries the pattern's name, its doc comment states the text, and it
-  offers the operations v1 calls on the pattern, which its row lists as
-  `operations`. A static that the gateway runs on the backtracking engine, or
-  whose `$` is outside the multiline flag, says in its doc comment which text v1
-  runs it on. The patterns of the loader v1 reads a block with, which v1's
-  sources never name, are statics of the module too, after v1's, under the texts
-  the oracle's PyYAML holds: their rows of the format map name where the loader
-  holds each (`library`) in place of sites, and every run of the probe holds
-  those rows to the installed package.
+  offers the operations v1 calls on the pattern or, for `sub`, the `finditer` it
+  steps by, which its row lists as `operations`. A static that the gateway runs
+  on the backtracking engine, or whose `$` is outside the multiline flag, says
+  in its doc comment which text v1 runs it on. The patterns of the loader v1
+  reads a block with, which v1's sources never name, are statics of the module
+  too, after v1's, under the texts the oracle's PyYAML holds: their rows of the
+  format map name where the loader holds each (`library`) in place of sites, and
+  every run of the probe holds those rows to the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
