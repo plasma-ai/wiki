@@ -254,18 +254,23 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     an engine with no table of names refuses, and some of those name one
     ``re`` does not hold. Some open with a group that sets flags for the
     whole pattern, each of the four the supported set names among them.
+    Some repeat a group that holds a repeat alone.
     """
     generator = random.Random('0/f')
     drawn = [inputs.pattern(generator, ()) for _ in range(_PATTERNS)]
     nodes: set[str] = set()
     rejected = 0
+    nested = 0
     for value in drawn:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', FutureWarning)
-                nodes |= _nodes(_parser.parse(value))
+                parsed = _parser.parse(value)
         except (re.error, OverflowError):
             rejected += 1
+            continue
+        nodes |= _nodes(parsed)
+        nested += _repeats_a_repeat(parsed)
     inside = {
         'LITERAL', 'NOT_LITERAL', 'ANY', 'IN', 'AT', 'BRANCH', 'SUBPATTERN',
         'MAX_REPEAT', 'MIN_REPEAT', 'ASSERT', 'ASSERT_NOT', 'GROUPREF',
@@ -283,6 +288,7 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     opening = [re.match(r'\(\?([imsxa]+)\)', value) for value in drawn]
     opened = {letter for found in opening if found for letter in found[1]}
     assert set('imsx') <= opened
+    assert nested > _PATTERNS * 0.02
 
 
 def test_deep_patterns_nest_either_side_of_each_limit() -> None:
@@ -661,6 +667,29 @@ def _nodes(parsed: Any) -> set[str]:
                     for name in _nodes(branch)
                 }
     return names
+
+
+def _repeats_a_repeat(parsed: Any) -> bool:
+    """Return whether a parse tree repeats a group that holds a repeat alone."""
+    repeats = (_parser.MAX_REPEAT, _parser.MIN_REPEAT)
+    for op, value in parsed:
+        values = value if isinstance(value, (list, tuple)) else [value]
+        if op in repeats:
+            item = value[2]
+            while (len(item) == 1) and (item[0][0] == _parser.SUBPATTERN):
+                item = item[0][1][3]
+            if (len(item) == 1) and (item[0][0] in repeats):
+                return True
+        for inner in values:
+            if isinstance(inner, _parser.SubPattern) and _repeats_a_repeat(inner):
+                return True
+            if isinstance(inner, list) and any(
+                _repeats_a_repeat(branch)
+                for branch in inner
+                if isinstance(branch, _parser.SubPattern)
+            ):
+                return True
+    return False
 
 
 def test_doubles_meet_every_form_of_their_text() -> None:

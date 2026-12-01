@@ -3767,11 +3767,11 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
         if generator.random() < 0.25:
             name = f'n{number}'
             groups.names.append(name)
-        body = _alternation(generator, depth - 1, groups)
+        body = _body(generator, depth - 1, groups)
         groups.closed.append(number)
         return f'(?P<{name}>{body})' if name else f'({body})'
     if drawn < 0.85:
-        return f'(?:{_alternation(generator, depth - 1, groups)})'
+        return f'(?:{_body(generator, depth - 1, groups)})'
     if drawn < 0.90:
         look = generator.choice(('=', '!', '<=', '<!'))
         if look.startswith('<'):
@@ -3799,6 +3799,18 @@ def _item(generator: random.Random, depth: int, groups: _Groups) -> str:
         letters = generator.choice(_INLINE)
         return f'(?{letters}:{_alternation(generator, depth - 1, groups)})'
     return generator.choice(('(?#c)', '(?#a)b)'))
+
+
+def _body(generator: random.Random, depth: int, groups: _Groups) -> str:
+    """Draw the body of a group: a choice of sequences, or one repeated item.
+
+    A repeated item alone in a group that is repeated in turn is a repeat
+    of a repeat, which a second engine's backtracking library rewrites by
+    rules of its own; a sequence draws one too rarely to show it.
+    """
+    if generator.random() < 0.2:
+        return _item(generator, depth, groups) + _quantifier(generator)
+    return _alternation(generator, depth, groups)
 
 
 def _literal(generator: random.Random) -> str:
