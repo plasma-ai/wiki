@@ -23,6 +23,7 @@ from parity import (
     __main__ as cli,
     formatmap,
     inputs,
+    ported,
     probe,
     routing,
     runner,
@@ -423,7 +424,14 @@ def test_faithful_engine_shows_no_difference(
     name yet.
     """
     second = _engine(tmp_path, engine, named, listed=['quote', 'format_link', 'nfc'])
-    route = Route(tests=('t::waits',), to='probe', target='', cite='', reason='r')
+    route = Route(
+        tests=('t::waits',),
+        to='probe',
+        target='',
+        crate='wiki_core',
+        cite='',
+        reason='r',
+    )
     result = probe.run(
         engine,
         second,
@@ -1114,7 +1122,8 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     engine builds the text for a key, and with the operations its row
     states, which for a hand scanner are the ones it offers. A test
     routed to a function the engine does not answer for is a finding.
-    Under ``every``, so is each name that waits.
+    Under ``every``, so is each name that waits on a crate whose port is
+    complete; the names of the other crates wait.
     """
     known = {'quote': {}, 'nfc': {}}
     stated = probe.patterns(named)
@@ -1173,12 +1182,24 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     }
     routes = {
         't::held': Route(
-            tests=('t::held',), to='probe', target='quote', cite='', reason='r'
+            tests=('t::held',),
+            to='probe',
+            target='quote',
+            crate='',
+            cite='',
+            reason='r',
         ),
         't::lost': Route(
-            tests=('t::lost',), to='probe', target='words', cite='', reason='r'
+            tests=('t::lost',),
+            to='probe',
+            target='words',
+            crate='',
+            cite='',
+            reason='r',
         ),
-        't::rust': Route(tests=('t::rust',), to='rust', target='', cite='', reason='r'),
+        't::rust': Route(
+            tests=('t::rust',), to='rust', target='', crate='', cite='', reason='r'
+        ),
     }
     findings, waiting = probe.hold(listed, known, named, routes=routes)
     home = "at wiki_format::quote, and the format map names ['wiki_format::frontmatter::scalar::quote']"
@@ -1228,10 +1249,40 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     assert 'KEY_LINE' not in waiting['patterns']
     assert 'LINK_ROW' in waiting['patterns']
     assert waiting['routed'] == []
-    # every name that waits fails a run that holds an engine to the whole map
-    strict, _ = probe.hold(listed, known, named, routes={}, every=True)
-    unported = [finding.subject for finding in strict if finding.kind == 'unported']
-    assert unported == [*waiting['functions'], *waiting['patterns']]
+    # under every, a name that waits is a finding where a crate its row
+    # names is ported, and a name of a crate still being ported waits
+    waits = Route(
+        tests=('t::waits',),
+        to='probe',
+        target='',
+        crate='wiki_core',
+        cite='',
+        reason='r',
+    )
+    routes = {'t::waits': waits}
+    _, waiting = probe.hold(listed, known, named, routes=routes)
+    assert {'wiki_cli', 'wiki_core', 'wiki_format'} <= set(waiting['crates'])
+    unported = {}
+    for crates in [(), ('wiki_format',), ported.members()]:
+        strict, _ = probe.hold(
+            listed, known, named, routes=routes, every=True, crates=crates
+        )
+        unported[crates] = [
+            finding.subject for finding in strict if finding.kind == 'unported'
+        ]
+    assert unported[()] == []
+    assert 'unquote' in unported[('wiki_format',)]
+    assert 'LINK_ROW' in unported[('wiki_format',)]
+    for name in ('translate', 'CONFLICT_MARKER', 'INTEGER', 't::waits'):
+        assert name not in unported[('wiki_format',)]
+    assert unported[ported.members()] == [
+        *waiting['functions'],
+        *waiting['patterns'],
+        *waiting['routed'],
+    ]
+    # a ported crate is held under every alone
+    lax, _ = probe.hold(listed, known, named, routes=routes, crates=ported.members())
+    assert [finding for finding in lax if finding.kind == 'unported'] == []
 
 
 def test_rows_of_the_loader_are_held_to_the_installed_loader(

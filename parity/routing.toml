@@ -244,6 +244,7 @@ tests = [
     "tests/test_core/test_wiki.py::test_validate_name_strict_via_settings",
 ]
 to = "probe"
+crate = "wiki_core"
 reason = "The test asks the engine object whether a name is valid under the wiki's naming settings. No command answers that by itself."
 
 [[route]]
@@ -262,6 +263,7 @@ tests = [
     "wiki/util/glob.py::wiki.util.glob.translate",
 ]
 to = "probe"
+crate = "wiki_core"
 reason = "The test calls the function that turns an exclude pattern into a regex, and matches paths with the result. The probe gives the verdict of a pattern on a path."
 
 [[route]]

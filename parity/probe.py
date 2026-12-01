@@ -31,7 +31,7 @@ import re
 import shutil
 import string
 import subprocess
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
 from . import formatmap, inputs, replay, side, snapshot, tables
@@ -640,6 +640,7 @@ def hold(
     *,
     routes: Mapping[str, Route],
     every: bool = False,
+    crates: Collection[str] = (),
 ) -> tuple[list[Finding], dict[str, list[str]]]:
     """Hold what an engine's probe lists to the format map and the routing table.
 
@@ -651,21 +652,24 @@ def hold(
     engine builds the text for a key, and with the operations its row
     states. A writer of a block the engine answers for is answered under
     each name that checks it too, which is held to the writer's row. A name
-    of the map
-    that the engine does not answer for waits, and so does a row of the
-    routing table that sends its tests to the probe and names no function.
+    of the map that the engine does not answer for waits, and so does a row
+    of the routing table that sends its tests to the probe and names no
+    function, each on the crates its row names.
 
     Args:
         listed: What the engine's probe lists, from :meth:`Probe.listing`.
         known: What the reference side's probe lists.
         named: The format map.
         routes: The routing table, by test.
-        every: Whether a name that waits is a finding.
+        every: Whether a name that waits on a crate of ``crates`` is a
+            finding.
+        crates: The crates whose port is complete, from
+            :func:`parity.ported.load_crates`.
 
     Returns:
         The findings, and the names that wait: the ``functions`` and the
-        ``patterns`` of the format map, and the tests ``routed`` to a
-        function no row names.
+        ``patterns`` of the format map, the tests ``routed`` to a function
+        no row names, and the ``crates`` they wait on.
 
     """
     findings = []
@@ -697,6 +701,14 @@ def hold(
             if (writer in listed) and (name not in listed):
                 detail = f'the probe does not answer for {name}'
                 findings.append(Finding('unchecked', writer, detail))
+    # the crates each name that may wait is ported in
+    owners: dict[str, set[str]] = {}
+    rows = [*named.functions.values(), *(home for _, home in named.patterns)]
+    for home in rows:
+        if home.probe:
+            owners.setdefault(home.probe, set()).update(
+                path.partition('::')[0] for path in home.rust
+            )
     waiting = {
         'functions': sorted(set(homes) - set(listed)),
         'patterns': sorted(
@@ -709,14 +721,27 @@ def hold(
             continue
         if not route.target:
             waiting['routed'].append(test)
+            owners[test] = {route.crate}
         elif route.target not in listed:
             detail = f'{test} is routed to it, and the probe does not answer for it'
             findings.append(Finding('routed', route.target, detail))
     if every:
         for kind, names in waiting.items():
-            findings.extend(
-                Finding('unported', name, f'one of the {kind}') for name in names
-            )
+            for name in names:
+                ported = sorted(owners[name] & set(crates))
+                if ported:
+                    detail = (
+                        f'one of the {kind}, of {", ".join(ported)}, which is ported'
+                    )
+                    findings.append(Finding('unported', name, detail))
+    waiting['crates'] = sorted(
+        {
+            crate
+            for names in waiting.values()
+            for name in names
+            for crate in owners[name]
+        }
+    )
     return findings, waiting
 
 
@@ -800,6 +825,7 @@ def run(
     only: Sequence[str] = (),
     given: Sequence[Case] = (),
     every: bool = False,
+    crates: Collection[str] = (),
     work: pathlib.Path,
 ) -> Result:
     """Put every function a probe answers for to its cases on two sides.
@@ -839,7 +865,9 @@ def run(
             every function the second side answers for.
         given: Cases of :data:`GIVEN`, each put to its function besides
             the cases of the other sources.
-        every: Whether a function that waits for the engine is a finding.
+        every: Whether a function that waits for the engine on a crate
+            of ``crates`` is a finding.
+        crates: The crates whose port is complete.
         work: New folder for the run.
 
     Returns:
@@ -872,7 +900,9 @@ def run(
     else:
         answering = Probe(engine, work=work / engine.name, temp=temp)
         listed = answering.listing()
-        found, waiting = hold(listed, known, named, routes=routes or {}, every=every)
+        found, waiting = hold(
+            listed, known, named, routes=routes or {}, every=every, crates=crates
+        )
         findings.update(found)
     unknown = sorted(set(only) - set(listed))
     if unknown:

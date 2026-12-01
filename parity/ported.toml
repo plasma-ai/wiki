@@ -1,6 +1,11 @@
-# The ported commands: what a second engine runs in place of v1. The rules are
-# in SPEC.md, under CLI Suite.
+# The ported commands and crates: what a second engine runs in place of v1.
+# The rules are in SPEC.md, under CLI Suite and Function Differential.
 
 # the first arguments of the calls a second engine takes; v1 takes every other
 # call
 commands = ["--version"]
+
+# the crates whose port is complete, as Rust paths name them: under
+# `probe --every` a function, a pattern or a routed test of one of them that
+# the probe does not answer for is a finding, and those of the others wait
+crates = ["wiki_yaml", "wiki_pytext", "wiki_format"]
