@@ -37,6 +37,16 @@ pub enum LineKey<'a> {
     Composed(&'a str),
 }
 
+/// The reason a reader of a field fails, where v1 raises.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadFieldError {
+    /// The line the composed block places as the key line of a collection
+    /// holds no colon, where v1 raises `IndexError`: in a body two byte
+    /// order marks open, each key line is placed on the line above it.
+    #[error("the field of {0:?} holds no key line")]
+    NoKeyLine(String),
+}
+
 impl Frontmatter {
     /// Returns whether the block is valid YAML that is no mapping of keys to
     /// values.
@@ -176,35 +186,42 @@ impl Frontmatter {
     /// reads the value by lines, and a NUL is dropped, since git reads a
     /// file that holds one as binary.
     ///
-    /// A collection whose key line, as the composed block places it, holds
-    /// no colon reads as no value, where v1 fails the command: in a body two
-    /// byte order marks open, each key line is placed on the line above it.
+    /// # Errors
+    ///
+    /// Returns [`ReadFieldError::NoKeyLine`] for a collection whose key line, as
+    /// the composed block places it, holds no colon, where v1 reads the text
+    /// after that colon and raises: in a body two byte order marks open, each
+    /// key line is placed on the line above it.
     ///
     /// # Panics
     ///
     /// Panics where the line grammar reads the block and the pattern built
-    /// for `key` is past the gateway's size limit, as it is for a key of about 514,000
-    /// bytes or more.
-    pub fn read_field(&self, key: &str) -> Option<Cow<'_, str>> {
+    /// for `key` is past the gateway's size limit, as it is for a key of
+    /// about 514,000 bytes or more.
+    pub fn read_field(&self, key: &str) -> Result<Option<Cow<'_, str>>, ReadFieldError> {
         let Some(fields) = self.scalar_fields() else {
-            return self
+            return Ok(self
                 .read_field_lines(key)
-                .map(|value| cleaned(Cow::Owned(value)));
+                .map(|value| cleaned(Cow::Owned(value))));
         };
-        let value = match field_of(fields, key)? {
+        let Some(value) = field_of(fields, key) else {
+            return Ok(None);
+        };
+        let value = match value {
             // A sequence or a mapping is never resolved: its lines, without
             // their comments, join into the text the search index reads. A
             // mapping the line grammar cannot place has no lines to give.
             FieldValue::Collection => {
-                let text = self.field_text(key)?;
-                // NOTE: v1 reads the text after the colon of the key line the
-                // composed block names, and raises where that line holds
-                // none. In a body two byte order marks open, each key line is
-                // named a character early, which is the line above it.
+                let Some(text) = self.field_text(key) else {
+                    return Ok(None);
+                };
                 if !text.split('\n').next().unwrap_or_default().contains(':') {
-                    return None;
+                    return Err(ReadFieldError::NoKeyLine(key.to_owned()));
                 }
-                Cow::Owned(grammar::collection_text(text)?)
+                let Some(text) = grammar::collection_text(text) else {
+                    return Ok(None);
+                };
+                Cow::Owned(text)
             }
             FieldValue::Scalar(scalar) => match scalar.style {
                 // The final line breaks of a block scalar are its chomping.
@@ -212,13 +229,13 @@ impl Frontmatter {
                     Cow::Borrowed(text::rstrip_chars(&scalar.text, "\n"))
                 }
                 // A bare key with no value reads as no value.
-                ScalarStyle::Plain if scalar.text.is_empty() => return None,
+                ScalarStyle::Plain if scalar.text.is_empty() => return Ok(None),
                 ScalarStyle::Plain | ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
                     Cow::Borrowed(scalar.text.as_str())
                 }
             },
         };
-        Some(cleaned(value))
+        Ok(Some(cleaned(value)))
     }
 
     /// Returns the value of `name`, joined into one line, or `None` where the
@@ -230,9 +247,12 @@ impl Frontmatter {
     /// the heading of the page holds it on one line, so a line break would
     /// leave a line of the block unindented and a second heading line that
     /// every parse reads as content.
-    pub fn name(&self) -> Option<String> {
-        let value = self.read_field("name")?;
-        Some(join_lines(&value))
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
+    pub fn name(&self) -> Result<Option<String>, ReadFieldError> {
+        Ok(self.read_field("name")?.map(|value| join_lines(&value)))
     }
 
     /// Returns the value of `title`, joined into one line, or the empty text
@@ -243,21 +263,29 @@ impl Frontmatter {
     /// name. A quoted or block `null` is text and reads as it is written. A
     /// value of several lines is joined into one, since the heading of a
     /// page holds it on one line.
-    pub fn title(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
+    pub fn title(&self) -> Result<String, ReadFieldError> {
         // A bare key leaves the reading to the reader of a field, which reads
         // an indented body as a plain scalar of several lines and no body as
         // no value.
         if self.is_unset_field("title") {
-            return String::new();
+            return Ok(String::new());
         }
-        join_lines(&self.read_field("title").unwrap_or_default())
+        Ok(join_lines(&self.read_field("title")?.unwrap_or_default()))
     }
 
     /// Returns the value of `desc`, or `None` where the block has none.
     ///
     /// A block scalar reads as its body, whatever its indicators, and an
     /// empty body as the empty text.
-    pub fn desc(&self) -> Option<Cow<'_, str>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
+    pub fn desc(&self) -> Result<Option<Cow<'_, str>>, ReadFieldError> {
         self.read_field("desc")
     }
 
@@ -268,13 +296,19 @@ impl Frontmatter {
     /// A quoted or block `null` is text and reads as it is written. A value of
     /// several lines is joined into one, since the label of the parent's link
     /// row holds it, where a line break would break the row on every parse.
-    pub fn category(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
+    pub fn category(&self) -> Result<String, ReadFieldError> {
         // A bare key leaves the reading to the reader of a field, as in
         // `title`.
         if self.is_unset_field("category") {
-            return String::new();
+            return Ok(String::new());
         }
-        join_lines(&self.read_field("category").unwrap_or_default())
+        Ok(join_lines(
+            &self.read_field("category")?.unwrap_or_default(),
+        ))
     }
 
     /// Returns the key of the composed block each line of the file opens, by

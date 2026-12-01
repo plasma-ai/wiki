@@ -149,8 +149,11 @@ proptest! {
     ) {
         let block = Frontmatter::new(&text);
         for (key, before) in [("created", Some("updated")), ("updated", None), ("name", Some("k"))] {
-            let restamped = block.restamp(key, &now);
-            let filled = block.fill_stamp(key, &now, before);
+            let (Ok(restamped), Ok(filled)) =
+                (block.restamp(key, &now), block.fill_stamp(key, &now, before))
+            else {
+                continue;
+            };
             if let Some(span) = block.field_span(key) {
                 keeps_outside(restamped.as_str(), &text, span.start, span.end)?;
                 keeps_outside(filled.as_str(), &text, span.start, span.end)?;
@@ -244,16 +247,17 @@ fn a_repair_writes_where_every_key_line_it_edits_holds_a_colon(text: &str, title
 }
 
 /// Checks that a field whose first line holds no colon, where v1 splits its
-/// key line past its end, is left as it is by both writers of a stamp: a
-/// field whose key line is the last line of a block with no closing fence,
-/// which spans no line, and a field a strict reader names a line early in a
-/// closed block whose body a byte order mark opens.
+/// key line past its end, fails both writers of a stamp: a field whose key
+/// line is the last line of a block with no closing fence, which spans no
+/// line, and a field a strict reader names a line early in a closed block
+/// whose body a byte order mark opens.
 #[test_case("---\nname: a\nupdated:"; "on the last line of an open block")]
 #[test_case("---\n\u{feff}\u{feff}\nname: n\ncreated: c\n  more\nupdated: u\n---"; "a line early in a closed block")]
-fn a_field_whose_key_line_holds_no_colon_is_left_as_it_is(text: &str) {
+fn a_field_whose_key_line_holds_no_colon_fails_a_stamp(text: &str) {
     let block = Frontmatter::new(text);
     let field = block.field_text("updated").unwrap_or_default();
     assert!(!field.split('\n').next().unwrap_or_default().contains(':'));
-    assert_eq!(block.restamp_updated("2026-01-02"), block);
-    assert_eq!(block.fill_stamp("updated", "2026-01-02", None), block);
+    let no_key_line = Err(RepairError::NoKeyLine("updated".to_owned()));
+    assert_eq!(block.restamp_updated("2026-01-02"), no_key_line);
+    assert_eq!(block.fill_stamp("updated", "2026-01-02", None), no_key_line);
 }

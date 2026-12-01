@@ -43,6 +43,7 @@ pub use crate::frontmatter::grammar::properties;
 pub use crate::frontmatter::grammar::quote_close;
 pub use crate::frontmatter::grammar::uncommented;
 pub use crate::frontmatter::read::LineKey;
+pub use crate::frontmatter::read::ReadFieldError;
 pub use crate::frontmatter::read::field_value;
 pub use crate::frontmatter::read::join_lines;
 pub use crate::frontmatter::resolve::ConstructError;
@@ -162,6 +163,7 @@ pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
 mod tests {
     use super::Block;
     use super::Frontmatter;
+    use super::RepairError;
 
     /// Checks that a chain of clones, and of edits that change no byte,
     /// composes its text once, that an edit that changes one composes the
@@ -170,7 +172,7 @@ mod tests {
     /// count is the process's own, so this is the one test of its binary
     /// that composes a block.
     #[test]
-    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() {
+    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() -> Result<(), RepairError> {
         let before = Block::compose_count();
         let read = Frontmatter::new("---\nname: page\n---");
         let kept = read.clone();
@@ -190,8 +192,8 @@ mod tests {
         }
         assert_eq!(Block::compose_count() - before, 2);
 
-        let restamped = edited.restamp_updated("2026-01-02");
-        let restamped_again = restamped.restamp_updated("2026-01-02");
+        let restamped = edited.restamp_updated("2026-01-02")?;
+        let restamped_again = restamped.restamp_updated("2026-01-02")?;
         assert_eq!(
             restamped_again.as_str(),
             "---\nname: note\nupdated: 2026-01-02\n---"
@@ -200,5 +202,6 @@ mod tests {
             assert!(block.issues().is_empty());
         }
         assert_eq!(Block::compose_count() - before, 3);
+        Ok(())
     }
 }

@@ -9,10 +9,8 @@
 //! `repair_breaks_frontmatter` answers it; the block of a new page is
 //! checked against the empty block, of a page that has none. So a write that
 //! breaks a block shows in the verdict as well as in the text. Where v1
-//! splits a key line that holds no colon past its end, which no caller of
-//! v1's meets, the answer is the `IndexError` v1 raises, and the engine's
-//! function is not called, but for the repair, which meets such a key line
-//! only after edits of its own and errs where v1 raises.
+//! splits a key line that holds no colon past its end, the writer or the
+//! check errs at v1's step, and the answer is the `IndexError` v1 raises.
 
 use std::any;
 
@@ -25,7 +23,6 @@ use wiki_format::RepairOptions;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::format::block;
-use crate::command::probe::format::span;
 use crate::command::probe::past_list;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
@@ -151,11 +148,10 @@ impl Written {
     fn checked(self) -> ProbeOutcome {
         match self {
             Self::Block { before, after } => {
-                if span::splits_past_a_key_line(&before, &after) {
-                    return past_list();
+                match wiki_format::repair_breaks_frontmatter(&before, &after) {
+                    Ok(breaks) => ProbeOutcome::Returned(json!([after.as_str(), breaks])),
+                    Err(RepairError::NoKeyLine(_)) => past_list(),
                 }
-                let breaks = wiki_format::repair_breaks_frontmatter(&before, &after);
-                ProbeOutcome::Returned(json!([after.as_str(), breaks]))
             }
             Self::Raised(outcome) => outcome,
         }
@@ -193,14 +189,8 @@ fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), Inval
         category: arguments.boolean("category")?,
         order: arguments.boolean("order")?,
     };
-    let written = match block.repair(name, now, options) {
-        Ok(after) => Written::Block {
-            before: block,
-            after,
-        },
-        Err(RepairError::NoKeyLine(_)) => Written::Raised(past_list()),
-    };
-    Ok((written, now))
+    let after = block.repair(name, now, options);
+    Ok((written(block, after), now))
 }
 
 /// Answers the repair of a block as a planner checks and writes it: the
@@ -218,14 +208,14 @@ fn repaired(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
         Written::Block { before, after } => (before, after),
         Written::Raised(outcome) => return Ok(outcome),
     };
-    if splits_its_key_line(&after, "updated") {
-        return Ok(past_list());
-    }
-    let restamped = after.restamp_updated(now);
-    if span::splits_past_a_key_line(&before, &restamped) {
-        return Ok(past_list());
-    }
-    let breaks = wiki_format::repair_breaks_frontmatter(&before, &restamped);
+    let checked = after.restamp_updated(now).and_then(|restamped| {
+        let breaks = wiki_format::repair_breaks_frontmatter(&before, &restamped)?;
+        Ok((restamped, breaks))
+    });
+    let (restamped, breaks) = match checked {
+        Ok(checked) => checked,
+        Err(RepairError::NoKeyLine(_)) => return Ok(past_list()),
+    };
     let written = restamped.order().strip_blank_lines();
     let issues =
         |block: &Frontmatter| -> Value { block.issues().iter().map(block::issue).collect() };
@@ -266,28 +256,16 @@ fn seed_title(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestEr
 fn restamp_updated(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
     let now = arguments.text("now")?;
-    if splits_its_key_line(&block, "updated") {
-        return Ok(Written::Raised(past_list()));
-    }
     let after = block.restamp_updated(now);
-    Ok(Written::Block {
-        before: block,
-        after,
-    })
+    Ok(written(block, after))
 }
 
 fn restamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
     let key = arguments.text("key")?;
     let now = arguments.text("now")?;
-    if splits_its_key_line(&block, key) {
-        return Ok(Written::Raised(past_list()));
-    }
     let after = block.restamp(key, now);
-    Ok(Written::Block {
-        before: block,
-        after,
-    })
+    Ok(written(block, after))
 }
 
 fn fill_stamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestError> {
@@ -295,27 +273,17 @@ fn fill_stamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestEr
     let key = arguments.text("key")?;
     let now = arguments.text("now")?;
     let before = arguments.optional_text("before")?;
-    if splits_its_key_line(&block, key) {
-        return Ok(Written::Raised(past_list()));
-    }
     let after = block.fill_stamp(key, now, before);
-    Ok(Written::Block {
-        before: block,
-        after,
-    })
+    Ok(written(block, after))
 }
 
-/// Returns whether v1 splits the key line of the field of `key` past its
-/// end: where the block holds such a field, and its first line holds no
-/// colon.
-///
-/// The field of a key a strict reader composes on the last line of a block
-/// with no closing fence spans no line, and no caller of v1's writes into
-/// such a block. In a closed block whose body opens with a line of two
-/// byte order marks or more, the reader names each key line at the line
-/// above it, and a planner restamps such a block once it has repaired it.
-fn splits_its_key_line(block: &Frontmatter, key: &str) -> bool {
-    block
-        .field_text(key)
-        .is_some_and(|field| !field.split('\n').next().unwrap_or_default().contains(':'))
+/// Returns what a writer that errs where v1 raises wrote of `block`.
+fn written(block: Frontmatter, after: Result<Frontmatter, RepairError>) -> Written {
+    match after {
+        Ok(after) => Written::Block {
+            before: block,
+            after,
+        },
+        Err(RepairError::NoKeyLine(_)) => Written::Raised(past_list()),
+    }
 }

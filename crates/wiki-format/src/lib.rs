@@ -30,6 +30,7 @@ pub use crate::frontmatter::KeyLine;
 pub use crate::frontmatter::LineKey;
 pub use crate::frontmatter::Nulls;
 pub use crate::frontmatter::Quote;
+pub use crate::frontmatter::ReadFieldError;
 pub use crate::frontmatter::RepairError;
 pub use crate::frontmatter::RepairOptions;
 pub use crate::frontmatter::Scalar;

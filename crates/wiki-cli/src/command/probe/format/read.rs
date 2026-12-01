@@ -4,18 +4,20 @@
 //! An answer is in Python's shape: no value is `None`, a control character
 //! is v1's tuple of its code point and its escape, the fields of a block are
 //! v1's mapping of each key to the text, style and tag of its scalar, and a
-//! line of a file counts from 1. Where v1 splits a key line at a colon it
-//! does not hold, or reads a line past the end of the lines it is given,
-//! the answer is the `IndexError` v1 raises, and the engine's function is
-//! not called.
+//! line of a file counts from 1. Where v1 splits the key line of a
+//! collection at a colon it does not hold, the reader of a field errs at
+//! v1's step, and the answer is the `IndexError` v1 raises. Where v1 does so
+//! in a function no caller of v1's gives such a line, or reads a line past
+//! the end of the lines it is given, the answer is that `IndexError`, and
+//! the engine's function is not called.
 
 use std::any;
 
 use serde_json::Value;
 use serde_json::json;
-use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::LineKey;
+use wiki_format::ReadFieldError;
 
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
@@ -64,10 +66,10 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             let key = arguments.text("key")?;
-            if splits_past_a_key_line(&block, key) {
-                return Ok(past_list());
-            }
-            Ok(ProbeOutcome::Returned(json!(block.read_field(key))))
+            Ok(match block.read_field(key) {
+                Ok(value) => ProbeOutcome::Returned(json!(value)),
+                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+            })
         },
     },
     ProbeEntry {
@@ -75,10 +77,10 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::name),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            if splits_past_a_key_line(&block, "name") {
-                return Ok(past_list());
-            }
-            Ok(ProbeOutcome::Returned(json!(block.name())))
+            Ok(match block.name() {
+                Ok(value) => ProbeOutcome::Returned(json!(value)),
+                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+            })
         },
     },
     ProbeEntry {
@@ -86,10 +88,10 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::title),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            if splits_past_a_key_line(&block, "title") {
-                return Ok(past_list());
-            }
-            Ok(ProbeOutcome::Returned(Value::from(block.title())))
+            Ok(match block.title() {
+                Ok(value) => ProbeOutcome::Returned(Value::from(value)),
+                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+            })
         },
     },
     ProbeEntry {
@@ -97,10 +99,10 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::desc),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            if splits_past_a_key_line(&block, "desc") {
-                return Ok(past_list());
-            }
-            Ok(ProbeOutcome::Returned(json!(block.desc())))
+            Ok(match block.desc() {
+                Ok(value) => ProbeOutcome::Returned(json!(value)),
+                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+            })
         },
     },
     ProbeEntry {
@@ -108,10 +110,10 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::category),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            if splits_past_a_key_line(&block, "category") {
-                return Ok(past_list());
-            }
-            Ok(ProbeOutcome::Returned(Value::from(block.category())))
+            Ok(match block.category() {
+                Ok(value) => ProbeOutcome::Returned(Value::from(value)),
+                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+            })
         },
     },
     ProbeEntry {
@@ -233,26 +235,4 @@ fn is_unset_field(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
     Ok(ProbeOutcome::Returned(Value::Bool(
         block.is_unset_field(key),
     )))
-}
-
-/// Returns whether v1 splits the key line of the field of `key` at a colon it
-/// does not hold: where a strict reader composes the value of `key` as a
-/// collection, and the line the composed block names as its key line holds
-/// no colon. v1 reads every collection's text from after that colon, and in
-/// a body two byte order marks open it names each key line a character
-/// early, which is the line above it. A page can hold such a body, and
-/// `wiki search` reads `tags` of every page.
-fn splits_past_a_key_line(block: &Frontmatter, key: &str) -> bool {
-    // TODO: drop this guard and the colon test in `Frontmatter::read_field`
-    // once v1 reads such a collection without raising, because the engine
-    // reads no value where v1 fails the command, a difference the registry
-    // does not hold.
-    let collection = block
-        .scalar_fields()
-        .and_then(|fields| fields.iter().find(|field| field.key == key))
-        .is_some_and(|field| matches!(field.value, FieldValue::Collection));
-    let key_line = block
-        .field_text(key)
-        .and_then(|text| text.split('\n').next());
-    collection && key_line.is_some_and(|line| !line.contains(':'))
 }

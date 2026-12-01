@@ -146,7 +146,7 @@ fn read(block: &Frontmatter, lines: &[&str]) {
             ran(block.is_unset_field(key));
         }
         if let Some(field) = block.field_text(key) {
-            read_field(field);
+            read_field(key, field);
         }
     }
     let block_lines: Vec<&str> = block.as_str().split('\n').collect();
@@ -157,10 +157,10 @@ fn read(block: &Frontmatter, lines: &[&str]) {
     }
 }
 
-/// Runs the readers of the text of a field: its key line and the lines
-/// below it.
-fn read_field(field: &str) {
-    ran(folds_structure(field));
+/// Runs the readers of the text of the field of `key`: its key line and
+/// the lines below it.
+fn read_field(key: &str, field: &str) {
+    ran(folds_structure(key, field));
     let (key_line, body) = field.split_once('\n').unwrap_or((field, ""));
     ran((fold_lines(body), comment_lines(body, Comments::Any)));
     ran(comment_lines(body, Comments::Unindented));
@@ -223,7 +223,9 @@ fn write(block: &Frontmatter, content: &str) {
             continue;
         };
         ran(repair_breaks_frontmatter(block, &repaired));
-        let restamped = repaired.restamp_updated(NOW);
+        let Ok(restamped) = repaired.restamp_updated(NOW) else {
+            continue;
+        };
         ran(repair_breaks_frontmatter(block, &restamped));
         ran(restamped.order().strip_blank_lines().issues());
     }
