@@ -73,17 +73,6 @@ _RUN_MEMO = contextvars.ContextVar('_RUN_MEMO', default=None)
 # interpreters -- far past any authored block either way
 _MAX_NESTING = 100
 
-# what the nesting guard steps past before a node on a line: a `- `, `? ` or
-# `: ` indicator (group 1) or an `&anchor`/`!tag` property, with the spaces
-# and tabs after it -- YAML's separation, which no other Unicode space joins
-_NODE_PREFIX = re.compile(r'([-?:])(?:[ \t]+|$)|[&!][^ \t]*(?:[ \t]+|$)')
-# where a plain scalar ends on its line: the colon making it a key, or the
-# space or tab opening a comment
-_PLAIN_END = re.compile(r':(?=[ \t]|$)|[ \t]#')
-# the colon after a key, plain, quoted or flow, with the spaces and tabs
-# around it
-_KEY_SEPARATOR = re.compile(r'[ \t]*:(?:[ \t]+|$)')
-
 # characters that open a YAML indicator (flow collection, comment, node
 # property, block scalar, quote, directive, reserved) when they lead a value
 _INDICATOR_CHARS = ',[]{}#&*!|>\'"%@`'
@@ -1791,8 +1780,6 @@ def _flow_depth(
     text: str,
     depth: int,
     quote: Optional[str] = None,
-    *,
-    bound: Optional[int] = None,
 ) -> tuple[int, Optional[str]]:
     """Return the flow-collection nesting depth after ``text`` and the quote it leaves open.
 
@@ -1800,13 +1787,10 @@ def _flow_depth(
     scalar -- one opening where a value starts on this line (the line
     start, or after ``[``, ``{``, ``,``, ``:``, ``-``, ``?``), or
     ``quote`` left open by the line above -- is text up to its closing
-    quote, and a ``#`` after a space or tab ends the line as a comment --
-    YAML's separation, which no other Unicode space joins. With ``bound``
-    the walk stops at the first bracket nesting past it, depth past the
-    bound returned.
+    quote, and a ``#`` after whitespace ends the line as a comment.
     """
     index = 0
-    prev = None  # the last character but a space or tab; None where a value starts
+    prev = None  # the last non-whitespace character; None where a value starts
     if quote is not None:
         close = _flow_close(quote + text)
         if close == -1:
@@ -1822,169 +1806,50 @@ def _flow_depth(
             index = close + 1
             prev = char
             continue
-        if (char == '#') and ((index == 0) or (text[index - 1] in ' \t')):
+        if (char == '#') and ((index == 0) or text[index - 1].isspace()):
             return depth, None
         if char in ('[', '{'):
             depth += 1
-            if (bound is not None) and (depth > bound):
-                return depth, None
         elif char in (']', '}'):
             depth = max(depth - 1, 0)
-        if char not in ' \t':
+        if not char.isspace():
             prev = char
         index += 1
     return depth, None
 
 
-def _flow_end(text: str, start: int) -> int:
-    """Return the index past the flow collection opening at ``start``, or ``-1`` when the line leaves it open.
-
-    Quoted spans and comments are read as :func:`_flow_depth` reads them.
-    """
-    depth = 0
-    index = start
-    prev = None  # the last character but a space or tab; None where a value starts
-    while index < len(text):
-        char = text[index]
-        if (char in ('"', "'")) and ((prev is None) or (prev in '[{,:-?')):
-            close = _flow_close(text, index)
-            if close == -1:
-                return -1
-            index = close + 1
-            prev = char
-            continue
-        if (char == '#') and (text[index - 1] in ' \t'):
-            return -1
-        if char in ('[', '{'):
-            depth += 1
-        elif char in (']', '}'):
-            depth -= 1
-            if not depth:
-                return index + 1
-        if char not in ' \t':
-            prev = char
-        index += 1
-    return -1
-
-
-def _nested_too_deep(body: str) -> Optional[int]:
+def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     """Return the body line where collections nest past :data:`_MAX_NESTING`, or ``None``.
 
-    A line is read through every node it opens: past each ``- ``/``? ``/
-    ``: `` indicator, node property and key -- plain, quoted, or a flow
-    collection closed on the line. Flow brackets nest from a node opening
-    with one, across the lines that continue it (quoted spans and
-    comments skipped); a run of ``- ``/``? `` indicators nests within the
-    line. A block scalar's body and the continuation lines of a plain
-    value -- the lines indented past the indicator or key the value hangs
-    from -- are text, whatever they hold, as is a quoted scalar up to its
-    close, whatever the indentation of the lines it wraps over.
-
-    Todo:
-        Block mappings nested by indentation alone are not counted; the
-        composer reads them down to its own limit.
-
+    ``loader``'s parser counts the levels: it emits an event as each
+    collection opens and closes, holding the open ones on a stack where
+    the composer recurses, so the count is the depth that loader would
+    compose, whatever the shape. The root collection, which holds the
+    fields, is level 0. A parse error before the bound returns ``None``,
+    left for the composer to report.
     """
-    # the guard counts a level only on a bracket or a `- `/`? ` indicator, so
-    # a body holding no more of those characters than the bound cannot pass it
-    if sum(body.count(char) for char in '[{-?') <= _MAX_NESTING:
+    # each collection opens on a character of its own -- a bracket, a `-`
+    # item, or a key's `?` or `:` -- so a body holding no more of them than
+    # the root and the bound cannot nest past it
+    if sum(body.count(char) for char in '[{-?:') <= _MAX_NESTING + 1:
         return None
-    depth = 0
-    quote = None
-    body_indent = None  # the column an open block scalar's body is indented past
-    value_indent = None  # the column a value's continuation lines are indented past
-    # YAML also breaks a line at CR, NEL, LS and PS: each piece is a line of
-    # its own, reported as the `\n` line that holds it
-    lines = [
-        (lineno, line)
-        for lineno, row in enumerate(body.split('\n'))
-        for line in re.split(r'[\r\x85\u2028\u2029]', row)
-    ]
-    for lineno, line in lines:
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip(' \t'))
-        if (body_indent is not None) and (indent > body_indent):
-            continue
-        body_indent = None
-        if (value_indent is not None) and (indent > value_indent):
-            continue
-        value_indent = None
-        # inside an open flow collection every line continues it
-        if depth:
-            depth, quote = _flow_depth(line, depth, quote, bound=_MAX_NESTING)
-            if depth > _MAX_NESTING:
-                return lineno
-            continue
-        # a quoted scalar left open above runs to its close, whatever the
-        # indentation of the lines it wraps over
-        if quote is not None:
-            if _closing_quote(quote + line) != -1:
-                quote = None
-            continue
-        # walk the nodes the line opens: a value hangs from the indicator or
-        # key before it, so a sibling key at that key's column (`  l:` below
-        # `- k: v`) opens a node of its own
-        owner = indent  # the column of the indicator or key the next node hangs from
-        start = None  # the column of the next node, its properties included
-        chain = 0
-        position = indent
-        while position < len(line):
-            prefix = _NODE_PREFIX.match(line, position)
-            if prefix is not None:
-                if prefix.group(1) is not None:
-                    owner = position
-                    start = None
-                    # a `- ` item or `? ` key opens a collection; a `: ` value
-                    # opens none
-                    if prefix.group(1) != ':':
-                        chain += 1
-                    if chain > _MAX_NESTING:
-                        return lineno
-                elif start is None:
-                    start = position
-                position = prefix.end()
-                continue
-            if start is None:
-                start = position
-            if line[position] == '#':
-                break
-            # a node runs to `end`, where a key separator hands the line to
-            # the key's value
-            if line[position] in ('[', '{'):
-                # a flow collection: its brackets nest; closed, it can be a key
-                end = _flow_end(line, position)
-                node = line[position:] if end == -1 else line[position:end]
-                depth, quote = _flow_depth(node, 0, bound=_MAX_NESTING)
+    import yaml
+
+    depth = -1  # the root collection opens level 0
+    try:
+        for event in yaml.parse(body, Loader=loader):
+            if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                depth += 1
                 if depth > _MAX_NESTING:
-                    return lineno
-                if end == -1:
-                    break
-            elif line[position] in ('"', "'"):
-                # a quoted scalar: closed, it can be a key; open, it continues below
-                end = _closing_quote(line, position)
-                if end == -1:
-                    quote = line[position]
-                    break
-                end += 1
-            elif re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', line[position:].rstrip()):
-                # a block scalar header: its body is text
-                body_indent = owner
-                break
-            else:
-                # a plain scalar: a key when a colon ends it, else a value
-                plain = _PLAIN_END.search(line, position)
-                if (plain is None) or (plain.group() != ':'):
-                    value_indent = owner
-                    break
-                end = plain.start()
-            key = _KEY_SEPARATOR.match(line, end)
-            if key is None:
-                value_indent = owner
-                break
-            owner = start
-            start = None
-            position = key.end()
+                    return body.count('\n', 0, event.start_mark.index)
+            elif isinstance(event, yaml.CollectionEndEvent):
+                depth -= 1
+    except (yaml.YAMLError, UnicodeEncodeError, ValueError) as e:
+        # libyaml stops at 1000 levels, and scanning ahead to resolve a key it
+        # can stop before emitting the event past the bound: the pure parser,
+        # which has no such cap, counts that body
+        if getattr(e, 'problem', None) == 'exceeded maximum nesting depth':
+            return _nested_too_deep(body, yaml.SafeLoader)
     return None
 
 
@@ -2277,18 +2142,18 @@ def _compose_block(
     # reader only at the stream start, so they go before the parse and both
     # loaders mark the same stream (a line count the marks index by)
     body = re.sub(r'^\ufeff', '', '\n'.join(lines) + '\n', flags=re.MULTILINE)
-    # nesting past the bound is refused before it reaches either loader's
-    # recursion (see _MAX_NESTING), on the line that passes it
-    deep = _nested_too_deep(body)
-    if deep is not None:
-        reason = f'collections nested deeper than {_MAX_NESTING} levels'
-        return 'invalid', {}, ((deep + offset + 1, reason, 'parse'),), (), False
     # the C loader is a build-time option of the PyYAML wheel; values and
     # styles match the pure loader's, which raises RecursionError on nesting
     # the C loader composes, while the C loader raises UnicodeEncodeError,
     # not a YAML error, encoding a lone surrogate for libyaml, and an escape
     # past U+10FFFF raises ValueError from the pure loader's chr()
     loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    # nesting past the bound is refused before it reaches either loader's
+    # recursion (see _MAX_NESTING), on the line that passes it
+    deep = _nested_too_deep(body, loader)
+    if deep is not None:
+        reason = f'collections nested deeper than {_MAX_NESTING} levels'
+        return 'invalid', {}, ((deep + offset + 1, reason, 'parse'),), (), False
     try:
         root = yaml.compose(body, Loader=loader)
     except (yaml.YAMLError, RecursionError, UnicodeEncodeError, ValueError) as e:

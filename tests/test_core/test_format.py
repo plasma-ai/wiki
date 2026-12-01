@@ -1159,7 +1159,7 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         ('desc: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
         ('desc: ' + '{a: ' * _DEEP + 'x' + '}' * _DEEP, 3),
         ('tags:\n' + '- ' * _DEEP + 'x', 4),
-        ('tags:\n' + '? ' * _DEEP + 'x', 4),
+        ('tags:\n  ' + '? ' * _DEEP + 'x', 4),
         ('tags: ' + _AT_BOUND, None),
         ('tags: ' + _AT_BOUND + '\nmore: [x]', None),
         ("desc: rock 'n roll\ntags: " + '[' * _DEEP + 'x' + ']' * _DEEP, 4),
@@ -1174,9 +1174,10 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         ('desc:\n  &k ' + '{a: ' * _DEEP + 'x' + '}' * _DEEP, 4),
         ('? ' + '[' * _DEEP + 'x' + ']' * _DEEP, 3),
         ('tags:\n- k: v\n  l: ' + '[' * _DEEP + 'x' + ']' * _DEEP, 5),
+        # the item's sequence and mapping are two of the levels
         (
             'tags:\n- k: v\n  l:\n' + '    {a: \n' * _DEEP + '    x' + '}' * _DEEP,
-            5 + _DEEP,
+            5 + _DEEP - 2,
         ),
         ('tags:\n-\n  ' + '[' * _DEEP + 'x' + ']' * _DEEP, 5),
         ('tags:\n- - x\n  ' + '- ' * _DEEP + 'x', 5),
@@ -1197,7 +1198,19 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         ('desc:\n' + '  {a: \n' * _BOUND + '  x' + '}' * _BOUND + '\nmore: [x]', None),
         ('tags:\n' + '- ' * _BOUND + 'x\nmore: [x]', None),
         ('? k\n: ' + '- ' * _BOUND + 'x\nmore: [x]', None),
-        ('tags:\n- k: v\n  l: ' + _AT_BOUND, None),
+        (
+            'tags:\n- k: v\n  l: ' + '[' * (_BOUND - 2) + 'x' + ']' * (_BOUND - 2),
+            None,
+        ),
+        ('tags:\n- k: v\n  l: ' + _AT_BOUND, 5),
+        ('tags:\n- ' + _AT_BOUND, 4),
+        (
+            '\n'.join(' ' * level + f'k{level}:' for level in range(_DEEP + 1)),
+            3 + _DEEP,
+        ),
+        ('\n'.join(' ' * level + f'k{level}:' for level in range(_DEEP)), None),
+        # past libyaml's own cap of 1000 levels, which it reaches scanning ahead
+        ('desc: ' + '[' * 1001 + 'x' + ']' * 1001, 3),
         (
             'tags:\n- k: |\n' + '\n'.join('    [ x' for _ in range(_DEEP)) + '\n  l: x',
             None,
@@ -1267,6 +1280,11 @@ _AT_BOUND = '[' * format._MAX_NESTING + 'x' + ']' * format._MAX_NESTING
         'item-chain-at-the-bound',
         'item-chain-as-explicit-value-at-the-bound',
         'at-the-bound-under-a-later-key-of-an-item',
+        'flow-sequence-of-bound-depth-under-a-later-key-of-an-item',
+        'flow-sequence-of-bound-depth-under-an-item',
+        'mapping-nested-by-indentation',
+        'mapping-nested-by-indentation-at-the-bound',
+        'flow-sequence-past-the-libyaml-cap',
         'brackets-in-block-body-of-an-item',
         'brackets-in-block-body-under-a-flow-key',
         'brackets-in-continuation-of-an-anchored-key',
@@ -1303,10 +1321,9 @@ def test_compose_refuses_nesting_past_the_bound(body: str, line: Optional[int]) 
     The pure loader raises RecursionError a few hundred levels down and the
     C loader recurses unchecked, so both refuse the block the same way,
     naming the line that passes the bound; a block at the bound composes.
-    A node nests from wherever a line opens it -- after an item or an
-    explicit key or value indicator, or as the value of any key, plain,
-    quoted, or a flow collection -- so ``{a: `` on each line nests a level
-    a line, and a key below ``- k: v`` opens a node of its own.
+    Every collection counts from the root's fields down, whatever its
+    shape -- flow, an item, an explicit key, a mapping nested by
+    indentation alone -- while brackets and dashes in text nest nothing.
     """
     text = f'---\nname: {NAME}\n{body}\n---'
     issues = format.frontmatter_issues(text)

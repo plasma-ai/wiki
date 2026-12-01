@@ -292,29 +292,18 @@ may include breaking changes, each listed under a Breaking heading.
   The place values of so many groups overflow a float, whatever the value.
   Before, `wiki update`, `wiki lint` and `wiki new` stopped on it with
   `Error: int too large to convert to float`.
-- A frontmatter collection counts toward the 100-level nesting bound wherever a
-  line opens it, such as a flow collection that opens its line (`{a: ` on a line
-  of its own), one under a key that holds a colon or quotes, under a flow
-  collection used as a key, under an explicit `: ` value, under an empty `-`
-  item, or under a later key of a `- k: v` item. `wiki lint` reports
-  `collections nested deeper than 100 levels` on the line that passes the bound.
-  Before, these collections were not counted: the YAML reader read the block
-  down to its own limit, which differs by Python and PyYAML build, and on some
-  builds the process crashed.
-- A quoted frontmatter value is text up to its closing quote, whatever the
-  indentation of the lines it wraps onto, as YAML reads it. Before, a wrapped
-  line at column 0 was read as frontmatter structure, so `wiki lint` reported
-  `collections nested deeper than 100 levels` on one holding more than 100 `[`
-  or `- `.
-- The frontmatter nesting bound reads YAML's separators alone, spaces and tabs,
-  and its line breaks, CR, NEL, LS and PS as well as LF. A no-break space or
-  another Unicode space is text, so `- -` followed by a no-break space and more
-  than 100 `- ` is one plain value, and a `#` after a no-break space in a flow
-  collection opens no comment. Before, `wiki lint` reported
-  `collections nested deeper than 100 levels` on that value, on a run of `- `
-  markers that a line separator breaks into runs within the bound, and on a
-  collection at the bound below a flow collection holding a no-break space
-  before a `#`.
+- Frontmatter collections nested past 100 levels are refused in every shape,
+  with `collections nested deeper than 100 levels` on the line that passes the
+  bound, on every Python and PyYAML build. The levels are counted as YAML nests
+  them, from the top-level fields down: a mapping nested by indentation alone, a
+  flow collection that opens its line, and a collection under an item, an
+  explicit key or any kind of key all count, as do the levels that hold it, so
+  100 levels of `[` in a `- ` item nest 101 deep. Before, many such blocks
+  reached the YAML reader uncounted, which read them down to its own limit, a
+  limit that differs by build, and on some builds the process crashed. A valid
+  block that only holds many brackets or dashes as text is no longer refused.
+  Before, some were, such as a quoted value wrapped to column 0 holding more
+  than 100 `[`.
 
 ## [1.10.0] - 2026-11-27
 
