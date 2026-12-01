@@ -180,6 +180,9 @@ _CLASS_MEMBERS = (
 # holds or one it does not, in a class or outside one, and ranges with a named
 # end, in order and out of it
 _INLINE = ('i', 'm', 's', 'x', 'im', '-i', 'i-s', '-m', 's-i', 'a')
+# the flags a pattern may set for the whole of it, in a group that opens it,
+# as a user most often writes a flag
+_GLOBAL = ('i', 'm', 's', 'x', 'im', 'ix', 'ms', 'a')
 _OUTSIDE = (
     '(?>a|ab)', 'a*+', 'a++', 'a{2}+', '(a)(?(1)b|c)', '(?a:\\w)', '(a*)*', '(a|)+',
     r'\N{LATIN SMALL LETTER A}', r'\N{PARITY NO SUCH NAME}', r'[\N{EM DASH}--]',
@@ -1288,7 +1291,8 @@ def pattern(generator: random.Random, known: Sequence[Any]) -> str:
     changed in a few places. No pattern names the flag ``u``, which ``re``
     refuses beside ``a`` with an error that is not its own. A drawn pattern
     is held text. Now and then its groups nest around one of a second
-    engine's nesting limits.
+    engine's nesting limits, and one in twenty opens with a group that sets
+    flags for the whole pattern, as a user most often writes one.
     """
     while True:
         chance = generator.random()
@@ -1298,6 +1302,8 @@ def pattern(generator: random.Random, known: Sequence[Any]) -> str:
             drawn = _changed_pattern(generator, (*known, *_literals()))
         else:
             drawn = _alternation(generator, _DEPTH, _Groups())
+        if generator.random() < 0.05:
+            drawn = f'(?{generator.choice(_GLOBAL)}){drawn}'
         if _drawable(drawn):
             return drawn
 

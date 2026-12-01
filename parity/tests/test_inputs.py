@@ -252,7 +252,8 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     it, and so is a pattern ``re`` rejects, whose error an engine must give
     too. Some are v1's own patterns, changed. Some name a character, which
     an engine with no table of names refuses, and some of those name one
-    ``re`` does not hold.
+    ``re`` does not hold. Some open with a group that sets flags for the
+    whole pattern, each of the four the supported set names among them.
     """
     generator = random.Random('0/f')
     drawn = [inputs.pattern(generator, ()) for _ in range(_PATTERNS)]
@@ -279,6 +280,9 @@ def test_patterns_reach_the_set_and_what_lies_outside_it() -> None:
     named = [value for value in drawn if '\\N{' in value]
     assert named
     assert any('\\N{PARITY NO SUCH NAME}' in value for value in named)
+    opening = [re.match(r'\(\?([imsxa]+)\)', value) for value in drawn]
+    opened = {letter for found in opening if found for letter in found[1]}
+    assert set('imsx') <= opened
 
 
 def test_deep_patterns_nest_either_side_of_each_limit() -> None:
