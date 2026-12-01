@@ -1031,38 +1031,49 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in seven
-  ways. `zoneinfo` reads the version of each header with `int`: a version byte
-  that is neither NUL nor a digit gives no zone, and the engine reads the
-  versions first and finds none either. `zoneinfo` reads the first block where
-  the first header's byte is NUL or `1`, and the footer only where the second
-  header's version is 2 or more, so the engine refuses a file where that is
-  another block or footer than jiff reads. `zoneinfo` gives the last local time
-  type, not the first, to a zone with no transition and no rule, and the engine
-  follows it. Where the first type is daylight time and a later one that is not
-  has another offset, `zoneinfo` reads the time before the first transition in
-  two ways at once, and the engine refuses the file. Where a transition sets the
-  clock back by more than the time since the one before it, the table of local
-  times `zoneinfo` writes an offset by is out of order, and the engine refuses
-  the file. Where two transitions in a row set the clock back and the local
-  times the first repeats reach the smaller wall-clock time of the second, that
-  table finds the second's type for a local time the first repeats, and the
-  engine refuses the file. Where a daylight type is a day or more from standard
-  time, by the transitions around it, `zoneinfo` fails at each instant of that
-  type, and the engine refuses the file. And jiff refuses some files `zoneinfo`
-  reads: a rule in the footer that disagrees with the last transition, a name of
-  fewer than three letters in that rule, an offset of 26 hours or more, no
-  abbreviation, or data shorter than its headers count; the engine refuses each
-  as `Unparsed`. `Damaged` guards only the engine's own second read of data jiff
-  has read. For a short file v1 prints `struct`'s error, which it does not
-  catch. A file that does not read gives the engine no zone, where v1 prints
-  Python's own error (an `OSError`, which it does not catch) and not the line of
-  a zone it does not know. `strftime` fails where `%z` meets an offset of a day
-  or more, as `utcoffset()` does. jiff is taken without its default features, so
-  neither its own lookup of a zone nor a database of zones is compiled;
-  `clippy.toml` disallows the calls that look a zone up by name or read the
-  host's zone, and the engine parses no text into jiff's zoned datetime, whose
-  parsers look a name up too.
+  on every file of the IANA database. A file outside it can differ in nine ways.
+  `zoneinfo` reads the version of each header with `int`: a version byte that is
+  neither NUL nor a digit gives no zone, and the engine reads the versions first
+  and finds none either. `zoneinfo` reads the first block where the first
+  header's byte is NUL or `1`, and the footer only where the second header's
+  version is 2 or more, so the engine refuses a file where that is another block
+  or footer than jiff reads. `zoneinfo` gives the last local time type, not the
+  first, to a zone with no transition and no rule, and the engine follows it.
+  Where the first type is daylight time and a later one that is not has another
+  offset, `zoneinfo` reads the time before the first transition in two ways at
+  once, and the engine refuses the file. Where a transition sets the clock back
+  by more than the time since the one before it, the table of local times
+  `zoneinfo` writes an offset by is out of order, and the engine refuses the
+  file. Where two transitions in a row set the clock back and the local times
+  the first repeats reach the smaller wall-clock time of the second, that table
+  finds the second's type for a local time the first repeats, and the engine
+  refuses the file. Where a daylight type is a day or more from standard time,
+  by the transitions around it, `zoneinfo` fails at each instant of that type,
+  and the engine refuses the file. Where the instant of a transition is below
+  the one before it, `zoneinfo` bisects the instants and finds another type than
+  jiff, and the engine refuses the file; equal instants read alike. `zoneinfo`'s
+  C module reads a rule of daylight time in the footer otherwise in four ways: a
+  zero-based day one day early, `J59` as 29 February in a leap year, daylight
+  time a day or more from standard time as a failure at each instant of it, and
+  an instant's type by the dates of its year in UTC but the offset it writes by
+  those of its local year. So the engine reads a rule of standard time alone, or
+  one whose dates are `Mm.w.d` or `Jn` other than `J59`, whose daylight time is
+  less than a day from standard time, and whose dates stay more than three days
+  from each other and from either end of the year in every year (`RULE_MARGIN`),
+  and refuses any other, with transitions or without. And jiff refuses some
+  files `zoneinfo` reads: a rule in the footer that disagrees with the last
+  transition, a name of fewer than three letters in that rule, an offset of 26
+  hours or more, no abbreviation, or data shorter than its headers count; the
+  engine refuses each as `Unparsed`. `Damaged` guards only the engine's own
+  second read of data jiff has read. For a short file v1 prints `struct`'s
+  error, which it does not catch. A file that does not read gives the engine no
+  zone, where v1 prints Python's own error (an `OSError`, which it does not
+  catch) and not the line of a zone it does not know. `strftime` fails where
+  `%z` meets an offset of a day or more, as `utcoffset()` does. jiff is taken
+  without its default features, so neither its own lookup of a zone nor a
+  database of zones is compiled; `clippy.toml` disallows the calls that look a
+  zone up by name or read the host's zone, and the engine parses no text into
+  jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

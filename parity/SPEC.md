@@ -2833,11 +2833,19 @@ turns on something its arguments do not hold shows as a difference.
   than the time since the one before it, or with two in a row that set it back
   where the local times the first repeats reach the smaller wall-clock time of
   the second, where `zoneinfo` writes the offset of another type than the
-  instant's; and one with a daylight type a day or more from standard time, by
-  the transitions around it, where `zoneinfo` fails. It may also refuse a file
-  its own reader of TZif data refuses, which `zoneinfo` may read, and a format
-  whose pattern is past its regex engine's size limit. The judge excuses none of
-  them: no file of the IANA database and no drawn format is such.
+  instant's; one with a daylight type a day or more from standard time, by the
+  transitions around it, where `zoneinfo` fails; one with a transition at an
+  instant below the one before it, where `zoneinfo` bisects the instants and
+  finds another type; and one whose footer holds a rule of daylight time that
+  `zoneinfo` reads otherwise: with a zero-based day, which it reads a day early,
+  or `J59`, which it reads as 29 February in a leap year; with daylight time a
+  day or more from standard time, where it fails; or with dates that come within
+  three days of each other or of an end of the year in some year, where it takes
+  an instant's type from the dates of its year in UTC and the offset from those
+  of its local year. It may also refuse a file its own reader of TZif data
+  refuses, which `zoneinfo` may read, and a format whose pattern is past its
+  regex engine's size limit. The judge excuses none of them: no file of the IANA
+  database and no drawn format is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1

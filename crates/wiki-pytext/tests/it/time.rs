@@ -43,6 +43,12 @@ const LAST_INSTANT: i64 = 253_402_300_799;
 /// The instant of the one transition of a drawn zone file.
 const TRANSITION: i64 = 1_000_000_000;
 
+/// A rule of daylight time as the IANA database writes one: four hours west
+/// of UTC from the second Sunday of March to the first Sunday of November,
+/// and five hours west otherwise. Daylight time is named `ABC`, as every
+/// type of [`tzif`]'s data is, so a transition to it may come last.
+const USUAL_RULE: &str = "XYZ5ABC,M3.2.0,M11.1.0";
+
 /// The parts a drawn format is written from: each directive, and literal
 /// text with what `re` takes for syntax, white space and an apostrophe.
 const FORMAT_PARTS: &[&str] = &[
@@ -118,8 +124,10 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// date line has; daylight time next to daylight time, whose offset from
 /// standard time `zoneinfo` takes from the type after it, or from no type,
 /// and daylight time at the offset of standard time; two clocks set back in
-/// a row whose repeated hours do not overlap; and an offset of a day, which
-/// `%z` does not write.
+/// a row whose repeated hours do not overlap; two transitions at one
+/// instant; a rule of daylight time as the IANA database writes one, with
+/// no transition and after one; and an offset of a day, which `%z` does not
+/// write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -134,6 +142,9 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(TRANSITION, 2), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 2)], &[(3_600, false), (7_200, true), (10_800, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T12:26:40+0200"); "daylight time between daylight times")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1)], &[(3_600, false), (3_600, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T11:26:40+0100"); "daylight time at the offset of standard time")]
 #[test_case(&[(TRANSITION, 1), (TRANSITION + 7_200, 2)], &[(7_200, false), (3_600, false), (0, false)], Some(""), TRANSITION + 1_800, STAMP, Some("2001-09-09T03:16:40+0100"); "two clocks set back whose repeated hours do not overlap")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (3_600, false), (7_200, false)], Some(""), TRANSITION, STAMP, Some("2001-09-09T03:46:40+0200"); "two transitions at one instant")]
+#[test_case(&[], &[(-18_000, false)], Some(USUAL_RULE), 1_688_169_600, STAMP, Some("2023-06-30T20:00:00-0400"); "a rule of daylight time with no transition")]
+#[test_case(&[(TRANSITION, 1)], &[(-18_000, false), (-14_400, true)], Some(USUAL_RULE), 2 * TRANSITION, STAMP, Some("2033-05-17T23:33:20-0400"); "a rule of daylight time after a transition")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -193,21 +204,34 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// daylight time before a type that is not, at another offset; one that
 /// sets the clock back by more than the time since the transition before;
 /// two that set it back in a row, where the local times the first repeats
-/// reach or pass the smaller wall-clock time of the second; and one whose
-/// daylight type is a day from the standard time before it.
-#[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)]; "daylight time before the first transition")]
-#[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)]; "a clock set back past the transition before")]
-#[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)]; "two clocks set back whose repeated hours meet")]
-#[test_case(&[(TRANSITION, 1), (TRANSITION + 5_400, 2)], &[(7_200, false), (3_600, false), (0, false)]; "two clocks set back whose repeated hours overlap")]
-#[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(46_800, false), (-46_800, true)]; "daylight time a day from standard time")]
+/// reach or pass the smaller wall-clock time of the second; one whose
+/// daylight type is a day from the standard time before it; one whose
+/// transition is at an instant below the one before it; and one whose rule
+/// of daylight time has a zero-based day, which `zoneinfo` reads a day
+/// early, with no transition and after one, or `J59`, which it reads as 29
+/// February in a leap year, or daylight time a day from standard time, or
+/// dates next to the end of a year or that change order between years.
+#[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)], ""; "a clock set back past the transition before")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours meet")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 5_400, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours overlap")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(46_800, false), (-46_800, true)], ""; "daylight time a day from standard time")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION - 1_800, 2)], &[(0, false), (3_600, false), (7_200, false)], ""; "a transition below the one before it")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,100/0,200/0"; "a zero-based day in the rule")]
+#[test_case(&[(TRANSITION, 0)], &[(0, false), (3_600, true)], "ABC0XYZ,100/0,200/0"; "a zero-based day in the rule after a transition")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,J59/0,J300/0"; "the day J59 in the rule")]
+#[test_case(&[], &[(0, false)], "ABC12XYZ-13,M3.2.0,M11.1.0"; "daylight time a day from standard time in the rule")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,M12.5.0/48,M12.2.0"; "dates of the rule next to the end of the year")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,J56/-1,M2.5.3"; "dates of the rule that change order between years")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],
+    footer: &str,
 ) -> TestResult {
     let folder = tempfile::tempdir()?;
     fs::write(
         folder.path().join("Zone"),
-        tzif(transitions, types, Some("")),
+        tzif(transitions, types, Some(footer)),
     )?;
     let zone = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]);
     assert!(
