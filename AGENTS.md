@@ -955,26 +955,28 @@ full-text table, so a binary whose C code does not work leaves none.
   `--ignore-case` asks, and asks `LineSearch::try_is_match` of each line;
   `naming.pattern` of the settings is compiled under no flag and asks
   `try_fullmatch` of each page name; and the hint lines `match` prints come from
-  `re::hints`, which reads the warnings of the same parse under no flag. Both
-  searches are the fallible ones, since the pattern and the text are the user's.
-  A `LineSearch` first asks its line filter, the pattern with `\b`, `\B` and
-  each lookaround, with what it holds, left out, which the automaton runs on any
-  text and which matches every line the pattern matches; only a line the filter
-  hits is searched with the pattern, so a lookaround or a spelled `\b` costs
-  only the lines that hold what the pattern looks for. The filter keeps the
-  anchors, so it refuses a line where the pattern's anchor does, and reads a `$`
-  outside the multiline flag as the end of the text, so a line that ends in a
-  newline is searched without it. A pattern with a backreference, or with none
-  of `\b`, `\B` and the lookarounds, whose filter would be itself, or whose
-  filter the automaton does not compile, is searched without one. The probe
-  answers for the three under one name, `regex_verdict`, which the three rows of
-  the format map share, and answers each line's find with and without the
-  filter, so a filter that changes a verdict shows. A pattern nested deeper than
-  `NESTING_LIMIT` (20 levels) is refused, since one level more would not compile
-  in every form on the backtracking engine, and the parser reads no deeper than
-  `PARSE_LIMIT` (100 levels), its stack bound; a change to either moves the
-  judge's constants and the tests that pin both sides of each in the same
-  commit.
+  `re::hints`, which reads the warnings of the same parse under no flag and
+  returns the `ValueError` of a number longer than `int` reads
+  (`CompileError::Digits`) in place of any hint, so `match` prints that error
+  before any hint line, as v1 does. Both searches are the fallible ones, since
+  the pattern and the text are the user's. A `LineSearch` first asks its line
+  filter, the pattern with `\b`, `\B` and each lookaround, with what it holds,
+  left out, which the automaton runs on any text and which matches every line
+  the pattern matches; only a line the filter hits is searched with the pattern,
+  so a lookaround or a spelled `\b` costs only the lines that hold what the
+  pattern looks for. The filter keeps the anchors, so it refuses a line where
+  the pattern's anchor does, and reads a `$` outside the multiline flag as the
+  end of the text, so a line that ends in a newline is searched without it. A
+  pattern with a backreference, or with none of `\b`, `\B` and the lookarounds,
+  whose filter would be itself, or whose filter the automaton does not compile,
+  is searched without one. The probe answers for the three under one name,
+  `regex_verdict`, which the three rows of the format map share, and answers
+  each line's find with and without the filter, so a filter that changes a
+  verdict shows. A pattern nested deeper than `NESTING_LIMIT` (20 levels) is
+  refused, since one level more would not compile in every form on the
+  backtracking engine, and the parser reads no deeper than `PARSE_LIMIT` (100
+  levels), its stack bound; a change to either moves the judge's constants and
+  the tests that pin both sides of each in the same commit.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
@@ -1013,9 +1015,11 @@ full-text table, so a binary whose C code does not work leaves none.
   in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
   takes absolute paths only, as v1 gives it, and panics on a relative one, which
   Python reads from the working folder. `realpath` takes the working folder,
-  which the configuration module reads where it can be read, since only a
-  relative path needs it. `realpath` reads bytes, so a link whose target is not
-  UTF-8 resolves as in Python; a caller that needs text decides at its boundary.
+  which the configuration module reads once and keeps with the error where it
+  cannot be read, since only a relative path needs it and Python prints that
+  error's own text (`[Errno n] <strerror>`) there. `realpath` reads bytes, so a
+  link whose target is not UTF-8 resolves as in Python; a caller that needs text
+  decides at its boundary.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
@@ -1031,36 +1035,49 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in seven
-  ways. `zoneinfo` reads the version of each header with `int`: a version byte
-  that is neither NUL nor a digit gives no zone, and the engine reads the
-  versions first and finds none either. `zoneinfo` reads the first block where
-  the first header's byte is NUL or `1`, and the footer only where the second
-  header's version is 2 or more, so the engine refuses a file where that is
-  another block or footer than jiff reads. `zoneinfo` gives the last local time
-  type, not the first, to a zone with no transition and no rule, and the engine
-  follows it. Where the first type is daylight time and a later one that is not
-  has another offset, `zoneinfo` reads the time before the first transition in
-  two ways at once, and the engine refuses the file. Where a transition sets the
-  clock back by more than the time since the one before it, the table of local
-  times `zoneinfo` writes an offset by is out of order, and the engine refuses
-  the file. Where two transitions in a row set the clock back and the local
-  times the first repeats reach the smaller wall-clock time of the second, that
-  table finds the second's type for a local time the first repeats, and the
-  engine refuses the file. Where a daylight type is a day or more from standard
-  time, by the transitions around it, `zoneinfo` fails at each instant of that
-  type, and the engine refuses the file. And jiff refuses some files `zoneinfo`
-  reads: a rule in the footer that disagrees with the last transition, a name of
-  fewer than three letters in that rule, an offset of 26 hours or more, or no
-  abbreviation; the engine refuses each. A file that does not read or is shorter
-  than its headers count gives the engine no zone, where v1 prints Python's own
-  error (an `OSError` or `struct`'s error, which it does not catch) and not the
-  line of a zone it does not know. `strftime` fails where `%z` meets an offset
-  of a day or more, as `utcoffset()` does. jiff is taken without its default
-  features, so neither its own lookup of a zone nor a database of zones is
-  compiled; `clippy.toml` disallows the calls that look a zone up by name or
-  read the host's zone, and the engine parses no text into jiff's zoned
-  datetime, whose parsers look a name up too.
+  on every file of the IANA database. A file outside it can differ in nine ways.
+  `zoneinfo` reads the version of each header with `int`: a version byte that is
+  neither NUL nor a digit gives no zone, and the engine reads the versions first
+  and finds none either. `zoneinfo` reads the first block where the first
+  header's byte is NUL or `1`, and the footer only where the second header's
+  version is 2 or more, so the engine refuses a file where that is another block
+  or footer than jiff reads. `zoneinfo` gives the last local time type, not the
+  first, to a zone with no transition and no rule, and the engine follows it.
+  Where the first type is daylight time and a later one that is not has another
+  offset, `zoneinfo` reads the time before the first transition in two ways at
+  once, and the engine refuses the file. Where a transition sets the clock back
+  by more than the time since the one before it, the table of local times
+  `zoneinfo` writes an offset by is out of order, and the engine refuses the
+  file. Where two transitions in a row set the clock back and the local times
+  the first repeats reach the smaller wall-clock time of the second, that table
+  finds the second's type for a local time the first repeats, and the engine
+  refuses the file. Where a daylight type is a day or more from standard time,
+  by the transitions around it, `zoneinfo` fails at each instant of that type,
+  and the engine refuses the file. Where the instant of a transition is below
+  the one before it, `zoneinfo` bisects the instants and finds another type than
+  jiff, and the engine refuses the file; equal instants read alike. `zoneinfo`'s
+  C module reads a rule of daylight time in the footer otherwise in four ways: a
+  zero-based day one day early, `J59` as 29 February in a leap year, daylight
+  time a day or more from standard time as a failure at each instant of it, and
+  an instant's type by the dates of its year in UTC but the offset it writes by
+  those of its local year. So the engine reads a rule of standard time alone, or
+  one whose dates are `Mm.w.d` or `Jn` other than `J59`, whose daylight time is
+  less than a day from standard time, and whose dates stay more than three days
+  from each other and from either end of the year in every year (`RULE_MARGIN`),
+  and refuses any other, with transitions or without. And jiff refuses some
+  files `zoneinfo` reads: a rule in the footer that disagrees with the last
+  transition, a name of fewer than three letters in that rule, an offset of 26
+  hours or more, no abbreviation, or data shorter than its headers count; the
+  engine refuses each as `Unparsed`. `Damaged` guards only the engine's own
+  second read of data jiff has read. For a short file v1 prints `struct`'s
+  error, which it does not catch. A file that does not read gives the engine no
+  zone, where v1 prints Python's own error (an `OSError`, which it does not
+  catch) and not the line of a zone it does not know. `strftime` fails where
+  `%z` meets an offset of a day or more, as `utcoffset()` does. jiff is taken
+  without its default features, so neither its own lookup of a zone nor a
+  database of zones is compiled; `clippy.toml` disallows the calls that look a
+  zone up by name or read the host's zone, and the engine parses no text into
+  jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

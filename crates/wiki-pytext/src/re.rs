@@ -58,8 +58,19 @@ pub fn warnings(text: &str, flags: Flags) -> Vec<ParseWarning> {
 /// `text` under no flag: [`Hint::NestedSet`] before [`Hint::SetOperation`],
 /// each once. A pattern that does not compile gives the hints of the
 /// warnings its parse reached.
-pub fn hints(text: &str) -> Vec<Hint> {
-    let warned: Vec<Hint> = warnings(text, Flags::default())
+///
+/// # Errors
+///
+/// Returns [`CompileError::Digits`] for a pattern with a number longer than
+/// Python's `int` reads, whose `ValueError` v1 lets through before it gives
+/// any hint.
+pub fn hints(text: &str) -> Result<Vec<Hint>, CompileError> {
+    let parsed = parse::parse(text, Flags::default());
+    if let Err(error @ CompileError::Digits(_)) = parsed.tree {
+        return Err(error);
+    }
+    let warned: Vec<Hint> = parsed
+        .warnings
         .iter()
         .map(|warning| match warning.kind {
             ParseWarningKind::NestedSet => Hint::NestedSet,
@@ -69,8 +80,8 @@ pub fn hints(text: &str) -> Vec<Hint> {
             | ParseWarningKind::SetUnion => Hint::SetOperation,
         })
         .collect();
-    [Hint::NestedSet, Hint::SetOperation]
+    Ok([Hint::NestedSet, Hint::SetOperation]
         .into_iter()
         .filter(|hint| warned.contains(hint))
-        .collect()
+        .collect())
 }

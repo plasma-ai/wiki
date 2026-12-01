@@ -230,7 +230,7 @@ fn answer(line: &[u8], config: &Config) -> Result<ProbeOutcome, InvalidRequestEr
     let answer = function
         .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
-    let mut arguments = request.arguments(&config.tzpath, &config.temp, config.cwd.as_deref());
+    let mut arguments = request.arguments(&config.tzpath, &config.temp, config.cwd.as_deref().ok());
     let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)

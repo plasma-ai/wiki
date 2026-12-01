@@ -4,12 +4,13 @@
 //! A failure is answered as `None`, as the reference side answers it, since
 //! v1 reads these errors alike: a zone of no key or of a file that holds no
 //! TZif data, an instant outside the years Python holds, a text that does
-//! not read. A zone file that does not read, or that is shorter than its
-//! headers count, is answered so too, though there v1 prints Python's own
-//! error and not the line of a zone it does not know. A zone whose file no
-//! folder of the search path holds is a refusal, and so are a zone file
-//! `zoneinfo` reads otherwise than RFC 8536, one jiff refuses, and a format
-//! whose pattern the regex gateway does not compile.
+//! not read. A zone file that does not read is answered so too, though there
+//! v1 prints Python's own error and not the line of a zone it does not know.
+//! A zone whose file no folder of the search path holds is a refusal, and so
+//! are a zone file `zoneinfo` reads otherwise than RFC 8536, one jiff
+//! refuses, such as one shorter than its headers count, one the engine's own
+//! read of it finds short, and a format whose pattern the regex gateway does
+//! not compile.
 
 use std::any;
 
@@ -58,7 +59,8 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
         Some(Err(
             error @ (ZoneInfoError::NotFound { .. }
             | ZoneInfoError::Unsupported { .. }
-            | ZoneInfoError::Unparsed { .. }),
+            | ZoneInfoError::Unparsed { .. }
+            | ZoneInfoError::Damaged { .. }),
         )) => {
             return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }

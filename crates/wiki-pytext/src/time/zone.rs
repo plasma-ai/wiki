@@ -22,6 +22,19 @@ const HEADER: usize = 44;
 /// stays short of in Python's `datetime`.
 const SECONDS_IN_A_DAY: i64 = 86_400;
 
+/// The seconds of a year of 365 days, the shorter one.
+const SECONDS_IN_A_YEAR: i64 = 365 * SECONDS_IN_A_DAY;
+
+/// The days of each month of a year of 365 days.
+const DAYS_IN_MONTH: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/// The time the two dates of a rule of daylight time stay from each other
+/// and from either end of the year, for `zoneinfo` to give each instant the
+/// type jiff gives it: three days. The local year and the year in UTC differ
+/// only within an offset of the end of a year, and an offset of jiff stays
+/// short of 26 hours.
+const RULE_MARGIN: i64 = 3 * SECONDS_IN_A_DAY;
+
 /// The zone an aware datetime of v1 is in, the `tzinfo` v1 gives it: UTC, or
 /// a zone of `zoneinfo`.
 #[derive(Debug, Clone)]
@@ -53,8 +66,9 @@ impl TzInfo {
     /// [`ZoneInfoError::InvalidFile`] for one that holds no TZif data as
     /// `zoneinfo` reads its headers, [`ZoneInfoError::Unsupported`] for one
     /// `zoneinfo` reads otherwise than RFC 8536 in a way the engine does not
-    /// follow, [`ZoneInfoError::Unparsed`] for one jiff refuses, and
-    /// [`ZoneInfoError::Damaged`] for one shorter than its headers count.
+    /// follow, and [`ZoneInfoError::Unparsed`] for one jiff refuses, such as
+    /// one shorter than its headers count. [`ZoneInfoError::Damaged`] guards
+    /// the engine's own read of data jiff has read.
     pub fn zoneinfo(key: &str, tzpath: &[PathBuf]) -> Result<Self, ZoneInfoError> {
         if !is_key(key) {
             return Err(ZoneInfoError::InvalidKey {
@@ -155,10 +169,11 @@ pub enum ZoneInfoError {
         #[source]
         source: jiff::Error,
     },
-    /// The file of the key holds data jiff reads and the counts of its
-    /// headers do not fit. `zoneinfo` reads such data short, and Python's
-    /// `struct` raises an error v1 does not catch, so v1 prints Python's own
-    /// error and not the line of a zone it does not know.
+    /// The file of the key holds data jiff reads, which the engine's own read
+    /// of it, for how `zoneinfo` reads it, finds shorter than its headers
+    /// count. jiff refuses every file shorter than its headers count, as
+    /// [`ZoneInfoError::Unparsed`], so this guards the engine's second read
+    /// alone.
     #[error("the file {path:?} is shorter than its headers count")]
     Damaged {
         /// The file.
@@ -180,7 +195,17 @@ pub enum ZoneInfoError {
     /// the instant and the offset it writes by the local time, in a table
     /// that then finds another type. Or a daylight type is a day or more from
     /// standard time, by the transitions around it: `zoneinfo` fails at each
-    /// instant of that type. No file of the IANA database is such.
+    /// instant of that type. Or the instant of a transition is below the one
+    /// before it: `zoneinfo` bisects the instants for an instant's type, and
+    /// finds another than jiff's search. Or the rule of its footer has
+    /// daylight time, and a date of it is a zero-based day, which `zoneinfo`
+    /// reads one day early, or `J59`, which it reads as 29 February in a
+    /// leap year; or daylight time is a day or more from standard time,
+    /// where `zoneinfo` fails at each instant of it; or the two dates are
+    /// within three days of each other or of an end of the year in some
+    /// year, where `zoneinfo` takes an instant's type from the dates of its
+    /// year in UTC and its offset from those of its local year. No file of
+    /// the IANA database is such.
     #[error("the file {path:?} holds a zone that zoneinfo reads otherwise than RFC 8536")]
     Unsupported {
         /// The file.
@@ -283,8 +308,8 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 }
 
 /// Returns how `zoneinfo` reads the TZif data `data`, which jiff has read,
-/// or `None` for data shorter than its headers count, which jiff does not
-/// read either.
+/// or `None` where this read finds the data shorter than its headers count
+/// or a rule jiff does not read, which jiff refuses.
 ///
 /// RFC 8536 gives the first local time type before the first transition,
 /// and at every instant for data with no transition and no rule in its
@@ -293,16 +318,19 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 /// time; and the last type where there is no transition and no rule. It
 /// reads the block of version 1 data, and the second block of later data.
 ///
-/// `zoneinfo` also reads two more things otherwise. It finds the offset of a
+/// `zoneinfo` also reads four more things otherwise. It finds the offset of a
 /// local time in two tables of the wall-clock times of the transitions, one
 /// for each fold, which hold each transition at the larger and at the
 /// smaller of the offsets before and after it. A transition that sets the
 /// clock back by more than the time since the one before it puts a table out
 /// of order, and two in a row whose repeated local times overlap have a local
 /// time the first repeats looked up past the second: the offset written is
-/// then another row's. And it gives each daylight type an offset from
+/// then another row's. It gives each daylight type an offset from
 /// standard time, from the transitions around one of its own; one of a day or
-/// more fails each datetime of that type.
+/// more fails each datetime of that type. It bisects the instants of the
+/// transitions for an instant's type, which finds another type than jiff
+/// where an instant is below the one before it. And it reads some rules of
+/// a footer otherwise, as [`rule_agrees`] gives.
 fn reading(data: &[u8]) -> Option<Reading> {
     let (block, time_size) = if *data.get(4)? == 0 {
         (HEADER, 4)
@@ -323,12 +351,34 @@ fn reading(data: &[u8]) -> Option<Reading> {
         Some(i32::from_be_bytes(bytes.try_into().ok()?))
     };
     let daylight = |index: usize| Some(*table.get(index.checked_mul(6)?.checked_add(4)?)? != 0);
+    // NOTE: The footer follows the second block between two line breaks, and
+    // a rule in it gives every offset after the last transition, or of a zone
+    // with no transition.
+    let rule = if time_size == 8 {
+        let footer = counts.size(time_size)?.checked_add(block)?.checked_add(1)?;
+        let rest = data.get(footer..)?;
+        &rest[..rest
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .unwrap_or(rest.len())]
+    } else {
+        &[]
+    };
+    if !rule.is_empty() && !rule_agrees(rule)? {
+        return Some(Reading::Otherwise);
+    }
     if counts.times > 0 {
         let transitions: Vec<(i64, usize)> = times
             .chunks_exact(time_size)
             .zip(indices)
             .map(|(time, &index)| (instant(time), usize::from(index)))
             .collect();
+        // NOTE: `zoneinfo` finds the type of an instant by bisecting the
+        // instants of the transitions, and jiff by its own search, so the two
+        // agree only where no instant is below the one before it.
+        if transitions.windows(2).any(|pair| pair[1].0 < pair[0].0) {
+            return Some(Reading::Otherwise);
+        }
         // NOTE: This is the rule of `zoneinfo`'s C module, which the
         // interpreter loads. Its pure Python twin takes the type of the first
         // transition where every type is daylight time.
@@ -352,11 +402,7 @@ fn reading(data: &[u8]) -> Option<Reading> {
         }
         return Some(Reading::Rfc);
     }
-    // NOTE: The footer follows the second block between two line breaks,
-    // and a rule in it gives every offset of a zone with no transition, to
-    // `zoneinfo` as to jiff.
-    let footer = counts.size(time_size)?.checked_add(block)?;
-    if (time_size == 8) && (*data.get(footer.checked_add(1)?)? != b'\n') {
+    if !rule.is_empty() {
         return Some(Reading::Rfc);
     }
     let last = offset(counts.types.checked_sub(1)?)?;
@@ -454,6 +500,152 @@ fn daylight_offsets(
     Some(offsets.into_iter().map(|(_, found)| found).collect())
 }
 
+/// Returns whether `zoneinfo` gives each instant the offset jiff gives it by
+/// the rule `rule`, the text of a footer, as POSIX writes the `TZ` variable.
+/// `None` where it is no such rule, which jiff refuses too.
+///
+/// They agree on a rule of standard time alone. `zoneinfo`'s C module reads
+/// a rule of daylight time otherwise in four ways: it reads a zero-based day
+/// `n` one day early, and `J59` as 29 February in a leap year; it fails at
+/// each instant of daylight time a day or more from standard time; and it
+/// finds the type of an instant by the dates of its year in UTC, and the
+/// offset it writes by those of its local year, which give another type
+/// where the two dates change order between years or lie next to an end of
+/// the year. So both dates must be `Mm.w.d`, or `Jn` other than `J59`,
+/// daylight time less than a day from standard time, and the two dates more
+/// than [`RULE_MARGIN`] from each other and from either end of the year, in
+/// every year.
+fn rule_agrees(rule: &[u8]) -> Option<bool> {
+    let mut text = rule;
+    abbreviation(&mut text)?;
+    let standard = -clock(&mut text, 2)?;
+    if text.is_empty() {
+        return Some(true);
+    }
+    abbreviation(&mut text)?;
+    // NOTE: POSIX writes an offset west of UTC, and daylight time is an hour
+    // east of standard time where the rule gives no offset for it.
+    let daylight = if text.starts_with(b",") {
+        standard + 3_600
+    } else {
+        -clock(&mut text, 2)?
+    };
+    let mut spans = [None; 2];
+    for span in &mut spans {
+        text = text.strip_prefix(b",")?;
+        *span = date(&mut text)?;
+    }
+    if !text.is_empty() {
+        return None;
+    }
+    let [Some(start), Some(end)] = spans else {
+        return Some(false);
+    };
+    let inside = |[earliest, latest]: [i64; 2]| {
+        (earliest > RULE_MARGIN) && (latest < SECONDS_IN_A_YEAR - RULE_MARGIN)
+    };
+    let apart = (start[1] + RULE_MARGIN < end[0]) || (end[1] + RULE_MARGIN < start[0]);
+    Some(((daylight - standard).abs() < SECONDS_IN_A_DAY) && inside(start) && inside(end) && apart)
+}
+
+/// Reads an abbreviation of a rule from the front of `text`: letters, or
+/// any text between `<` and `>`.
+fn abbreviation(text: &mut &[u8]) -> Option<()> {
+    let length = if text.starts_with(b"<") {
+        text.iter().position(|&byte| byte == b'>')? + 1
+    } else {
+        text.iter()
+            .take_while(|byte| byte.is_ascii_alphabetic())
+            .count()
+    };
+    if length == 0 {
+        return None;
+    }
+    *text = &text[length..];
+    Some(())
+}
+
+/// Reads a time of a rule from the front of `text`, `[+-]h[:mm[:ss]]` with
+/// at most `digits` digits of hours, in seconds.
+fn clock(text: &mut &[u8], digits: usize) -> Option<i64> {
+    let sign = if text.starts_with(b"-") { -1 } else { 1 };
+    if let Some(rest) = text.strip_prefix(b"-").or_else(|| text.strip_prefix(b"+")) {
+        *text = rest;
+    }
+    let mut seconds = number(text, 1, digits)? * 3_600;
+    for unit in [60, 1] {
+        let Some(rest) = text.strip_prefix(b":") else {
+            break;
+        };
+        *text = rest;
+        seconds += number(text, 2, 2)? * unit;
+    }
+    Some(sign * seconds)
+}
+
+/// Reads a number of `fewest` to `most` digits from the front of `text`.
+fn number(text: &mut &[u8], fewest: usize, most: usize) -> Option<i64> {
+    let length = text
+        .iter()
+        .take(most)
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if length < fewest {
+        return None;
+    }
+    let value = text[..length]
+        .iter()
+        .fold(0, |value, &digit| value * 10 + i64::from(digit - b'0'));
+    *text = &text[length..];
+    Some(value)
+}
+
+/// Reads a date of a rule and the local time it changes the clock at from
+/// the front of `text`, and returns the earliest and the latest second of
+/// the year it falls on over every year, or `None` inside for a date
+/// `zoneinfo` reads otherwise than POSIX: a zero-based day, or `J59`.
+fn date(text: &mut &[u8]) -> Option<Option<[i64; 2]>> {
+    let days = if let Some(rest) = text.strip_prefix(b"M") {
+        *text = rest;
+        let month = usize::try_from(number(text, 1, 2)?).ok()?;
+        *text = text.strip_prefix(b".")?;
+        let week = number(text, 1, 1)?;
+        *text = text.strip_prefix(b".")?;
+        number(text, 1, 1)?;
+        let before = DAYS_IN_MONTH
+            .get(..month.checked_sub(1)?)?
+            .iter()
+            .sum::<i64>();
+        let length = *DAYS_IN_MONTH.get(month - 1)?;
+        let mut days = [i64::MAX, i64::MIN];
+        for leap in [0, 1] {
+            let before = before + if month > 2 { leap } else { 0 };
+            let length = length + if month == 2 { leap } else { 0 };
+            let last = if week == 5 { length } else { 7 * week };
+            days = [
+                days[0].min(before + last - 7),
+                days[1].max(before + last - 1),
+            ];
+        }
+        Some(days)
+    } else if let Some(rest) = text.strip_prefix(b"J") {
+        *text = rest;
+        match number(text, 1, 3)? {
+            59 => None,
+            day => Some([day - 1, if day >= 60 { day } else { day - 1 }]),
+        }
+    } else {
+        number(text, 1, 3)?;
+        None
+    };
+    let mut time = 7_200;
+    if let Some(rest) = text.strip_prefix(b"/") {
+        *text = rest;
+        time = clock(text, 3)?;
+    }
+    Some(days.map(|days| days.map(|day| day * SECONDS_IN_A_DAY + time)))
+}
+
 /// The six counts of a TZif header, which end it.
 #[derive(Debug, Clone, Copy)]
 struct Counts {
@@ -518,5 +710,33 @@ impl Counts {
         ]
         .into_iter()
         .try_fold(0_usize, usize::checked_add)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Checks how a rule of a footer is read, beside the rows of the zone
+    /// files that reach it through jiff: the forms of POSIX jiff takes, which
+    /// the IANA database writes, and the texts that are no rule, which jiff
+    /// refuses before this read.
+    #[test_case("UTC0", Some(true); "standard time alone")]
+    #[test_case("<+0330>-3:30", Some(true); "a quoted name and minutes")]
+    #[test_case("<-03>+3<-02>,M3.5.0/-2,M10.5.0/-1", Some(true); "signed offsets and times")]
+    #[test_case("IST-1GMT0,M10.5.0,M3.5.0/1", Some(true); "daylight time behind standard time")]
+    #[test_case("XYZ5ABC4:30:15,J100/1:30:45,J200", Some(true); "seconds in an offset and a time")]
+    #[test_case("XYZ5ABC,0,J200", Some(false); "a zero-based day")]
+    #[test_case("", None; "no text")]
+    #[test_case("XYZ", None; "no offset")]
+    #[test_case("XYZ5ABC", None; "daylight time with no dates")]
+    #[test_case("XYZ5ABC,M3.2.0", None; "one date")]
+    #[test_case("XYZ5ABC,M3.2.0,M11.1.0x", None; "text after the dates")]
+    #[test_case("XYZ5ABC,M13.1.0,M11.1.0", None; "a month past December")]
+    #[test_case("XYZ5ABC,M3.2.0,J100/1:5", None; "a minute of one digit")]
+    fn a_rule_is_read_as_posix_writes_it(rule: &str, agrees: Option<bool>) {
+        assert_eq!(rule_agrees(rule.as_bytes()), agrees);
     }
 }
