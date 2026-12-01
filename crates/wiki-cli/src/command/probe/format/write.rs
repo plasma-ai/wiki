@@ -209,14 +209,18 @@ fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), Inval
 /// request, the findings of a strict reader on the block given and on the
 /// block a write makes of the repaired one, restamped, ordered and rid of
 /// stray blank lines, and whether a planner repairs the block given: one
-/// that is the whole block v1 cuts from its lines, and that is neither
-/// valid YAML that is no mapping nor a mapping no writer can address.
+/// that is not empty, that is the whole block v1 cuts from its lines, and
+/// that is neither valid YAML that is no mapping nor a mapping no writer
+/// can address.
 fn repaired(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let (repaired, now) = repair(arguments)?;
     let (before, after) = match repaired {
         Written::Block { before, after } => (before, after),
         Written::Raised(outcome) => return Ok(outcome),
     };
+    if splits_its_key_line(&after, "updated") {
+        return Ok(past_list());
+    }
     let restamped = match after.restamp_updated(now) {
         Ok(restamped) => restamped,
         Err(error) => return Ok(scalar::raised(error)),
@@ -309,8 +313,10 @@ fn written(
 /// colon.
 ///
 /// The field of a key a strict reader composes on the last line of a block
-/// with no closing fence spans no line. No caller of v1's writes into such
-/// a block.
+/// with no closing fence spans no line, and no caller of v1's writes into
+/// such a block. In a closed block whose body opens with a line of two
+/// byte order marks or more, the reader names each key line at the line
+/// above it, and a planner restamps such a block once it has repaired it.
 fn splits_its_key_line(block: &Frontmatter, key: &str) -> bool {
     block
         .field_text(key)

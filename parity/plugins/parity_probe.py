@@ -626,9 +626,9 @@ CHECKED: Mapping[str, str] = {
 #: the check of the repair holds, put to that block restamped with the call's
 #: ``now``, the findings of the strict reader on the block given and on the
 #: block a write makes of the repaired one, restamped, ordered and rid of
-#: stray blank lines, and whether a planner repairs the block given: the whole
-#: block v1 cuts from its lines, neither valid YAML that is no mapping nor a
-#: mapping no writer can address
+#: stray blank lines, and whether a planner repairs the block given: a block
+#: that is not empty, the whole block v1 cuts from its lines, neither valid
+#: YAML that is no mapping nor a mapping no writer can address
 REPAIRED: Mapping[str, str] = {'repaired': 'repair_frontmatter'}
 
 
@@ -792,8 +792,9 @@ def _planned(
     The block repaired is restamped with the call's ``now`` and ``check`` is
     put to it and the block given, as a planner checks a repair; a write
     restamps the block repaired, orders it and strips its stray blank lines.
-    A planner repairs a block that ``extract`` cuts whole from its own lines
-    and that is neither ``nonmapping`` nor ``unaddressable``. The function
+    A planner repairs a block that is not empty, that ``extract`` cuts whole
+    from its own lines and that is neither ``nonmapping`` nor
+    ``unaddressable``. The function
     returned has the parameters of ``repair``, and answers the list
     :data:`REPAIRED` states.
     """
@@ -809,7 +810,7 @@ def _planned(
         written = strip(order(restamped))
         cut, _ = extract(before.split('\n'))
         kept = nonmapping(before) or unaddressable(before)
-        repaired = (cut == before) and not kept
+        repaired = bool(before) and (cut == before) and not kept
         return [after, breaks, issues(before), issues(written), repaired]
 
     parts = (repair, restamp, check, order, strip, issues)

@@ -721,8 +721,10 @@ _REPAIR_FIELDS = (
     'tags: [a,\nk: v]', "k: 'a\nname: b'", '"quoted key": v', 'a b: v',
 )  # fmt: skip
 # the lines a repair's block takes between its fields: blank ones, white space
-# alone, and a byte order mark that opens a line
-_REPAIR_BETWEEN = ('', '', '  ', '\t', '\ufeff# c', '\ufeff')
+# alone, and byte order marks that open a line, three of which leave the
+# strict reader a mark that opens the body once the repair strips one, where
+# the first line of the body holds them
+_REPAIR_BETWEEN = ('', '', '  ', '\t', '\ufeff# c', '\ufeff', '\ufeff\ufeff\ufeff')
 # what a timestamp format may hold with a backslash, which a writer writes
 # as it stands, and the offsets from UTC, in minutes, a rendered stamp takes
 _BACKSLASHED = ('\\', '\\n', '\\x41', 'C:\\t', '\\\\', '\\"', "\\'")
@@ -2608,8 +2610,9 @@ def seed_title(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
         return None
     if drawn < 0.45:
         return 'null'
-    if known and (drawn < 0.55):
-        return _changed(generator, [value for value in known if value], breaks=False)
+    titles = [value for value in known if value]
+    if titles and (drawn < 0.55):
+        return _changed(generator, titles, breaks=False)
     if drawn < 0.75:
         return name(generator, ())
     return scalar(generator, ())

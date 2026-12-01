@@ -1920,9 +1920,9 @@ def test_repaired_answers_the_planners_check_and_the_findings_of_the_write(
     and restamped; the findings are the strict reader's on the block given
     and on the block written, restamped, ordered and rid of stray blank
     lines; and a planner repairs a closed block that composes as a mapping a
-    writer can address, or that the reader rejects. The reference side lists
-    the name as checking the repair, with the repair's parameters, and an
-    error of the repair is its answer.
+    writer can address, or that the reader rejects, and never an empty one.
+    The reference side lists the name as checking the repair, with the
+    repair's parameters, and an error of the repair is its answer.
     """
     reference = probe.Probe(
         engine,
@@ -1936,6 +1936,7 @@ def test_repaired_answers_the_planners_check_and_the_findings_of_the_write(
         {'frontmatter': '---\nk: [\n---', 'name': 'n', 'now': 'x'},
         {'frontmatter': '---\nk: v\ndesc:', 'name': 'n', 'now': 'x'},
         {'frontmatter': '---\n{k: v}\n---', 'name': 'n', 'now': 'x'},
+        {'frontmatter': '', 'name': 'n', 'now': 'x'},
     ]
     cases = [
         probe.Case(name='repaired', args={**args, **options}, source=probe.GENERATED)
@@ -1948,6 +1949,7 @@ def test_repaired_answers_the_planners_check_and_the_findings_of_the_write(
     assert (breaks, bool(before), bool(written), planned) == (False, True, True, True)
     assert answers[2] == {'raised': 'IndexError', 'text': 'list index out of range'}
     assert answers[3]['returned'][4] is False
+    assert answers[4]['returned'][4] is False
     listed = reference.listing()
     assert listed['repaired']['checks'] == 'repair_frontmatter'
     assert listed['repaired']['parameters'] == list(_REPAIR_ROW)

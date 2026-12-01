@@ -769,7 +769,12 @@ fn a_writer_answers_as_python_does() -> TestResult {
 /// `OverflowError` for a name; the repair checked and as a planner checks and
 /// writes it, with the findings of the block given and of the block written and
 /// whether a planner repairs it, the `IndexError` of the repair and the
-/// `OverflowError` of the restamp; an aliased block kept as it is, a preamble,
+/// `OverflowError` of the restamp; in a closed block whose body a line of
+/// byte order marks opens, so that a strict reader names each key line at
+/// the line above it, v1's `IndexError` from the repair, from its check and
+/// from the restamp, and the field above the name written over (the answer
+/// holds the two marks the repair leaves, unescaped); an empty block, which
+/// no planner repairs; an aliased block kept as it is, a preamble,
 /// a key outside the grammar and the end of a document kept in place, and the
 /// keys of a block a strict reader rejects ordered by the line grammar; and a
 /// title kept, `null` quoted under a name with comments, the placeholder at the
@@ -806,6 +811,12 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
         r#"{"name": "repaired", "args": {"frontmatter": "---\nk: v\ndesc:", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "repaired", "args": {"frontmatter": "---\n{name: \"v\"}\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         overflow_now.as_str(),
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: a\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\nname: \"a\"\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nk: v\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---", "name": "a", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\ntitle: |0\n---", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "---\n\ufeff\ufeff\ufeff\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\ntitle: |0\n---", "name": "n", "now": "x", "title": true, "category": true, "order": false}}"#,
+        r#"{"name": "repaired", "args": {"frontmatter": "", "name": "n", "now": "x", "title": true, "category": true, "order": true}}"#,
         r#"{"name": "order_frontmatter", "args": {"frontmatter": "---\nupdated: &u x\nname: *u\n---"}}"#,
         r#"{"name": "order_frontmatter", "args": {"frontmatter": "---\n# pre\nzeta: 1\n\"a b\": 2\nupdated: u\nname: n\n...\n# end\n---"}}"#,
         r#"{"name": "order_frontmatter", "args": {"frontmatter": "---\nk: [\nname: n\n---"}}"#,
@@ -834,6 +845,12 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":["---\n{name: \"v\"}\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",true,[],[{"items":[3,"did not find expected <document start>","parse"],"~":"tuple"}],false]}
     {"raised":"OverflowError","text":"int too large to convert to float"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["---\n﻿﻿\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["name: n\ndesc: ...\ncreated: x\nupdated: x\n",false,[],[],false]}
     {"returned":"---\nupdated: &u x\nname: *u\n---"}
     {"returned":"---\n# pre\nname: n\nzeta: 1\n\"a b\": 2\nupdated: u\n...\n# end\n---"}
     {"returned":"---\nname: n\nk: [\n---"}
