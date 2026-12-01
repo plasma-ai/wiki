@@ -40,7 +40,7 @@ const STAMPS: [&str; 2] = ["created", "updated"];
 ///
 /// Each is off by default, as a writer that only fills a block leaves it.
 /// A planner turns each on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RepairOptions {
     /// Removes a `title` field that holds no value, or the word `null`.
     pub title: bool,

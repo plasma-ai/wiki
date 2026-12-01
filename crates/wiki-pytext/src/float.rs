@@ -55,7 +55,8 @@ pub fn py_float_repr(value: f64) -> String {
         repr.push('-');
     }
     if (-4 < point) && (point <= 16) {
-        let places = usize::try_from(point.unsigned_abs()).expect("16 places fit usize");
+        let places =
+            usize::try_from(point.unsigned_abs()).expect("at most 16 places should fit usize");
         if point <= 0 {
             repr.push_str("0.");
             repr.extend(iter::repeat_n('0', places));

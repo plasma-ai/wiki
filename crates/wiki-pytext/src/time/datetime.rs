@@ -352,7 +352,7 @@ fn int(digits: &str) -> i64 {
     digits.chars().fold(0, |number, digit| {
         let value = DECIMAL_VALUE
             .get(digit)
-            .expect("the pattern reads a decimal digit here");
+            .expect("the pattern should read a decimal digit here");
         number * 10 + i64::from(value)
     })
 }
@@ -360,5 +360,5 @@ fn int(digits: &str) -> i64 {
 /// Returns a number of at most two digits, the most the pattern reads for a
 /// field other than the year.
 fn small(number: i64) -> i8 {
-    i8::try_from(number).expect("the pattern reads at most two digits here")
+    i8::try_from(number).expect("the pattern should read at most two digits here")
 }

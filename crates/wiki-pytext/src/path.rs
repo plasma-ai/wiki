@@ -351,6 +351,7 @@ impl PurePath {
     /// Returns the path with its last name replaced by `name`, as
     /// `with_name` does. `None` where Python raises a `ValueError`: `name` is
     /// empty, `.` or holds a separator, or the path has no name.
+    #[must_use]
     pub fn with_name(&self, name: &str) -> Option<Self> {
         if name.is_empty() || name.contains(SEP) || (name == ".") {
             return None;
@@ -372,6 +373,7 @@ impl PurePath {
     /// `suffix`, or taken off where `suffix` is empty, as `with_suffix` does.
     /// `None` where Python raises a `ValueError`: the path has no name,
     /// `suffix` opens with no dot, or the name it makes is no name.
+    #[must_use]
     pub fn with_suffix(&self, suffix: &str) -> Option<Self> {
         let stem = self.stem();
         if stem.is_empty() || (!suffix.is_empty() && !suffix.starts_with('.')) {
