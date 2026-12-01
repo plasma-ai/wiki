@@ -111,8 +111,9 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// holds, east and west of UTC; data of version 1; the last type of a zone
 /// with no transition and no rule, where RFC 8536 takes the first; a rule
 /// with no transition; the first type before the first transition where
-/// every type is daylight time; and an offset of a day, which `%z` does not
-/// write.
+/// every type is daylight time; daylight time an hour from the standard
+/// time next to it and a day from an earlier one, as a zone that crosses the
+/// date line has; and an offset of a day, which `%z` does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -122,6 +123,7 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[], &[(3_600, true), (0, false)], Some("ABC-2"), 0, STAMP, Some("1970-01-01T02:00:00+0200"); "a rule with no transition")]
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (7_200, true)], Some(""), TRANSITION - 1, STAMP, Some("2001-09-09T02:46:39+0100"); "daylight time before the first transition")]
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (7_200, true)], Some(""), TRANSITION, STAMP, Some("2001-09-09T03:46:40+0200"); "daylight time at the first transition")]
+#[test_case(&[(1_000_000_000, 1), (1_010_000_000, 0), (1_020_000_000, 1), (1_030_000_000, 2), (1_040_000_000, 3), (1_050_000_000, 2)], &[(-39_600, false), (-36_000, true), (46_800, false), (50_400, true)], Some(""), 1_045_000_000, STAMP, Some("2003-02-12T11:46:40+1400"); "daylight time a day from an earlier standard time")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -143,12 +145,10 @@ fn a_zone_file_reads_as_zoneinfo_reads_it(
     Ok(())
 }
 
-/// Checks that a zone is refused where `zoneinfo` finds none and where it
-/// reads the file otherwise than RFC 8536: a key it refuses, a key no
-/// folder holds a file of, a file that does not read, and one whose first
-/// type is daylight time before a type that is not, at another offset.
+/// Checks that a zone is refused where `zoneinfo` finds none: a key it
+/// refuses, a key no folder holds a file of, and a file that does not read.
 #[test]
-fn a_zone_zoneinfo_finds_no_file_for_or_reads_otherwise_is_refused() -> TestResult {
+fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
     let folder = tempfile::tempdir()?;
     let tzpath = [folder.path().to_owned()];
     for key in ["/abs", "a//b", "a/./b", "../_/../x"] {
@@ -166,16 +166,36 @@ fn a_zone_zoneinfo_finds_no_file_for_or_reads_otherwise_is_refused() -> TestResu
     let closed = folder.path().join("Closed");
     fs::write(&closed, tzif(&[], &[(0, false)], None))?;
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
-    let zone = TzInfo::zoneinfo("Closed", &tzpath);
-    assert!(
-        matches!(zone, Err(ZoneInfoError::Unreadable { .. })),
-        "{zone:?}"
-    );
+    // NOTE: Root reads a file of any mode, so the case holds for a plain
+    // user alone.
+    if fs::read(&closed).is_err() {
+        let zone = TzInfo::zoneinfo("Closed", &tzpath);
+        assert!(
+            matches!(zone, Err(ZoneInfoError::Unreadable { .. })),
+            "{zone:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a zone file `zoneinfo` reads otherwise than RFC 8536, in a
+/// way the engine does not follow, is refused: one whose first type is
+/// daylight time before a type that is not, at another offset; one that
+/// sets the clock back by more than the time since the transition before;
+/// and one whose daylight type is a day from the standard time before it.
+#[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)]; "daylight time before the first transition")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)]; "a clock set back past the transition before")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(46_800, false), (-46_800, true)]; "daylight time a day from standard time")]
+fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
+    transitions: &[(i64, u8)],
+    types: &[(i32, bool)],
+) -> TestResult {
+    let folder = tempfile::tempdir()?;
     fs::write(
-        folder.path().join("Daylight"),
-        tzif(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], Some("")),
+        folder.path().join("Zone"),
+        tzif(transitions, types, Some("")),
     )?;
-    let zone = TzInfo::zoneinfo("Daylight", &tzpath);
+    let zone = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]);
     assert!(
         matches!(zone, Err(ZoneInfoError::Unsupported { .. })),
         "{zone:?}"
@@ -248,6 +268,42 @@ proptest! {
     #[test]
     fn any_instant_is_a_datetime_or_out_of_range(timestamp: i64) {
         let _ = DateTime::fromtimestamp(timestamp, &TzInfo::UTC);
+    }
+    /// Checks that no zone file makes `zoneinfo` panic, however it is cut
+    /// or its bytes are changed: the counts of its first header, or any
+    /// bytes. A file that reads gives each instant a datetime or none.
+    #[test]
+    fn any_zone_file_reads_or_fails(
+        transitions in prop::collection::vec((any::<i32>(), 0..4_u8), 0..4),
+        types in prop::collection::vec((-90_000..90_000_i32, any::<bool>()), 1..4),
+        wide in any::<bool>(),
+        count in prop::option::of((0..6_usize, any::<u32>())),
+        bytes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
+        cut in prop::option::of(any::<prop::sample::Index>()),
+    ) {
+        let transitions: Vec<(i64, u8)> = transitions
+            .into_iter()
+            .map(|(instant, index)| (i64::from(instant), index))
+            .collect();
+        let mut data = tzif(&transitions, &types, wide.then_some(""));
+        if let Some((index, value)) = count {
+            data[20 + 4 * index..24 + 4 * index].copy_from_slice(&value.to_be_bytes());
+        }
+        for (at, value) in bytes {
+            let at = at.index(data.len());
+            data[at] = value;
+        }
+        if let Some(cut) = cut {
+            data.truncate(cut.index(data.len()));
+        }
+        let folder = tempfile::tempdir().map_err(|error| TestCaseError::fail(error.to_string()))?;
+        fs::write(folder.path().join("Zone"), &data)
+            .map_err(|error| TestCaseError::fail(error.to_string()))?;
+        if let Ok(tz) = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
+            for (instant, _) in &transitions {
+                let _ = DateTime::fromtimestamp(*instant, &tz);
+            }
+        }
     }
 }
 

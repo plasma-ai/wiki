@@ -857,6 +857,14 @@ full-text table, so a binary whose C code does not work leaves none.
   would drop it. The jobs name the target, `--target x86_64-unknown-linux-gnu`:
   the cargo-fuzz that installs in CI is a musl build, whose own target links
   libc statically, which AddressSanitizer refuses.
+- **`wiki-pytext` has no fuzz crate.** It reads bytes from outside the
+  repository by hand: its JSON scanner reads a settings file, `time::zone` reads
+  a zone file, and the regex gateway parses a user's pattern. Each is held to
+  CPython by the differential on every case it draws, and a property test of the
+  crate's own drives each with drawn and changed inputs and holds that none
+  panics (`tests/it/json.rs`, `tests/it/time.rs` and `tests/it/re.rs`), which is
+  the fuzz crate's one assertion. A fuzz crate would add a third nightly
+  campaign for the same check.
 - **A fuzz target asserts no property v1 breaks.** The one assertion of a target
   is that nothing panics. The engine answers as v1 does, so a property of its
   answers joins a target's check only once v1's own functions are shown to hold
@@ -996,19 +1004,26 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in three
-  ways. `zoneinfo` gives the last local time type, not the first, to a zone with
-  no transition and no rule, and the engine follows it. Where the first type is
+  on every file of the IANA database. A file outside it can differ in five ways.
+  `zoneinfo` gives the last local time type, not the first, to a zone with no
+  transition and no rule, and the engine follows it. Where the first type is
   daylight time and a later one that is not has another offset, `zoneinfo` reads
   the time before the first transition in two ways at once, and the engine
-  refuses the file. And jiff refuses some files `zoneinfo` reads: a rule in the
-  footer that disagrees with the last transition, a name of fewer than three
-  letters in that rule, an offset of 26 hours or more, or no abbreviation.
-  `strftime` fails where `%z` meets an offset of a day or more, as `utcoffset()`
-  does. jiff is taken without its default features, so neither its own lookup of
-  a zone nor a database of zones is compiled; `clippy.toml` disallows the calls
-  that look a zone up by name or read the host's zone, and the engine parses no
-  text into jiff's zoned datetime, whose parsers look a name up too.
+  refuses the file. Where a transition sets the clock back by more than the time
+  since the one before it, the table of local times `zoneinfo` writes an offset
+  by is out of order, and the engine refuses the file. Where a daylight type is
+  a day or more from standard time, by the transitions around it, `zoneinfo`
+  fails at each instant of that type, and the engine refuses the file. And jiff
+  refuses some files `zoneinfo` reads: a rule in the footer that disagrees with
+  the last transition, a name of fewer than three letters in that rule, an
+  offset of 26 hours or more, or no abbreviation. A file shorter than its
+  headers count is damaged, and the engine finds no zone in it, as `zoneinfo`
+  does. `strftime` fails where `%z` meets an offset of a day or more, as
+  `utcoffset()` does. jiff is taken without its default features, so neither its
+  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
+  disallows the calls that look a zone up by name or read the host's zone, and
+  the engine parses no text into jiff's zoned datetime, whose parsers look a
+  name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

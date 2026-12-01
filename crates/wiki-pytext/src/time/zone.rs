@@ -18,6 +18,10 @@ const DEFAULT_TZPATH: &str =
 /// The bytes of a TZif header, which ends in the six counts of its block.
 const HEADER: usize = 44;
 
+/// The seconds of a day, which an offset from UTC or from standard time
+/// stays short of in Python's `datetime`.
+const SECONDS_IN_A_DAY: i64 = 86_400;
+
 /// The zone an aware datetime of v1 is in, the `tzinfo` v1 gives it: UTC, or
 /// a zone of `zoneinfo`.
 #[derive(Debug, Clone)]
@@ -47,8 +51,9 @@ impl TzInfo {
     /// [`ZoneInfoError::NotFound`] for a key no folder holds a file of,
     /// [`ZoneInfoError::Unreadable`] for a file that does not read,
     /// [`ZoneInfoError::InvalidFile`] for one that holds no zone jiff reads,
-    /// and [`ZoneInfoError::Unsupported`] for one `zoneinfo` reads otherwise
-    /// than RFC 8536.
+    /// [`ZoneInfoError::Damaged`] for one shorter than its headers count, and
+    /// [`ZoneInfoError::Unsupported`] for one `zoneinfo` reads otherwise than
+    /// RFC 8536 in a way the engine does not follow.
     pub fn zoneinfo(key: &str, tzpath: &[PathBuf]) -> Result<Self, ZoneInfoError> {
         if !is_key(key) {
             return Err(ZoneInfoError::InvalidKey {
@@ -71,9 +76,10 @@ impl TzInfo {
             source,
         })?;
         let zone = match reading(&data) {
-            Reading::Rfc => zone,
-            Reading::Last(offset) => TimeZone::fixed(offset),
-            Reading::Otherwise => return Err(ZoneInfoError::Unsupported { path }),
+            Some(Reading::Rfc) => zone,
+            Some(Reading::Last(offset)) => TimeZone::fixed(offset),
+            Some(Reading::Otherwise) => return Err(ZoneInfoError::Unsupported { path }),
+            None => return Err(ZoneInfoError::Damaged { path }),
         };
         Ok(Self { zone })
     }
@@ -91,7 +97,7 @@ enum Reading {
     Rfc,
     /// As the one offset of its last local time type at every instant.
     Last(Offset),
-    /// Otherwise before its first transition.
+    /// Otherwise, in a way the engine does not follow.
     Otherwise,
 }
 
@@ -132,15 +138,28 @@ pub enum ZoneInfoError {
         #[source]
         source: jiff::Error,
     },
-    /// The file of the key gives an offset before its first transition that
-    /// `zoneinfo` reads otherwise than RFC 8536: its first local time type
-    /// is daylight time, and a later type that is not has another offset.
-    /// `zoneinfo` gives that later type's offset to an instant before the
-    /// transition, and the first type's to the local time it writes near the
-    /// transition, so the engine refuses the file rather than take one of
-    /// the two. No file of the IANA database is such.
+    /// The file of the key holds data jiff reads and the counts of its
+    /// headers do not fit: data that `zoneinfo` takes for damaged, as it
+    /// takes a file jiff does not read.
+    #[error("the file {} is shorter than its headers count", .path.display())]
+    Damaged {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file of the key is one `zoneinfo` reads otherwise than RFC 8536,
+    /// in a way the engine does not follow, so the engine refuses it. Its
+    /// first local time type is daylight time, and a later type that is not
+    /// has another offset: `zoneinfo` gives that later type's offset to an
+    /// instant before the first transition, and the first type's to the
+    /// local time it writes near that transition. A transition sets the clock
+    /// back by more than the time since the one before it: `zoneinfo` finds
+    /// an instant's type by the instant and the offset it writes by the local
+    /// time, in a table that is then out of order. Or a daylight type is a
+    /// day or more from standard time, by the transitions around it:
+    /// `zoneinfo` fails at each instant of that type. No file of the IANA
+    /// database is such.
     #[error(
-        "the file {} gives an offset before its first transition that zoneinfo reads otherwise",
+        "the file {} holds a zone that zoneinfo reads otherwise than RFC 8536",
         .path.display()
     )]
     Unsupported {
@@ -173,7 +192,9 @@ fn is_key(key: &str) -> bool {
     parts.all(|part| !matches!(part, "" | "." | ".."))
 }
 
-/// Returns how `zoneinfo` reads the TZif data `data`, which jiff has read.
+/// Returns how `zoneinfo` reads the TZif data `data`, which jiff has read,
+/// or `None` for data shorter than its headers count, which jiff does not
+/// read either.
 ///
 /// RFC 8536 gives the first local time type before the first transition,
 /// and at every instant for data with no transition and no rule in its
@@ -182,56 +203,196 @@ fn is_key(key: &str) -> bool {
 /// time; and the last type where there is no transition and no rule. It
 /// reads the block of version 1 data, and the second block of later data.
 ///
-/// # Panics
-///
-/// Panics for data shorter than its headers count, which jiff does not read.
-fn reading(data: &[u8]) -> Reading {
-    let counts = |at: usize| {
-        let count = |index: usize| {
-            let start = at + HEADER - 4 * (6 - index);
-            let bytes = data[start..start + 4]
-                .try_into()
-                .expect("a count is four bytes");
-            usize::try_from(u32::from_be_bytes(bytes)).expect("a count fits a usize")
-        };
-        // NOTE: TZif's counts are, in order: UT indicators, standard time
-        // indicators, leap seconds, transitions, types and the bytes of the
-        // abbreviations.
-        (count(0), count(1), count(2), count(3), count(4), count(5))
-    };
-    let (block, time_size) = if data[4] == 0 {
+/// `zoneinfo` also reads two more things otherwise. It finds the offset of a
+/// local time in two tables of the wall-clock times of the transitions, one
+/// for each fold, which hold each transition at the larger and at the
+/// smaller of the offsets before and after it; a transition that sets the
+/// clock back by more than the time since the one before it puts a table out
+/// of order, and the offset written is then another row's. And it gives each
+/// daylight type an offset from standard time, from the transitions around
+/// one of its own; one of a day or more fails each datetime of that type.
+fn reading(data: &[u8]) -> Option<Reading> {
+    let (block, time_size) = if *data.get(4)? == 0 {
         (HEADER, 4)
     } else {
-        let (ut, standard, leaps, times, types, chars) = counts(0);
-        let skipped = times * 5 + types * 6 + chars + leaps * 8 + standard + ut;
-        (HEADER + skipped + HEADER, 8)
+        let skipped = Counts::read(data, 0)?.size(4)?;
+        (HEADER.checked_add(skipped)?.checked_add(HEADER)?, 8)
     };
-    let (ut, standard, leaps, times, types, chars) = counts(block - HEADER);
-    let table = &data[block + times * (time_size + 1)..][..types * 6];
+    let counts = Counts::read(data, block - HEADER)?;
+    let times = data
+        .get(block..)?
+        .get(..counts.times.checked_mul(time_size)?)?;
+    let indices = data.get(block + times.len()..)?.get(..counts.times)?;
+    let table = data
+        .get(block + times.len() + indices.len()..)?
+        .get(..counts.types.checked_mul(6)?)?;
     let offset = |index: usize| {
-        let bytes = table[index * 6..index * 6 + 4]
-            .try_into()
-            .expect("an offset is four bytes");
-        Offset::from_seconds(i32::from_be_bytes(bytes)).expect("jiff reads only offsets it holds")
+        let bytes = table.get(index.checked_mul(6)?..)?.get(..4)?;
+        Some(i32::from_be_bytes(bytes.try_into().ok()?))
     };
-    if times > 0 {
+    let daylight = |index: usize| Some(*table.get(index.checked_mul(6)?.checked_add(4)?)? != 0);
+    if counts.times > 0 {
+        let transitions: Vec<(i64, usize)> = times
+            .chunks_exact(time_size)
+            .zip(indices)
+            .map(|(time, &index)| {
+                let time = match time_size {
+                    4 => i64::from(i32::from_be_bytes(time.try_into().ok()?)),
+                    _ => i64::from_be_bytes(time.try_into().ok()?),
+                };
+                Some((time, usize::from(index)))
+            })
+            .collect::<Option<_>>()?;
         // NOTE: This is the rule of `zoneinfo`'s C module, which the
         // interpreter loads. Its pure Python twin takes the type of the first
         // transition where every type is daylight time.
-        let before = (0..types)
-            .find(|index| table[index * 6 + 4] == 0)
-            .unwrap_or(0);
-        if offset(before) == offset(0) {
-            return Reading::Rfc;
+        let mut before = 0;
+        for index in 0..counts.types {
+            if !daylight(index)? {
+                before = index;
+                break;
+            }
         }
-        return Reading::Otherwise;
+        if offset(before)? != offset(0)? {
+            return Some(Reading::Otherwise);
+        }
+        if !walls_ascend(&transitions, offset)? {
+            return Some(Reading::Otherwise);
+        }
+        for daylight_offset in daylight_offsets(&transitions, counts.types, offset, daylight)? {
+            if daylight_offset.abs() >= SECONDS_IN_A_DAY {
+                return Some(Reading::Otherwise);
+            }
+        }
+        return Some(Reading::Rfc);
     }
     // NOTE: The footer follows the second block between two line breaks,
     // and a rule in it gives every offset of a zone with no transition, to
     // `zoneinfo` as to jiff.
-    let footer = block + types * 6 + chars + leaps * 12 + standard + ut;
-    if (time_size == 8) && (data[footer + 1] != b'\n') {
-        return Reading::Rfc;
+    let footer = counts.size(time_size)?.checked_add(block)?;
+    if (time_size == 8) && (*data.get(footer.checked_add(1)?)? != b'\n') {
+        return Some(Reading::Rfc);
     }
-    Reading::Last(offset(types - 1))
+    let last = offset(counts.types.checked_sub(1)?)?;
+    Some(Reading::Last(Offset::from_seconds(last).ok()?))
+}
+
+/// Returns whether the two tables of wall-clock times `zoneinfo` finds a
+/// local time in are in order: each transition of `transitions`, an instant
+/// and the index of its type, at the larger and at the smaller of the
+/// offsets before and after it, the offset before the first being type 0's,
+/// as `ts_to_local` of `zoneinfo`'s C module builds them. `None` where a
+/// type has no offset in the data.
+fn walls_ascend(
+    transitions: &[(i64, usize)],
+    offset: impl Fn(usize) -> Option<i32>,
+) -> Option<bool> {
+    let mut last: Option<[i128; 2]> = None;
+    let mut previous = 0;
+    for &(time, index) in transitions {
+        let (one, other) = (offset(previous)?, offset(index)?);
+        let walls = [
+            i128::from(time) + i128::from(one.max(other)),
+            i128::from(time) + i128::from(one.min(other)),
+        ];
+        if last.is_some_and(|last| (walls[0] < last[0]) || (walls[1] < last[1])) {
+            return Some(false);
+        }
+        last = Some(walls);
+        previous = index;
+    }
+    Some(true)
+}
+
+/// Returns the offsets from standard time, in seconds, that `zoneinfo`
+/// gives the daylight types of `types` that `transitions` find one for, as
+/// `utcoff_to_dstoff` of its C module computes them: at the first transition
+/// to the type after the first transition, its offset less that of the type
+/// before it where that is standard time, or else, for any type but the
+/// last, less that of the type after it where that is. `zoneinfo` gives an
+/// hour to a daylight type no transition finds one for. `None` where a type
+/// has no offset in the data.
+fn daylight_offsets(
+    transitions: &[(i64, usize)],
+    types: usize,
+    offset: impl Fn(usize) -> Option<i32>,
+    daylight: impl Fn(usize) -> Option<bool>,
+) -> Option<Vec<i64>> {
+    let mut offsets: Vec<(usize, i64)> = Vec::new();
+    for (at, &(_, index)) in transitions.iter().enumerate().skip(1) {
+        if !daylight(index)? || offsets.iter().any(|&(known, _)| known == index) {
+            continue;
+        }
+        let own = i64::from(offset(index)?);
+        let (_, before) = transitions[at - 1];
+        let mut found = 0;
+        if !daylight(before)? {
+            found = own - i64::from(offset(before)?);
+        }
+        if found == 0
+            && index + 1 < types
+            && let Some(&(_, after)) = transitions.get(at + 1)
+        {
+            if daylight(after)? {
+                continue;
+            }
+            found = own - i64::from(offset(after)?);
+        }
+        if found != 0 {
+            offsets.push((index, found));
+        }
+    }
+    Some(offsets.into_iter().map(|(_, found)| found).collect())
+}
+
+/// The six counts of a TZif header, which end it.
+#[derive(Debug, Clone, Copy)]
+struct Counts {
+    /// The UT indicators.
+    ut: usize,
+    /// The standard time indicators.
+    standard: usize,
+    /// The leap seconds.
+    leaps: usize,
+    /// The transitions.
+    times: usize,
+    /// The local time types.
+    types: usize,
+    /// The bytes of the abbreviations.
+    chars: usize,
+}
+
+impl Counts {
+    /// Reads the counts of the header at `at` of `data`, or `None` where the
+    /// data ends first.
+    fn read(data: &[u8], at: usize) -> Option<Self> {
+        let count = |index: usize| {
+            let start = at.checked_add(HEADER - 4 * (6 - index))?;
+            let bytes = data.get(start..)?.get(..4)?;
+            usize::try_from(u32::from_be_bytes(bytes.try_into().ok()?)).ok()
+        };
+        Some(Self {
+            ut: count(0)?,
+            standard: count(1)?,
+            leaps: count(2)?,
+            times: count(3)?,
+            types: count(4)?,
+            chars: count(5)?,
+        })
+    }
+
+    /// Returns the bytes of the block the counts are of, with times of
+    /// `time_size` bytes, or `None` where the sum overflows.
+    fn size(&self, time_size: usize) -> Option<usize> {
+        [
+            self.times.checked_mul(time_size + 1)?,
+            self.types.checked_mul(6)?,
+            self.chars,
+            self.leaps.checked_mul(time_size + 4)?,
+            self.standard,
+            self.ut,
+        ]
+        .into_iter()
+        .try_fold(0_usize, usize::checked_add)
+    }
 }
