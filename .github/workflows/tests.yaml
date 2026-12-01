@@ -151,7 +151,7 @@ jobs:
           --work "$RUNNER_TEMP/suite-work" --out "$RUNNER_TEMP/suite-out"
       - name: Compare the binary's functions with v1's
         run: >-
-          uv run --no-sync python -m parity probe --engine rust
+          uv run --no-sync python -m parity probe --engine rust --every
           --work "$RUNNER_TEMP/probe-work" --out "$RUNNER_TEMP/probe-out"
       - name: Keep the output of a failed run of the harness
         if: failure()
