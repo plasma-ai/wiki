@@ -46,6 +46,13 @@ _DROPPED = _ROW.replace('"rust"', '"dropped"')
             _ROW.replace('"rust"', '"replay"') + 'target = "trust"\n',
             'names the command',
         ),
+        (_ROW.replace('"rust"', '"probe"'), 'names the crate'),
+        (_ROW.replace('"rust"', '"probe"') + 'crate = "wiki_cor"\n', 'names the crate'),
+        (f'{_ROW}crate = "wiki_core"\n', 'only a row that sends its tests'),
+        (
+            _ROW.replace('"rust"', '"probe"') + 'target = "f"\ncrate = "wiki_core"\n',
+            'only a row that sends its tests',
+        ),
         (_ROW * 2, 'is routed twice'),
     ],
     ids=[
@@ -64,6 +71,10 @@ _DROPPED = _ROW.replace('"rust"', '"dropped"')
         'waiting for nothing',
         'waiting for no command',
         'waiting for a command no engine ports',
+        'waiting on no crate',
+        'waiting on no crate of the workspace',
+        'crate of a row that sends its tests elsewhere',
+        'crate of a row with a target',
         'twice',
     ],
 )
@@ -78,15 +89,17 @@ def test_table_that_breaks_a_rule_is_refused(
     a registry entry the registry holds, a part of v1 a second engine does
     not have, or the test that replaces it. A row that sends its tests to
     a check cites nothing, a row that waits for the replay names the
-    command it waits for, which is one a second engine ports, and no test
-    is routed twice. A table that keeps the rules comes back by test id,
+    command it waits for, which is one a second engine ports, a row that
+    sends its tests to a probe function not yet named names the crate whose
+    port is to answer for them, and no other row names one, and no test is
+    routed twice. A table that keeps the rules comes back by test id,
     each test with its row, and a test is found by its own id or by the id
     of its function.
     """
     path = tmp_path / 'routing.toml'
     path.write_text(text, encoding='utf-8')
     with pytest.raises(ValueError, match=message):
-        routing.load(path, entries=['D6'])
+        routing.load(path, entries=['D6'], crates=['wiki_core'])
     kept = _ROW + _DROPPED.replace(_TEST, f'{_TEST}[one]')
     for cite in ('D6', 'hooks', 'tests/test_cli/test_main.py::test_other'):
         path.write_text(f'{kept}cite = "{cite}"\n', encoding='utf-8')
@@ -99,5 +112,9 @@ def test_table_that_breaks_a_rule_is_refused(
     assert routing.find(routes, f'{_TEST}[one]') == routes[_TEST]
     assert (routes[_TEST].to, routes[_TEST].target) == ('replay', 'init')
     assert routing.find(routes, 'tests/test_core/test_plan.py::test_other') is None
+    probed = _ROW.replace('"rust"', '"probe"') + 'crate = "wiki_core"\n'
+    path.write_text(probed, encoding='utf-8')
+    routes = routing.load(path, crates=['wiki_core'])
+    assert (routes[_TEST].target, routes[_TEST].crate) == ('', 'wiki_core')
     path.write_text('', encoding='utf-8')
     assert routing.load(path) == {}

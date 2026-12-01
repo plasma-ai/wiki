@@ -1679,12 +1679,16 @@ def test_kind_list_is_held_to_the_engine_and_to_the_replay(
     assert (counts['notices']['replay'], counts['issues']['replay']) == (1, 1)
     # a home the routing table sends to a test of the second engine
     for to, held in (('rust', True), ('dropped', False)):
-        route = Route(tests=(test,), to=to, target='', cite='', reason='None.')
+        route = Route(
+            tests=(test,), to=to, target='', crate='', cite='', reason='None.'
+        )
         findings, counts = kinds.check(listed, recording, result.report, {test: route})
         assert (not findings) is held
         assert counts['notices']['rust'] == int(held)
     # such a home holds only a kind the test met
-    route = Route(tests=(test,), to='rust', target='', cite='', reason='None.')
+    route = Route(
+        tests=(test,), to='rust', target='', crate='', cite='', reason='None.'
+    )
     unmet = {**listed, 'notices': {**listed['notices'], 'write_skip': test}}
     findings, _ = kinds.check(unmet, recording, result.report, {test: route})
     assert [(finding.subject, finding.detail) for finding in findings] == [
@@ -1827,8 +1831,8 @@ def test_every_test_has_one_home(tmp_path: pathlib.Path, engine: side.Side) -> N
     assert report['skipped'] == [f'{cli}::test_elsewhere', f'{cli}::test_expected']
     # a row for each, and three rows the tests do not bear out
     rows = [
-        Route((f'{cli}::test_python',), 'dropped', '', f'{cli}::test_command', 'x'),
-        Route((f'{core}::test_no_call',), 'replay', 'init', '', 'x'),
+        Route((f'{cli}::test_python',), 'dropped', '', '', f'{cli}::test_command', 'x'),
+        Route((f'{core}::test_no_call',), 'replay', 'init', '', '', 'x'),
     ]
     routes = {test: route for route in rows for test in route.tests}
     findings, report = homes.check(
@@ -1843,9 +1847,9 @@ def test_every_test_has_one_home(tmp_path: pathlib.Path, engine: side.Side) -> N
     assert report['homes'] == {'routed': 2, 'suite': 3, 'replay': 1, 'format': 1}
     assert report['routed'] == {'dropped': 1, 'replay': 1}
     rows = [
-        Route((f'{core}::test_gone',), 'rust', '', '', 'x'),
-        Route((f'{cli}::test_python',), 'dropped', '', f'{core}::test_call', 'x'),
-        Route((f'{core}::test_no_call',), 'replay', 'init', '', 'x'),
+        Route((f'{core}::test_gone',), 'rust', '', '', '', 'x'),
+        Route((f'{cli}::test_python',), 'dropped', '', '', f'{core}::test_call', 'x'),
+        Route((f'{core}::test_no_call',), 'replay', 'init', '', '', 'x'),
     ]
     routes = {test: route for route in rows for test in route.tests}
     findings, _ = homes.check(

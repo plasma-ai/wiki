@@ -42,7 +42,7 @@ COMMANDS = (
 # the one key of the file, and the fields of a row: its list and its texts
 _KEY = 'route'
 _LIST = 'tests'
-_TEXTS = ('to', 'target', 'cite', 'reason')
+_TEXTS = ('to', 'target', 'crate', 'cite', 'reason')
 # what separates a test's file from its name in a test id
 _SCOPE = '::'
 
@@ -58,6 +58,9 @@ class Route:
         target: The test or the probe function that holds the tests in
             the replay's place; empty until it exists. For a row that
             waits for the replay, the command it waits for.
+        crate: For a row that sends its tests to the probe and names no
+            target, the crate whose port is to answer for them, as a
+            Rust path names it; empty for any other row.
         cite: What a dropped row rests on: the id of a registry entry,
             one of :data:`MECHANISMS`, or the id of the test that
             replaces the dropped ones.
@@ -68,6 +71,7 @@ class Route:
     tests: tuple[str, ...]
     to: str
     target: str
+    crate: str
     cite: str
     reason: str
 
@@ -76,6 +80,7 @@ def load(
     path: Optional[pathlib.Path] = None,
     *,
     entries: Collection[str] = (),
+    crates: Collection[str] = (),
 ) -> dict[str, Route]:
     """Return the routing table of the TOML file at ``path``, by test id.
 
@@ -83,6 +88,8 @@ def load(
         path: The file; the committed one when ``None``.
         entries: The ids of the registry's entries, which a dropped row
             may cite.
+        crates: The crates of the workspace, one of which a row that
+            sends its tests to the probe and names no target names.
 
     Raises:
         ValueError: If the file holds another key than ``route``, if a row
@@ -91,7 +98,9 @@ def load(
             or gives no reason, if a dropped row cites nothing a dropped
             row may cite, if another row cites anything, if a row that
             waits for the replay names no command a second engine ports,
-            or if two rows name one test.
+            if a row that sends its tests to the probe and names no target
+            names no crate of ``crates``, if another row names a crate, or
+            if two rows name one test.
 
     """
     path = path or PATH
@@ -145,6 +154,18 @@ def load(
                 f'{where}: a row that waits for the replay names the command'
                 f' it waits for as its target, one of {COMMANDS!r}, got'
                 f' {texts["target"]!r}.'
+            )
+        waits = (texts['to'] == 'probe') and not texts['target']
+        if waits and (texts['crate'] not in crates):
+            raise ValueError(
+                f'{where}: a row that sends its tests to the probe and names no'
+                ' target names the crate whose port is to answer for them, one'
+                f' of {sorted(crates)!r}, got {texts["crate"]!r}.'
+            )
+        if (not waits) and texts['crate']:
+            raise ValueError(
+                f'{where}: only a row that sends its tests to the probe and'
+                f' names no target names a crate, got {texts["crate"]!r}.'
             )
         route = Route(tests=tuple(tests), **texts)
         for test in tests:

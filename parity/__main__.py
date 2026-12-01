@@ -164,7 +164,8 @@ that side's own probe, whose list of functions is also held to the format
 map, and each pattern of v1 that probe answers for is held to what ``re``
 finds with the pattern's text. It exits 0 when no case is answered
 differently and the run has no finding, and 1 otherwise; ``--every`` makes a
-finding of each function that still waits for the engine. It exits 2 as
+finding of each function that still waits for the engine on a crate whose port
+is complete, as ``parity/ported.toml`` lists them. It exits 2 as
 ``suite`` does, on a function ``--name`` gives that the second side does not
 answer for, on a request of the file that is none or that names a function
 the run does not compare, and on ``--every`` with no engine.
@@ -709,7 +710,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # every function option
     every_help = (
         'Fail while a function or a pattern the format map names, or a test'
-        ' routed to the probe, waits for the engine.'
+        ' routed to the probe, waits for the engine on a crate the list of'
+        ' ported crates names.'
     )
     command.add_argument('--every', action='store_true', help=every_help)
     # work folder option
@@ -1027,7 +1029,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     # and the sides
     try:
         entries = registry.load()
-        routes = routing.load(entries=entries)
+        routes = routing.load(entries=entries, crates=ported.members())
         listed = kinds.load()
         commands = ported.load()
         declared = {}
@@ -2036,7 +2038,8 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     # read the format map, the routing table, the sides and the corpora
     try:
         held = formatmap.load()
-        routes = routing.load(entries=registry.load())
+        routes = routing.load(entries=registry.load(), crates=ported.members())
+        crates = ported.load_crates()
         declared = {}
         if options.sides is not None:
             declared = config.load_sides(options.sides)
@@ -2108,6 +2111,7 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             only=options.name or (),
             given=given,
             every=options.every,
+            crates=crates,
             work=work / 'cases',
         )
     except ValueError as e:
@@ -2157,7 +2161,8 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         print(
             f'{_PROBE}: {len(waiting["functions"])} functions and'
             f' {len(waiting["patterns"])} patterns of the format map wait for'
-            f' {answering}, and {len(waiting["routed"])} routed tests'
+            f' {answering}, and {len(waiting["routed"])} routed tests, on'
+            f' {", ".join(waiting["crates"]) or "no crate"}'
         )
     for label, count in result.report['corpora'].items():
         print(

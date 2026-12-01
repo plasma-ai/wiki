@@ -23,6 +23,7 @@ from parity import (
     __main__ as cli,
     formatmap,
     inputs,
+    ported,
     probe,
     routing,
     runner,
@@ -79,6 +80,7 @@ __all__ = [
     'test_probe_command_compares_v1_with_itself',
     'test_probe_command_fails_on_an_engine_that_differs',
     'test_one_seed_asks_an_engine_the_same_requests_on_every_run',
+    'test_probe_command_holds_every_waiting_name_of_a_ported_crate',
     'test_probe_command_refuses_what_compares_nothing',
     'test_probe_command_refuses_a_file_of_requests_it_cannot_read',
 ]
@@ -423,7 +425,14 @@ def test_faithful_engine_shows_no_difference(
     name yet.
     """
     second = _engine(tmp_path, engine, named, listed=['quote', 'format_link', 'nfc'])
-    route = Route(tests=('t::waits',), to='probe', target='', cite='', reason='r')
+    route = Route(
+        tests=('t::waits',),
+        to='probe',
+        target='',
+        crate='wiki_core',
+        cite='',
+        reason='r',
+    )
     result = probe.run(
         engine,
         second,
@@ -1114,7 +1123,8 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     engine builds the text for a key, and with the operations its row
     states, which for a hand scanner are the ones it offers. A test
     routed to a function the engine does not answer for is a finding.
-    Under ``every``, so is each name that waits.
+    Under ``every``, so is each name that waits on a crate whose port is
+    complete; the names of the other crates wait.
     """
     known = {'quote': {}, 'nfc': {}}
     stated = probe.patterns(named)
@@ -1173,12 +1183,24 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     }
     routes = {
         't::held': Route(
-            tests=('t::held',), to='probe', target='quote', cite='', reason='r'
+            tests=('t::held',),
+            to='probe',
+            target='quote',
+            crate='',
+            cite='',
+            reason='r',
         ),
         't::lost': Route(
-            tests=('t::lost',), to='probe', target='words', cite='', reason='r'
+            tests=('t::lost',),
+            to='probe',
+            target='words',
+            crate='',
+            cite='',
+            reason='r',
         ),
-        't::rust': Route(tests=('t::rust',), to='rust', target='', cite='', reason='r'),
+        't::rust': Route(
+            tests=('t::rust',), to='rust', target='', crate='', cite='', reason='r'
+        ),
     }
     findings, waiting = probe.hold(listed, known, named, routes=routes)
     home = "at wiki_format::quote, and the format map names ['wiki_format::frontmatter::scalar::quote']"
@@ -1228,10 +1250,42 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     assert 'KEY_LINE' not in waiting['patterns']
     assert 'LINK_ROW' in waiting['patterns']
     assert waiting['routed'] == []
-    # every name that waits fails a run that holds an engine to the whole map
-    strict, _ = probe.hold(listed, known, named, routes={}, every=True)
-    unported = [finding.subject for finding in strict if finding.kind == 'unported']
-    assert unported == [*waiting['functions'], *waiting['patterns']]
+    # under every, a name that waits is a finding where a crate its row
+    # names is ported, and a name of a crate still being ported waits
+    waits = Route(
+        tests=('t::waits',),
+        to='probe',
+        target='',
+        crate='wiki_core',
+        cite='',
+        reason='r',
+    )
+    routes = {'t::waits': waits}
+    _, waiting = probe.hold(listed, known, named, routes=routes)
+    assert {'wiki_cli', 'wiki_core', 'wiki_format'} <= set(waiting['crates'])
+    unported = {}
+    for crates in [(), ('wiki_format',), ported.members(), None]:
+        strict, _ = probe.hold(
+            listed, known, named, routes=routes, every=True, crates=crates
+        )
+        unported[crates] = [
+            finding.subject for finding in strict if finding.kind == 'unported'
+        ]
+    assert unported[()] == []
+    assert 'unquote' in unported[('wiki_format',)]
+    assert 'LINK_ROW' in unported[('wiki_format',)]
+    for name in ('translate', 'CONFLICT_MARKER', 'INTEGER', 't::waits'):
+        assert name not in unported[('wiki_format',)]
+    assert unported[ported.members()] == [
+        *waiting['functions'],
+        *waiting['patterns'],
+        *waiting['routed'],
+    ]
+    # a caller that names no crates holds every one
+    assert unported[None] == unported[ported.members()]
+    # a ported crate is held under every alone
+    lax, _ = probe.hold(listed, known, named, routes=routes, crates=ported.members())
+    assert [finding for finding in lax if finding.kind == 'unported'] == []
 
 
 def test_rows_of_the_loader_are_held_to_the_installed_loader(
@@ -2563,6 +2617,45 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     # the recorded calls, with the stamps of the fixed clock, and the 50 drawn
     assert len(first) > 50
     assert any(f'updated: {cli._NOW}' in line for line in first)
+
+
+@_needs_git
+def test_probe_command_holds_every_waiting_name_of_a_ported_crate(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    engine: side.Side,
+    named: formatmap.Map,
+    unrouted: None,
+) -> None:
+    """Under ``--every`` the command fails on each waiting name of a ported crate.
+
+    The list of ported crates names the format crate alone, and the engine
+    answers for one function of it, so each other function of the crate is
+    an ``unported`` finding, while a function of a crate still being ported
+    waits. Without ``--every`` the same engine passes.
+    """
+    path = tmp_path / 'ported.toml'
+    path.write_text(
+        'commands = ["--version"]\ncrates = ["wiki_format"]\n', encoding='utf-8'
+    )
+    monkeypatch.setattr(ported, 'PATH', path)
+    second = _engine(tmp_path, engine, named, listed=['quote'])
+    sides = tmp_path / 'sides.toml'
+    sides.write_text(f'[standin]\nargv = {json.dumps(second.argv)}\n', encoding='utf-8')
+    argv = ['probe', '--engine', 'standin', '--sides', f'{sides}', '--cases', '0']
+    printed = {}
+    for every in ([], ['--every']):
+        out = tmp_path / f'out{len(every)}'
+        folders = ['--work', f'{tmp_path / f"work{len(every)}"}', '--out', f'{out}']
+        code = cli.main([*argv, *every, *folders])
+        printed[bool(every)] = capsys.readouterr().out
+        assert code == len(every), printed[bool(every)]
+    lines = printed[True].splitlines()
+    detail = 'one of the functions, of wiki_format, which is ported'
+    assert f'  unported: unquote: {detail}' in lines
+    assert not any(line.startswith('  unported: translate:') for line in lines)
+    assert 'unported' not in printed[False]
 
 
 @pytest.mark.parametrize(

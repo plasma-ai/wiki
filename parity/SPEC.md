@@ -1489,14 +1489,20 @@ caller's streams, signals and exit code are the side's own.
 ### Ported Commands
 
 `parity/ported.toml` lists the ported commands: the first arguments of the calls
-a second engine takes. Each porting change adds its commands to the list.
+a second engine takes. Each porting change adds its commands to the list. The
+file also lists the crates whose port is complete, which the function
+differential reads (Function Differential, Listing).
 
 ```toml
 commands = ["read", "--version"]
+crates = ["wiki_yaml", "wiki_pytext", "wiki_format"]
 ```
 
-- **Refusals.** A list is refused when it holds a key other than `commands`, a
-  value that is not a list of strings, an empty string, or one command twice.
+- **Refusals.** A list is refused when it holds a key other than `commands` and
+  `crates`, a value that is not a list of strings, an empty string, or one
+  command or crate twice. A crate is named as a Rust path names it, and a crate
+  the workspace does not hold as a member of its own, under `crates/`, is
+  refused.
 - **Nothing ported.** With an empty list no call would reach a second engine, so
   a run that names one is refused.
 
@@ -1795,6 +1801,7 @@ suite nor the replay holds, each with the check that holds it in their place.
 tests = ["tests/test_core/test_x.py::test_name"]
 to = "rust"
 target = ""
+crate = ""
 cite = ""
 reason = "<why the replay cannot hold the tests>"
 ```
@@ -1808,6 +1815,9 @@ reason = "<why the replay cannot hold the tests>"
   function, and is empty until it exists. For a `replay` row it names the
   command the row waits for, which is one a second engine ports: any command of
   v1 but `trust`.
+- **Crate.** A `probe` row whose `target` is empty names the crate whose port is
+  to answer for its tests, as a Rust path names it, so the function differential
+  knows which crate the tests wait on. No other row names a crate.
 - **Cite.** A dropped row cites what it rests on: the id of a registry entry,
   the id of the test that replaces the dropped ones, or a part of v1 that a
   second engine does not have (`trust`, `hooks`, `frontmatter memo`,
@@ -1818,7 +1828,9 @@ reason = "<why the replay cannot hold the tests>"
   that is no table, a field outside those above or of the wrong shape, a row
   with no test or no reason, a `to` outside the four, a dropped row that cites
   nothing it may cite, another row that cites, a `replay` row whose target is no
-  command a second engine ports, or one test in two rows.
+  command a second engine ports, a `probe` row with no target whose crate is no
+  member of the workspace, another row that names a crate, or one test in two
+  rows.
 - **Routed calls.** The calls of a routed test are replayed and compared like
   any other. A call with no command line and an unfaithful call are no findings
   there. A difference between the sides still fails the run.
@@ -2900,10 +2912,15 @@ turns on something its arguments do not hold shows as a difference.
   it as the type's path and the method, whichever module holds it. An engine
   that answers for a writer of a block answers for each name that checks it too
   (`unchecked`, Writers and Repairs above), at the path of the writer's row. A
-  name of the format map the engine does not answer for waits, and so does a
-  test that the routing table sends to the probe with no `target`; a `target`
-  the engine does not answer for is a finding (`routed`). The run prints how
-  many wait, and under `--every` each is an `unported` finding.
+  name of the format map the engine does not answer for waits, on the crates its
+  rows' paths open with, and so does a test that the routing table sends to the
+  probe with no `target`, on the crate its row names; a `target` the engine does
+  not answer for is a finding (`routed`). The run prints how many wait and on
+  which crates. Under `--every` a name that waits on a crate
+  `parity/ported.toml` lists is an `unported` finding: a crate is listed once
+  its port is complete, so a name of it that waits is one the port left out,
+  while the names of a crate still being ported wait. A list of every member of
+  the workspace holds the engine to the whole map, as a release asks.
 - **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
   binds every call of a function the second side answers for by v1's own
   signature, so the case names each parameter, the defaults among them. A call
