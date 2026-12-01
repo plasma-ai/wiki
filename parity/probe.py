@@ -169,8 +169,8 @@ class Finding:
             a block, and not for a name that checks it); ``unloadable`` (the
             reference side's own repair, of a block a planner repairs under
             the planner's options, writes a block the strict reader rejects
-            where it accepts the block given and its check of the repair
-            holds); ``unported`` (a
+            where it accepts the block given and its check says the repair
+            breaks nothing); ``unported`` (a
             function the format map or the routing table names is not
             answered, under ``every``); ``routed`` (the routing table sends
             a test to a function the engine does not answer for);
@@ -1052,8 +1052,8 @@ def _unloadable(case: Case, expected: Mapping[str, Any]) -> bool:
     """Return whether the reference side's answer to a case of :data:`_REPAIRED` breaks the guarantee of a write.
 
     The guarantee: where a planner repairs a block under its options, the
-    strict reader accepts the block given and the check of the repair holds,
-    the reader accepts the block written too.
+    strict reader accepts the block given and the check says the repair
+    breaks nothing, the reader accepts the block written too.
     """
     returned = expected.get('returned')
     if not isinstance(returned, list):

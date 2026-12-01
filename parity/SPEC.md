@@ -2698,18 +2698,19 @@ turns on something its arguments do not hold shows as a difference.
   whole block v1 cuts from its lines, neither valid YAML that is no mapping nor
   a mapping no writer can address. The driver also fails a run (`unloadable`) on
   a case of a block a planner repairs, under the planner's options, whose answer
-  on the reference side says the check holds, the block given has no finding and
-  the block written has one, since a planner writes such a block: that is v1
-  breaking the guarantee that a block it writes stays one its reader accepts.
-  Where the first line of the field of a key the repair edits holds no colon, v1
-  splits its key line past its end and raises `IndexError`, and an engine
-  answers as v1 raises it. That happens where the field spans no line in a block
-  with no closing fence, and in a closed block a planner repairs whose body
-  opens with a line of three byte order marks or more: the repair strips one,
-  the strict reader one more, and the mark left opens the body, so the reader
-  names each key line at the line above it. The repair's check, put to a block
-  whose body opens with two, and the restamp of the block repaired raise the
-  same way. A drawn block of the repair can open its body with such a line.
+  on the reference side says the repair breaks nothing (the second item is
+  false), the block given has no finding and the block written has one, since a
+  planner writes such a block: that is v1 breaking the guarantee that a block it
+  writes stays one its reader accepts. Where the first line of the field of a
+  key the repair edits holds no colon, v1 splits its key line past its end and
+  raises `IndexError`, and an engine answers as v1 raises it. That happens where
+  the field spans no line in a block with no closing fence, and in a closed
+  block a planner repairs whose body opens with a line of three byte order marks
+  or more: the repair strips one, the strict reader one more, and the mark left
+  opens the body, so the reader names each key line at the line above it. The
+  repair's check, put to a block whose body opens with two, and the restamp of
+  the block repaired raise the same way. A drawn block of the repair can open
+  its body with such a line.
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index

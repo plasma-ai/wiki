@@ -194,9 +194,9 @@ fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), Inval
 }
 
 /// Answers the repair of a block as a planner checks and writes it: the
-/// block repaired, whether the check of the repair holds, as the planner
-/// puts it to the block repaired and restamped with the stamp of the
-/// request, the findings of a strict reader on the block given and on the
+/// block repaired, whether `repair_breaks_frontmatter` holds of the block
+/// given and the block repaired and restamped with the stamp of the
+/// request, as a planner checks it, the findings of a strict reader on the block given and on the
 /// block a write makes of the repaired one, restamped, ordered and rid of
 /// stray blank lines, and whether a planner repairs the block given: one
 /// that is not empty, that is the whole block v1 cuts from its lines, and
