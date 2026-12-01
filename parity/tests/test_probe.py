@@ -2165,23 +2165,56 @@ def test_corpus_case_gives_the_value_v1_callers_give(
     assert any(case.args[parameter] != value for case in drawn)
 
 
-def test_corpus_case_gives_the_raw_text_the_index_it_masks() -> None:
-    """A corpus case gives the raw text of ``wrapped_marker_lines`` the index its masked text takes, and a drawn case draws it.
+@pytest.mark.parametrize(
+    ('name', 'parameter', 'chain'),
+    [
+        ('parse_regions', 'masked', ['mask_code']),
+        ('no_lint_lines', 'masked', ['mask_code']),
+        ('escaped_wikilink_lines', 'masked', ['mask_code']),
+        ('hyphen_dangle_lines', 'masked', ['mask_code']),
+        ('wrapped_marker_lines', 'masked', ['mask_code']),
+        ('mask_comments', 'text', ['mask_code']),
+        ('mask_indented_code', 'text', ['mask_code', 'mask_comments']),
+    ],
+)
+def test_corpus_case_gives_a_scan_the_index_as_lint_masks_it(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    name: str,
+    parameter: str,
+    chain: list[str],
+) -> None:
+    """A corpus case gives a scan, or a mask after the first, what v1's masks make of an index.
 
-    So every index of a pool reaches the scan, and none is one line short.
+    Each mask of the chain is asked of the reference side in turn, as
+    ``lint`` puts a page through them, so every index reaches the scan in
+    the form ``lint`` gives it. ``wrapped_marker_lines`` reads the index
+    itself as the raw text, and a drawn case draws that text beside the
+    masked one.
     """
-    kinds = inputs.PARAMETERS['wrapped_marker_lines']
-    pool = [
-        (f'# A\n\n- item {number}\n  more\n', f'small: {number}.md')
-        for number in range(40)
-    ]
-    held = {inputs.INDEXES: pool}
+    kinds = inputs.PARAMETERS[name]
+    index = '# A\n\n`[[a|b]]` <!-- c -->\n\n    code\n- item\n  more\n'
+    held = {inputs.INDEXES: [(index, 'small: a.md')]}
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
     known = probe._seeds((), kinds, held, seed=0)
-    pooled = list(probe._pooled('wrapped_marker_lines', kinds, known, held, seed=0))
-    assert [case.args['masked'] for case in pooled] == [value for value, _ in pool]
-    assert all(case.args['text'] == case.args['masked'] for case in pooled)
-    drawn = probe._generated('wrapped_marker_lines', kinds, known, count=200, seed=0)
-    assert any(case.args['text'] != case.args['masked'] for case in drawn)
+    (pooled,) = probe._pooled(name, kinds, known, held, seed=0, reference=reference)
+    masked = index
+    for mask in chain:
+        asked = probe.Case(name=mask, args={'text': masked}, source=probe.GENERATED)
+        (answer,) = reference.ask([asked])
+        masked = answer['returned']
+    assert masked != index
+    assert pooled.args[parameter] == masked
+    if name == 'wrapped_marker_lines':
+        assert pooled.args['text'] == index
+        drawn = probe._generated(name, kinds, known, count=200, seed=0)
+        assert any(case.args['text'] != case.args['masked'] for case in drawn)
 
 
 @_needs_git

@@ -2754,13 +2754,14 @@ turns on something its arguments do not hold shows as a difference.
   a page was masked from, drawn beside it: its lines, some with a code span
   before them or in place of a blank line, and now and then one line short,
   where v1 reads past the end of the raw lines and raises `IndexError`. A corpus
-  case gives it the index itself, so every index reaches the scan. A corpus case
-  gives the scans, `mask_comments` and `mask_indented_code` the raw index too,
-  which is the text `lint` gives them only where `mask_code` leaves the index as
-  it is. A set of lines is answered in its marked form, its members in the order
-  of their JSON text, and the regions as v1's mapping of each directive, in the
-  order its first region closes, to the tuples of the first and the last line of
-  its regions.
+  case gives each scan and `mask_comments` what v1's `mask_code` makes of the
+  index, and `mask_indented_code` what v1's `mask_comments` then makes of that,
+  as `lint` chains the masks, each asked of the reference side as the case is
+  drawn; it gives `wrapped_marker_lines` the index itself as the raw text, so
+  every index reaches each scan in the form `lint` gives it. A set of lines is
+  answered in its marked form, its members in the order of their JSON text, and
+  the regions as v1's mapping of each directive, in the order its first region
+  closes, to the tuples of the first and the last line of its regions.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
