@@ -185,10 +185,10 @@ pub enum ZoneInfoError {
     },
     /// The file of the key holds data jiff reads, which the engine's own read
     /// of it, for how `zoneinfo` reads it, finds shorter than its headers
-    /// count. jiff refuses every file shorter than its headers count, as
-    /// [`ZoneInfoError::Unparsed`], so this guards the engine's second read
-    /// alone.
-    #[error("the file {path:?} is shorter than its headers count")]
+    /// count or with a rule in its footer that it does not parse. jiff
+    /// refuses both first, as [`ZoneInfoError::Unparsed`], so this guards
+    /// the engine's second read alone.
+    #[error("the file {path:?} does not read a second time")]
     Damaged {
         /// The file.
         path: PathBuf,
