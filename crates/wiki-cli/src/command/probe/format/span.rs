@@ -5,17 +5,15 @@
 //! An answer is in Python's shape: a span is v1's tuple of two positions, a
 //! position is a count of code points, and the key lines are v1's mapping of
 //! each block line to its key. Where v1 splits the key line of a field past
-//! its end, which no caller of v1's meets, the answer is the `IndexError` v1
-//! raises, and the engine's function is not called.
+//! its end, the check errs at v1's step, and the answer is the `IndexError`
+//! v1 raises.
 
 use std::any;
 
 use serde_json::Value;
 use serde_json::json;
-use wiki_format::BlockKind;
-use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
-use wiki_format::ScalarStyle;
+use wiki_format::RepairError;
 
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
@@ -28,10 +26,6 @@ use crate::command::probe::tuple;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
-
-/// The keys whose quoted values v1 scans for lines a quote folds in, in
-/// v1's order.
-const OWNED: [&str; 3] = ["name", "created", "updated"];
 
 /// The entries, in the order of the format map.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -104,51 +98,10 @@ fn repair_breaks_frontmatter(
 ) -> Result<ProbeOutcome, InvalidRequestError> {
     let before = Frontmatter::new(arguments.text("before")?);
     let after = Frontmatter::new(arguments.text("after")?);
-    if splits_past_a_key_line(&before, &after) {
-        return Ok(past_list());
-    }
-    let breaks = wiki_format::repair_breaks_frontmatter(&before, &after);
-    Ok(ProbeOutcome::Returned(Value::Bool(breaks)))
-}
-
-/// Returns whether v1 splits the key line of a field of `before` past its
-/// end: where it scans a quoted value the tool owns whose field it reads
-/// with no colon on its first line, before a value scanned earlier folds a
-/// line in.
-///
-/// v1 reads such a field where the line grammar finds no key line for a
-/// key the block holds, as in a mapping no writer can address, and where
-/// the field's key line is the last line of a block with no closing fence;
-/// no planner repairs either block. It also reads one in a closed block a
-/// planner repairs, whose body opens with a line of two byte order marks
-/// or more: the strict reader names each key line at the line above it.
-pub(in crate::command::probe) fn splits_past_a_key_line(
-    before: &Frontmatter,
-    after: &Frontmatter,
-) -> bool {
-    let read = before.block();
-    let written = after.block();
-    let breaks = !written.issues.is_empty() && read.issues.is_empty();
-    if breaks || written.kind == BlockKind::Invalid || read.kind != BlockKind::Mapping {
-        return false;
-    }
-    for key in OWNED {
-        let quoted = matches!(
-            read.field(key),
-            Some(FieldValue::Scalar(scalar))
-                if matches!(scalar.style, ScalarStyle::DoubleQuoted | ScalarStyle::SingleQuoted)
-        );
-        if !quoted {
-            continue;
-        }
-        let field = before.field_text(key).unwrap_or_default();
-        let key_line = field.split('\n').next().unwrap_or_default();
-        if !key_line.contains(':') {
-            return true;
-        }
-        if wiki_format::folds_structure(field) {
-            return false;
-        }
-    }
-    false
+    Ok(
+        match wiki_format::repair_breaks_frontmatter(&before, &after) {
+            Ok(breaks) => ProbeOutcome::Returned(Value::Bool(breaks)),
+            Err(RepairError::NoKeyLine(_)) => past_list(),
+        },
+    )
 }

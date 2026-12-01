@@ -319,6 +319,12 @@ reads a `./` or `../` link from the wiki root as `wiki lint` does, never as a
 note in the vault, and a click on one draws a notice or opens a markdown target
 in a sibling wiki's own registered vault.
 
+`wiki` builds in a copy of
+[unsafe-libyaml-norway](https://github.com/cafkafk/unsafe-libyaml-norway)
+0.2.15, a Rust translation of the libyaml parser, kept in
+`crates/wiki-yaml/unsafe-libyaml-norway/` with one line changed. It is licensed
+MIT; its license text is in that folder and ships with the package.
+
 ## License
 
 Licensed under the Apache License 2.0 — see

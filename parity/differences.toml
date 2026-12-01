@@ -55,11 +55,15 @@ tests = []
 scope = """
 Input the Rust engine refuses with a clear error where v1 would run it: a \
 user regex outside the supported set, past the size limits or with groups \
-nested more than 20 deep, and a named time zone on a host with no system \
-zone files, which v1 can load from the `tzdata` package. "Outside" is decided \
-from the oracle side only. Nesting is decided by depth alone, as far as \
-Python's parser reads: a pattern nested more than 100 deep, past what the \
-engine's parser reads, is outside the set whatever `re` makes of it.\
+nested more than 20 deep, a search that exhausts the Rust matcher's \
+backtracking space where v1 answers, and a named time zone on a host with \
+no system zone files, which v1 can load from the `tzdata` package. \
+"Outside" is decided from the oracle side only. Nesting is decided by depth \
+alone, as far as Python's parser reads: a pattern nested more than 100 \
+deep, past what the engine's parser reads, is outside the set whatever `re` \
+makes of it, and so is a pattern that names a character. Where v1 rejects \
+such a pattern itself, as an invalid pattern, the engine's refusal stands \
+for v1's error and the hint lines before it.\
 """
 reason = """
 Running the input on a different regex library would give silently different \
@@ -68,7 +72,12 @@ verdicts. The engine cannot see the interpreter's packages.\
 status = "approved"
 question = [7, 10]
 check = "classifier"
-tests = []
+tests = [
+    "wiki-pytext::it re::the_compiled_size_limit_holds_on_both_sides",
+    "wiki-pytext::it re::nesting_past_what_the_parser_reads_is_refused",
+    "wiki-pytext::it re::the_backtracking_engine_runs_out_at_its_stack",
+    "wiki-pytext re::pattern::tests::the_nesting_limit_is_the_deepest_that_compiles",
+]
 
 [D4]
 scope = """

@@ -127,10 +127,10 @@ pub fn is_plain_safe(value: &str) -> bool {
     {
         return false;
     }
-    // NOTE: The Python tool takes every error of the loader for a value it
-    // cannot write plain but the `KeyError` of a boolean with a line break
-    // after it, and a value with a line break at its end has failed the test
-    // of white space above.
+    // NOTE: v1 takes every error of the loader for a value it cannot write
+    // plain but the `KeyError` of a boolean with a line break after it, and a
+    // value with a line break at its end has failed the test of white space
+    // above.
     ScalarTag::construct(value).is_ok()
 }
 

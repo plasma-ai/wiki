@@ -1236,11 +1236,11 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                               |
-| ----- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| D1    | `stderr` alone                                                      | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                            |
-| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.        |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected` | v1 exits 0 or 1. The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. The judge calls an input of the command unsupported. A refusal of a settings field names the field. |
+| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                                                                                                                                                                                       |
+| ----- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | `stderr` alone                                                      | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                    |
+| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.                                                                                                                                                                |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected` | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field. |
 
 - **D1, prefixes.** A text may follow four prefixes.
   `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
@@ -1315,19 +1315,31 @@ The supported set, as the judge decides it:
   `re` rejects is outside the set, and so is a range with a named end
   (`[b-\N{LATIN SMALL LETTER A}]`) and a pattern with any other error past the
   name. The warnings of a pattern a second engine refuses are not compared.
+- **A pattern v1 rejects.** Where `re` rejects a pattern, only a named character
+  and groups nested more than 100 deep put it outside the set, since the judge
+  walks only a pattern that compiles. v1 then exits 2 with its hint lines and
+  its line for an invalid pattern (`Error: Invalid regex <repr>: `, or the
+  `naming.pattern` line of a settings file), and D3 excuses a refusal of that
+  pattern on the other side against them, where its line names `naming.pattern`
+  for the settings field. A refusal of a pattern v1 rejects that is inside the
+  set is reported.
 - **Spellings the walk cannot see.** The judge decides from the parse tree, so a
   spelling the parser folds into a supported node is inside the set: a comment
   group `(?#...)`, which leaves no node; and `\z`, which Python 3.14 reads as
   `\Z` and Python 3.13 refuses as a bad escape. A second engine that refuses one
   of them is reported.
-- **Outside the classifiers.** Four clauses of the three entries have no
+- **Outside the classifiers.** Five clauses of the three entries have no
   classifier code, so a difference of their kind is reported. Two are a test's
   to hold: the text of a failed plugin download (D1), and typer's two completion
   options, which a second engine does not have (D2). The label of a `_merge`
   error line (D1) is never excused: the merge replay runs the driver, and no
   classifier is asked about a merge. A pattern past the compiled-size limits
   (D3) is a limit of the second engine's regex library, which the judge does not
-  hold; the Rust test `the_compiled_size_limit_holds_on_both_sides` pins it.
+  hold; the Rust test `the_compiled_size_limit_holds_on_both_sides` pins it. A
+  search that exhausts the backtracking space of the second engine's regex
+  library where v1 answers (D3) is a limit of that library too, which the judge
+  does not hold; the Rust test `the_backtracking_engine_runs_out_at_its_stack`
+  pins it, and the function differential reports it as a difference.
 - **No entry.** One library text has no clause in any entry. `init --settings`
   with text that is not JSON ends in a parameter error of wiki's own code,
   `Invalid value: --settings must be valid JSON (<text>).`, whose `<text>` is
@@ -1423,6 +1435,8 @@ arguments, so one corpus proves them.
 | `supported nesting`         | D3    | `snapshot`  | `match` with groups 20 deep    | refuses                                  | `stderr`, `exit`, `unexpected`           |
 | `named character`           | D3    | `snapshot`  | `match` with `\N{...}`         | refuses                                  | registered                               |
 | `commented name`            | D3    | `snapshot`  | `match` with `(?#\N{...})`     | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `rejected name`             | D3    | `snapshot`  | `match '[\N{EM DASH}--]'`      | refuses                                  | registered                               |
+| `rejected pattern`          | D3    | `snapshot`  | `match '[a--]('`               | refuses                                  | `stderr`                                 |
 | `named zone`                | D3    | `zone`      | `lint`                         | refuses in a line that names the field   | registered                               |
 | `unnamed field`             | D3    | `zone`      | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 
@@ -2300,8 +2314,9 @@ piece = true
 - **Operations.** `operations` lists the operations of `re` the probe answers a
   pattern by, one or more of `search`, `match`, `fullmatch` and `finditer`, each
   once; a row with a probe that states none is put to all four. A hand scanner
-  offers the operations v1 calls on its pattern, and its row names them, so a
-  pattern held by fewer than four is a committed row that says why in its note.
+  offers the operations v1 calls on its pattern or, for `sub`, the `finditer` it
+  steps by, and its row names them, so a pattern held by fewer than four is a
+  committed row that says why in its note.
 - **Rewrite.** `rewrite` is a pair: a piece of v1's text, and the piece the
   engine's text holds in its place, which matches what v1's piece matches, with
   the same groups. A row states one where v1's form would run the engine on a
@@ -2684,18 +2699,19 @@ turns on something its arguments do not hold shows as a difference.
   whole block v1 cuts from its lines, neither valid YAML that is no mapping nor
   a mapping no writer can address. The driver also fails a run (`unloadable`) on
   a case of a block a planner repairs, under the planner's options, whose answer
-  on the reference side says the check holds, the block given has no finding and
-  the block written has one, since a planner writes such a block: that is v1
-  breaking the guarantee that a block it writes stays one its reader accepts.
-  Where the first line of the field of a key the repair edits holds no colon, v1
-  splits its key line past its end and raises `IndexError`, and an engine
-  answers as v1 raises it. That happens where the field spans no line in a block
-  with no closing fence, and in a closed block a planner repairs whose body
-  opens with a line of three byte order marks or more: the repair strips one,
-  the strict reader one more, and the mark left opens the body, so the reader
-  names each key line at the line above it. The repair's check, put to a block
-  whose body opens with two, and the restamp of the block repaired raise the
-  same way. A drawn block of the repair can open its body with such a line.
+  on the reference side says the repair breaks nothing (the second item is
+  false), the block given has no finding and the block written has one, since a
+  planner writes such a block: that is v1 breaking the guarantee that a block it
+  writes stays one its reader accepts. Where the first line of the field of a
+  key the repair edits holds no colon, v1 splits its key line past its end and
+  raises `IndexError`, and an engine answers as v1 raises it. That happens where
+  the field spans no line in a block with no closing fence, and in a closed
+  block a planner repairs whose body opens with a line of three byte order marks
+  or more: the repair strips one, the strict reader one more, and the mark left
+  opens the body, so the reader names each key line at the line above it. The
+  repair's check, put to a block whose body opens with two, and the restamp of
+  the block repaired raise the same way. A drawn block of the repair can open
+  its body with such a line.
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index
@@ -2714,9 +2730,11 @@ turns on something its arguments do not hold shows as a difference.
   block and its heading, the description of each row with the lines that go on
   with it, and its rows as a writer is given them. The delimiter a reader or a
   writer is given is most often v1's `***`, and now and then another, which a
-  port that holds none of its own reads alike; v1's flag `repair` is drawn
-  either way. A corpus case gives each the value v1's callers give, `***` and
-  `repair` set, so every part of the pool is read as the tool reads it.
+  port that holds none of its own reads alike. A corpus case gives each the
+  delimiter v1's callers give, `***`, so every part of the pool is read as the
+  tool reads it. v1's flag `repair` is set in every case, as every caller of v1
+  sets it, and an engine may take the flag cleared as a request it does not
+  take.
 - **Markdown.** v1's masks and first heading (the four functions of
   `wiki.util.markdown`), its `replace_heading` and the scans `lint` runs over
   the lines of a page (`parse_regions` to `control_characters` in the format
@@ -2736,13 +2754,14 @@ turns on something its arguments do not hold shows as a difference.
   a page was masked from, drawn beside it: its lines, some with a code span
   before them or in place of a blank line, and now and then one line short,
   where v1 reads past the end of the raw lines and raises `IndexError`. A corpus
-  case gives it the index itself, so every index reaches the scan. A corpus case
-  gives the scans, `mask_comments` and `mask_indented_code` the raw index too,
-  which is the text `lint` gives them only where `mask_code` leaves the index as
-  it is. A set of lines is answered in its marked form, its members in the order
-  of their JSON text, and the regions as v1's mapping of each directive, in the
-  order its first region closes, to the tuples of the first and the last line of
-  its regions.
+  case gives each scan and `mask_comments` what v1's `mask_code` makes of the
+  index, and `mask_indented_code` what v1's `mask_comments` then makes of that,
+  as `lint` chains the masks, each asked of the reference side as the case is
+  drawn; it gives `wrapped_marker_lines` the index itself as the raw text, so
+  every index reaches each scan in the form `lint` gives it. A set of lines is
+  answered in its marked form, its members in the order of their JSON text, and
+  the regions as v1's mapping of each directive, in the order its first region
+  closes, to the tuples of the first and the last line of its regions.
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
@@ -2865,21 +2884,24 @@ turns on something its arguments do not hold shows as a difference.
   (`parameters`), and a function an engine answers for with no row is
   `ungenerated`: no ported function goes without drawn cases. `--seed` names the
   seed, zero by default, and `--fresh` draws one. A draw turns on the seed, on
-  the recorded calls and, with `--corpora`, on a sample of each pool that the
-  seed chooses. So one seed gives the same cases again wherever the recorded
-  calls and the corpora are the same. A kind may be drawn beside another
-  parameter of the case, which it names: it is drawn after the others and handed
-  that parameter's value, as a stamp is written in the format the case reads it
-  by and the second sequence of a diff is a changed copy of the first. The case
-  still names its parameters in the order of the row. A row may instead be a
-  joint row, which draws all the arguments of a case at once, so that one
-  argument is what v1 makes of another: its draw may ask the reference side what
-  a function of v1's returns, and goes on from the answer. The draws of a batch
-  of cases run side by side, and their questions go to the reference side
-  together, in a run for each round of them, so one seed still gives one
-  sequence of cases. Each parameter of a joint row still has a kind, which names
-  its pool and the values it is known to take, and the case names its parameters
-  in the order of the row.
+  the recorded calls, with `--corpora`, on a sample of each pool that the seed
+  chooses, and on the interpreter that runs the harness, since some kinds walk a
+  pattern with its `re` parser or write a stamp with its `strftime`. So one seed
+  gives the same cases again wherever the recorded calls, the corpora and that
+  interpreter are the same. `.python-version` names the interpreter, the line
+  that prints the seed prints its version, and the result file records it as
+  `host.python`. A kind may be drawn beside another parameter of the case, which
+  it names: it is drawn after the others and handed that parameter's value, as a
+  stamp is written in the format the case reads it by and the second sequence of
+  a diff is a changed copy of the first. The case still names its parameters in
+  the order of the row. A row may instead be a joint row, which draws all the
+  arguments of a case at once, so that one argument is what v1 makes of another:
+  its draw may ask the reference side what a function of v1's returns, and goes
+  on from the answer. The draws of a batch of cases run side by side, and their
+  questions go to the reference side together, in a run for each round of them,
+  so one seed still gives one sequence of cases. Each parameter of a joint row
+  still has a kind, which names its pool and the values it is known to take, and
+  the case names its parameters in the order of the row.
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a

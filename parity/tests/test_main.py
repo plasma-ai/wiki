@@ -663,6 +663,7 @@ def test_registry_command_proves_the_classifiers(
         'changed prefix',
         'changed parameter message',
         'commented name',
+        'rejected pattern',
         'supported construct',
         'supported nesting',
         'unnamed field',

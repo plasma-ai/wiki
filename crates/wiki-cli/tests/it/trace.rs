@@ -10,6 +10,10 @@ use crate::support::TestResult;
 /// engine, its version and the commit of the checkout it was built in, and
 /// that a run clap ends with a usage error leaves its record too.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the record is the binary's own text, which no rule of a wiki covers"
+)]
 fn a_traced_run_appends_its_identity_record() -> TestResult {
     let sandbox = Sandbox::new()?;
     let trace = sandbox.home().join("trace");

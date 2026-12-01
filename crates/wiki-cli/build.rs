@@ -49,6 +49,10 @@ struct Checkout {
 
 impl Checkout {
     /// Reads the commit `HEAD` names in `git_dir`, the folder that holds it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "git's files are read as git writes them, and no rule of a wiki covers them"
+    )]
     fn read(git_dir: &Path) -> Self {
         let head_file = git_dir.join("HEAD");
         let Ok(head) = fs::read_to_string(&head_file) else {
@@ -97,6 +101,10 @@ impl Checkout {
 ///
 /// In a linked worktree `.git` is a file that names the worktree's own git
 /// folder.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "git's files are read as git writes them, and no rule of a wiki covers them"
+)]
 fn git_dir(dot_git: &Path) -> Option<PathBuf> {
     if dot_git.is_dir() {
         return Some(dot_git.to_path_buf());
@@ -110,6 +118,10 @@ fn git_dir(dot_git: &Path) -> Option<PathBuf> {
 ///
 /// The git folder of a linked worktree names it in its `commondir` file;
 /// elsewhere it is the git folder itself.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "git's files are read as git writes them, and no rule of a wiki covers them"
+)]
 fn common_dir(git_dir: &Path) -> PathBuf {
     match fs::read_to_string(git_dir.join("commondir")) {
         Ok(pointer) => git_dir.join(first_line(&pointer)),

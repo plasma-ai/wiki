@@ -1001,8 +1001,8 @@ impl Parser<'_> {
             match (first, second) {
                 // NOTE: A named character is refused and stands for no code
                 // point here, so its range is not checked, and a valid one is
-                // never called invalid. The member keeps a `]` after it the end
-                // of the class.
+                // never called invalid. The range is still pushed as a member,
+                // so a `]` after it ends the class.
                 (Member::Literal(lo), Member::Literal(hi))
                     if this == Token::Escape('N') || that == Token::Escape('N') =>
                 {
@@ -1318,6 +1318,7 @@ impl Parser<'_> {
                 outermost = true;
             }
         }
+        let recorded = self.uncompiled.is_some();
         let sub = self.nested(scope)?;
         if outermost {
             self.look_behind_groups = None;
@@ -1337,7 +1338,10 @@ impl Parser<'_> {
                 kind: ItemKind::Other,
             });
         }
-        if behind && self.uncompiled.is_none() {
+        // NOTE: Python checks the width of a look-behind as it compiles it,
+        // before the look-behinds inside it, so its error replaces one its
+        // body recorded, and an earlier one recorded outside it stands.
+        if behind && !recorded {
             if sub.width.lo > MAX_CODE {
                 self.uncompiled = Some(CompileError::Invalid {
                     message: String::from("looks too much behind"),
@@ -1376,7 +1380,10 @@ impl Parser<'_> {
                 return Err(self.error("bad group number", offset));
             }
             if number >= MAX_GROUPS {
-                return Err(self.error(format!("invalid group reference {name}"), offset));
+                return Err(self.error(
+                    format!("invalid group reference {}", name.trim_start_matches('0')),
+                    offset,
+                ));
             }
             if !self.conditions.iter().any(|&(known, _)| known == number) {
                 self.conditions.push((number, self.source.tell() - offset));
@@ -1545,7 +1552,10 @@ pub(super) fn template(
                     let number = name.parse::<u64>().unwrap_or(u64::MAX);
                     if number >= MAX_GROUPS {
                         return Err(source
-                            .error(format!("invalid group reference {name}"), offset)
+                            .error(
+                                format!("invalid group reference {}", name.trim_start_matches('0')),
+                                offset,
+                            )
                             .into());
                     }
                     (usize::try_from(number).unwrap_or(usize::MAX), offset)

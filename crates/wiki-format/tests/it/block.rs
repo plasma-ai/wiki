@@ -106,7 +106,7 @@ proptest! {
         if composed.kind == BlockKind::Mapping {
             prop_assert!(composed.keys.is_sorted_by(|above, below| above.line < below.line));
         }
-        let value = Frontmatter::new(&text);
+        let value = Frontmatter::new(text.as_str());
         prop_assert_eq!(value.block(), &composed);
         for line in text.split('\n') {
             wiki_format::continues_a_scalar(line);

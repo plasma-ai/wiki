@@ -64,6 +64,20 @@ _PARSER = (
 )
 # a settings file whose `timestamp.timezone` is outside the supported set
 _ZONE = b'{"timestamp": {"timezone": "Parity/Other"}}'
+# a pattern `re` rejects past a name it holds, and v1's hint and error for
+# it, under `match` and as `naming.pattern`
+_NAMED_RANGE = r'[\N{EM DASH}--]'
+_REJECTED = (
+    b'',
+    b'Possible set difference: hint.\n'
+    b"Error: Invalid regex '[\\\\N{EM DASH}--]': bad character range\n",
+    2,
+)
+_NAMING_RANGE = b'{"naming": {"pattern": "[\\\\N{EM DASH}--]"}}'
+_NAMING_ERROR = (
+    b'Error: naming.pattern in .wiki/settings.json is not a valid regex: '
+    b'bad character range\n'
+)
 
 
 @pytest.fixture(scope='module')
@@ -332,6 +346,33 @@ def _record(
         ),
         (('match', 'a*+'), None, (b'', b'x\n', 2), (b'', b'Error: No.\n', 2), (), None),
         (('match', 'a*+'), None, (b'x\n', b'', 0), (b'', b'Error: No.\n', 1), (), None),
+        # D3: v1 rejected a pattern outside the set whatever `re` makes of it
+        (('match', _NAMED_RANGE), None, _REJECTED, (b'', b'Error: No.\n', 2), (), 'D3'),
+        (
+            ('match', _NAMED_RANGE),
+            None,
+            (b'', _REJECTED[1] + b'more\n', 2),
+            (b'', b'Error: No.\n', 2),
+            (),
+            None,
+        ),
+        (('match', '[a--]('), None, _REJECTED, (b'', b'Error: No.\n', 2), (), None),
+        (
+            ('lint',),
+            _NAMING_RANGE,
+            (b'', _NAMING_ERROR, 2),
+            (b'', b'Error: naming.pattern: No.\n', 2),
+            (),
+            'D3',
+        ),
+        (
+            ('lint',),
+            _NAMING_RANGE,
+            (b'', _NAMING_ERROR, 2),
+            (b'', b'Error: No.\n', 2),
+            (),
+            None,
+        ),
         # D3: the pattern is the first positional argument, under its flags
         (
             ('match', '--field', 'desc', '--', 'a*+', 'folder'),
@@ -574,6 +615,11 @@ def _record(
         'refusal in two lines',
         'refusal where v1 refused',
         'refusal with another exit code',
+        'refusal where v1 rejected the name',
+        'refusal where v1 printed past its error',
+        'refusal where v1 rejected a pattern inside the set',
+        'field refused where v1 rejected its name',
+        'field unnamed where v1 rejected its name',
         'pattern behind options',
         'pattern that is an option value',
         'pattern under a short flag',
@@ -624,7 +670,9 @@ def test_classifier_excuses_only_its_own_frame(
 
     Each excused command stands beside neighbors that differ from it in
     one part of the frame: a refusal that printed, wrote, ran long, met a
-    v1 that refused too or named another settings field; a library's text
+    v1 that refused too or named another settings field, or met a v1 that
+    rejected a pattern but printed past its error, rejected one inside the
+    set, or rejected a settings field's pattern the refusal does not name; a library's text
     with no text, with a line behind it, with another exit code, behind
     another prefix or none, where v1's own reader does not raise, or where
     v1 words its own refusal of the JSON text before its reader raises (an

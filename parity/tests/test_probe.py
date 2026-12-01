@@ -50,6 +50,7 @@ __all__ = [
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
     'test_method_is_held_to_its_row_by_its_type',
+    'test_pattern_a_user_writes_is_held_to_its_rows',
     'test_rows_of_the_loader_are_held_to_the_installed_loader',
     'test_pattern_is_held_to_what_re_finds_with_its_text',
     'test_pattern_that_finds_otherwise_shows_the_case',
@@ -274,6 +275,8 @@ def _engine(
     }
     homes.update({f'{name}_checked': rust for name, rust in list(homes.items())})
     homes['repaired'] = homes['repair_frontmatter']
+    # a pattern a user writes is answered as a function, at its rows' home
+    homes['regex_verdict'] = probe.patterns(named)['regex_verdict'].home.rust[0]
     names = tmp_path / 'standin-names.json'
     names.write_text(json.dumps(probe.counterparts(named)), encoding='utf-8')
     # a faithful engine lists a pattern as its row states it, and runs that text
@@ -1027,6 +1030,26 @@ def test_method_is_held_to_its_row_by_its_type(named: formatmap.Map) -> None:
     assert findings == [probe.Finding('home', 'is_nonmapping_frontmatter', detail)]
 
 
+def test_pattern_a_user_writes_is_held_to_its_rows(named: formatmap.Map) -> None:
+    """A name the reference side answers as a function is held to the home its pattern rows state.
+
+    ``regex_verdict`` has no function of v1 behind it: the rows of a
+    pattern a user writes state its home. An engine that lists it at
+    another path is not where those rows send it.
+    """
+    known = {'regex_verdict': {}}
+    rows = list(probe.patterns(named)['regex_verdict'].home.rust)
+    listed = {
+        'regex_verdict': {'name': 'regex_verdict', 'rust': rows[0]},
+    }
+    findings, _ = probe.hold(listed, known, named, routes={})
+    assert findings == []
+    listed['regex_verdict']['rust'] = 'wiki_pytext::re::compile'
+    findings, _ = probe.hold(listed, known, named, routes={})
+    detail = f'at wiki_pytext::re::compile, and the format map names {rows}'
+    assert findings == [probe.Finding('home', 'regex_verdict', detail)]
+
+
 def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     """What an engine lists is held to the format map and the routing table.
 
@@ -1445,24 +1468,29 @@ def test_pattern_no_drawn_case_reaches_is_a_finding(
 
     A row that states what a pattern is put to takes the place of the draws
     that plant a text the pattern takes, so it has to reach the pattern
-    itself.
+    itself. A given case that matches leaves the draws held to nothing all
+    the same, and counts among the matches of the pattern.
     """
     second = _engine(tmp_path, engine, named, listed=[], patterns={'LINK_ROW': {}})
     rows = {'LINK_ROW': {'text': _turns('text', ['no link row', 'nor here'])}}
-    result = probe.run(
-        engine,
-        second,
-        python=_python(engine),
-        named=named,
-        parameters={**inputs.PARAMETERS, **rows},
-        cases=30,
-        work=tmp_path / 'work',
+    unmatched = probe.Finding(
+        'unmatched', 'LINK_ROW', 'none of 30 drawn cases held a match'
     )
-    assert result.findings == (
-        probe.Finding('unmatched', 'LINK_ROW', 'none of 30 drawn cases held a match'),
-    )
-    assert result.differences == ()
-    assert result.report['functions']['LINK_ROW']['matched'] == 0
+    asked = probe.Case('LINK_ROW', {'text': '[[a|b]]: c'}, probe.GIVEN, 'line 1')
+    for given, matched in (((), 0), ((asked,), 1)):
+        result = probe.run(
+            engine,
+            second,
+            python=_python(engine),
+            named=named,
+            parameters={**inputs.PARAMETERS, **rows},
+            cases=30,
+            given=given,
+            work=tmp_path / f'work{matched}',
+        )
+        assert result.findings == (unmatched,)
+        assert result.differences == ()
+        assert result.report['functions']['LINK_ROW']['matched'] == matched
 
 
 def test_template_is_built_from_the_pieces_of_the_format_map(
@@ -2109,7 +2137,6 @@ def test_joint_row_asks_an_engine_the_same_requests_on_every_run(
         ('parse_index', 'delimiter', '***'),
         ('escape_desc', 'delimiter', '***'),
         ('render_index', 'delimiter', '***'),
-        ('match_link_row', 'repair', True),
     ],
 )
 def test_corpus_case_gives_the_value_v1_callers_give(
@@ -2119,8 +2146,7 @@ def test_corpus_case_gives_the_value_v1_callers_give(
 ) -> None:
     """A corpus case gives a parameter whose kind fixes its value that value, and a drawn case draws it.
 
-    So every index of a pool is read with v1's delimiter, and every line of
-    one by the reader that repairs it.
+    So every index of a pool is read with v1's delimiter.
     """
     kinds = inputs.PARAMETERS[name]
     pool = [
@@ -2139,23 +2165,56 @@ def test_corpus_case_gives_the_value_v1_callers_give(
     assert any(case.args[parameter] != value for case in drawn)
 
 
-def test_corpus_case_gives_the_raw_text_the_index_it_masks() -> None:
-    """A corpus case gives the raw text of ``wrapped_marker_lines`` the index its masked text takes, and a drawn case draws it.
+@pytest.mark.parametrize(
+    ('name', 'parameter', 'chain'),
+    [
+        ('parse_regions', 'masked', ['mask_code']),
+        ('no_lint_lines', 'masked', ['mask_code']),
+        ('escaped_wikilink_lines', 'masked', ['mask_code']),
+        ('hyphen_dangle_lines', 'masked', ['mask_code']),
+        ('wrapped_marker_lines', 'masked', ['mask_code']),
+        ('mask_comments', 'text', ['mask_code']),
+        ('mask_indented_code', 'text', ['mask_code', 'mask_comments']),
+    ],
+)
+def test_corpus_case_gives_a_scan_the_index_as_lint_masks_it(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    name: str,
+    parameter: str,
+    chain: list[str],
+) -> None:
+    """A corpus case gives a scan, or a mask after the first, what v1's masks make of an index.
 
-    So every index of a pool reaches the scan, and none is one line short.
+    Each mask of the chain is asked of the reference side in turn, as
+    ``lint`` puts a page through them, so every index reaches the scan in
+    the form ``lint`` gives it. ``wrapped_marker_lines`` reads the index
+    itself as the raw text, and a drawn case draws that text beside the
+    masked one.
     """
-    kinds = inputs.PARAMETERS['wrapped_marker_lines']
-    pool = [
-        (f'# A\n\n- item {number}\n  more\n', f'small: {number}.md')
-        for number in range(40)
-    ]
-    held = {inputs.INDEXES: pool}
+    kinds = inputs.PARAMETERS[name]
+    index = '# A\n\n`[[a|b]]` <!-- c -->\n\n    code\n- item\n  more\n'
+    held = {inputs.INDEXES: [(index, 'small: a.md')]}
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
     known = probe._seeds((), kinds, held, seed=0)
-    pooled = list(probe._pooled('wrapped_marker_lines', kinds, known, held, seed=0))
-    assert [case.args['masked'] for case in pooled] == [value for value, _ in pool]
-    assert all(case.args['text'] == case.args['masked'] for case in pooled)
-    drawn = probe._generated('wrapped_marker_lines', kinds, known, count=200, seed=0)
-    assert any(case.args['text'] != case.args['masked'] for case in drawn)
+    (pooled,) = probe._pooled(name, kinds, known, held, seed=0, reference=reference)
+    masked = index
+    for mask in chain:
+        asked = probe.Case(name=mask, args={'text': masked}, source=probe.GENERATED)
+        (answer,) = reference.ask([asked])
+        masked = answer['returned']
+    assert masked != index
+    assert pooled.args[parameter] == masked
+    if name == 'wrapped_marker_lines':
+        assert pooled.args['text'] == index
+        drawn = probe._generated(name, kinds, known, count=200, seed=0)
+        assert any(case.args['text'] != case.args['masked'] for case in drawn)
 
 
 @_needs_git

@@ -14,6 +14,7 @@ import ast
 import dataclasses
 import json
 import pathlib
+import re
 import subprocess
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
@@ -53,6 +54,8 @@ _HOME = ('rust', 'probe', 'dropped', 'note')
 _TEXT = ('json', 'flags', 'sites', 'library', 'piece')
 _OPERATIONS = 'operations'
 _REWRITE = 'rewrite'
+# a template that is one value a caller gives and nothing else
+_PLACEHOLDER = re.compile(r'\{[^{}]+\}')
 # the functions of ``re`` that take a pattern, each with the position of its
 # flags among the positional arguments, and the one that returns the pattern
 # compiled
@@ -294,7 +297,8 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             a row states a rewrite and no probe, or one that is not two
             texts that differ, the first of them not empty, if
             two rows state one text under the same flags, if one probe
-            name stands for two homes, or if a row names both sites and a
+            name stands for two homes, or for two rows but those of a
+            pattern a caller gives whole, or if a row names both sites and a
             place of the loader, or a template, a piece or a dropped home
             with the loader's place.
 
@@ -334,6 +338,8 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
     patterns: list[tuple[Pattern, Home]] = []
     stated: set[tuple[str, str, str]] = set()
     probes: dict[str, tuple[str, ...]] = {}
+    # whether every row of a probe name so far is a pattern a user writes whole
+    shares: dict[str, bool] = {}
     for number, row in enumerate(rows, start=1):
         where = f'{path.name}, {_PATTERN} {number}'
         home = _home(row, where, fields=(*_HOME, *FORMS, *_TEXT, _OPERATIONS, _REWRITE))
@@ -361,6 +367,16 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             raise ValueError(
                 f'{where}: the probe name {home.probe!r} stands for another home.'
             )
+        # a name the probe puts one text to stands for one row; only the rows
+        # of a pattern a user writes whole, which the probe answers as a
+        # function, share one
+        if home.probe:
+            whole = _whole(pattern)
+            if (home.probe in shares) and not (whole and shares[home.probe]):
+                raise ValueError(
+                    f'{where}: the probe name {home.probe!r} stands for another row.'
+                )
+            shares[home.probe] = whole
         patterns.append((pattern, home))
     return Map(functions=functions, patterns=tuple(patterns))
 
@@ -1174,6 +1190,17 @@ def _paths(value: Union[str, list[Any]], where: str) -> tuple[str, ...]:
                 f'{where}: a Rust path opens with one of {list(CRATES)}, got {path!r}.'
             )
     return tuple(paths)
+
+
+def _whole(pattern: Pattern) -> bool:
+    """Return whether ``pattern`` is a template of a pattern a caller gives whole.
+
+    v1 holds no text of such a pattern, as of one a user writes: its
+    template is one placeholder and nothing else.
+    """
+    return (pattern.form == 'template') and (
+        _PLACEHOLDER.fullmatch(pattern.text) is not None
+    )
 
 
 def _pattern(row: dict[str, Any], where: str) -> Pattern:

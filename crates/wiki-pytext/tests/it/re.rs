@@ -71,6 +71,16 @@ const INVALID_PATTERNS: &[Rejected] = &[
         position: Some(6),
     },
     Rejected {
+        text: r"(?(001073741823)b)",
+        message: r"invalid group reference 1073741823",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"(?(099999999999999999999999)b)",
+        message: r"invalid group reference 99999999999999999999999",
+        position: Some(3),
+    },
+    Rejected {
         text: r"(?P<n>a)(?(n)b|c|d)",
         message: r"conditional backref with more than two branches",
         position: Some(16),
@@ -182,6 +192,21 @@ const INVALID_PATTERNS: &[Rejected] = &[
     },
     Rejected {
         text: r"(?<!x*)",
+        message: r"look-behind requires fixed-width pattern",
+        position: None,
+    },
+    Rejected {
+        text: r"(?<=(?<=a+)a{4294967294}aa)",
+        message: r"looks too much behind",
+        position: None,
+    },
+    Rejected {
+        text: r"(?<=a{4294967294}aa(?<=a+))",
+        message: r"looks too much behind",
+        position: None,
+    },
+    Rejected {
+        text: r"(?<=a+)(?<=a{4294967294}aa)",
         message: r"look-behind requires fixed-width pattern",
         position: None,
     },
@@ -457,6 +482,16 @@ const INVALID_REPLACEMENTS: &[Rejected] = &[
     Rejected {
         text: r"\g<9>",
         message: r"invalid group reference 9",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\g<001073741823>",
+        message: r"invalid group reference 1073741823",
+        position: Some(3),
+    },
+    Rejected {
+        text: r"\g<0099999999999999999999999>",
+        message: r"invalid group reference 99999999999999999999999",
         position: Some(3),
     },
     Rejected {

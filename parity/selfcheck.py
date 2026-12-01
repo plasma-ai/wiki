@@ -313,6 +313,23 @@ FIXTURES = (
         shows=(('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
     ),
     Fixture(
+        name='rejected name',
+        entry='D3',
+        tree='snapshot',
+        args=('match', r'[\N{EM DASH}--]'),
+        edit=_REFUSED,
+        codes=frozenset({2}),
+    ),
+    Fixture(
+        name='rejected pattern',
+        entry='D3',
+        tree='snapshot',
+        args=('match', '[a--]('),
+        edit=_REFUSED,
+        codes=frozenset({2}),
+        shows=(('stderr', ''),),
+    ),
+    Fixture(
         name='named zone',
         entry='D3',
         tree='zone',

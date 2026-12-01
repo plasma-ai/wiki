@@ -7,9 +7,10 @@
 use libfuzzer_sys::fuzz_target;
 use wiki_yaml::Reader;
 
-/// The longest text the target reads, in bytes: a frontmatter block is far
-/// shorter, and a longer text makes each run slower and finds nothing new.
-const LONGEST: usize = 16_384;
+/// The longest text the target reads, in bytes: four times libyaml's raw
+/// buffer of 16,384 bytes, so a text fills the buffer again and a character
+/// can be cut by its end. A longer text makes each run slower.
+const LONGEST: usize = 65_536;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(text) = str::from_utf8(data)

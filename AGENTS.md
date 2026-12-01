@@ -106,7 +106,7 @@ cargo +<RUST_NIGHTLY> miri nextest run -p wiki-yaml --locked
 # fuzz the YAML reader under AddressSanitizer, from the committed seeds
 mkdir -p crates/wiki-yaml/fuzz/corpus/reader
 cargo +<RUST_NIGHTLY> fuzz run --fuzz-dir crates/wiki-yaml/fuzz reader \
-  crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader -- -max_len=16384
+  crates/wiki-yaml/fuzz/corpus/reader crates/wiki-yaml/fuzz/seeds/reader -- -max_len=65536
 
 # fuzz the entry points of the format the same way
 mkdir -p crates/wiki-format/fuzz/corpus/entry_points
@@ -555,7 +555,9 @@ full-text table, so a binary whose C code does not work leaves none.
 - **Look-alike calls are disallowed in every crate.** The block of entries in
   `clippy.toml` disallows the calls whose results differ from Python's:
   trimming, whitespace splitting and tests, `lines`, the Unicode property and
-  case methods, `canonicalize`, and the constructors of `regex` and
+  case methods, `canonicalize`, a read of a file as text, which keeps a `\r`
+  that Python's text mode writes as `\n` (`wiki_pytext::codec::read_text` is
+  v1's `read_text(encoding='utf-8')`), and the constructors of `regex` and
   `fancy_regex`. An entry is in force before its helper is written, so that no
   look-alike call is written first, and until then its reason names the crate
   that holds Python's form, `wiki-pytext`. A change that writes a helper also
@@ -693,14 +695,14 @@ full-text table, so a binary whose C code does not work leaves none.
   it is a `const` text of the module, or a function that builds one for a key,
   and it has no compiled static and no probe. A hand scanner that stands for a
   pattern carries the pattern's name, its doc comment states the text, and it
-  offers the operations v1 calls on the pattern, which its row lists as
-  `operations`. A static that the gateway runs on the backtracking engine, or
-  whose `$` is outside the multiline flag, says in its doc comment which text v1
-  runs it on. The patterns of the loader v1 reads a block with, which v1's
-  sources never name, are statics of the module too, after v1's, under the texts
-  the oracle's PyYAML holds: their rows of the format map name where the loader
-  holds each (`library`) in place of sites, and every run of the probe holds
-  those rows to the installed package.
+  offers the operations v1 calls on the pattern or, for `sub`, the `finditer` it
+  steps by, which its row lists as `operations`. A static that the gateway runs
+  on the backtracking engine, or whose `$` is outside the multiline flag, says
+  in its doc comment which text v1 runs it on. The patterns of the loader v1
+  reads a block with, which v1's sources never name, are statics of the module
+  too, after v1's, under the texts the oracle's PyYAML holds: their rows of the
+  format map name where the loader holds each (`library`) in place of sites, and
+  every run of the probe holds those rows to the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
@@ -709,41 +711,44 @@ full-text table, so a binary whose C code does not work leaves none.
   `python -m parity probe --engine rust` puts every function the probe lists to
   the same cases as v1's and fails on a difference, in the `suite` job of every
   pull request. So the change that writes a function also writes, in order: its
-  entry in `probe/format.rs`, `probe/yaml.rs` or a family module of
-  `probe/pytext/`, under the name its row of the format map states as `probe`,
-  with `home` as `any::type_name_of_val` of the function, which is the path the
-  harness holds to the row (a pattern's entry is in `probe/format/patterns.rs`,
-  with its path as text and the operations of its row); an adapter that reads
-  each parameter of v1's function under v1's name and returns the value as
-  Python holds it, so a tuple, a set and a mapping take the marked forms of the
-  spec, a position is a count of code points, a sentinel of v1's is that
-  sentinel, and an exception v1 raises only on input that none of its callers
-  gives, such as an index past the end of a text, is answered as v1 raises it
-  without a call of the function, whose doc comment states the input it takes,
-  unless v1 raises only after edits of its own, which no test of the input can
-  foresee, where the function errs at v1's step instead (the repair of a block);
-  the function's line in the listing the CLI tests pin (`tests/it/probe.rs`);
-  and its row in `PARAMETERS` of `parity/inputs.py`, which names a kind for each
-  parameter, with a new kind where none draws what a parameter takes. A
-  parameter of v1's that takes the loader a block is composed with has no JSON
-  form: `LOADED` of `parity/plugins/parity_probe.py` names the function with
-  that parameter, the reference side gives it the loader v1's reader chooses,
-  and the adapter and the row state the other parameters alone. Where one
-  argument is what v1 makes of another, such as the block a repair writes of the
-  block it read, the row is a joint row (`inputs.Joint`), whose draw makes the
-  whole case and asks the reference side for v1's part of it. A writer of a
-  block also answers under its name with `_checked` after it, as a list of the
-  block it writes and whether that breaks the block it was given, so a write
-  that breaks a block shows in the verdict too: its entry sits beside the
-  writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's check to
-  v1's writer under the same name. v1's repair also answers under `repaired`, as
-  its planners check and write what it repairs, and the driver fails a case of a
-  block a planner repairs whose answer on the reference side shows a block
-  written that the strict reader rejects where it accepted the block given and
-  the check held (`unloadable`). The probe driver holds an engine that answers
-  for a writer to each name that checks it too (`unchecked`), and gives those
-  names the writer's recorded calls. A method lists under the module that holds
-  its `impl`
+  entry in a family module of `probe/format/` or `probe/pytext/`, or in
+  `probe/yaml.rs` (`probe/format.rs` keeps `_key_pattern`), under the name its
+  row of the format map states as `probe`, with `home` as
+  `any::type_name_of_val` of the function, which is the path the harness holds
+  to the row (a pattern's entry is in `probe/format/patterns.rs`, with its path
+  as text and the operations of its row); an adapter that reads each parameter
+  of v1's function under v1's name and returns the value as Python holds it, so
+  a tuple, a set and a mapping take the marked forms of the spec, a position is
+  a count of code points, a sentinel of v1's is that sentinel, and an exception
+  v1 raises only on input that none of its callers gives, such as an index past
+  the end of a text, is answered as v1 raises it without a call of the function,
+  whose doc comment states the input it takes; where a caller of v1's does give
+  the input, or v1 raises only after edits of its own, which no test of the
+  input can foresee, the function errs at v1's step instead, and the adapter
+  answers the error as v1's exception (the repair, the stamps and the check of a
+  repair, with `RepairError`, and the readers of a field, with
+  `ReadFieldError`); the function's line in the listing the CLI tests pin
+  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
+  which names a kind for each parameter, with a new kind where none draws what a
+  parameter takes. A parameter of v1's that takes the loader a block is composed
+  with has no JSON form: `LOADED` of `parity/plugins/parity_probe.py` names the
+  function with that parameter, the reference side gives it the loader v1's
+  reader chooses, and the adapter and the row state the other parameters alone.
+  Where one argument is what v1 makes of another, such as the block a repair
+  writes of the block it read, the row is a joint row (`inputs.Joint`), whose
+  draw makes the whole case and asks the reference side for v1's part of it. A
+  writer of a block also answers under its name with `_checked` after it, as a
+  list of the block it writes and whether that breaks the block it was given, so
+  a write that breaks a block shows in the verdict too: its entry sits beside
+  the writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's
+  check to v1's writer under the same name. v1's repair also answers under
+  `repaired`, as its planners check and write what it repairs, and the driver
+  fails a case of a block a planner repairs whose answer on the reference side
+  shows a block written that the strict reader rejects where it accepted the
+  block given and the check held (`unloadable`). The probe driver holds an
+  engine that answers for a writer to each name that checks it too
+  (`unchecked`), and gives those names the writer's recorded calls. A method
+  lists under the module that holds its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A
@@ -757,10 +762,13 @@ full-text table, so a binary whose C code does not work leaves none.
   with a float's spelling and an integer with an integer's. A function that
   ports Python's own behavior, with no function of v1 behind it, also gets its
   function in `OWN` of `parity/plugins/parity_probe.py`. `ProbeOutcome` holds
-  the three answers of the spec: a value returned, an exception raised where
-  Python raises, named by a variant of `PythonException` that the first function
-  to raise it adds, and a refusal of input outside the supported set with the
-  engine's message. No code outside the probe keeps a Python shape for it.
+  three of the spec's four answers: a value returned, as a JSON value or, as
+  `Written`, as the engine's own JSON text where a JSON value does not hold it;
+  an exception raised where Python raises, named by a variant of
+  `PythonException` that the first function to raise it adds; and a refusal of
+  input outside the supported set with the engine's message. The fourth,
+  `invalid`, is the adapter's `InvalidRequestError` for a request it does not
+  take. No code outside the probe keeps a Python shape for it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
@@ -819,31 +827,52 @@ full-text table, so a binary whose C code does not work leaves none.
   `cargo deny --locked check advisories` (at a lock refresh, a phase exit or a
   release) also reads the RustSec entries for `unsafe-libyaml` and
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
-  fix that applies into the copy.
+  fix that applies into the copy. The copy's MIT license is in `license-files`
+  of `pyproject.toml`, so every wheel and the sdist carry it, and the README
+  names the copy. The notices of the other crates the binary links are owed
+  before the first 2.0 wheel is published: one generated notices file, added to
+  `license-files`, with the `license` expression left at `Apache-2.0` until
+  then.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
-  names; the sdist ships neither. Each has one target, which reads a text of at
-  most 16 KiB. `reader` reads it with `Reader::new` and nothing more.
-  `entry_points` is one call to `wiki_format::fuzz::check`, which runs every
-  public entry point of `wiki-format` on the text as a page, as its block, as an
-  index and line by line, and which the crate's property test drives on the
-  stable toolchain. The check is public in `wiki-format`, where a crate of test
-  helpers would otherwise hold it, because one of its two callers is the fuzz
-  crate outside the workspace, and a crate of test helpers would have to ship in
-  the sdist; no code of the binary calls it, so the linker drops it. The seeds
-  in `seeds/<target>/` are drawn from the grammars of `parity/inputs.py` (the
-  `YAML` kind for `reader`; pages, indexes, Markdown and the blocks a repair
-  meets for `entry_points`) and never hold text of a wiki; libFuzzer writes what
-  it finds into `corpus/`, which git ignores. libFuzzer starts its length limit
-  at the longest input it is given and raises it slowly, so four seeds of
-  `entry_points` run to between 8 and 16 KiB (a long page, a long index, a key
-  past libyaml's 1,024 characters and a long folded value beside a deep flow
-  value): each run then mutates texts near the bound from its start, and the
-  length control stays on, where `-len_control=0` would drop it. The jobs name
-  the target, `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs
-  in CI is a musl build, whose own target links libc statically, which
-  AddressSanitizer refuses.
+  names; the sdist ships neither. Each has one target. `reader` reads a text of
+  at most 64 KiB with `Reader::new` and nothing more: libyaml reads its input
+  through a raw buffer of 16 KiB, and a longer text fills it again, where a
+  character the buffer's end cuts is carried into the next fill. The megabyte
+  tests of `wiki-format` refill on ASCII text; a test of the reader's own and
+  four long seeds cover a character cut by the buffer's end. `entry_points`
+  reads a text of at most 16 KiB, the bound `wiki_format::fuzz::LONGEST` sets
+  and two rows of its test pin, since the refill is the reader's own path and
+  `reader` reaches it. `entry_points` is one call to `wiki_format::fuzz::check`,
+  which runs every public entry point of `wiki-format` on the text as a page, as
+  its block, as an index and line by line, and which the crate's property test
+  drives on the stable toolchain. The check is public in `wiki-format`, where a
+  crate of test helpers would otherwise hold it, because one of its two callers
+  is the fuzz crate outside the workspace, and a crate of test helpers would
+  have to ship in the sdist; no code of the binary calls it, so the linker drops
+  it. The seeds in `seeds/<target>/` are drawn from the grammars of
+  `parity/inputs.py` (the `YAML` kind for `reader`; pages, indexes, Markdown and
+  the blocks a repair meets for `entry_points`) and never hold text of a wiki;
+  libFuzzer writes what it finds into `corpus/`, which git ignores. libFuzzer
+  starts its length limit at the longest input it is given and raises it slowly,
+  so four seeds of `reader` run to between 17 and 50 KiB, each with a character
+  of two to four bytes across byte 16,384 after a stream the reader reads
+  without an error, and four seeds of `entry_points` run to between 8 and 16 KiB
+  (a long page, a long index, a key past libyaml's 1,024 characters and a long
+  folded value beside a deep flow value): each run then mutates texts near the
+  bound from its start, and the length control stays on, where `-len_control=0`
+  would drop it. The jobs name the target, `--target x86_64-unknown-linux-gnu`:
+  the cargo-fuzz that installs in CI is a musl build, whose own target links
+  libc statically, which AddressSanitizer refuses.
+- **`wiki-pytext` has no fuzz crate.** It reads bytes from outside the
+  repository by hand: its JSON scanner reads a settings file, `time::zone` reads
+  a zone file, and the regex gateway parses a user's pattern. Each is held to
+  CPython by the differential on every case it draws, and a property test of the
+  crate's own drives each with drawn and changed inputs and holds that none
+  panics (`tests/it/json.rs`, `tests/it/time.rs` and `tests/it/re.rs`), which is
+  the fuzz crate's one assertion. A fuzz crate would add a third nightly
+  campaign for the same check.
 - **A fuzz target asserts no property v1 breaks.** The one assertion of a target
   is that nothing panics. The engine answers as v1 does, so a property of its
   answers joins a target's check only once v1's own functions are shown to hold
@@ -858,17 +887,20 @@ full-text table, so a binary whose C code does not work leaves none.
   own tests pin only what the oracle cannot show: that no text panics, that a
   value frees what it holds wherever it is dropped, the boundaries of a limit,
   the units of a position, and an invariant the Rust shape adds. A case the
-  differential already compares is not repeated as a Rust test. A property test
-  drives the entry point a fuzz target calls, and a fuzz find becomes a fixture
-  under `tests/fixtures/fuzzed/`, with a test that replays every fixture there.
-  A test that calls fallible code returns the `TestResult` of its binary's
-  `tests/it/support.rs` and uses `?`; a table of cases is `#[test_case]`
-  attributes, or a slice of a named struct whose test collects every wrong row
-  before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the file to copy. A
-  helper shared by the test binaries of two crates is written in each of them,
-  such as `oracle_side`, which reads `parity/oracle.toml`; a third user moves it
-  into a crate of test helpers, which the sdist must then ship as the path
-  dependency of a crate it holds.
+  differential already compares is not repeated as a Rust test. There are two
+  exceptions. Coverage is measured on these tests alone, so a module may hold
+  one table that reaches each path of its functions once, with v1's answers. And
+  where a test of v1's is routed to the crate, its cases are a table here. A
+  property test drives the entry point a fuzz target calls, and a fuzz find
+  becomes a fixture under `tests/fixtures/fuzzed/`, with a test that replays
+  every fixture there. A test that calls fallible code returns the `TestResult`
+  of its binary's `tests/it/support.rs` and uses `?`; a table of cases is
+  `#[test_case]` attributes, or a slice of a named struct whose test collects
+  every wrong row before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the
+  file to copy. A helper shared by the test binaries of two crates is written in
+  each of them, such as `oracle_side`, which reads `parity/oracle.toml`; a third
+  user moves it into a crate of test helpers, which the sdist must then ship as
+  the path dependency of a crate it holds.
 - **Every pattern runs through the regex gateway.** `wiki_pytext::re::Pattern`
   reads a pattern as Python's parser of the oracle's interpreter reads it, all
   of Python's syntax with its errors and its two warnings, and writes it out as
@@ -983,19 +1015,26 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in three
-  ways. `zoneinfo` gives the last local time type, not the first, to a zone with
-  no transition and no rule, and the engine follows it. Where the first type is
+  on every file of the IANA database. A file outside it can differ in five ways.
+  `zoneinfo` gives the last local time type, not the first, to a zone with no
+  transition and no rule, and the engine follows it. Where the first type is
   daylight time and a later one that is not has another offset, `zoneinfo` reads
   the time before the first transition in two ways at once, and the engine
-  refuses the file. And jiff refuses some files `zoneinfo` reads: a rule in the
-  footer that disagrees with the last transition, a name of fewer than three
-  letters in that rule, an offset of 26 hours or more, or no abbreviation.
-  `strftime` fails where `%z` meets an offset of a day or more, as `utcoffset()`
-  does. jiff is taken without its default features, so neither its own lookup of
-  a zone nor a database of zones is compiled; `clippy.toml` disallows the calls
-  that look a zone up by name or read the host's zone, and the engine parses no
-  text into jiff's zoned datetime, whose parsers look a name up too.
+  refuses the file. Where a transition sets the clock back by more than the time
+  since the one before it, the table of local times `zoneinfo` writes an offset
+  by is out of order, and the engine refuses the file. Where a daylight type is
+  a day or more from standard time, by the transitions around it, `zoneinfo`
+  fails at each instant of that type, and the engine refuses the file. And jiff
+  refuses some files `zoneinfo` reads: a rule in the footer that disagrees with
+  the last transition, a name of fewer than three letters in that rule, an
+  offset of 26 hours or more, or no abbreviation. A file shorter than its
+  headers count is damaged, and the engine finds no zone in it, as `zoneinfo`
+  does. `strftime` fails where `%z` meets an offset of a day or more, as
+  `utcoffset()` does. jiff is taken without its default features, so neither its
+  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
+  disallows the calls that look a zone up by name or read the host's zone, and
+  the engine parses no text into jiff's zoned datetime, whose parsers look a
+  name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
@@ -1101,28 +1140,31 @@ runs on the schedule, draws 250,000 for each function from a fresh seed. The job
 is its own, so its hours are not the perturbation loop's; when the functions
 outgrow them, the job gets more shards, each with some of the functions
 (`--name`), and no longer limit. A draw turns on the seed, on the calls the run
-records and, with `--corpora`, on the pools: the run records the format tests
-under one fixed clock, so a seed gives the same cases again wherever the
-recorded calls and the corpora are the same, which is how the seed a failed run
-prints brings its cases back. Give a kind whose values an engine may refuse
-under registry entry D3 its `judged` input, and the judge then decides each
-refusal; any other refusal is a difference. A pattern is judged under the flags
-of its case, which the parameter whose kind is judged as `flags` gives. Where
-the reference side raised an error of `re`'s own on a pattern (`re.error`,
-`OverflowError`, `RecursionError`), an engine that raised agrees whatever type
-and text it gives, since the words are the library's; any other exception, such
-as the `IndexError` of a replacement that names no group, is compared whole. The
-pattern functions draw from the kinds `pattern`, `flags`, `subject`,
-`replacement`, `user flags` and `texts`, which keep a drawn pattern and its text
-small enough that Python's backtracking ends at once; now and then a drawn
-pattern nests a level either side of a limit the judge holds (`NESTING_LIMIT`
-and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants of the same
-names), so the differential meets both sides of each on every pull request. A
-pattern of v1 the engine answers for has no function behind it: its text does,
-which the reference side runs under `re` through `pattern_spans`, and each
-operation its row of the format map lists (all four, or the ones a hand scanner
-offers) is compared in spans and groups. A pattern v1 builds for a key needs a
-row in `PARAMETERS`; the harness builds v1's text for each case from the
+records, with `--corpora`, on the pools, and on the interpreter that runs the
+harness, whose `re` parser and `strftime` some kinds draw with: the run records
+the format tests under one fixed clock, so a seed gives the same cases again
+wherever the recorded calls, the corpora and that interpreter are the same,
+which is how the seed a failed run prints brings its cases back.
+`.python-version` names the interpreter, the line that prints the seed prints
+its version, and the result file records it as `host.python`. Give a kind whose
+values an engine may refuse under registry entry D3 its `judged` input, and the
+judge then decides each refusal; any other refusal is a difference. A pattern is
+judged under the flags of its case, which the parameter whose kind is judged as
+`flags` gives. Where the reference side raised an error of `re`'s own on a
+pattern (`re.error`, `OverflowError`, `RecursionError`), an engine that raised
+agrees whatever type and text it gives, since the words are the library's; any
+other exception, such as the `IndexError` of a replacement that names no group,
+is compared whole. The pattern functions draw from the kinds `pattern`, `flags`,
+`subject`, `replacement`, `user flags` and `texts`, which keep a drawn pattern
+and its text small enough that Python's backtracking ends at once; now and then
+a drawn pattern nests a level either side of a limit the judge holds
+(`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants
+of the same names), so the differential meets both sides of each on every pull
+request. A pattern of v1 the engine answers for has no function behind it: its
+text does, which the reference side runs under `re` through `pattern_spans`, and
+each operation its row of the format map lists (all four, or the ones a hand
+scanner offers) is compared in spans and groups. A pattern v1 builds for a key
+needs a row in `PARAMETERS`; the harness builds v1's text for each case from the
 template and the pieces of the format map (`_PIECES` in `parity/probe.py` names
 the piece of each brace), and the engine's answer must state that text. A
 pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant

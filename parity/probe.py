@@ -169,8 +169,8 @@ class Finding:
             a block, and not for a name that checks it); ``unloadable`` (the
             reference side's own repair, of a block a planner repairs under
             the planner's options, writes a block the strict reader rejects
-            where it accepts the block given and its check of the repair
-            holds); ``unported`` (a
+            where it accepts the block given and its check says the repair
+            breaks nothing); ``unported`` (a
             function the format map or the routing table names is not
             answered, under ``every``); ``routed`` (the routing table sends
             a test to a function the engine does not answer for);
@@ -655,6 +655,10 @@ def hold(
     for name, line in listed.items():
         if (name in known) or (name in _charts()):
             home = homes.get(known.get(name, {}).get('checks', name))
+            # a name the reference side answers as a function may stand for
+            # rows of patterns a user writes, which state its home
+            if (home is None) and (name in stated):
+                home = stated[name].home
         elif name in stated:
             home = stated[name].home
             findings.extend(_listed(name, line, stated[name]))
@@ -957,7 +961,7 @@ def run(
                 for operation in formatmap.OPERATIONS
                 if operation in (listed[name].get('operations') or ())
             ]
-            tally.update(operations=operations, matched=0)
+            tally.update(operations=operations, matched=0, drawn_matched=0)
             if not operations:
                 continue
             seeds = {
@@ -982,7 +986,7 @@ def run(
                 tally=tally,
                 stated=stated[name],
             )
-            if tally['cases'][GENERATED] and not tally['matched']:
+            if tally['cases'][GENERATED] and not tally['drawn_matched']:
                 detail = (
                     f'none of {tally["cases"][GENERATED]:,} drawn cases held a match'
                 )
@@ -1048,8 +1052,8 @@ def _unloadable(case: Case, expected: Mapping[str, Any]) -> bool:
     """Return whether the reference side's answer to a case of :data:`_REPAIRED` breaks the guarantee of a write.
 
     The guarantee: where a planner repairs a block under its options, the
-    strict reader accepts the block given and the check of the repair holds,
-    the reader accepts the block written too.
+    strict reader accepts the block given and the check says the repair
+    breaks nothing, the reader accepts the block written too.
     """
     returned = expected.get('returned')
     if not isinstance(returned, list):
@@ -1185,7 +1189,10 @@ def _compare(
                 same, kind, detail, expected = _spans(
                     stated, tally['operations'], got, expected, runs
                 )
-                tally['matched'] += _matched(expected)
+                matched = _matched(expected)
+                tally['matched'] += matched
+                if case.source == GENERATED:
+                    tally['drawn_matched'] += matched
                 if kind:
                     found.setdefault(kind, Finding(kind, case.name, detail))
             if same:

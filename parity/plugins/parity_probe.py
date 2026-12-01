@@ -339,12 +339,13 @@ def strftime(format: str, instant: int, zone: Optional[str]) -> Optional[str]:
     ``instant`` is in seconds since the epoch, and ``zone`` is a key of
     ``zoneinfo`` or ``None`` for UTC. ``None`` where ``zoneinfo`` gives no
     zone for the key, or where the instant falls outside the years
-    ``datetime`` holds: v1 reads each as a failure.
+    ``datetime`` holds, which the C library's ``gmtime`` reports as an
+    ``OSError`` once it overflows: v1 reads each as a failure.
     """
     try:
         tz = dt.UTC if zone is None else zoneinfo.ZoneInfo(zone)
         moment = dt.datetime.fromtimestamp(instant, tz)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OverflowError):
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OverflowError, OSError):
         return None
     return moment.strftime(format)
 
@@ -629,8 +630,8 @@ CHECKED: Mapping[str, str] = {
 
 #: v1's repair of a block, by the name that stands for it as v1's planners
 #: check and write it: a call answers a list of the block repaired, whether
-#: the check of the repair holds, put to that block restamped with the call's
-#: ``now``, the findings of the strict reader on the block given and on the
+#: ``repair_breaks_frontmatter`` holds of the block given and the block
+#: repaired and restamped with the call's ``now``, the findings of the strict reader on the block given and on the
 #: block a write makes of the repaired one, restamped, ordered and rid of
 #: stray blank lines, and whether a planner repairs the block given: a block
 #: that is not empty, the whole block v1 cuts from its lines, neither valid

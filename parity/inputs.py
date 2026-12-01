@@ -180,6 +180,9 @@ _CLASS_MEMBERS = (
 # holds or one it does not, in a class or outside one, and ranges with a named
 # end, in order and out of it
 _INLINE = ('i', 'm', 's', 'x', 'im', '-i', 'i-s', '-m', 's-i', 'a')
+# the flags a pattern may set for the whole of it, in a group that opens it,
+# as a user most often writes a flag
+_GLOBAL = ('i', 'm', 's', 'x', 'im', 'ix', 'ms', 'a')
 _OUTSIDE = (
     '(?>a|ab)', 'a*+', 'a++', 'a{2}+', '(a)(?(1)b|c)', '(?a:\\w)', '(a*)*', '(a|)+',
     r'\N{LATIN SMALL LETTER A}', r'\N{PARITY NO SUCH NAME}', r'[\N{EM DASH}--]',
@@ -313,6 +316,10 @@ _FIRST_INSTANT = -62_135_596_800
 _LAST_INSTANT = 253_402_300_799
 _PROBE_INSTANTS = (1_700_950_496, 1_702_462_354)
 _CHANGING_YEARS = (1850, 2100)
+# instants far past the years `datetime` holds that 64 bits still hold: the
+# two ends of a signed 64-bit integer and the halfway marks, past which the C
+# library's `gmtime` overflows
+_FAR_INSTANTS = (-(2**63), -(2**62), 2**62, 2**63 - 1)
 # the numbers a directive of a stamp writes, from the least to the most a
 # date in the calendar holds, and numbers past them that `strptime` still
 # reads; the years a stamp most often holds
@@ -1284,7 +1291,8 @@ def pattern(generator: random.Random, known: Sequence[Any]) -> str:
     changed in a few places. No pattern names the flag ``u``, which ``re``
     refuses beside ``a`` with an error that is not its own. A drawn pattern
     is held text. Now and then its groups nest around one of a second
-    engine's nesting limits.
+    engine's nesting limits, and one in twenty opens with a group that sets
+    flags for the whole pattern, as a user most often writes one.
     """
     while True:
         chance = generator.random()
@@ -1294,6 +1302,8 @@ def pattern(generator: random.Random, known: Sequence[Any]) -> str:
             drawn = _changed_pattern(generator, (*known, *_literals()))
         else:
             drawn = _alternation(generator, _DEPTH, _Groups())
+        if generator.random() < 0.05:
+            drawn = f'(?{generator.choice(_GLOBAL)}){drawn}'
         if _drawable(drawn):
             return drawn
 
@@ -1441,6 +1451,11 @@ def key_or_none(generator: random.Random, known: Sequence[Any]) -> Optional[str]
 def boolean(generator: random.Random, known: Sequence[Any]) -> bool:
     """Draw ``True`` or ``False``."""
     return generator.random() < 0.5
+
+
+def always(generator: random.Random, known: Sequence[Any]) -> bool:
+    """Draw ``True``, for a flag every caller of v1 sets."""
+    return True
 
 
 def matching(generator: random.Random, pattern: str, flags: str = '') -> str:
@@ -1948,10 +1963,12 @@ def instant(generator: random.Random, known: Sequence[Any]) -> int:
     It falls anywhere in the years Python's ``datetime`` holds, in the years
     most zones change their offset in, or a second either side of a whole or
     a half hour of a month most changes fall in; or it is one of v1's own,
-    or one of the first and the last instants ``datetime`` holds, a second
-    or a day either side.
+    one of the first and the last instants ``datetime`` holds, a second or a
+    day either side, or an instant far past them that 64 bits still hold.
     """
     drawn = generator.random()
+    if drawn < 0.01:
+        return generator.choice(_FAR_INSTANTS)
     if drawn < 0.05:
         edge = generator.choice((_FIRST_INSTANT, _LAST_INSTANT))
         return edge + generator.choice((-86_401, -86_400, -1, 0, 1, 86_400, 86_401))
@@ -2848,6 +2865,47 @@ def markdown(generator: random.Random, known: Sequence[Any]) -> str:
     return text + _NEWLINE if generator.random() < 0.3 else text
 
 
+def masks(
+    parameter: str,
+    chain: Sequence[str],
+    *,
+    raw: Optional[str] = None,
+) -> Callable[..., Generator[Asked, Mapping[str, Any], dict[str, Any]]]:
+    """Return the draw of a joint row whose ``parameter`` is a text v1's masks made.
+
+    ``lint`` hands a scan, or a mask after the first, what v1's masks
+    ``chain`` make of a page, in turn. A page that is given, an index of a
+    corpus, is put to each of them on the reference side, and the scan is
+    given what the last one answers, with the page itself as ``raw`` where
+    the scan also reads the text it was masked from. A drawn case draws the
+    text as a page is drawn, and ``raw`` beside it as the text it was masked
+    from, as a row of kinds draws them.
+    """
+
+    def draw(
+        generator: random.Random,
+        known: Mapping[str, Sequence[Any]],
+        given: Mapping[str, Any],
+    ) -> Generator[Asked, Mapping[str, Any], dict[str, Any]]:
+        page = given.get(parameter)
+        if page is None:
+            text = markdown(generator, known[parameter])
+            args = {parameter: text}
+            if raw is not None:
+                args[raw] = unmasked(generator, known[raw], text)
+            return args
+        text = page
+        for mask in chain:
+            answer = yield Asked(name=mask, args={'text': text})
+            text = answer.get('returned', text)
+        args = {parameter: text}
+        if raw is not None:
+            args[raw] = page
+        return args
+
+    return draw
+
+
 def unmasked(generator: random.Random, known: Sequence[Any], masked: str) -> str:
     """Draw the text a masked text was masked from: its lines, now and then one fewer.
 
@@ -2993,22 +3051,26 @@ SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
 #: of a row with the lines that go on with it, and the rows an index is
 #: written with, each also taken from every index of a corpus, cut from it;
-#: the delimiter of an index and v1's flag that repairs a row, each v1's own
-#: in a corpus case; and the text of a page and the lines of a file, an index
+#: the delimiter of an index, v1's own in a corpus case, and v1's flag that
+#: repairs a row, which every caller of v1 sets; and the text of a page and the lines of a file, an index
 #: of a corpus each
 INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
 INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
 DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
 LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
 DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
-REPAIR = Kind(name='repair', draw=boolean, fixed=True)
+REPAIR = Kind(name='repair', draw=always, fixed=True)
 PAGE = Kind(name='page', draw=page, pool=INDEXES)
 FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
 #: the text of a page as the masks, the first heading and the scans of lint
-#: read it, an index of a corpus each, and the text a masked one was masked
+#: read it, an index of a corpus each, which a scan and the masks after the
+#: first take as v1's masks make it, and the text a masked one was masked
 #: from, the index itself in a corpus case
 MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES)
 UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked', copied=True)
+# the masks `lint` puts a page through before a scan reads it, or before the
+# mask of comments, which the mask of indented code follows
+_MASKED_BY = ('mask_code',)
 # what each parameter of v1's repair of a block takes
 _REPAIR_ROW = {
     'frontmatter': REPAIRED,
@@ -3194,15 +3256,28 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'render_page': {'frontmatter': BLOCK, 'content': TEXT},
     'escape_desc': {'desc': DESC, 'delimiter': DELIMITER},
     'replace_heading': {'content': MARKDOWN, 'name': LINE},
-    'parse_regions': {'masked': MARKDOWN},
-    'no_lint_lines': {'masked': MARKDOWN},
-    'escaped_wikilink_lines': {'masked': MARKDOWN},
-    'hyphen_dangle_lines': {'masked': MARKDOWN},
-    'wrapped_marker_lines': {'masked': MARKDOWN, 'text': UNMASKED},
+    'parse_regions': Joint(
+        kinds={'masked': MARKDOWN}, draw=masks('masked', _MASKED_BY)
+    ),
+    'no_lint_lines': Joint(
+        kinds={'masked': MARKDOWN}, draw=masks('masked', _MASKED_BY)
+    ),
+    'escaped_wikilink_lines': Joint(
+        kinds={'masked': MARKDOWN}, draw=masks('masked', _MASKED_BY)
+    ),
+    'hyphen_dangle_lines': Joint(
+        kinds={'masked': MARKDOWN}, draw=masks('masked', _MASKED_BY)
+    ),
+    'wrapped_marker_lines': Joint(
+        kinds={'masked': MARKDOWN, 'text': UNMASKED},
+        draw=masks('masked', _MASKED_BY, raw='text'),
+    ),
     'control_characters': {'text': MARKDOWN},
     'mask_code': {'text': MARKDOWN},
-    'mask_comments': {'text': MARKDOWN},
-    'mask_indented_code': {'text': MARKDOWN},
+    'mask_comments': Joint(kinds={'text': MARKDOWN}, draw=masks('text', _MASKED_BY)),
+    'mask_indented_code': Joint(
+        kinds={'text': MARKDOWN}, draw=masks('text', (*_MASKED_BY, 'mask_comments'))
+    ),
     'find_heading': {'text': MARKDOWN},
 }
 #: the functions that take no frontmatter block and no index, so that no

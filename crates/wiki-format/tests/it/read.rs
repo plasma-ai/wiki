@@ -7,13 +7,12 @@
 //! including the lines v1 reads past the end of, but for the one input
 //! `is_unset_field` states it panics on, each branch of the line grammar's
 //! reader and the answers the draws seldom reach, with v1's answers, and the
-//! longest key a reader takes.
-
-use std::panic;
+//! longest key a block composes.
 
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
 use wiki_format::LineKey;
+use wiki_format::ReadFieldError;
 
 /// The keys every reader is asked for: those v1 reads, and others a drawn
 /// block holds, one of them across two lines.
@@ -81,7 +80,7 @@ proptest! {
     /// end of its block.
     #[test]
     fn no_block_key_or_line_panics(text in block(), cut in 0..40_usize) {
-        let block = Frontmatter::new(&text);
+        let block = Frontmatter::new(text.as_str());
         let _ = (block.name(), block.title(), block.desc(), block.category());
         let _ = (block.comment_cuts_desc(), block.scalar_fields(), block.line_keys());
         for key in KEYS {
@@ -171,44 +170,54 @@ fn each_branch_of_the_line_grammar_reads_as_v1_reads() {
         let block = Frontmatter::new(row.text);
         let read = (block.read_field_lines(row.key), block.read_field(row.key));
         let value = row.value.map(str::to_owned);
-        if read != (value.clone(), value.map(Into::into)) {
+        if read != (value.clone(), Ok(value.map(Into::into))) {
             wrong.push(row.name);
         }
     }
     assert_eq!(wrong, Vec::<&str>::new());
 }
 
-/// Checks three answers for a block the strict reader accepts: a collection
-/// is never unset and a ` #` inside a quoted `desc` cuts nothing, as v1
-/// answers, and a collection whose key line, as the composed block places
-/// it, holds no colon reads as no value, where v1 fails the command.
+/// Checks four answers for a block the strict reader accepts: a collection
+/// is never unset, a ` #` inside a quoted `desc` cuts nothing and a
+/// collection of a mapping the line grammar cannot place reads no value, as
+/// v1 answers, and a collection whose key line, as the composed block
+/// places it, holds no colon fails each reader of the field, where v1
+/// raises.
 #[test]
-fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_reads_nothing() {
+fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_fails() {
     assert!(!Frontmatter::new("---\ntags: [x]\n---").is_unset_field("tags"));
+    assert_eq!(
+        Frontmatter::new("---\n{tags: [x]}\n---").read_field("tags"),
+        Ok(None)
+    );
     assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
-    let placed_early = Frontmatter::new("---\n\u{feff}\u{feff}a: b\n# c\ntags: [x]\n---");
-    assert_eq!(placed_early.read_field("tags"), None);
+    let placed_early =
+        |key: &str| Frontmatter::new(format!("---\n\u{feff}\u{feff}a: b\n# c\n{key}: [x]\n---"));
+    let no_key_line = |key: &str| ReadFieldError::NoKeyLine(key.to_owned());
+    assert_eq!(
+        placed_early("tags").read_field("tags"),
+        Err(no_key_line("tags"))
+    );
+    assert_eq!(placed_early("name").name(), Err(no_key_line("name")));
+    assert_eq!(placed_early("title").title(), Err(no_key_line("title")));
+    assert_eq!(placed_early("desc").desc(), Err(no_key_line("desc")));
+    assert_eq!(
+        placed_early("category").category(),
+        Err(no_key_line("category"))
+    );
 }
 
-/// Checks both sides of the size limit of the regex gateway for the pattern
-/// built for a key, which Python's engine does not have: a key of 500,000
-/// bytes reads as v1 reads it, and the reader panics on one of 700,000,
-/// with the message that the gateway compiles no such pattern, where v1
-/// still reads `v`.
+/// Checks that the longest key a block composes, a simple key of 1,024
+/// characters, each of four bytes, reads its value through the line grammar
+/// and through a line the composed block names as its key line.
 #[test]
-fn the_size_limit_of_a_key_holds_on_both_sides() {
-    let read = |length: usize| {
-        let key = "a".repeat(length);
-        let block = Frontmatter::new(&format!("---\n{key}: v\n---\n"));
-        panic::catch_unwind(|| block.read_field_lines(&key))
-    };
-    assert_eq!(read(500_000).ok(), Some(Some("v".to_owned())));
-    let Err(payload) = read(700_000) else {
-        panic!("the pattern should be past the size limit");
-    };
-    let message = payload.downcast_ref::<String>().map(String::as_str);
-    assert!(
-        message.is_some_and(|message| message.starts_with("the gateway should compile")),
-        "{message:?}"
+fn the_longest_key_a_block_composes_reads_its_value() {
+    let key = "\u{1F600}".repeat(1024);
+    let line = format!("{key}: v");
+    let block = Frontmatter::new(format!("---\n{line}\n---\n"));
+    assert_eq!(block.read_field_lines(&key), Some("v".to_owned()));
+    assert_eq!(
+        wiki_format::field_value(&line, LineKey::Composed(&key)),
+        "v"
     );
 }

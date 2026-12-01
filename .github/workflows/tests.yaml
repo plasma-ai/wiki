@@ -268,8 +268,10 @@ jobs:
         include:
           - crate: wiki-yaml
             target: reader
+            max_len: 65536
           - crate: wiki-format
             target: entry_points
+            max_len: 16384
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust nightly toolchain
@@ -288,12 +290,13 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_NIGHTLY }}
           FUZZ_DIR: crates/${{ matrix.crate }}/fuzz
           TARGET: ${{ matrix.target }}
+          MAX_LEN: ${{ matrix.max_len }}
         run: |
           mkdir -p "$FUZZ_DIR/corpus/$TARGET"
           cargo fuzz run --fuzz-dir "$FUZZ_DIR" --sanitizer address \
             --target x86_64-unknown-linux-gnu "$TARGET" \
             "$FUZZ_DIR/corpus/$TARGET" "$FUZZ_DIR/seeds/$TARGET" \
-            -- -max_total_time=3600 -max_len=16384
+            -- -max_total_time=3600 -max_len="$MAX_LEN"
       - name: Keep the input of a crash
         if: failure()
         uses: actions/upload-artifact@v7

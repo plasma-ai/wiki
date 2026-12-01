@@ -51,18 +51,20 @@ pub struct RepairOptions {
     pub order: bool,
 }
 
-/// Why a repair of a block writes none.
+/// Why a writer of a block, or the check of a repair, gives no answer
+/// where v1 raises.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RepairError {
-    /// The first line of the field of a key the repair edits holds no colon,
-    /// where v1 raises `IndexError`.
+    /// The first line of the field of a key a writer edits, or the check of
+    /// a repair reads, holds no colon, where v1 raises `IndexError`.
     ///
     /// The field spans no line where its key line is the last line of a
     /// block with no closing fence. It also starts a line early in a closed
     /// block a planner repairs, where the first line of the body opens with
-    /// three byte order marks or more: the repair strips one and the strict
-    /// reader one more, and the mark left opens the body, so every key line
-    /// the reader names is the line above it.
+    /// two byte order marks or more, so every key line the strict reader
+    /// names is the line above it: the repair strips one mark and the reader
+    /// one more, so a repaired block keeps the shift where the line opens
+    /// with three or more.
     #[error("the field of {0:?} holds no key line")]
     NoKeyLine(String),
 }
@@ -261,10 +263,7 @@ impl Frontmatter {
             block = block.splice(name_end..name_end, "desc: ...\n");
         }
         for (key, before) in [("created", Some("updated")), ("updated", None)] {
-            if let Some(field) = block.field_text(key) {
-                key_line(field, key)?;
-            }
-            block = block.fill_stamp(key, now, before);
+            block = block.fill_stamp(key, now, before)?;
         }
         for (key, unset) in [("category", options.category), ("title", options.title)] {
             if !unset {
@@ -384,8 +383,11 @@ impl Frontmatter {
 
     /// Returns the block with its `updated` stamp written as `now`, as
     /// [`Self::restamp`] writes a stamp.
-    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
-    pub fn restamp_updated(&self, now: &str) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RepairError::NoKeyLine`] where [`Self::restamp`] does.
+    pub fn restamp_updated(&self, now: &str) -> Result<Self, RepairError> {
         self.restamp("updated", now)
     }
 
@@ -404,19 +406,19 @@ impl Frontmatter {
     /// ([`quote`]), and is written as it stands, so a backslash a timestamp
     /// format holds is written as one.
     ///
-    /// `self` is a block that closes with its fence, as a page's block
-    /// does. A field whose key line is the last line of a block with no
-    /// closing fence spans no line, and the block is returned as it is. So
-    /// is a field whose first line holds no colon in a closed block whose
-    /// body a line of byte order marks opens ([`Self::repair`]), which a
-    /// planner restamps once it has repaired it. v1 raises `IndexError` on
-    /// both, so a planner tests the field's first line for a colon first.
+    /// # Errors
+    ///
+    /// Returns [`RepairError::NoKeyLine`] where the first line of the field
+    /// of `key` holds no colon, as v1 raises `IndexError`: a field whose key
+    /// line is the last line of a block with no closing fence, which spans
+    /// no line, and a field of a closed block whose body a line of byte
+    /// order marks opens ([`Self::repair`]), which a planner restamps once
+    /// it has repaired it.
     ///
     /// # Panics
     ///
     /// Panics where [`Self::field_span`] does on `key`.
-    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
-    pub fn restamp(&self, key: &str, now: &str) -> Self {
+    pub fn restamp(&self, key: &str, now: &str) -> Result<Self, RepairError> {
         let Some(span) = self.field_span(key) else {
             return self.fill_stamp(key, now, None);
         };
@@ -428,13 +430,13 @@ impl Frontmatter {
             .strip_suffix('\r')
             .map_or((indicator, "\n"), |indicator| (indicator, "\r\n"));
         if !indicator.contains(':') {
-            return self.clone();
+            return Err(RepairError::NoKeyLine(key.to_owned()));
         }
         let (tail, comments) = grammar::field_comments(indicator, body);
         let properties = grammar::properties(indicator);
         let now = quote(now);
         let stamp = format!("{key}: {properties}{now}{tail}{eol}{comments}");
-        self.splice(span, &stamp)
+        Ok(self.splice(span, &stamp))
     }
 
     /// Returns the block with the stamp of `key` written as `now` where the
@@ -450,32 +452,36 @@ impl Frontmatter {
     /// and else on the line [`Self::block_end`] names. `now` is quoted and
     /// written as [`Self::restamp`] writes it.
     ///
-    /// `self` is a block that closes with its fence, as a page's block
-    /// does. A field whose key line is the last line of a block with no
-    /// closing fence spans no line, and the block is returned as it is.
+    /// # Errors
+    ///
+    /// Returns [`RepairError::NoKeyLine`] where the first line of the field
+    /// of `key` holds no colon, as [`Self::restamp`] does.
     ///
     /// # Panics
     ///
     /// Panics where [`Self::field_span`] does on `key` or `before`.
-    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
-    pub fn fill_stamp(&self, key: &str, now: &str, before: Option<&str>) -> Self {
+    pub fn fill_stamp(
+        &self,
+        key: &str,
+        now: &str,
+        before: Option<&str>,
+    ) -> Result<Self, RepairError> {
         if let Some(span) = self.field_span(key) {
-            let field = &self.as_str()[span.clone()];
-            let (indicator, body) = field.split_once('\n').unwrap_or((field, ""));
-            if !indicator.contains(':') || !grammar::is_valueless(indicator, body, Nulls::Blank) {
-                return self.clone();
+            let (indicator, body) = key_line(&self.as_str()[span.clone()], key)?;
+            if !grammar::is_valueless(indicator, body, Nulls::Blank) {
+                return Ok(self.clone());
             }
             let (tail, comments) = grammar::field_comments(indicator, body);
             let properties = grammar::properties(indicator);
             let now = quote(now);
             let stamp = format!("{key}: {properties}{now}{tail}\n{comments}");
-            return self.splice(span, &stamp);
+            return Ok(self.splice(span, &stamp));
         }
         let at = before
             .and_then(|before| self.field_span(before))
             .map_or_else(|| self.block_end(), |span| span.start);
         let now = quote(now);
-        self.splice(at..at, &format!("{key}: {now}\n"))
+        Ok(self.splice(at..at, &format!("{key}: {now}\n")))
     }
 
     /// Returns the block with the field `title: value` on the line after the
@@ -541,7 +547,7 @@ pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -
         format!("updated: {}", quote(updated)),
         "---".to_owned(),
     ]);
-    Frontmatter::new(&lines.join("\n"))
+    Frontmatter::new(lines.join("\n"))
 }
 
 /// Returns whether the repair that wrote `after` from `before` broke the
@@ -560,23 +566,28 @@ pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -
 ///
 /// `before` is a block a planner repairs: one that closes with its fence,
 /// and that is neither a mapping no writer can address nor valid YAML that
-/// is no mapping, which a planner keeps as it is written. v1 may read the
-/// field of a quoted value the tool owns with no colon on its first line
-/// and split its key line past its end, where the check scans no line of
-/// that value and v1 raises `IndexError`. It does so in a block no planner
-/// repairs, and in one a planner does: one whose body opens with a line of
-/// two byte order marks or more, where the strict reader names each key
-/// line of `before` at the line above it, as with a quoted `name` below a
-/// line of two marks. So a planner that answers as v1 does tests for that
-/// split before it calls the check.
-pub fn repair_breaks_frontmatter(before: &Frontmatter, after: &Frontmatter) -> bool {
+/// is no mapping, which a planner keeps as it is written.
+///
+/// # Errors
+///
+/// Returns [`RepairError::NoKeyLine`] where the check reads the field of a
+/// quoted value the tool owns whose first line holds no colon, before a
+/// value it reads earlier folds a line in, as v1 raises `IndexError`. It
+/// does so in a block no planner repairs, and in one a planner does: one
+/// whose body opens with a line of two byte order marks or more, where the
+/// strict reader names each key line of `before` at the line above it, as
+/// with a quoted `name` below a line of two marks.
+pub fn repair_breaks_frontmatter(
+    before: &Frontmatter,
+    after: &Frontmatter,
+) -> Result<bool, RepairError> {
     let read = before.block();
     let written = after.block();
     if !written.issues.is_empty() && read.issues.is_empty() {
-        return true;
+        return Ok(true);
     }
     if written.kind == BlockKind::Invalid {
-        return false;
+        return Ok(false);
     }
     let mut required = WRITTEN.to_vec();
     if read.kind == BlockKind::Mapping {
@@ -589,8 +600,8 @@ pub fn repair_breaks_frontmatter(before: &Frontmatter, after: &Frontmatter) -> b
                 Some(FieldValue::Scalar(scalar))
                     if matches!(scalar.style, ScalarStyle::DoubleQuoted | ScalarStyle::SingleQuoted)
             );
-            if quoted && folds_structure(before.field_text(key).unwrap_or_default()) {
-                return true;
+            if quoted && folds_structure(key, before.field_text(key).unwrap_or_default())? {
+                return Ok(true);
             }
         }
     } else {
@@ -599,21 +610,25 @@ pub fn repair_breaks_frontmatter(before: &Frontmatter, after: &Frontmatter) -> b
         let read_keys = before.as_str().split('\n').filter_map(grammar::key_of);
         required.extend(read_keys.filter(|key| !REMOVED.contains(key)));
     }
-    required.iter().any(|key| written.field(key).is_none())
+    Ok(required.iter().any(|key| written.field(key).is_none()))
 }
 
 /// Returns whether the quoted value a field opens on its key line, left
 /// open there, folds a line shaped as a key or as a sequence item into
 /// itself before a line closes it.
 ///
-/// `field` is the text of a field, its key line and the lines below it,
-/// such as [`Frontmatter::field_text`] gives. A key line with no colon
-/// opens no value, and folds nothing.
-pub fn folds_structure(field: &str) -> bool {
+/// `field` is the text of the field of `key`, its key line and the lines
+/// below it, such as [`Frontmatter::field_text`] gives.
+///
+/// # Errors
+///
+/// Returns [`RepairError::NoKeyLine`] where the key line holds no colon, as
+/// v1 raises `IndexError`.
+pub fn folds_structure(key: &str, field: &str) -> Result<bool, RepairError> {
     let mut lines = field.split('\n');
     let key_line = lines.next().unwrap_or_default();
     let Some((_, after_colon)) = key_line.split_once(':') else {
-        return false;
+        return Err(RepairError::NoKeyLine(key.to_owned()));
     };
     let value = patterns::PROPERTIES_THEN_SPACE_OR_END.sub_with(text::strip(after_colon), |_| "");
     let Some(quote) = value
@@ -621,22 +636,22 @@ pub fn folds_structure(field: &str) -> bool {
         .next()
         .filter(|char| matches!(char, '"' | '\''))
     else {
-        return false;
+        return Ok(false);
     };
     if grammar::quote_close(&value).is_some() {
-        return false;
+        return Ok(false);
     }
     for line in lines {
         let keyed = patterns::KEYED_LINE.match_start(line).is_some();
         let item = patterns::ITEM_LINE.match_start(line).is_some();
         if keyed || item {
-            return true;
+            return Ok(true);
         }
         if grammar::quote_close(&format!("{quote}{}", text::strip(line))).is_some() {
             break;
         }
     }
-    false
+    Ok(false)
 }
 
 /// Returns the key line of `field`, the field of `key`, and the lines below

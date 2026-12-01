@@ -1,10 +1,10 @@
 //! What a strict YAML reader makes of a scalar that states no tag.
 //!
-//! The Python tool reads a block through PyYAML, a loader of YAML 1.1. Its
-//! resolver gives a scalar with no tag the tag of the first pattern its text
-//! matches, or a string's, and its constructor then builds a value under
-//! that tag, or raises. The engine keeps a scalar as its text and builds
-//! nothing: [`ScalarTag::resolve`] is the resolver, and [`ScalarTag::construct`] answers
+//! v1 reads a block through PyYAML, a loader of YAML 1.1. Its resolver gives a
+//! scalar with no tag the tag of the first pattern its text matches, or a
+//! string's, and its constructor then builds a value under that tag, or raises.
+//! The engine keeps a scalar as its text and builds nothing:
+//! [`ScalarTag::resolve`] is the resolver, and [`ScalarTag::construct`] answers
 //! whether the constructor would raise.
 
 use wiki_pytext::re::Match;

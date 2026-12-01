@@ -15,8 +15,9 @@ use crate::re::translate::Dollar;
 use crate::repr::py_repr;
 use crate::unicode;
 
-/// The size, in bytes, past which a compiled native pattern is refused, and
-/// the size the cache of its lazy automaton may grow to.
+/// The size, in bytes, past which a compiled native pattern is refused, or a
+/// form fitted to a text is passed over for the exact one, and the size the
+/// cache of its lazy automaton may grow to.
 const SIZE_LIMIT: usize = 100 * (1 << 20);
 
 /// The deepest nesting of groups the gateway compiles. One level translates
@@ -102,10 +103,13 @@ impl Pattern {
         let engine = pattern
             .compile(Form::EXACT, SIZE_LIMIT)
             .map_err(|error| CompileError::Native(Box::new(error)))?;
-        // NOTE: Every other form is compiled without a size limit, when it is
-        // first asked for. This one holds each construct of the pattern in its
-        // largest spelling, so what it accepts no other form fails. The cell is
-        // new, so `set` cannot fail.
+        // NOTE: Every other form is compiled when it is first asked for. The
+        // exact form under another anchor differs from this one only at its
+        // ends, so it takes no size limit. A form fitted to a text takes this
+        // one's limit and falls back to the exact form past it: the
+        // backtracking engine keeps a counted repeat of a hard body as a loop,
+        // where the automaton the fitted form runs on unrolls it, so the fitted
+        // form can be far the larger. The cell is new, so `set` cannot fail.
         let _ = pattern.forms[Form::EXACT.slot(&pattern.tree)].set(Some(engine));
         Ok(pattern)
     }
@@ -430,8 +434,13 @@ impl Pattern {
         [fitted, exact]
             .into_iter()
             .find_map(|form| {
+                let size_limit = if form == exact {
+                    usize::MAX
+                } else {
+                    SIZE_LIMIT
+                };
                 self.forms[form.slot(&self.tree)]
-                    .get_or_init(|| self.compile(form, usize::MAX).ok())
+                    .get_or_init(|| self.compile(form, size_limit).ok())
                     .as_ref()
             })
             .expect("every form of a pattern should compile once its largest form has")
@@ -1070,6 +1079,23 @@ mod tests {
         let pattern = Pattern::new(pattern, Flags::default())?;
         let engine = pattern.engine(Anchor::Search, text);
         assert_eq!(matches!(engine, Engine::Backtracking(_)), backtracks);
+        Ok(())
+    }
+
+    /// Checks that a form fitted to the text that is past the size limit is
+    /// passed over for the exact one: the automaton unrolls a counted repeat
+    /// of a word boundary or an end, which the backtracking engine keeps as a
+    /// loop, so the exact form compiles under the limit and the fitted one
+    /// would not.
+    #[test_case(r"(?:\w{1,255}\b){1,50}"; "word boundary")]
+    #[test_case(r"(?:\w{1,255}$){1,50}"; "end")]
+    fn a_fitted_form_past_the_size_limit_falls_back_to_the_exact_one(
+        pattern: &str,
+    ) -> anyhow::Result<()> {
+        let pattern = Pattern::new(pattern, Flags::default())?;
+        let engine = pattern.engine(Anchor::Search, "abc");
+        assert!(matches!(engine, Engine::Backtracking(_)));
+        assert!(pattern.is_match("abc"));
         Ok(())
     }
 

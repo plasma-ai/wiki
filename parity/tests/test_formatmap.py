@@ -421,6 +421,13 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
             'the same text',
         ),
         ('probe = "key_line"', 'probe = "LEADING_X"', 'stands for another home'),
+        (
+            'probe = "LEADING_X"\n',
+            'probe = "LEADING_X"\n\n[[pattern]]\nliteral = \'^y\'\n'
+            'sites = ["wiki.core.format.read"]\n'
+            'rust = "wiki_format::patterns::LEADING_X"\nprobe = "LEADING_X"\n',
+            'stands for another row',
+        ),
     ],
     ids=[
         'key',
@@ -461,6 +468,7 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         'rewrite alone',
         'twice',
         'shared probe',
+        'shared name',
     ],
 )
 def test_map_that_breaks_a_rule_is_refused(
