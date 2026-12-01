@@ -50,10 +50,11 @@ impl TzInfo {
     /// Returns [`ZoneInfoError::InvalidKey`] for a key `zoneinfo` refuses,
     /// [`ZoneInfoError::NotFound`] for a key no folder holds a file of,
     /// [`ZoneInfoError::Unreadable`] for a file that does not read,
-    /// [`ZoneInfoError::InvalidFile`] for one that holds no zone jiff reads,
-    /// [`ZoneInfoError::Damaged`] for one shorter than its headers count, and
-    /// [`ZoneInfoError::Unsupported`] for one `zoneinfo` reads otherwise than
-    /// RFC 8536 in a way the engine does not follow.
+    /// [`ZoneInfoError::InvalidFile`] for one that holds no TZif data as
+    /// `zoneinfo` reads its headers, [`ZoneInfoError::Unsupported`] for one
+    /// `zoneinfo` reads otherwise than RFC 8536 in a way the engine does not
+    /// follow, [`ZoneInfoError::Unparsed`] for one jiff refuses, and
+    /// [`ZoneInfoError::Damaged`] for one shorter than its headers count.
     pub fn zoneinfo(key: &str, tzpath: &[PathBuf]) -> Result<Self, ZoneInfoError> {
         if !is_key(key) {
             return Err(ZoneInfoError::InvalidKey {
@@ -71,7 +72,12 @@ impl TzInfo {
             path: path.clone(),
             source,
         })?;
-        let zone = TimeZone::tzif(key, &data).map_err(|source| ZoneInfoError::InvalidFile {
+        match headers(&data) {
+            Headers::None => return Err(ZoneInfoError::InvalidFile { path }),
+            Headers::Otherwise => return Err(ZoneInfoError::Unsupported { path }),
+            Headers::Jiff => {}
+        }
+        let zone = TimeZone::tzif(key, &data).map_err(|source| ZoneInfoError::Unparsed {
             path: path.clone(),
             source,
         })?;
@@ -116,7 +122,9 @@ pub enum ZoneInfoError {
         /// The key.
         key: String,
     },
-    /// The file of the key does not read.
+    /// The file of the key does not read. `zoneinfo` raises the `OSError` of
+    /// the read, which v1 does not catch, so v1 prints Python's own error and
+    /// not the line of a zone it does not know.
     #[error("cannot read the zone file {path:?}")]
     Unreadable {
         /// The file.
@@ -125,22 +133,32 @@ pub enum ZoneInfoError {
         #[source]
         source: io::Error,
     },
-    /// The file of the key holds no zone jiff reads: it is not TZif data, or
-    /// it is data jiff refuses and `zoneinfo` reads, such as a rule in its
-    /// footer that gives another offset than its last transition, a name of
-    /// fewer than three letters in that rule, an offset of 26 hours or more,
-    /// or no abbreviation at all.
+    /// The file of the key holds no TZif data as `zoneinfo` reads its
+    /// headers: a header opens with no TZif magic, or its version byte is
+    /// neither NUL nor an ASCII digit, which `int` refuses. `zoneinfo`
+    /// raises a `ValueError`, which v1 reads as a zone it does not know.
     #[error("the file {path:?} holds no zone")]
     InvalidFile {
         /// The file.
         path: PathBuf,
-        /// What the data holds that a zone does not.
+    },
+    /// The file of the key holds TZif data jiff refuses, which `zoneinfo`
+    /// may read, so the engine refuses it: such as a rule in its footer that
+    /// gives another offset than its last transition, a name of fewer than
+    /// three letters in that rule, an offset of 26 hours or more, or no
+    /// abbreviation at all.
+    #[error("the file {path:?} holds TZif data the engine does not read")]
+    Unparsed {
+        /// The file.
+        path: PathBuf,
+        /// What jiff refuses the data for.
         #[source]
         source: jiff::Error,
     },
     /// The file of the key holds data jiff reads and the counts of its
-    /// headers do not fit: data that `zoneinfo` takes for damaged, as it
-    /// takes a file jiff does not read.
+    /// headers do not fit. `zoneinfo` reads such data short, and Python's
+    /// `struct` raises an error v1 does not catch, so v1 prints Python's own
+    /// error and not the line of a zone it does not know.
     #[error("the file {path:?} is shorter than its headers count")]
     Damaged {
         /// The file.
@@ -148,7 +166,11 @@ pub enum ZoneInfoError {
     },
     /// The file of the key is one `zoneinfo` reads otherwise than RFC 8536,
     /// in a way the engine does not follow, so the engine refuses it. Its
-    /// first local time type is daylight time, and a later type that is not
+    /// first header is of version 1 by the digit `1`, where `zoneinfo` reads
+    /// the first block and jiff the second; or its second header is of a
+    /// version below 2 and a rule follows the second block, which `zoneinfo`
+    /// does not read and jiff does. Its first local time type is daylight
+    /// time, and a later type that is not
     /// has another offset: `zoneinfo` gives that later type's offset to an
     /// instant before the first transition, and the first type's to the
     /// local time it writes near that transition. A transition sets the clock
@@ -188,6 +210,76 @@ fn is_key(key: &str) -> bool {
         parts.nth(1);
     }
     parts.all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// What `zoneinfo` makes of the headers of TZif data, beside jiff, which
+/// reads the second block and its footer for any version byte but NUL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Headers {
+    /// No TZif data.
+    None,
+    /// Another block than jiff reads, or no footer where jiff reads a rule.
+    Otherwise,
+    /// What jiff reads, as far as the data holds it.
+    Jiff,
+}
+
+/// Returns what `zoneinfo` makes of the headers of the data `data`, read as
+/// `_TZifHeader.from_file` reads each, before any of the data after them.
+/// The version of a header is 1 for a NUL byte and the digit for an ASCII
+/// digit, and `int` refuses any other byte. A first header of version 1 has
+/// `zoneinfo` read the first block with no footer; any other has it read
+/// the second block, and the footer after it where the second header is of
+/// version 2 or later.
+fn headers(data: &[u8]) -> Headers {
+    let Some(first) = version(data, 0) else {
+        return Headers::None;
+    };
+    if first == 1 {
+        return if data.get(4) == Some(&0) {
+            Headers::Jiff
+        } else {
+            Headers::Otherwise
+        };
+    }
+    // NOTE: Where the first header's counts do not read, or pass what
+    // `zoneinfo` reads as a signed count, it never finds the second header
+    // where jiff looks for it, and jiff refuses the data.
+    let Some(second) = Counts::read(data, 0)
+        .filter(Counts::signed)
+        .and_then(|counts| counts.size(4))
+        .and_then(|size| HEADER.checked_add(size))
+    else {
+        return Headers::Jiff;
+    };
+    let Some(later) = version(data, second) else {
+        return Headers::None;
+    };
+    if later >= 2 {
+        return Headers::Jiff;
+    }
+    let footer = Counts::read(data, second)
+        .and_then(|counts| counts.size(8))
+        .and_then(|size| second.checked_add(HEADER)?.checked_add(size));
+    match footer.and_then(|footer| data.get(footer..)) {
+        Some(rest) if rest.starts_with(b"\n") && !rest.starts_with(b"\n\n") => Headers::Otherwise,
+        _ => Headers::Jiff,
+    }
+}
+
+/// Returns the version `zoneinfo` reads from the header at `at` of `data`,
+/// or `None` where no TZif magic opens it or its version byte is missing or
+/// one `int` refuses.
+fn version(data: &[u8], at: usize) -> Option<u8> {
+    let header = data.get(at..)?;
+    if !header.starts_with(b"TZif") {
+        return None;
+    }
+    match *header.get(4)? {
+        0 => Some(1),
+        byte @ b'0'..=b'9' => Some(byte - b'0'),
+        _ => None,
+    }
 }
 
 /// Returns how `zoneinfo` reads the TZif data `data`, which jiff has read,
@@ -396,6 +488,21 @@ impl Counts {
             types: count(4)?,
             chars: count(5)?,
         })
+    }
+
+    /// Returns whether `zoneinfo` reads each count as it is, as a signed
+    /// 32-bit number.
+    fn signed(&self) -> bool {
+        [
+            self.ut,
+            self.standard,
+            self.leaps,
+            self.times,
+            self.types,
+            self.chars,
+        ]
+        .into_iter()
+        .all(|count| i32::try_from(count).is_ok())
     }
 
     /// Returns the bytes of the block the counts are of, with times of

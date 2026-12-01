@@ -2813,25 +2813,31 @@ turns on something its arguments do not hold shows as a difference.
   the year, the month, the day, the hour, the minute and the second, the offset
   from UTC in microseconds or null, and the text `strftime` writes it in again.
   `strptime_pattern` takes `format` and returns the pattern `strptime` reads a
-  text of it by. v1 reads every failure of these calls alike, so each answers
-  null where Python raises: a key `zoneinfo` refuses or finds no zone for, an
-  instant outside the years `datetime` holds, a text that does not read and a
-  format that names a directive twice. An engine finds a zone on the folders
-  `PYTHONTZPATH` names, or where it is not set on those the interpreter is built
-  with, as `zoneinfo` does, so on one host both sides read one file; a key no
-  folder holds a file of is a refusal, which the judge excuses where it finds no
-  such file either. An engine may also refuse a zone file that `zoneinfo` reads
-  otherwise than RFC 8536: one whose first local time type is daylight time
-  while a later type that is not has another offset, which `zoneinfo` reads in
-  two ways at once before its first transition; one with a transition that sets
-  the clock back by more than the time since the one before it, or with two in a
-  row that set it back where the local times the first repeats reach the smaller
-  wall-clock time of the second, where `zoneinfo` writes the offset of another
-  type than the instant's; and one with a daylight type a day or more from
-  standard time, by the transitions around it, where `zoneinfo` fails. It may
-  also refuse a format whose pattern is past its regex engine's size limit. The
-  judge excuses none of them: no file of the IANA database and no drawn format
-  is such.
+  text of it by. v1 reads these failures alike, so each answers null where
+  Python raises: a key `zoneinfo` refuses or finds no zone for, an instant
+  outside the years `datetime` holds, a text that does not read and a format
+  that names a directive twice. A zone file that does not read, or that is
+  shorter than its headers count, is where v1 does not: it prints Python's own
+  error, an `OSError` or `struct`'s error, and the reference side answers null
+  for the `OSError` alone. An engine finds a zone on the folders `PYTHONTZPATH`
+  names, or where it is not set on those the interpreter is built with, as
+  `zoneinfo` does, so on one host both sides read one file; a key no folder
+  holds a file of is a refusal, which the judge excuses where it finds no such
+  file either. An engine may also refuse a zone file that `zoneinfo` reads
+  otherwise than RFC 8536: one whose first header is of version 1 by the digit
+  `1`, where `zoneinfo` reads the first block, or whose second header is of a
+  version below 2 over a footer that holds a rule, which `zoneinfo` does not
+  read; one whose first local time type is daylight time while a later type that
+  is not has another offset, which `zoneinfo` reads in two ways at once before
+  its first transition; one with a transition that sets the clock back by more
+  than the time since the one before it, or with two in a row that set it back
+  where the local times the first repeats reach the smaller wall-clock time of
+  the second, where `zoneinfo` writes the offset of another type than the
+  instant's; and one with a daylight type a day or more from standard time, by
+  the transitions around it, where `zoneinfo` fails. It may also refuse a file
+  its own reader of TZif data refuses, which `zoneinfo` may read, and a format
+  whose pattern is past its regex engine's size limit. The judge excuses none of
+  them: no file of the IANA database and no drawn format is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1

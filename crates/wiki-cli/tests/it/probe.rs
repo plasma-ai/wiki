@@ -1243,9 +1243,10 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
 /// Checks one answer of each timestamp function, each CPython 3.14.6's under
 /// the same search path: a zone read from the folder `PYTHONTZPATH` names, a
 /// refusal of a key no folder holds a file of, the failures of a key
-/// `zoneinfo` refuses, of a file that holds no zone and of an instant past
-/// the years Python holds, a stamp of digits of two scripts, and a request
-/// the probe does not take for a format v1 does not take.
+/// `zoneinfo` refuses, of a file that holds no zone, of one whose version
+/// byte is no digit and of an instant past the years Python holds, a
+/// refusal of a file jiff refuses, a stamp of digits of two scripts, and a
+/// request the probe does not take for a format v1 does not take.
 #[test]
 fn a_timestamp_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1260,8 +1261,16 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
     }
     zone.extend(20_700_i32.to_be_bytes());
     zone.extend(b"\x00\x00ABC\x00");
-    fs::write(zones.join("Parity/Zone"), zone)?;
+    fs::write(zones.join("Parity/Zone"), &zone)?;
     fs::write(zones.join("Parity/Text"), "no zone")?;
+    // The same zone under a version byte that is no digit, and with no
+    // abbreviation, which jiff refuses and `zoneinfo` reads.
+    let mut lettered = zone.clone();
+    lettered[4] = b'A';
+    fs::write(zones.join("Parity/Lettered"), lettered)?;
+    let mut bare = zone[..zone.len() - 4].to_vec();
+    bare[43] = 0;
+    fs::write(zones.join("Parity/Bare"), bare)?;
     let requests = [
         r#"{"name": "strftime", "args": {"format": "%Y-%m-%dT%H:%M:%S%z", "instant": 0, "zone": "Parity/Zone"}}"#,
         r#"{"name": "strftime", "args": {"format": "%Y-%m-%d %z %%", "instant": 253402300799, "zone": null}}"#,
@@ -1270,6 +1279,8 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
         r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/None"}}"#,
         r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/../Parity/Zone"}}"#,
         r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/Text"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/Lettered"}}"#,
+        r#"{"name": "strftime", "args": {"format": "%Y", "instant": 0, "zone": "Parity/Bare"}}"#,
         r#"{"name": "strptime", "args": {"data_string": "٢٠٢٣-11-25t22:14 +05:30:15.5", "format": "%Y-%m-%dT%H:%M %z"}}"#,
         r#"{"name": "strptime", "args": {"data_string": "02-29", "format": "%m-%d"}}"#,
         r#"{"name": "strptime", "args": {"data_string": "19991999", "format": "%Y%Y"}}"#,
@@ -1289,6 +1300,8 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
     {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
     {"returned":null}
     {"returned":null}
+    {"returned":null}
+    {"refused":"the file \"[ROOT]/work/zones/Parity/Bare\" holds TZif data the engine does not read: invalid 32-bit TZif header: expected number of time zone abbreviations to be at least 1"}
     {"returned":[[2023,11,25,22,14,0],19815500000,"2023-11-25T22:14 +053015.500000"]}
     {"returned":null}
     {"returned":null}

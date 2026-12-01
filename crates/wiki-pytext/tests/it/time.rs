@@ -17,6 +17,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::thread;
 
+use anyhow::Context as _;
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::time;
@@ -212,6 +213,69 @@ fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
         matches!(zone, Err(ZoneInfoError::Unsupported { .. })),
         "{zone:?}"
     );
+    Ok(())
+}
+
+/// A rule of daylight time from the 100th to the 200th day of the year,
+/// five hours east of UTC otherwise, which `zoneinfo` reads only after a
+/// second header of version 2 or later.
+const RULE: &str = "ABC-5XYZ-6,J100,J200";
+
+/// What `zoneinfo` makes of a zone file, as the engine answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// A zone, which writes the instant of the test as the stamp.
+    Stamp(&'static str),
+    /// No zone: `zoneinfo` raises a `ValueError`.
+    NoZone,
+    /// A zone `zoneinfo` reads otherwise than jiff, which the engine
+    /// refuses.
+    Refused,
+}
+
+/// Checks that a zone file is read by the versions of its headers as
+/// `zoneinfo` reads them: a version byte that is no digit, in either header,
+/// gives no zone; a first header of version 1 by its digit, where `zoneinfo`
+/// reads the first block, and a second header of a version below 2 over a
+/// rule, which `zoneinfo` does not read, are refused; and the other digits
+/// read as `zoneinfo` reads them.
+#[test_case(b'A', b'2', "", Read::NoZone; "a letter in the first header")]
+#[test_case(b'2', b'A', "", Read::NoZone; "a letter in the second header")]
+#[test_case(b'1', b'2', RULE, Read::Refused; "the digit 1 in the first header")]
+#[test_case(b'2', 0, RULE, Read::Refused; "NUL in the second header over a rule")]
+#[test_case(b'2', b'0', RULE, Read::Refused; "the digit 0 in the second header over a rule")]
+#[test_case(b'2', b'1', RULE, Read::Refused; "the digit 1 in the second header over a rule")]
+#[test_case(b'0', b'2', RULE, Read::Stamp("2033-05-18T09:33:20+0600"); "the digit 0 in the first header")]
+#[test_case(b'9', b'1', "", Read::Stamp("2033-05-18T08:33:20+0500"); "the digit 1 in the second header over no rule")]
+fn a_zone_file_is_read_by_the_versions_zoneinfo_reads(
+    first: u8,
+    second: u8,
+    footer: &str,
+    expected: Read,
+) -> TestResult {
+    let mut data = tzif(
+        &[(TRANSITION, 1)],
+        &[(3_600, false), (18_000, false)],
+        Some(footer),
+    );
+    let later = data
+        .windows(4)
+        .rposition(|window| window == b"TZif")
+        .context("the data should hold a second header")?;
+    data[4] = first;
+    data[later + 4] = second;
+    let folder = tempfile::tempdir()?;
+    fs::write(folder.path().join("Zone"), data)?;
+    let read = match TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
+        Ok(tz) => {
+            let moment = DateTime::fromtimestamp(2 * TRANSITION, &tz)?;
+            Read::Stamp(moment.strftime(&Format::new(STAMP)?)?.leak())
+        }
+        Err(ZoneInfoError::InvalidFile { .. }) => Read::NoZone,
+        Err(ZoneInfoError::Unsupported { .. }) => Read::Refused,
+        Err(error) => return Err(error.into()),
+    };
+    assert_eq!(read, expected);
     Ok(())
 }
 
