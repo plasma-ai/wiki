@@ -599,9 +599,11 @@ const PAST_INT: &str = "Exceeds the limit (4300 digits) for integer string conve
 /// `ValueError`, at the step Python reads it: a count at the limit reads, a
 /// zero counts as a digit, the first count is checked before the second is
 /// read, a brace that does not close is no count, a condition is read before
-/// it is checked, and a named character before the number is refused.
+/// it is checked, and a named character before the number is refused. The
+/// hints of a pattern raise the same error, before a hint the parse reached.
 #[test_case(&format!("a{{{}}}", "1".repeat(4_300)), Some("the repetition number is too large"); "a count at the limit")]
 #[test_case(&format!("a{{{}}}", "1".repeat(4_301)), Some(PAST_INT); "a count past the limit")]
+#[test_case(&format!("[[a]a{{{}}}", "1".repeat(4_301)), Some(PAST_INT); "a count past the limit after a hint")]
 #[test_case(&format!("a{{{}1}}", "0".repeat(4_300)), Some(PAST_INT); "zeros before a count")]
 #[test_case(&format!("a{{99999999999,{}}}", "1".repeat(4_301)), Some("the repetition number is too large"); "a first count past its range")]
 #[test_case(&format!("a{{5,{}}}", "1".repeat(4_301)), Some(PAST_INT); "a second count past the limit")]
@@ -615,6 +617,10 @@ fn a_number_past_the_limit_of_int_raises_as_python_does(pattern: &str, error: Op
     assert_eq!(said.as_deref(), error);
     assert_eq!(
         matches!(compiled, Err(CompileError::Digits(4_301))),
+        error == Some(PAST_INT)
+    );
+    assert_eq!(
+        matches!(re::hints(pattern), Err(CompileError::Digits(4_301))),
         error == Some(PAST_INT)
     );
 }

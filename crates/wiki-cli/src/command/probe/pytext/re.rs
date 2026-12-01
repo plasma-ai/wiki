@@ -172,12 +172,10 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
     let texts = arguments.texts("texts")?;
-    // NOTE: v1 reads the hints first, by a compile under no flag that raises
-    // where the number is too long, before any compile under the flags.
-    if let Err(error @ CompileError::Digits(_)) = Pattern::new(source, Flags::default()) {
-        return Ok(uncompiled(&error));
-    }
-    let hints: Vec<&str> = re::hints(source).into_iter().map(line).collect();
+    let hints: Vec<&str> = match re::hints(source) {
+        Ok(hints) => hints.into_iter().map(line).collect(),
+        Err(error) => return Ok(uncompiled(&error)),
+    };
     let pattern = match Pattern::new(source, flags) {
         Ok(pattern) => pattern,
         Err(CompileError::Invalid { .. }) => {

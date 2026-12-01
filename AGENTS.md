@@ -955,26 +955,28 @@ full-text table, so a binary whose C code does not work leaves none.
   `--ignore-case` asks, and asks `LineSearch::try_is_match` of each line;
   `naming.pattern` of the settings is compiled under no flag and asks
   `try_fullmatch` of each page name; and the hint lines `match` prints come from
-  `re::hints`, which reads the warnings of the same parse under no flag. Both
-  searches are the fallible ones, since the pattern and the text are the user's.
-  A `LineSearch` first asks its line filter, the pattern with `\b`, `\B` and
-  each lookaround, with what it holds, left out, which the automaton runs on any
-  text and which matches every line the pattern matches; only a line the filter
-  hits is searched with the pattern, so a lookaround or a spelled `\b` costs
-  only the lines that hold what the pattern looks for. The filter keeps the
-  anchors, so it refuses a line where the pattern's anchor does, and reads a `$`
-  outside the multiline flag as the end of the text, so a line that ends in a
-  newline is searched without it. A pattern with a backreference, or with none
-  of `\b`, `\B` and the lookarounds, whose filter would be itself, or whose
-  filter the automaton does not compile, is searched without one. The probe
-  answers for the three under one name, `regex_verdict`, which the three rows of
-  the format map share, and answers each line's find with and without the
-  filter, so a filter that changes a verdict shows. A pattern nested deeper than
-  `NESTING_LIMIT` (20 levels) is refused, since one level more would not compile
-  in every form on the backtracking engine, and the parser reads no deeper than
-  `PARSE_LIMIT` (100 levels), its stack bound; a change to either moves the
-  judge's constants and the tests that pin both sides of each in the same
-  commit.
+  `re::hints`, which reads the warnings of the same parse under no flag and
+  returns the `ValueError` of a number longer than `int` reads
+  (`CompileError::Digits`) in place of any hint, so `match` prints that error
+  before any hint line, as v1 does. Both searches are the fallible ones, since
+  the pattern and the text are the user's. A `LineSearch` first asks its line
+  filter, the pattern with `\b`, `\B` and each lookaround, with what it holds,
+  left out, which the automaton runs on any text and which matches every line
+  the pattern matches; only a line the filter hits is searched with the pattern,
+  so a lookaround or a spelled `\b` costs only the lines that hold what the
+  pattern looks for. The filter keeps the anchors, so it refuses a line where
+  the pattern's anchor does, and reads a `$` outside the multiline flag as the
+  end of the text, so a line that ends in a newline is searched without it. A
+  pattern with a backreference, or with none of `\b`, `\B` and the lookarounds,
+  whose filter would be itself, or whose filter the automaton does not compile,
+  is searched without one. The probe answers for the three under one name,
+  `regex_verdict`, which the three rows of the format map share, and answers
+  each line's find with and without the filter, so a filter that changes a
+  verdict shows. A pattern nested deeper than `NESTING_LIMIT` (20 levels) is
+  refused, since one level more would not compile in every form on the
+  backtracking engine, and the parser reads no deeper than `PARSE_LIMIT` (100
+  levels), its stack bound; a change to either moves the judge's constants and
+  the tests that pin both sides of each in the same commit.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
