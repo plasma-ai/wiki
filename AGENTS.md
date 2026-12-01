@@ -1015,9 +1015,11 @@ full-text table, so a binary whose C code does not work leaves none.
   in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
   takes absolute paths only, as v1 gives it, and panics on a relative one, which
   Python reads from the working folder. `realpath` takes the working folder,
-  which the configuration module reads where it can be read, since only a
-  relative path needs it. `realpath` reads bytes, so a link whose target is not
-  UTF-8 resolves as in Python; a caller that needs text decides at its boundary.
+  which the configuration module reads once and keeps with the error where it
+  cannot be read, since only a relative path needs it and Python prints that
+  error's own text (`[Errno n] <strerror>`) there. `realpath` reads bytes, so a
+  link whose target is not UTF-8 resolves as in Python; a caller that needs text
+  decides at its boundary.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
