@@ -61,13 +61,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use wiki_pytext::re::Flags;
-    use wiki_pytext::re::Pattern;
 
-    use super::CAPACITY;
-    use super::Store;
+    use super::*;
 
     /// Checks that a key another thread keeps while this one builds its
     /// pattern is returned to both, and leaves a store one short of full as
