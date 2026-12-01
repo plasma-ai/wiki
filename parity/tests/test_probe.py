@@ -50,6 +50,7 @@ __all__ = [
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
     'test_method_is_held_to_its_row_by_its_type',
+    'test_pattern_a_user_writes_is_held_to_its_rows',
     'test_rows_of_the_loader_are_held_to_the_installed_loader',
     'test_pattern_is_held_to_what_re_finds_with_its_text',
     'test_pattern_that_finds_otherwise_shows_the_case',
@@ -274,6 +275,8 @@ def _engine(
     }
     homes.update({f'{name}_checked': rust for name, rust in list(homes.items())})
     homes['repaired'] = homes['repair_frontmatter']
+    # a pattern a user writes is answered as a function, at its rows' home
+    homes['regex_verdict'] = probe.patterns(named)['regex_verdict'].home.rust[0]
     names = tmp_path / 'standin-names.json'
     names.write_text(json.dumps(probe.counterparts(named)), encoding='utf-8')
     # a faithful engine lists a pattern as its row states it, and runs that text
@@ -1025,6 +1028,26 @@ def test_method_is_held_to_its_row_by_its_type(named: formatmap.Map) -> None:
     row = 'wiki_format::frontmatter::Frontmatter::is_nonmapping'
     detail = f"at {read}Block>::is_nonmapping, and the format map names ['{row}']"
     assert findings == [probe.Finding('home', 'is_nonmapping_frontmatter', detail)]
+
+
+def test_pattern_a_user_writes_is_held_to_its_rows(named: formatmap.Map) -> None:
+    """A name the reference side answers as a function is held to the home its pattern rows state.
+
+    ``regex_verdict`` has no function of v1 behind it: the rows of a
+    pattern a user writes state its home. An engine that lists it at
+    another path is not where those rows send it.
+    """
+    known = {'regex_verdict': {}}
+    rows = list(probe.patterns(named)['regex_verdict'].home.rust)
+    listed = {
+        'regex_verdict': {'name': 'regex_verdict', 'rust': rows[0]},
+    }
+    findings, _ = probe.hold(listed, known, named, routes={})
+    assert findings == []
+    listed['regex_verdict']['rust'] = 'wiki_pytext::re::compile'
+    findings, _ = probe.hold(listed, known, named, routes={})
+    detail = f'at wiki_pytext::re::compile, and the format map names {rows}'
+    assert findings == [probe.Finding('home', 'regex_verdict', detail)]
 
 
 def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:

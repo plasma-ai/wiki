@@ -655,6 +655,10 @@ def hold(
     for name, line in listed.items():
         if (name in known) or (name in _charts()):
             home = homes.get(known.get(name, {}).get('checks', name))
+            # a name the reference side answers as a function may stand for
+            # rows of patterns a user writes, which state its home
+            if (home is None) and (name in stated):
+                home = stated[name].home
         elif name in stated:
             home = stated[name].home
             findings.extend(_listed(name, line, stated[name]))
