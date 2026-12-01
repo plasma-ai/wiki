@@ -887,14 +887,16 @@ full-text table, so a binary whose C code does not work leaves none.
   own tests pin only what the oracle cannot show: that no text panics, that a
   value frees what it holds wherever it is dropped, the boundaries of a limit,
   the units of a position, and an invariant the Rust shape adds. A case the
-  differential already compares is not repeated as a Rust test. There are two
+  differential already compares is not repeated as a Rust test. There are three
   exceptions. Coverage is measured on these tests alone, so a module may hold
-  one table that reaches each path of its functions once, with v1's answers. And
-  where a test of v1's is routed to the crate, its cases are a table here. A
-  property test drives the entry point a fuzz target calls, and a fuzz find
-  becomes a fixture under `tests/fixtures/fuzzed/`, with a test that replays
-  every fixture there. A test that calls fallible code returns the `TestResult`
-  of its binary's `tests/it/support.rs` and uses `?`; a table of cases is
+  one table that reaches each path of its functions once, with v1's answers.
+  Where a test of v1's is routed to the crate, its cases are a table here. And a
+  find of a long run of the differential that the pull request's run does not
+  draw at its count is a row of a table, with the oracle's answer. A property
+  test drives the entry point a fuzz target calls, and a fuzz find becomes a
+  fixture under `tests/fixtures/fuzzed/`, with a test that replays every fixture
+  there. A test that calls fallible code returns the `TestResult` of its
+  binary's `tests/it/support.rs` and uses `?`; a table of cases is
   `#[test_case]` attributes, or a slice of a named struct whose test collects
   every wrong row before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the
   file to copy. A helper shared by the test binaries of two crates is written in
