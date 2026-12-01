@@ -545,8 +545,11 @@ pub static NON_PRINTABLE: LazyLock<Pattern> = LazyLock::new(|| {
 /// # Panics
 ///
 /// Panics where the gateway does not compile `text`. A static's text is v1's
-/// or its loader's, which the function differential holds the gateway to, and
-/// a key enters a pattern only through [`re::escape`], as literal text.
+/// or its loader's, which the function differential holds the gateway to. A
+/// key enters a pattern only through [`re::escape`], as literal text, so a
+/// pattern built for a key compiles unless the key is so long, about 514,000
+/// bytes or more, that the automaton built for it is past the gateway's size
+/// limit.
 fn compiled(text: &str, flags: Flags) -> Pattern {
     Pattern::new(text, flags).expect("the gateway should compile a pattern of the page format")
 }
