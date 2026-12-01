@@ -665,8 +665,9 @@ full-text table, so a binary whose C code does not work leaves none.
   recursion limit ported: v1 reaches it only where the interpreter's stack runs
   out, which no fixed depth names, and only behind a tag directive that does not
   decode, which ends the count and not the composer's reading; the composer
-  reads such a block at any depth. libyaml's memory error, which a text meets
-  only past 2 GiB and which v1 does not catch, is a finding on the block.
+  reads such a block at any depth, a difference proposed as registry entry D11.
+  libyaml's memory error, which a text meets only past 2 GiB and which v1 does
+  not catch, is a finding on the block.
 - **A position is a byte offset, and a width is a count of code points.** A
   position that slices a text is a byte offset on a character boundary. A width
   that is compared or added, such as an indentation, a column or the length of a
