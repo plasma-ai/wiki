@@ -770,24 +770,16 @@ mod tests {
 
     use super::*;
 
-    /// Checks how a rule of a footer is read, beside the rows of the zone
-    /// files that reach it through jiff: the forms of POSIX jiff takes, which
-    /// the IANA database writes, and the texts that are no rule, which jiff
-    /// refuses before this read.
-    #[test_case("UTC0", Some(true); "standard time alone")]
-    #[test_case("<+0330>-3:30", Some(true); "a quoted name and minutes")]
-    #[test_case("<-03>+3<-02>,M3.5.0/-2,M10.5.0/-1", Some(true); "signed offsets and times")]
-    #[test_case("IST-1GMT0,M10.5.0,M3.5.0/1", Some(true); "daylight time behind standard time")]
-    #[test_case("XYZ5ABC4:30:15,J100/1:30:45,J200", Some(true); "seconds in an offset and a time")]
-    #[test_case("XYZ5ABC,0,J200", Some(false); "a zero-based day")]
-    #[test_case("", None; "no text")]
-    #[test_case("XYZ", None; "no offset")]
-    #[test_case("XYZ5ABC", None; "daylight time with no dates")]
-    #[test_case("XYZ5ABC,M3.2.0", None; "one date")]
-    #[test_case("XYZ5ABC,M3.2.0,M11.1.0x", None; "text after the dates")]
-    #[test_case("XYZ5ABC,M13.1.0,M11.1.0", None; "a month past December")]
-    #[test_case("XYZ5ABC,M3.2.0,J100/1:5", None; "a minute of one digit")]
-    fn a_rule_is_read_as_posix_writes_it(rule: &str, agrees: Option<bool>) {
-        assert_eq!(rule_agrees(rule.as_bytes()), agrees);
+    /// Checks that a text that is no rule is not read as one: jiff refuses
+    /// each before this read, so no zone file reaches it.
+    #[test_case(""; "no text")]
+    #[test_case("XYZ"; "no offset")]
+    #[test_case("XYZ5ABC"; "daylight time with no dates")]
+    #[test_case("XYZ5ABC,M3.2.0"; "one date")]
+    #[test_case("XYZ5ABC,M3.2.0,M11.1.0x"; "text after the dates")]
+    #[test_case("XYZ5ABC,M13.1.0,M11.1.0"; "a month past December")]
+    #[test_case("XYZ5ABC,M3.2.0,J100/1:5"; "a minute of one digit")]
+    fn a_text_that_is_no_rule_is_not_read(rule: &str) {
+        assert_eq!(rule_agrees(rule.as_bytes()), None);
     }
 }

@@ -135,7 +135,10 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// and daylight time at the offset of standard time; two clocks set back in
 /// a row whose repeated hours do not overlap; two transitions at one
 /// instant; a rule of daylight time as the IANA database writes one, with
-/// no transition and after one; a rule whose first change comes just over
+/// no transition and after one; rules in the other forms of POSIX the IANA
+/// database writes, with a quoted name, signed offsets and times, minutes
+/// and seconds, and daylight time behind standard time; a rule whose first
+/// change comes just over
 /// four days after the last transition; and an offset of a day, which `%z`
 /// does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
@@ -155,6 +158,10 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (3_600, false), (7_200, false)], Some(""), TRANSITION, STAMP, Some("2001-09-09T03:46:40+0200"); "two transitions at one instant")]
 #[test_case(&[], &[(-18_000, false)], Some(USUAL_RULE), 1_688_169_600, STAMP, Some("2023-06-30T20:00:00-0400"); "a rule of daylight time with no transition")]
 #[test_case(&[(TRANSITION, 1)], &[(-18_000, false), (-14_400, true)], Some(USUAL_RULE), 2 * TRANSITION, STAMP, Some("2033-05-17T23:33:20-0400"); "a rule of daylight time after a transition")]
+#[test_case(&[], &[(0, false)], Some("<+0330>-3:30"), 1_688_169_600, STAMP, Some("2023-07-01T03:30:00+0330"); "a rule with a quoted name and minutes")]
+#[test_case(&[], &[(0, false)], Some("<-03>+3<-02>,M3.5.0/-2,M10.5.0/-1"), 1_688_169_600, STAMP, Some("2023-06-30T22:00:00-0200"); "a rule with signed offsets and times")]
+#[test_case(&[], &[(0, false)], Some("IST-1GMT0,M10.5.0,M3.5.0/1"), 1_688_169_600, STAMP, Some("2023-07-01T01:00:00+0100"); "a rule with daylight time behind standard time")]
+#[test_case(&[], &[(0, false)], Some("XYZ5ABC4:30:15,J100/1:30:45,J200"), 1_688_169_600, STAMP, Some("2023-06-30T19:29:45-043015"); "a rule with seconds in an offset and a time")]
 #[test_case(&[(SUMMER_END - 345_601, 1)], &[(7_200, false), (3_600, true)], Some(SUMMER_RULE), SUMMER_END + 1_800, STAMP, Some("2001-07-18T23:30:00+0000"); "a rule that changes the clock just over four days after the last transition")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
