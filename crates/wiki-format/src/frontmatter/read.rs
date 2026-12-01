@@ -212,13 +212,12 @@ impl Frontmatter {
             // their comments, join into the text the search index reads. A
             // mapping the line grammar cannot place has no lines to give.
             FieldValue::Collection => {
-                let Some(text) = self.field_text(key) else {
-                    return Ok(None);
-                };
-                if !text.split('\n').next().unwrap_or_default().contains(':') {
+                let text = self.field_text(key);
+                let key_line = text.map(|text| text.split('\n').next().unwrap_or_default());
+                if key_line.is_some_and(|line| !line.contains(':')) {
                     return Err(ReadFieldError::NoKeyLine(key.to_owned()));
                 }
-                let Some(text) = grammar::collection_text(text) else {
+                let Some(text) = text.and_then(grammar::collection_text) else {
                     return Ok(None);
                 };
                 Cow::Owned(text)

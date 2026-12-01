@@ -177,13 +177,19 @@ fn each_branch_of_the_line_grammar_reads_as_v1_reads() {
     assert_eq!(wrong, Vec::<&str>::new());
 }
 
-/// Checks three answers for a block the strict reader accepts: a collection
-/// is never unset and a ` #` inside a quoted `desc` cuts nothing, as v1
-/// answers, and a collection whose key line, as the composed block places
-/// it, holds no colon fails each reader of the field, where v1 raises.
+/// Checks four answers for a block the strict reader accepts: a collection
+/// is never unset, a ` #` inside a quoted `desc` cuts nothing and a
+/// collection of a mapping the line grammar cannot place reads no value, as
+/// v1 answers, and a collection whose key line, as the composed block
+/// places it, holds no colon fails each reader of the field, where v1
+/// raises.
 #[test]
 fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_fails() {
     assert!(!Frontmatter::new("---\ntags: [x]\n---").is_unset_field("tags"));
+    assert_eq!(
+        Frontmatter::new("---\n{tags: [x]}\n---").read_field("tags"),
+        Ok(None)
+    );
     assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
     let placed_early =
         |key: &str| Frontmatter::new(format!("---\n\u{feff}\u{feff}a: b\n# c\n{key}: [x]\n---"));

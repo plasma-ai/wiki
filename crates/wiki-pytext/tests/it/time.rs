@@ -113,7 +113,10 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// with no transition; the first type before the first transition where
 /// every type is daylight time; daylight time an hour from the standard
 /// time next to it and a day from an earlier one, as a zone that crosses the
-/// date line has; and an offset of a day, which `%z` does not write.
+/// date line has; daylight time next to daylight time, whose offset from
+/// standard time `zoneinfo` takes from the type after it, or from no type,
+/// and daylight time at the offset of standard time; and an offset of a
+/// day, which `%z` does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -124,6 +127,9 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (7_200, true)], Some(""), TRANSITION - 1, STAMP, Some("2001-09-09T02:46:39+0100"); "daylight time before the first transition")]
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (7_200, true)], Some(""), TRANSITION, STAMP, Some("2001-09-09T03:46:40+0200"); "daylight time at the first transition")]
 #[test_case(&[(1_000_000_000, 1), (1_010_000_000, 0), (1_020_000_000, 1), (1_030_000_000, 2), (1_040_000_000, 3), (1_050_000_000, 2)], &[(-39_600, false), (-36_000, true), (46_800, false), (50_400, true)], Some(""), 1_045_000_000, STAMP, Some("2003-02-12T11:46:40+1400"); "daylight time a day from an earlier standard time")]
+#[test_case(&[(TRANSITION, 2), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(3_600, false), (7_200, true), (10_800, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T12:26:40+0200"); "daylight time after daylight time, before standard time")]
+#[test_case(&[(TRANSITION, 2), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 2)], &[(3_600, false), (7_200, true), (10_800, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T12:26:40+0200"); "daylight time between daylight times")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1)], &[(3_600, false), (3_600, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T11:26:40+0100"); "daylight time at the offset of standard time")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(

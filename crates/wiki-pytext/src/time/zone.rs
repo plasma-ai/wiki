@@ -75,11 +75,11 @@ impl TzInfo {
             path: path.clone(),
             source,
         })?;
-        let zone = match reading(&data) {
-            Some(Reading::Rfc) => zone,
-            Some(Reading::Last(offset)) => TimeZone::fixed(offset),
-            Some(Reading::Otherwise) => return Err(ZoneInfoError::Unsupported { path }),
-            None => return Err(ZoneInfoError::Damaged { path }),
+        let read = reading(&data).ok_or_else(|| ZoneInfoError::Damaged { path: path.clone() });
+        let zone = match read? {
+            Reading::Rfc => zone,
+            Reading::Last(offset) => TimeZone::fixed(offset),
+            Reading::Otherwise => return Err(ZoneInfoError::Unsupported { path }),
         };
         Ok(Self { zone })
     }
@@ -235,14 +235,8 @@ fn reading(data: &[u8]) -> Option<Reading> {
         let transitions: Vec<(i64, usize)> = times
             .chunks_exact(time_size)
             .zip(indices)
-            .map(|(time, &index)| {
-                let time = match time_size {
-                    4 => i64::from(i32::from_be_bytes(time.try_into().ok()?)),
-                    _ => i64::from_be_bytes(time.try_into().ok()?),
-                };
-                Some((time, usize::from(index)))
-            })
-            .collect::<Option<_>>()?;
+            .map(|(time, &index)| (instant(time), usize::from(index)))
+            .collect();
         // NOTE: This is the rule of `zoneinfo`'s C module, which the
         // interpreter loads. Its pure Python twin takes the type of the first
         // transition where every type is daylight time.
@@ -275,6 +269,19 @@ fn reading(data: &[u8]) -> Option<Reading> {
     }
     let last = offset(counts.types.checked_sub(1)?)?;
     Some(Reading::Last(Offset::from_seconds(last).ok()?))
+}
+
+/// Returns the instant a time of TZif data holds, in four or eight bytes,
+/// big-endian and signed.
+fn instant(bytes: &[u8]) -> i64 {
+    let sign = if bytes.first().is_some_and(|&byte| byte >= 0x80) {
+        0xFF
+    } else {
+        0
+    };
+    let mut wide = [sign; 8];
+    wide[8 - bytes.len()..].copy_from_slice(bytes);
+    i64::from_be_bytes(wide)
 }
 
 /// Returns whether the two tables of wall-clock times `zoneinfo` finds a
