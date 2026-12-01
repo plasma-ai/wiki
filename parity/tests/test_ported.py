@@ -9,11 +9,10 @@ an engine to names, by a rule nobody wrote.
 from __future__ import annotations
 
 import pathlib
-from typing import Optional
 
 import pytest
 
-from parity import ported
+from parity import formatmap, ported
 
 __all__ = [
     'test_list_that_breaks_a_rule_is_refused',
@@ -25,7 +24,7 @@ __all__ = [
     argnames=('text', 'message'),
     argvalues=[
         ('commands = ["read"]\nengine = "other"\n', 'unknown key'),
-        ('commands = ["read"]\ncrates = "wiki_core"\n', None),
+        ('commands = ["read"]\ncrates = "wiki_core"\n', 'must be a list of strings'),
         ('', 'must be a list of strings'),
         ('commands = "read"\n', 'must be a list of strings'),
         ('commands = ["read", 1]\n', 'must be a list of strings'),
@@ -37,23 +36,20 @@ __all__ = [
 def test_list_that_breaks_a_rule_is_refused(
     tmp_path: pathlib.Path,
     text: str,
-    message: Optional[str],
+    message: str,
 ) -> None:
     """A list is read only when it is a list of commands, each named once.
 
     A string read as a list would port one command per letter, an empty
     name would take the calls that have no argument, and a key the harness
     does not know would be a rule it does not apply; the list of crates is
-    the one other key, read on its own. A well-formed list comes back in its
-    own order.
+    the one other key, held to the same shape, so every reader of the file
+    refuses it alike. A well-formed list comes back in its own order.
     """
     path = tmp_path / 'ported.toml'
     path.write_text(text, encoding='utf-8')
-    if message is None:
-        assert ported.load(path) == ('read',)
-    else:
-        with pytest.raises(ValueError, match=message):
-            ported.load(path)
+    with pytest.raises(ValueError, match=message):
+        ported.load(path)
     path.write_text('commands = ["read", "--version"]\n', encoding='utf-8')
     assert ported.load(path) == ('read', '--version')
 
@@ -80,7 +76,8 @@ def test_crates_are_crates_of_the_workspace(
     that spells it as its package does, or names a crate the workspace does
     not hold, such as a fuzz crate below a member, would hold an engine to
     no name at all and is refused. The workspace's crates are its members,
-    sorted.
+    sorted, and they are the crates the format map's paths may open with,
+    so no row waits on a crate that cannot be listed.
     """
     folder = tmp_path / 'crates'
     for package in ('wiki-core', 'wiki-cli', 'wiki-core/fuzz'):
@@ -97,3 +94,4 @@ def test_crates_are_crates_of_the_workspace(
     path.write_text('crates = ["wiki_core", "wiki_cli"]\n', encoding='utf-8')
     assert ported.load_crates(path, folder=folder) == ('wiki_core', 'wiki_cli')
     assert set(ported.load_crates()) <= set(ported.members())
+    assert set(formatmap.CRATES) == set(ported.members())

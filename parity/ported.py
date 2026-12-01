@@ -11,7 +11,7 @@ __all__ = []
 #: the committed file that lists the ported commands and crates
 PATH = pathlib.Path(__file__).parent / 'ported.toml'
 #: the folder of the workspace's crates, one folder each
-CRATES = pathlib.Path(__file__).parent.parent / 'crates'
+FOLDER = pathlib.Path(__file__).parent.parent / 'crates'
 
 # the keys of the file: the ported commands, and the crates whose port is
 # complete
@@ -24,8 +24,9 @@ def load(path: Optional[pathlib.Path] = None) -> tuple[str, ...]:
 
     Raises:
         ValueError: If the file holds another key than ``commands`` and
-            ``crates``, if ``commands`` is not a list of strings, or if it
-            holds an empty string or one string twice.
+            ``crates``, if ``commands`` or a ``crates`` it holds is not a
+            list of strings, or if either holds an empty string or one
+            string twice.
 
     """
     path = path or PATH
@@ -49,9 +50,10 @@ def load_crates(
 
     Raises:
         ValueError: If the file holds another key than ``commands`` and
-            ``crates``, if ``crates`` is not a list of strings, if it holds
-            an empty string or one string twice, or if it names a crate
-            the workspace does not hold.
+            ``crates``, if ``crates`` or a ``commands`` it holds is not a
+            list of strings, if either holds an empty string or one string
+            twice, or if ``crates`` names a crate the workspace does not
+            hold.
 
     """
     path = path or PATH
@@ -72,7 +74,7 @@ def members(folder: Optional[pathlib.Path] = None) -> tuple[str, ...]:
     Each crate is a folder of its own with its manifest; a crate below one,
     such as a fuzz crate, is no member.
     """
-    folder = folder or CRATES
+    folder = folder or FOLDER
     names = []
     for manifest in folder.glob('*/Cargo.toml'):
         package = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']
@@ -81,11 +83,17 @@ def members(folder: Optional[pathlib.Path] = None) -> tuple[str, ...]:
 
 
 def _read(path: pathlib.Path) -> dict[str, Any]:
-    """Return the data of the TOML file at ``path``, refused on a key it does not know."""
+    """Return the data of the TOML file at ``path``, refused on a key it does not know.
+
+    Each list the file holds is held to its shape, so a reader of one list
+    refuses the file a reader of the other refuses.
+    """
     data = tomllib.loads(path.read_text(encoding='utf-8'))
     unknown = sorted(set(data) - {_COMMANDS, _CRATES})
     if unknown:
         raise ValueError(f'{path.name} has the unknown key {unknown[0]!r}.')
+    for key in data:
+        _names(path, data, key)
     return data
 
 

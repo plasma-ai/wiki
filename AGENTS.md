@@ -32,7 +32,7 @@ the git merge driver) are plain folders: the binary embeds the skill and the
 Obsidian files, and the plugin manifests point at the skill. The engine is a
 port of v1, the Python tool at the commit `parity/oracle.toml` names. v1's
 commands arrive one at a time, and `parity/ported.toml` lists the ones the
-binary has, with the crates whose port is complete; beside them it holds
+binary has, with the crates whose port is complete; beside them the binary holds
 `install` and `completion`.
 
 The workspace has five crates, each the home of one piece of the port.
@@ -1190,21 +1190,24 @@ not answer for waits, and so does a test the routing table sends to the probe
 before its function exists, whose row names the crate it waits on. `--every`
 fails while a name waits on a crate that `crates` of `parity/ported.toml` lists,
 so the change that completes a crate's port adds the crate there, and a list of
-every crate is what a release asks. The `suite` job draws the default count of
-cases from seed zero on every pull request, under `--every`, and each of the
-four shards of the `differential` job, which runs on the schedule, draws 250,000
-for each function from a fresh seed. The job is its own, so its hours are not
-the perturbation loop's; when the functions outgrow them, the job gets more
-shards, each with some of the functions (`--name`), and no longer limit. A draw
-turns on the seed, on the calls the run records, with `--corpora`, on the pools,
-and on the interpreter that runs the harness, whose `re` parser and `strftime`
-some kinds draw with: the run records the format tests under one fixed clock, so
-a seed gives the same cases again wherever the recorded calls, the corpora and
-that interpreter are the same, which is how the seed a failed run prints brings
-its cases back. `.python-version` names the interpreter, the line that prints
-the seed prints its version, and the result file records it as `host.python`.
-Give a kind whose values an engine may refuse under registry entry D3 its
-`judged` input, and the judge then decides each refusal; any other refusal is a
+every crate is what a release asks. Only a name with a row, of the format map or
+the routing table, can wait; the listing snapshot of
+`crates/wiki-cli/tests/it/probe.rs` pins the names that have none, such as the
+character tables. The `suite` job draws the default count of cases from seed
+zero on every pull request, under `--every`, and each of the four shards of the
+`differential` job, which runs on the schedule, draws 250,000 for each function
+from a fresh seed. The job is its own, so its hours are not the perturbation
+loop's; when the functions outgrow them, the job gets more shards, each with
+some of the functions (`--name`), and no longer limit. A draw turns on the seed,
+on the calls the run records, with `--corpora`, on the pools, and on the
+interpreter that runs the harness, whose `re` parser and `strftime` some kinds
+draw with: the run records the format tests under one fixed clock, so a seed
+gives the same cases again wherever the recorded calls, the corpora and that
+interpreter are the same, which is how the seed a failed run prints brings its
+cases back. `.python-version` names the interpreter, the line that prints the
+seed prints its version, and the result file records it as `host.python`. Give a
+kind whose values an engine may refuse under registry entry D3 its `judged`
+input, and the judge then decides each refusal; any other refusal is a
 difference. A pattern is judged under the flags of its case, which the parameter
 whose kind is judged as `flags` gives. Where the reference side raised an error
 of `re`'s own on a pattern (`re.error`, `OverflowError`, `RecursionError`), an

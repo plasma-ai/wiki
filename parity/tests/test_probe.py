@@ -80,6 +80,7 @@ __all__ = [
     'test_probe_command_compares_v1_with_itself',
     'test_probe_command_fails_on_an_engine_that_differs',
     'test_one_seed_asks_an_engine_the_same_requests_on_every_run',
+    'test_probe_command_holds_every_waiting_name_of_a_ported_crate',
     'test_probe_command_refuses_what_compares_nothing',
     'test_probe_command_refuses_a_file_of_requests_it_cannot_read',
 ]
@@ -1263,7 +1264,7 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     _, waiting = probe.hold(listed, known, named, routes=routes)
     assert {'wiki_cli', 'wiki_core', 'wiki_format'} <= set(waiting['crates'])
     unported = {}
-    for crates in [(), ('wiki_format',), ported.members()]:
+    for crates in [(), ('wiki_format',), ported.members(), None]:
         strict, _ = probe.hold(
             listed, known, named, routes=routes, every=True, crates=crates
         )
@@ -1280,6 +1281,8 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
         *waiting['patterns'],
         *waiting['routed'],
     ]
+    # a caller that names no crates holds every one
+    assert unported[None] == unported[ported.members()]
     # a ported crate is held under every alone
     lax, _ = probe.hold(listed, known, named, routes=routes, crates=ported.members())
     assert [finding for finding in lax if finding.kind == 'unported'] == []
@@ -2614,6 +2617,45 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     # the recorded calls, with the stamps of the fixed clock, and the 50 drawn
     assert len(first) > 50
     assert any(f'updated: {cli._NOW}' in line for line in first)
+
+
+@_needs_git
+def test_probe_command_holds_every_waiting_name_of_a_ported_crate(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    engine: side.Side,
+    named: formatmap.Map,
+    unrouted: None,
+) -> None:
+    """Under ``--every`` the command fails on each waiting name of a ported crate.
+
+    The list of ported crates names the format crate alone, and the engine
+    answers for one function of it, so each other function of the crate is
+    an ``unported`` finding, while a function of a crate still being ported
+    waits. Without ``--every`` the same engine passes.
+    """
+    path = tmp_path / 'ported.toml'
+    path.write_text(
+        'commands = ["--version"]\ncrates = ["wiki_format"]\n', encoding='utf-8'
+    )
+    monkeypatch.setattr(ported, 'PATH', path)
+    second = _engine(tmp_path, engine, named, listed=['quote'])
+    sides = tmp_path / 'sides.toml'
+    sides.write_text(f'[standin]\nargv = {json.dumps(second.argv)}\n', encoding='utf-8')
+    argv = ['probe', '--engine', 'standin', '--sides', f'{sides}', '--cases', '0']
+    printed = {}
+    for every in ([], ['--every']):
+        out = tmp_path / f'out{len(every)}'
+        folders = ['--work', f'{tmp_path / f"work{len(every)}"}', '--out', f'{out}']
+        code = cli.main([*argv, *every, *folders])
+        printed[bool(every)] = capsys.readouterr().out
+        assert code == len(every), printed[bool(every)]
+    lines = printed[True].splitlines()
+    detail = 'one of the functions, of wiki_format, which is ported'
+    assert f'  unported: unquote: {detail}' in lines
+    assert not any(line.startswith('  unported: translate:') for line in lines)
+    assert 'unported' not in printed[False]
 
 
 @pytest.mark.parametrize(

@@ -640,7 +640,7 @@ def hold(
     *,
     routes: Mapping[str, Route],
     every: bool = False,
-    crates: Collection[str] = (),
+    crates: Optional[Collection[str]] = None,
 ) -> tuple[list[Finding], dict[str, list[str]]]:
     """Hold what an engine's probe lists to the format map and the routing table.
 
@@ -664,7 +664,8 @@ def hold(
         every: Whether a name that waits on a crate of ``crates`` is a
             finding.
         crates: The crates whose port is complete, from
-            :func:`parity.ported.load_crates`.
+            :func:`parity.ported.load_crates`; every crate when ``None``,
+            so a caller that names none gets the strictest reading.
 
     Returns:
         The findings, and the names that wait: the ``functions`` and the
@@ -728,7 +729,9 @@ def hold(
     if every:
         for kind, names in waiting.items():
             for name in names:
-                ported = sorted(owners[name] & set(crates))
+                ported = sorted(
+                    owners[name] if crates is None else owners[name] & set(crates)
+                )
                 if ported:
                     detail = (
                         f'one of the {kind}, of {", ".join(ported)}, which is ported'
@@ -825,7 +828,7 @@ def run(
     only: Sequence[str] = (),
     given: Sequence[Case] = (),
     every: bool = False,
-    crates: Collection[str] = (),
+    crates: Optional[Collection[str]] = None,
     work: pathlib.Path,
 ) -> Result:
     """Put every function a probe answers for to its cases on two sides.
@@ -867,7 +870,8 @@ def run(
             the cases of the other sources.
         every: Whether a function that waits for the engine on a crate
             of ``crates`` is a finding.
-        crates: The crates whose port is complete.
+        crates: The crates whose port is complete; every crate when
+            ``None``.
         work: New folder for the run.
 
     Returns:
