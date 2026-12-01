@@ -161,9 +161,7 @@ pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::Block;
-    use super::Frontmatter;
-    use super::RepairError;
+    use super::*;
 
     /// Checks that a chain of clones, and of edits that change no byte,
     /// composes its text once, that an edit that changes one composes the
@@ -172,7 +170,7 @@ mod tests {
     /// count is the process's own, so this is the one test of its binary
     /// that composes a block.
     #[test]
-    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() -> Result<(), RepairError> {
+    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() -> anyhow::Result<()> {
         let before = Block::compose_count();
         let read = Frontmatter::new("---\nname: page\n---");
         let kept = read.clone();

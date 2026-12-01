@@ -18,13 +18,13 @@ use wiki_format::Regions;
 use wiki_format::patterns;
 use wiki_pytext::text;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
 use crate::command::probe::TAG;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
@@ -88,7 +88,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
                 .into_iter()
                 .map(|found| {
                     let code_point = format!("U+{:04X}", u32::from(found.character));
-                    tuple(vec![json!(found.line), Value::from(code_point)])
+                    probe::tuple(vec![json!(found.line), Value::from(code_point)])
                 })
                 .collect();
             Ok(ProbeOutcome::Returned(Value::Array(found)))
@@ -127,7 +127,7 @@ fn wrapped_marker_lines(
 fn regions(regions: &Regions<'_>) -> Value {
     let mut directives: Vec<(&str, Vec<Value>)> = Vec::new();
     for region in &regions.regions {
-        let lines = tuple(vec![json!(region.lines.start()), json!(region.lines.end())]);
+        let lines = probe::tuple(vec![json!(region.lines.start()), json!(region.lines.end())]);
         match directives
             .iter_mut()
             .find(|(directive, _)| *directive == region.directive)
@@ -145,7 +145,7 @@ fn regions(regions: &Regions<'_>) -> Value {
         .iter()
         .map(|error| Value::from(error.to_string()))
         .collect();
-    tuple(vec![json!({TAG: MAP, "items": items}), Value::from(errors)])
+    probe::tuple(vec![json!({TAG: MAP, "items": items}), Value::from(errors)])
 }
 
 /// Returns a set of lines in its marked form, its members in the order of

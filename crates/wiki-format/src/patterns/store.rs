@@ -61,13 +61,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use wiki_pytext::re::Flags;
-    use wiki_pytext::re::Pattern;
 
-    use super::CAPACITY;
-    use super::Store;
+    use super::*;
 
     /// Checks that a key another thread keeps while this one builds its
     /// pattern is returned to both, and leaves a store one short of full as
@@ -75,7 +71,7 @@ mod tests {
     /// nothing.
     #[test]
     fn a_key_kept_while_another_builds_it_is_returned_to_both() {
-        let built = || Pattern::new("a", Flags::default()).expect("the pattern compiles");
+        let built = || Pattern::new("a", Flags::default()).expect("the pattern should compile");
         let store = Store::new();
         let kept: Vec<Arc<Pattern>> = (1..CAPACITY)
             .map(|number| store.get(&format!("k{number}"), built))

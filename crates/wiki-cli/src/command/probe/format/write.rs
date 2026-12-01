@@ -20,10 +20,10 @@ use wiki_format::Frontmatter;
 use wiki_format::RepairError;
 use wiki_format::RepairOptions;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::format::block;
-use crate::command::probe::past_list;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -150,7 +150,7 @@ impl Written {
             Self::Block { before, after } => {
                 match wiki_format::repair_breaks_frontmatter(&before, &after) {
                     Ok(breaks) => ProbeOutcome::Returned(json!([after.as_str(), breaks])),
-                    Err(RepairError::NoKeyLine(_)) => past_list(),
+                    Err(RepairError::NoKeyLine(_)) => probe::past_list(),
                 }
             }
             Self::Raised(outcome) => outcome,
@@ -196,12 +196,12 @@ fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), Inval
 /// Answers the repair of a block as a planner checks and writes it: the
 /// block repaired, whether `repair_breaks_frontmatter` holds of the block
 /// given and the block repaired and restamped with the stamp of the
-/// request, as a planner checks it, the findings of a strict reader on the block given and on the
-/// block a write makes of the repaired one, restamped, ordered and rid of
-/// stray blank lines, and whether a planner repairs the block given: one
-/// that is not empty, that is the whole block v1 cuts from its lines, and
-/// that is neither valid YAML that is no mapping nor a mapping no writer
-/// can address.
+/// request, as a planner checks it, the findings of a strict reader on the
+/// block given and on the block a write makes of the repaired one,
+/// restamped, ordered and rid of stray blank lines, and whether a planner
+/// repairs the block given: one that is not empty, that is the whole block
+/// v1 cuts from its lines, and that is neither valid YAML that is no mapping
+/// nor a mapping no writer can address.
 fn repaired(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let (repaired, now) = repair(arguments)?;
     let (before, after) = match repaired {
@@ -214,7 +214,7 @@ fn repaired(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     });
     let (restamped, breaks) = match checked {
         Ok(checked) => checked,
-        Err(RepairError::NoKeyLine(_)) => return Ok(past_list()),
+        Err(RepairError::NoKeyLine(_)) => return Ok(probe::past_list()),
     };
     let written = restamped.order().strip_blank_lines();
     let issues =
@@ -284,6 +284,6 @@ fn written(block: Frontmatter, after: Result<Frontmatter, RepairError>) -> Writt
             before: block,
             after,
         },
-        Err(RepairError::NoKeyLine(_)) => Written::Raised(past_list()),
+        Err(RepairError::NoKeyLine(_)) => Written::Raised(probe::past_list()),
     }
 }

@@ -42,14 +42,21 @@ impl Request {
     }
 
     /// Returns the arguments of the request, none of them read yet, with
-    /// the search path `tzpath` that a function given a zone finds it on and
-    /// the folder `temp` that a function given a tree builds it in.
-    pub(super) fn arguments<'a>(&'a self, tzpath: &'a [PathBuf], temp: &'a Path) -> Arguments<'a> {
+    /// the search path `tzpath` that a function given a zone finds it on,
+    /// the folder `temp` that a function given a tree builds it in, and the
+    /// working folder `cwd` a relative path is read from, where it can be read.
+    pub(super) fn arguments<'a>(
+        &'a self,
+        tzpath: &'a [PathBuf],
+        temp: &'a Path,
+        cwd: Option<&'a Path>,
+    ) -> Arguments<'a> {
         Arguments {
             given: &self.arguments,
             read: 0,
             tzpath,
             temp,
+            cwd,
         }
     }
 }
@@ -66,6 +73,9 @@ pub(super) struct Arguments<'a> {
     /// The folder a tree of files is built in, for a function of the file
     /// system.
     temp: &'a Path,
+    /// The working folder, where it can be read, for a function of the file
+    /// system.
+    cwd: Option<&'a Path>,
 }
 
 impl<'a> Arguments<'a> {
@@ -274,6 +284,11 @@ impl<'a> Arguments<'a> {
     /// Returns the folder a tree of files is built in.
     pub(super) fn temp(&self) -> &'a Path {
         self.temp
+    }
+
+    /// Returns the working folder, where it can be read.
+    pub(super) fn cwd(&self) -> Option<&'a Path> {
+        self.cwd
     }
 
     /// Checks that the function read every argument the request gives.

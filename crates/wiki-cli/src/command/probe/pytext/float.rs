@@ -31,7 +31,8 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
 ];
 
 fn format_words(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let count = u64::try_from(arguments.count("count")?).expect("a count read as 64 bits fits u64");
+    let count =
+        u64::try_from(arguments.count("count")?).expect("a count read as 64 bits should fit u64");
     Ok(ProbeOutcome::Returned(Value::String(float::format_words(
         count,
     ))))

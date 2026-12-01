@@ -17,6 +17,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::thread;
 
+use anyhow::Context as _;
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::time;
@@ -27,6 +28,7 @@ use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// The format a zone's stamps are written in, v1's default.
@@ -115,8 +117,9 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// time next to it and a day from an earlier one, as a zone that crosses the
 /// date line has; daylight time next to daylight time, whose offset from
 /// standard time `zoneinfo` takes from the type after it, or from no type,
-/// and daylight time at the offset of standard time; and an offset of a
-/// day, which `%z` does not write.
+/// and daylight time at the offset of standard time; two clocks set back in
+/// a row whose repeated hours do not overlap; and an offset of a day, which
+/// `%z` does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -130,6 +133,7 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(TRANSITION, 2), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(3_600, false), (7_200, true), (10_800, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T12:26:40+0200"); "daylight time after daylight time, before standard time")]
 #[test_case(&[(TRANSITION, 2), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 2)], &[(3_600, false), (7_200, true), (10_800, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T12:26:40+0200"); "daylight time between daylight times")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1)], &[(3_600, false), (3_600, true)], Some(""), TRANSITION + 1_500_000, STAMP, Some("2001-09-26T11:26:40+0100"); "daylight time at the offset of standard time")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 7_200, 2)], &[(7_200, false), (3_600, false), (0, false)], Some(""), TRANSITION + 1_800, STAMP, Some("2001-09-09T03:16:40+0100"); "two clocks set back whose repeated hours do not overlap")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -188,9 +192,13 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// way the engine does not follow, is refused: one whose first type is
 /// daylight time before a type that is not, at another offset; one that
 /// sets the clock back by more than the time since the transition before;
-/// and one whose daylight type is a day from the standard time before it.
+/// two that set it back in a row, where the local times the first repeats
+/// reach or pass the smaller wall-clock time of the second; and one whose
+/// daylight type is a day from the standard time before it.
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)]; "daylight time before the first transition")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)]; "a clock set back past the transition before")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)]; "two clocks set back whose repeated hours meet")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 5_400, 2)], &[(7_200, false), (3_600, false), (0, false)]; "two clocks set back whose repeated hours overlap")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(46_800, false), (-46_800, true)]; "daylight time a day from standard time")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
@@ -206,6 +214,69 @@ fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
         matches!(zone, Err(ZoneInfoError::Unsupported { .. })),
         "{zone:?}"
     );
+    Ok(())
+}
+
+/// A rule of daylight time from the 100th to the 200th day of the year,
+/// five hours east of UTC otherwise, which `zoneinfo` reads only after a
+/// second header of version 2 or later.
+const RULE: &str = "ABC-5XYZ-6,J100,J200";
+
+/// What `zoneinfo` makes of a zone file, as the engine answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// A zone, which writes the instant of the test as the stamp.
+    Stamp(&'static str),
+    /// No zone: `zoneinfo` raises a `ValueError`.
+    NoZone,
+    /// A zone `zoneinfo` reads otherwise than jiff, which the engine
+    /// refuses.
+    Refused,
+}
+
+/// Checks that a zone file is read by the versions of its headers as
+/// `zoneinfo` reads them: a version byte that is no digit, in either header,
+/// gives no zone; a first header of version 1 by its digit, where `zoneinfo`
+/// reads the first block, and a second header of a version below 2 over a
+/// rule, which `zoneinfo` does not read, are refused; and the other digits
+/// read as `zoneinfo` reads them.
+#[test_case(b'A', b'2', "", Read::NoZone; "a letter in the first header")]
+#[test_case(b'2', b'A', "", Read::NoZone; "a letter in the second header")]
+#[test_case(b'1', b'2', RULE, Read::Refused; "the digit 1 in the first header")]
+#[test_case(b'2', 0, RULE, Read::Refused; "NUL in the second header over a rule")]
+#[test_case(b'2', b'0', RULE, Read::Refused; "the digit 0 in the second header over a rule")]
+#[test_case(b'2', b'1', RULE, Read::Refused; "the digit 1 in the second header over a rule")]
+#[test_case(b'0', b'2', RULE, Read::Stamp("2033-05-18T09:33:20+0600"); "the digit 0 in the first header")]
+#[test_case(b'9', b'1', "", Read::Stamp("2033-05-18T08:33:20+0500"); "the digit 1 in the second header over no rule")]
+fn a_zone_file_is_read_by_the_versions_zoneinfo_reads(
+    first: u8,
+    second: u8,
+    footer: &str,
+    expected: Read,
+) -> TestResult {
+    let mut data = tzif(
+        &[(TRANSITION, 1)],
+        &[(3_600, false), (18_000, false)],
+        Some(footer),
+    );
+    let later = data
+        .windows(4)
+        .rposition(|window| window == b"TZif")
+        .context("the data should hold a second header")?;
+    data[4] = first;
+    data[later + 4] = second;
+    let folder = tempfile::tempdir()?;
+    fs::write(folder.path().join("Zone"), data)?;
+    let read = match TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
+        Ok(tz) => {
+            let moment = DateTime::fromtimestamp(2 * TRANSITION, &tz)?;
+            Read::Stamp(moment.strftime(&Format::new(STAMP)?)?.leak())
+        }
+        Err(ZoneInfoError::InvalidFile { .. }) => Read::NoZone,
+        Err(ZoneInfoError::Unsupported { .. }) => Read::Refused,
+        Err(error) => return Err(error.into()),
+    };
+    assert_eq!(read, expected);
     Ok(())
 }
 
@@ -265,7 +336,7 @@ proptest! {
         let format = Format::new(&format.concat())
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(moment) = DateTime::strptime(&text.concat(), &format) {
-            let _ = moment.strftime(&format);
+            support::ran(moment.strftime(&format));
         }
     }
 
@@ -273,7 +344,7 @@ proptest! {
     /// datetime of UTC or out of range.
     #[test]
     fn any_instant_is_a_datetime_or_out_of_range(timestamp: i64) {
-        let _ = DateTime::fromtimestamp(timestamp, &TzInfo::UTC);
+        support::ran(DateTime::fromtimestamp(timestamp, &TzInfo::UTC));
     }
     /// Checks that no zone file makes `zoneinfo` panic, however it is cut
     /// or its bytes are changed: the counts of its first header, or any
@@ -307,7 +378,7 @@ proptest! {
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(tz) = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
             for (instant, _) in &transitions {
-                let _ = DateTime::fromtimestamp(*instant, &tz);
+                support::ran(DateTime::fromtimestamp(*instant, &tz));
             }
         }
     }

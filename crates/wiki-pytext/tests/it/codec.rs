@@ -6,6 +6,8 @@ use proptest::prelude::*;
 use wiki_pytext::codec;
 use wiki_pytext::codec::DecodeReason;
 
+use crate::support;
+
 /// Checks that a read in text mode writes each line end as `\n` and keeps
 /// the text it is given where it holds no `\r`.
 #[test]
@@ -36,7 +38,7 @@ proptest! {
                 if error.reason() == DecodeReason::UnexpectedEndOfData {
                     prop_assert_eq!(error.end(), bytes.len());
                 }
-                let _ = error.to_string();
+                support::ran(error.to_string());
             }
         }
     }

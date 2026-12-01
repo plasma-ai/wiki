@@ -10,11 +10,11 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_format::Frontmatter;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The entries, in the order of the format map.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -68,7 +68,7 @@ fn extract_frontmatter(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, In
         Some((frontmatter, line_number)) => (Value::from(frontmatter.as_str()), line_number),
         None => (Value::from(""), 0),
     };
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         frontmatter,
         json!(line_number),
     ])))
@@ -79,7 +79,7 @@ fn parse_page(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     let text = arguments.text("text")?;
     let (frontmatter, content) = wiki_format::parse_page(text);
     let frontmatter = frontmatter.as_ref().map_or("", Frontmatter::as_str);
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         Value::from(frontmatter),
         Value::from(content),
     ])))

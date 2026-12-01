@@ -18,10 +18,16 @@ pub(crate) struct Config {
     pub(crate) tzpath: Vec<PathBuf>,
     /// The folder for temporary files, which `TMPDIR` names.
     pub(crate) temp: PathBuf,
+    /// The working folder, which a relative path is read from, or `None`
+    /// where it cannot be read: Python reads it only when it resolves such
+    /// a path, so a command that resolves none runs in a folder that is
+    /// gone.
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 impl Config {
-    /// Reads the environment variables the binary uses.
+    /// Reads the environment variables the binary uses, and the working
+    /// folder.
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the one place that reads the environment"
@@ -36,6 +42,7 @@ impl Config {
                 .map(PathBuf::from),
             tzpath: time::tzpath(env::var_os("PYTHONTZPATH").as_deref()),
             temp: env::temp_dir(),
+            cwd: env::current_dir().ok(),
         }
     }
 }

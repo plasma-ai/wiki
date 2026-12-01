@@ -10,8 +10,8 @@ use std::borrow::Cow;
 
 use wiki_pytext::text;
 
+use crate::frontmatter;
 use crate::frontmatter::Frontmatter;
-use crate::frontmatter::extract_frontmatter;
 use crate::patterns;
 
 /// One link row of an index.
@@ -61,14 +61,14 @@ pub fn match_link_row(line: &str) -> Option<Link> {
 
 /// Reads the text of an index.
 ///
-/// The frontmatter block is the one [`extract_frontmatter`] finds. The rows
-/// are the lines between it and the first line that is `delimiter`, with any
-/// white space after it; a line that is no row continues the description of
-/// the row above it, and blank lines inside a description are kept only where
-/// a continuation follows them. The user content is everything after the
-/// delimiter. Prose above the first row is neither a row nor a continuation:
-/// it joins the user content, before it, without the first heading of the
-/// first level and a blank line beside that heading.
+/// The frontmatter block is the one [`frontmatter::extract_frontmatter`] finds.
+/// The rows are the lines between it and the first line that is `delimiter`,
+/// with any white space after it; a line that is no row continues the
+/// description of the row above it, and blank lines inside a description are
+/// kept only where a continuation follows them. The user content is everything
+/// after the delimiter. Prose above the first row is neither a row nor a
+/// continuation: it joins the user content, before it, without the first
+/// heading of the first level and a blank line beside that heading.
 ///
 /// An index with no delimiter, which a formatter may leave by rewriting it,
 /// keeps its rows. Past the block, the blank lines that open the body, a
@@ -78,7 +78,7 @@ pub fn match_link_row(line: &str) -> Option<Link> {
 /// break at either end.
 pub fn parse_index(text: &str, delimiter: &str) -> Index {
     let lines: Vec<&str> = text.split('\n').collect();
-    let (frontmatter, line_number) = match extract_frontmatter(&lines) {
+    let (frontmatter, line_number) = match frontmatter::extract_frontmatter(&lines) {
         Some((frontmatter, line_number)) => (Some(frontmatter), line_number),
         None => (None, 0),
     };

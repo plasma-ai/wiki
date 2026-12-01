@@ -13,6 +13,8 @@ use std::ops::Range;
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
 
+use crate::support;
+
 /// Returns the pieces a drawn block is made of: fences, the end of a
 /// document, keys and their colons, quotes left open and closed, items,
 /// comments, node properties, a flow mapping, indentation, characters of
@@ -88,10 +90,10 @@ proptest! {
         let end = block.block_end();
         whole_lines(&text, &(end..end))?;
         let other = Frontmatter::new(other);
-        let _ = wiki_format::repair_breaks_frontmatter(&block, &other);
-        let _ = wiki_format::repair_breaks_frontmatter(&other, &block);
+        support::ran(wiki_format::repair_breaks_frontmatter(&block, &other));
+        support::ran(wiki_format::repair_breaks_frontmatter(&other, &block));
         for field in text.split('\n') {
-            let _ = wiki_format::folds_structure("k", field);
+            support::ran(wiki_format::folds_structure("k", field));
         }
     }
 }

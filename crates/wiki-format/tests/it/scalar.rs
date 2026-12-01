@@ -7,9 +7,6 @@
 //! back every value `quote` writes.
 
 use proptest::prelude::*;
-use wiki_format::is_plain_safe;
-use wiki_format::quote;
-use wiki_format::unquote;
 
 /// Checks both sides of the places past which a strict reader builds no
 /// float from a sexagesimal one: 173 colons are written plain, and 174 are
@@ -18,10 +15,10 @@ use wiki_format::unquote;
 fn sexagesimal_float_past_the_range_of_a_double_is_quoted() {
     let below = format!("1{}.5", ":00".repeat(173));
     let past = format!("1{}.5", ":00".repeat(174));
-    assert!(is_plain_safe(&below));
-    assert_eq!(quote(&below), below.as_str());
-    assert!(!is_plain_safe(&past));
-    assert_eq!(quote(&past), format!("'{past}'"));
+    assert!(wiki_format::is_plain_safe(&below));
+    assert_eq!(wiki_format::quote(&below), below.as_str());
+    assert!(!wiki_format::is_plain_safe(&past));
+    assert_eq!(wiki_format::quote(&past), format!("'{past}'"));
 }
 
 /// The pieces a drawn value is made of: the characters that make a value
@@ -71,7 +68,7 @@ proptest! {
     /// Checks that `unquote` reads back every value `quote` writes.
     #[test]
     fn unquote_reads_back_what_quote_writes(value in value()) {
-        let quoted = quote(&value);
-        prop_assert_eq!(unquote(&quoted), value.as_str());
+        let quoted = wiki_format::quote(&value);
+        prop_assert_eq!(wiki_format::unquote(&quoted), value.as_str());
     }
 }

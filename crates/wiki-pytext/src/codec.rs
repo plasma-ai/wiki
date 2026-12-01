@@ -7,8 +7,8 @@ use std::fmt;
 use std::io;
 use std::str;
 
-use crate::repr::py_repr;
-use crate::text::universal_newlines;
+use crate::repr;
+use crate::text;
 
 /// Python's `UnicodeDecodeError` from its UTF-8 codec: the first bytes of a
 /// text that do not decode, and why.
@@ -82,7 +82,7 @@ impl fmt::Display for DecodeReason {
 /// the message is the platform's own text for the number, as [`strerror`]
 /// gives it, and the file is written as its `repr`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("[Errno {errno}] {}: {}", strerror(*.errno), py_repr(.filename))]
+#[error("[Errno {errno}] {}: {}", strerror(*.errno), repr::py_repr(.filename))]
 pub struct OSError {
     /// The error number.
     pub errno: i32,
@@ -128,7 +128,7 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
 ///
 /// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
 pub fn read_text(bytes: &[u8]) -> Result<Cow<'_, str>, UnicodeDecodeError> {
-    decode_utf8(bytes).map(universal_newlines)
+    decode_utf8(bytes).map(text::universal_newlines)
 }
 
 /// Returns the message the platform gives for the error number `errno`, as

@@ -2,11 +2,14 @@
 //! back: `strftime`, `strptime`, and the pattern `strptime` reads by.
 //!
 //! A failure is answered as `None`, as the reference side answers it, since
-//! v1 reads every error of these calls alike: a zone of no key, an instant
-//! outside the years Python holds, a text that does not read. A zone whose
-//! file no folder of the search path holds is a refusal, and so are a zone
-//! file `zoneinfo` reads otherwise than RFC 8536 and a format whose pattern
-//! the regex gateway does not compile.
+//! v1 reads these errors alike: a zone of no key or of a file that holds no
+//! TZif data, an instant outside the years Python holds, a text that does
+//! not read. A zone file that does not read, or that is shorter than its
+//! headers count, is answered so too, though there v1 prints Python's own
+//! error and not the line of a zone it does not know. A zone whose file no
+//! folder of the search path holds is a refusal, and so are a zone file
+//! `zoneinfo` reads otherwise than RFC 8536, one jiff refuses, and a format
+//! whose pattern the regex gateway does not compile.
 
 use std::any;
 
@@ -18,9 +21,9 @@ use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
-use crate::command::probe::chain;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -52,8 +55,12 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     let tz = match zone.map(|key| TzInfo::zoneinfo(key, arguments.tzpath())) {
         None => TzInfo::UTC,
         Some(Ok(tz)) => tz,
-        Some(Err(error @ (ZoneInfoError::NotFound { .. } | ZoneInfoError::Unsupported { .. }))) => {
-            return Ok(ProbeOutcome::Refused(chain(&error)));
+        Some(Err(
+            error @ (ZoneInfoError::NotFound { .. }
+            | ZoneInfoError::Unsupported { .. }
+            | ZoneInfoError::Unparsed { .. }),
+        )) => {
+            return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }
         Some(Err(_)) => return Ok(ProbeOutcome::Returned(Value::Null)),
     };
@@ -72,7 +79,7 @@ fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     let moment = match DateTime::strptime(text, &format) {
         Ok(moment) => moment,
         Err(error @ StrptimeError::Uncompiled(_)) => {
-            return Ok(ProbeOutcome::Refused(chain(&error)));
+            return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }
         Err(_) => return Ok(ProbeOutcome::Returned(Value::Null)),
     };

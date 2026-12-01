@@ -5,6 +5,8 @@ use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::float;
 
+use crate::support;
+
 /// Checks that a double is written as Python's `repr` and `.1f` write it:
 /// in positional form with zeros after the point, in exponent form past
 /// either bound, as the shortest digits where the even ones of that length do
@@ -55,7 +57,7 @@ proptest! {
     fn no_number_panics_a_writer(bits in any::<u64>(), count in any::<u64>()) {
         let value = f64::from_bits(bits);
         let repr = float::py_float_repr(value);
-        let _ = (float::format_one_decimal(value), float::format_words(count));
+        support::ran((float::format_one_decimal(value), float::format_words(count)));
         let read: f64 = repr
             .parse()
             .map_err(|error| TestCaseError::fail(format!("{repr}: {error}")))?;

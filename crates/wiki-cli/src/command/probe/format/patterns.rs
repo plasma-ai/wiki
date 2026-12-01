@@ -16,13 +16,11 @@ use wiki_format::patterns;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 
+use crate::command::probe;
 use crate::command::probe::PatternEntry;
 use crate::command::probe::ProbeOutcome;
-use crate::command::probe::found;
-use crate::command::probe::points;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::spelled;
 
 /// The four operations of `re` a compiled pattern answers.
 pub(in crate::command::probe) const OPERATIONS: [&str; 4] =
@@ -202,12 +200,12 @@ fn built(
 fn operations(pattern: &Pattern, text: &str) -> Value {
     let matches: Vec<Value> = pattern
         .finditer(text)
-        .map(|matched| spelled(pattern, text, &matched))
+        .map(|matched| probe::spelled(pattern, text, &matched))
         .collect();
     json!({
-        "search": found(pattern, text, pattern.search(text).as_ref()),
-        "match": found(pattern, text, pattern.match_start(text).as_ref()),
-        "fullmatch": found(pattern, text, pattern.fullmatch(text).as_ref()),
+        "search": probe::found(pattern, text, pattern.search(text).as_ref()),
+        "match": probe::found(pattern, text, pattern.match_start(text).as_ref()),
+        "fullmatch": probe::found(pattern, text, pattern.fullmatch(text).as_ref()),
         "finditer": matches,
     })
 }
@@ -255,7 +253,12 @@ fn code_span(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
 fn scanned(text: &str, groups: &[Range<usize>]) -> Value {
     let spans: Vec<Value> = groups
         .iter()
-        .map(|span| json!([points(text, span.start), points(text, span.end)]))
+        .map(|span| {
+            json!([
+                probe::points(text, span.start),
+                probe::points(text, span.end)
+            ])
+        })
         .collect();
     json!([spans, []])
 }

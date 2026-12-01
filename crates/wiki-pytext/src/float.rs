@@ -16,7 +16,7 @@ const TIERS: [(&str, u64); 4] = [
 ///
 /// The digits are the fewest that read back as `value`, and of those the
 /// closest to it, the even one of two as close. The text is positional where
-/// the decimal point falls after at most 16 digits and before at most 4 zeros
+/// the decimal point falls after at most 16 digits and before at most 3 zeros
 /// after the point, with `.0` after a whole number; elsewhere it is
 /// `d.ddde+XX`, with a sign and at least two digits in the exponent. An
 /// infinity is `inf` or `-inf`, a NaN `nan`, and a negative zero `-0.0`.
@@ -55,7 +55,8 @@ pub fn py_float_repr(value: f64) -> String {
         repr.push('-');
     }
     if (-4 < point) && (point <= 16) {
-        let places = usize::try_from(point.unsigned_abs()).expect("16 places fit usize");
+        let places =
+            usize::try_from(point.unsigned_abs()).expect("at most 16 places should fit usize");
         if point <= 0 {
             repr.push_str("0.");
             repr.extend(iter::repeat_n('0', places));

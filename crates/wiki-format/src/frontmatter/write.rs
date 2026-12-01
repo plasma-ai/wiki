@@ -14,7 +14,7 @@ use crate::frontmatter::grammar::Comments;
 use crate::frontmatter::grammar::FlowDepth;
 use crate::frontmatter::grammar::Nulls;
 use crate::frontmatter::grammar::Quote;
-use crate::frontmatter::scalar::quote;
+use crate::frontmatter::scalar;
 use crate::patterns;
 
 /// The keys a repair writes into every block: the name, the description and
@@ -40,7 +40,7 @@ const STAMPS: [&str; 2] = ["created", "updated"];
 ///
 /// Each is off by default, as a writer that only fills a block leaves it.
 /// A planner turns each on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RepairOptions {
     /// Removes a `title` field that holds no value, or the word `null`.
     pub title: bool,
@@ -242,10 +242,13 @@ impl Frontmatter {
             };
             let (tail, _) = grammar::field_comments(indicator, "");
             let lines = grammar::comment_lines(body, comments);
-            (span, format!("name: {}{tail}\n{lines}", quote(name)))
+            (
+                span,
+                format!("name: {}{tail}\n{lines}", scalar::quote(name)),
+            )
         } else {
             let at = block.block_end();
-            (at..at, format!("name: {}\n", quote(name)))
+            (at..at, format!("name: {}\n", scalar::quote(name)))
         };
         let name_end = span.start + fresh.len();
         block = block.splice(span, &fresh);
@@ -350,11 +353,11 @@ impl Frontmatter {
     /// name, where it has no `title` field.
     ///
     /// The value is quoted where a plain scalar would read it otherwise
-    /// ([`quote`]), and the word `null` is quoted too, so a heading that
-    /// reads `null` is text and no placeholder. The field goes on the line
-    /// after the field of `name`, or where the block has none on the line
-    /// [`Self::block_end`] names. A block with a `title` field is returned as
-    /// it is, since a written title is never replaced.
+    /// ([`scalar::quote`]), and the word `null` is quoted too, so a heading that
+    /// reads `null` is text and no placeholder. The field goes on the line after
+    /// the field of `name`, or where the block has none on the line
+    /// [`Self::block_end`] names. A block with a `title` field is returned as it
+    /// is, since a written title is never replaced.
     ///
     /// Together with [`Self::seed_title_placeholder`] it ports v1's
     /// `seed_frontmatter_title`, whose title is optional.
@@ -366,7 +369,7 @@ impl Frontmatter {
         let value = if title == "null" {
             Cow::Borrowed("'null'")
         } else {
-            quote(title)
+            scalar::quote(title)
         };
         self.seeded_title(&value)
     }
@@ -403,7 +406,7 @@ impl Frontmatter {
     /// a missing key.
     ///
     /// `now` is quoted where a plain scalar would read it otherwise
-    /// ([`quote`]), and is written as it stands, so a backslash a timestamp
+    /// ([`scalar::quote`]), and is written as it stands, so a backslash a timestamp
     /// format holds is written as one.
     ///
     /// # Errors
@@ -434,7 +437,7 @@ impl Frontmatter {
         }
         let (tail, comments) = grammar::field_comments(indicator, body);
         let properties = grammar::properties(indicator);
-        let now = quote(now);
+        let now = scalar::quote(now);
         let stamp = format!("{key}: {properties}{now}{tail}{eol}{comments}");
         Ok(self.splice(span, &stamp))
     }
@@ -473,14 +476,14 @@ impl Frontmatter {
             }
             let (tail, comments) = grammar::field_comments(indicator, body);
             let properties = grammar::properties(indicator);
-            let now = quote(now);
+            let now = scalar::quote(now);
             let stamp = format!("{key}: {properties}{now}{tail}\n{comments}");
             return Ok(self.splice(span, &stamp));
         }
         let at = before
             .and_then(|before| self.field_span(before))
             .map_or_else(|| self.block_end(), |span| span.start);
-        let now = quote(now);
+        let now = scalar::quote(now);
         Ok(self.splice(at..at, &format!("{key}: {now}\n")))
     }
 
@@ -504,14 +507,13 @@ impl Frontmatter {
 /// no sources, and its two stamps.
 ///
 /// Each value is quoted where a plain scalar would read it otherwise
-/// ([`quote`]). A description of several lines is written as a literal
+/// ([`scalar::quote`]). A description of several lines is written as a literal
 /// block scalar, unless a line of it holds a character no block scalar may
-/// carry, which only a double-quoted scalar escapes. A first line of
-/// content that opens with white space would set the indentation libyaml
-/// detects past the two spaces the lines take (a space) or be refused (a
-/// tab), so such a block states its indentation. A caller with no
-/// description gives `...`, the placeholder lint holds open until one is
-/// written.
+/// carry, which only a double-quoted scalar escapes. A first line of content
+/// that opens with white space would set the indentation libyaml detects past
+/// the two spaces the lines take (a space) or be refused (a tab), so such a
+/// block states its indentation. A caller with no description gives `...`, the
+/// placeholder lint holds open until one is written.
 pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -> Frontmatter {
     let literal = desc.contains('\n')
         && patterns::ESCAPED_CHARS
@@ -536,15 +538,15 @@ pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -
             .chain(body)
             .collect()
     } else {
-        vec![format!("desc: {}", quote(desc))]
+        vec![format!("desc: {}", scalar::quote(desc))]
     };
-    let mut lines = vec!["---".to_owned(), format!("name: {}", quote(name))];
+    let mut lines = vec!["---".to_owned(), format!("name: {}", scalar::quote(name))];
     lines.extend(desc_lines);
     lines.extend([
         "tags: []".to_owned(),
         "sources: []".to_owned(),
-        format!("created: {}", quote(created)),
-        format!("updated: {}", quote(updated)),
+        format!("created: {}", scalar::quote(created)),
+        format!("updated: {}", scalar::quote(updated)),
         "---".to_owned(),
     ]);
     Frontmatter::new(lines.join("\n"))

@@ -26,6 +26,7 @@ use wiki_pytext::re::ParseWarningKind;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// A pattern built once and shared between threads, as a static of the
@@ -591,6 +592,48 @@ fn a_replacement_python_rejects_is_invalid_where_python_says() -> TestResult {
     Ok(())
 }
 
+/// The `ValueError` Python's `int` raises for a run of 4,301 digits.
+const PAST_INT: &str = "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit";
+
+/// Checks that a number of a pattern longer than Python's `int` reads is its
+/// `ValueError`, at the step Python reads it: a count at the limit reads, a
+/// zero counts as a digit, the first count is checked before the second is
+/// read, a brace that does not close is no count, a condition is read before
+/// it is checked, and a named character before the number is refused.
+#[test_case(&format!("a{{{}}}", "1".repeat(4_300)), Some("the repetition number is too large"); "a count at the limit")]
+#[test_case(&format!("a{{{}}}", "1".repeat(4_301)), Some(PAST_INT); "a count past the limit")]
+#[test_case(&format!("a{{{}1}}", "0".repeat(4_300)), Some(PAST_INT); "zeros before a count")]
+#[test_case(&format!("a{{99999999999,{}}}", "1".repeat(4_301)), Some("the repetition number is too large"); "a first count past its range")]
+#[test_case(&format!("a{{5,{}}}", "1".repeat(4_301)), Some(PAST_INT); "a second count past the limit")]
+#[test_case(&format!("a{{{},", "1".repeat(4_301)), None; "a brace that does not close")]
+#[test_case(&format!("(a)(?({})a)", "1".repeat(4_301)), Some(PAST_INT); "a condition past the limit")]
+#[test_case(&format!("(?({}0)a)", "0".repeat(4_300)), Some(PAST_INT); "a condition of zeros")]
+#[test_case(&format!(r"\N{{LATIN SMALL LETTER A}}a{{{}}}", "1".repeat(4_301)), Some("unsupported construct: named character"); "after a named character")]
+fn a_number_past_the_limit_of_int_raises_as_python_does(pattern: &str, error: Option<&str>) {
+    let compiled = Pattern::new(pattern, Flags::default());
+    let said = compiled.as_ref().err().map(ToString::to_string);
+    assert_eq!(said.as_deref(), error);
+    assert_eq!(
+        matches!(compiled, Err(CompileError::Digits(4_301))),
+        error == Some(PAST_INT)
+    );
+}
+
+/// Checks that a group number of a replacement longer than Python's `int`
+/// reads is its `ValueError`.
+#[test]
+fn a_group_number_past_the_limit_of_int_raises_as_python_does() -> TestResult {
+    let pattern = Pattern::new("(a)", Flags::default())?;
+    let read = Replacement::new(&format!(r"\g<{}>", "1".repeat(4_301)), &pattern);
+    assert!(
+        matches!(&read, Err(InvalidReplacementError::Digits(4_301))),
+        "{read:?}"
+    );
+    let said = read.err().map(|error| error.to_string());
+    assert_eq!(said.as_deref(), Some(PAST_INT));
+    Ok(())
+}
+
 /// Checks that Python's error names the line and the column of its place
 /// where the pattern or the replacement holds a newline, and only there.
 #[test_case("a\n(", "missing ), unterminated subpattern at position 2 (line 2, column 1)"; "pattern")]
@@ -661,9 +704,10 @@ fn a_construct_beside_the_line_compiles(pattern: &str) -> TestResult {
 /// as CPython 3.14 finds them. The rows are a repeat of a repeat, which the
 /// engine would read as one optional round, and a lazy repeat between
 /// repeats of one item, which it would move into an optional group with the
-/// repeat after it; the last row of the first kind is the drawn case that
-/// showed the rewrite, reduced. A pull request's run of the differential does
-/// not draw these patterns at its count, so the rows stand here.
+/// repeat after it; the last row of the first kind spells the star as a
+/// counted repeat and runs it over a newline. A pull request's run of the
+/// differential does not draw these patterns at its count, so the rows stand
+/// here.
 #[test_case(r"(a+?)*a(?=)", "aaaa", &[(0..4, Some(2..3))]; "lazy repeat in a group under a star")]
 #[test_case(r"(a+?)*?b(?=)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat in a group under a lazy star")]
 #[test_case(r"(a+?)*b|(?=x)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat beside a lookahead")]
@@ -942,8 +986,8 @@ proptest! {
     ) {
         let text = pieces.concat();
         let flags = Flags { ignore_case, verbose, ..Flags::default() };
-        let _ = Pattern::new(&text, flags);
-        let _ = re::warnings(&text, flags);
+        support::ran(Pattern::new(&text, flags));
+        support::ran(re::warnings(&text, flags));
     }
 
     /// Checks that no text makes the reader of a replacement panic: every
@@ -956,7 +1000,7 @@ proptest! {
         let pattern = Pattern::new("(?P<n>a)|(b)", Flags::default())
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(replacement) = Replacement::new(&pieces.concat(), &pattern) {
-            let _ = pattern.sub(&replacement, &text.concat());
+            support::ran(pattern.sub(&replacement, &text.concat()));
         }
     }
 

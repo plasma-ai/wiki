@@ -19,15 +19,12 @@ use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
-use crate::command::probe::chain;
-use crate::command::probe::found;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::spelled;
-use crate::command::probe::tuple;
 
 /// The entries, in the order of the reference side's names.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -80,19 +77,19 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
 
 fn search(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
-        found(pattern, text, pattern.search(text).as_ref())
+        probe::found(pattern, text, pattern.search(text).as_ref())
     })
 }
 
 fn match_start(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
-        found(pattern, text, pattern.match_start(text).as_ref())
+        probe::found(pattern, text, pattern.match_start(text).as_ref())
     })
 }
 
 fn fullmatch(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
-        found(pattern, text, pattern.fullmatch(text).as_ref())
+        probe::found(pattern, text, pattern.fullmatch(text).as_ref())
     })
 }
 
@@ -100,7 +97,7 @@ fn finditer(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     on_pattern(arguments, |pattern, text| {
         let matches: Vec<Value> = pattern
             .finditer(text)
-            .map(|matched| spelled(pattern, text, &matched))
+            .map(|matched| probe::spelled(pattern, text, &matched))
             .collect();
         json!(matches)
     })
@@ -116,7 +113,7 @@ fn findall(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
         }
         let tuples: Vec<Value> = found
             .chunks(pattern.groups())
-            .map(|groups| tuple(groups.iter().map(|group| json!(group)).collect()))
+            .map(|groups| probe::tuple(groups.iter().map(|group| json!(group)).collect()))
             .collect();
         json!(tuples)
     })
@@ -142,6 +139,7 @@ fn sub(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErro
         Err(error) => {
             let exception = match error {
                 InvalidReplacementError::Invalid { .. } => PythonException::PatternError,
+                InvalidReplacementError::Digits(_) => PythonException::ValueError,
                 InvalidReplacementError::UnknownGroup { .. } => PythonException::IndexError,
             };
             return Ok(ProbeOutcome::Raised {
@@ -168,18 +166,25 @@ fn escape(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
 /// line filter, as `match` asks of a line, and whether it matches the whole
 /// text, as `naming.pattern` asks of a name. Where Python does not compile
 /// the pattern there are no such verdicts, and its error is not part of the
-/// answer: the words are the library's.
+/// answer: the words are the library's. The `ValueError` of a number longer
+/// than Python's `int` reads is the answer, as v1 lets it through.
 fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
     let texts = arguments.texts("texts")?;
+    // NOTE: v1 reads the hints first, by a compile under no flag that raises
+    // where the number is too long, before any compile under the flags.
+    if let Err(error @ CompileError::Digits(_)) = Pattern::new(source, Flags::default()) {
+        return Ok(uncompiled(&error));
+    }
     let hints: Vec<&str> = re::hints(source).into_iter().map(line).collect();
     let pattern = match Pattern::new(source, flags) {
         Ok(pattern) => pattern,
         Err(CompileError::Invalid { .. }) => {
             return Ok(ProbeOutcome::Returned(json!([hints, null])));
         }
-        Err(error) => return Ok(ProbeOutcome::Refused(chain(&error))),
+        Err(error @ CompileError::Digits(_)) => return Ok(uncompiled(&error)),
+        Err(error) => return Ok(ProbeOutcome::Refused(probe::chain(&error))),
     };
     let search = LineSearch::new(pattern);
     let pattern = search.pattern();
@@ -193,7 +198,7 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
                 verdicts.push(json!([found, filtered, whole.is_some()]));
             }
             (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
-                return Ok(ProbeOutcome::Refused(chain(&error)));
+                return Ok(ProbeOutcome::Refused(probe::chain(&error)));
             }
         }
     }
@@ -259,8 +264,12 @@ fn uncompiled(error: &CompileError) -> ProbeOutcome {
             exception: PythonException::PatternError,
             text: error.to_string(),
         },
+        CompileError::Digits(_) => ProbeOutcome::Raised {
+            exception: PythonException::ValueError,
+            text: error.to_string(),
+        },
         CompileError::Unsupported { .. } | CompileError::Native(_) => {
-            ProbeOutcome::Refused(chain(error))
+            ProbeOutcome::Refused(probe::chain(error))
         }
     }
 }

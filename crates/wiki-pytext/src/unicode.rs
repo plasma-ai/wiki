@@ -7,7 +7,6 @@ use std::ops::RangeInclusive;
 
 use unicode_normalization::IsNormalized;
 use unicode_normalization::UnicodeNormalization as _;
-use unicode_normalization::is_nfc_quick;
 
 mod tables;
 
@@ -161,7 +160,7 @@ impl<V: Copy> CharMap<V> {
 /// Returns `text` in Normalization Form C, as `unicodedata.normalize` returns
 /// it for `'NFC'`.
 pub fn nfc(text: &str) -> Cow<'_, str> {
-    match is_nfc_quick(text.chars()) {
+    match unicode_normalization::is_nfc_quick(text.chars()) {
         IsNormalized::Yes => Cow::Borrowed(text),
         IsNormalized::No | IsNormalized::Maybe => Cow::Owned(text.nfc().collect()),
     }

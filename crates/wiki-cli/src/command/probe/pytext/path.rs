@@ -102,12 +102,16 @@ fn relpath(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
 /// Answers the path `path` names below a folder that holds the tree `tree`,
 /// as `realpath` resolves it and as `Path.resolve` does, with [`ROOT`] for
 /// the resolved folder. The tree is built in a folder of its own and removed
-/// once it is resolved.
+/// once it is resolved. That folder is below the folder for temporary files,
+/// which may be relative, so the working folder must be readable.
 fn realpath(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let tree = arguments.text_lists("tree")?;
     let path = arguments.text("path")?;
+    let cwd = arguments.cwd().ok_or_else(|| {
+        InvalidRequestError::Unbuilt(io::Error::other("the working folder cannot be read"))
+    })?;
     let folder = fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;
-    let outcome = resolved(&folder, &tree, path);
+    let outcome = resolved(&folder, cwd, &tree, path);
     let removed = fs::remove_dir_all(&folder);
     let outcome = outcome?;
     removed.map_err(InvalidRequestError::Unbuilt)?;
@@ -115,17 +119,18 @@ fn realpath(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
 }
 
 /// Builds the tree `tree` in `folder` and answers the path `path` names
-/// below it, resolved.
+/// below it, resolved from the working folder `cwd`.
 fn resolved(
     folder: &Path,
+    cwd: &Path,
     tree: &[Vec<&str>],
     path: &str,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
     let root = folder.to_string_lossy();
     build(&root, tree)?;
-    let real = path::realpath(folder).map_err(unresolved)?;
+    let real = path::realpath(folder, cwd).map_err(unresolved)?;
     let real = real.to_string_lossy();
-    match path::realpath(Path::new(&format!("{root}/{path}"))) {
+    match path::realpath(Path::new(&format!("{root}/{path}")), cwd) {
         Ok(resolved) => {
             let rooted = rooted(&resolved.to_string_lossy(), &real);
             Ok(ProbeOutcome::Returned(json!([rooted, rooted])))
@@ -134,7 +139,6 @@ fn resolved(
             exception: PythonException::ValueError,
             text: error.to_string(),
         }),
-        Err(error) => Err(unresolved(error)),
     }
 }
 

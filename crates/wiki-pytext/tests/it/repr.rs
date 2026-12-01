@@ -4,6 +4,8 @@
 use proptest::prelude::*;
 use wiki_pytext::repr;
 
+use crate::support;
+
 /// Pieces of a text that `repr` writes otherwise than itself: each quote, a
 /// backslash, characters it escapes, and characters of each width in UTF-8.
 const PIECES: &[&str] = &[
@@ -44,6 +46,6 @@ proptest! {
             0..24,
         ),
     ) {
-        let _ = repr::py_repr(&pieces.concat());
+        support::ran(repr::py_repr(&pieces.concat()));
     }
 }

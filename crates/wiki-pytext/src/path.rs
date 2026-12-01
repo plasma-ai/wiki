@@ -13,12 +13,10 @@
 //! where Python resolves what is there and keeps the rest as it is typed.
 
 use std::collections::HashMap;
-use std::env;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io;
 use std::iter;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::ffi::OsStringExt as _;
@@ -108,7 +106,9 @@ pub fn relpath(path: &str, start: &str) -> String {
 /// them, with the parts after it read on from there. A `..` takes out the
 /// part before it, once the links before it are resolved. A link met again
 /// before its own target is resolved closes a loop, and is kept as it is. A
-/// relative path is read from the working folder.
+/// relative path is read from `cwd`, the working folder, which Python reads
+/// with `os.getcwd()`: the caller reads it, and only a relative path needs
+/// it.
 ///
 /// `pathlib`'s `Path.resolve` gives this path too: in the oracle's
 /// interpreter it is `realpath` of the text of the path, which holds no `.`
@@ -118,9 +118,8 @@ pub fn relpath(path: &str, start: &str) -> String {
 /// # Errors
 ///
 /// Returns [`RealpathError::EmbeddedNull`] for a path that holds a NUL,
-/// which Python refuses with a `ValueError`, and [`RealpathError::Cwd`] where
-/// the working folder a relative path is read from cannot be read.
-pub fn realpath(path: &Path) -> Result<PathBuf, RealpathError> {
+/// which Python refuses with a `ValueError`.
+pub fn realpath(path: &Path, cwd: &Path) -> Result<PathBuf, RealpathError> {
     let filename = path.as_os_str().as_bytes();
     let mut rest: Vec<Pending> = filename
         .split(|&byte| byte == b'/')
@@ -131,10 +130,7 @@ pub fn realpath(path: &Path) -> Result<PathBuf, RealpathError> {
     let mut resolved = if filename.starts_with(b"/") {
         b"/".to_vec()
     } else {
-        env::current_dir()
-            .map_err(RealpathError::Cwd)?
-            .into_os_string()
-            .into_vec()
+        cwd.as_os_str().as_bytes().to_vec()
     };
     let mut seen: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
     while parts > 0
@@ -206,10 +202,6 @@ pub enum RealpathError {
     /// The message is that of the `ValueError` Python raises.
     #[error("lstat: embedded null character in path")]
     EmbeddedNull,
-    /// The working folder, which a relative path is read from, cannot be
-    /// read.
-    #[error("cannot read the working folder")]
-    Cwd(#[source] io::Error),
 }
 
 /// What [`realpath`] has still to read, last first.
@@ -359,6 +351,7 @@ impl PurePath {
     /// Returns the path with its last name replaced by `name`, as
     /// `with_name` does. `None` where Python raises a `ValueError`: `name` is
     /// empty, `.` or holds a separator, or the path has no name.
+    #[must_use]
     pub fn with_name(&self, name: &str) -> Option<Self> {
         if name.is_empty() || name.contains(SEP) || (name == ".") {
             return None;
@@ -380,6 +373,7 @@ impl PurePath {
     /// `suffix`, or taken off where `suffix` is empty, as `with_suffix` does.
     /// `None` where Python raises a `ValueError`: the path has no name,
     /// `suffix` opens with no dot, or the name it makes is no name.
+    #[must_use]
     pub fn with_suffix(&self, suffix: &str) -> Option<Self> {
         let stem = self.stem();
         if stem.is_empty() || (!suffix.is_empty() && !suffix.starts_with('.')) {

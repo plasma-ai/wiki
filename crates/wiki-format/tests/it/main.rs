@@ -15,4 +15,5 @@ mod resolve;
 mod scalar;
 mod scan;
 mod span;
+mod support;
 mod write;

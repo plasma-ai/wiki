@@ -6,13 +6,14 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use crate::json::INT_MAX_STR_DIGITS;
 use crate::re::parse;
 use crate::re::parse::Piece;
 use crate::re::parse::Tree;
 use crate::re::translate;
 use crate::re::translate::Boundary;
 use crate::re::translate::Dollar;
-use crate::repr::py_repr;
+use crate::repr;
 use crate::unicode;
 
 /// The size, in bytes, past which a compiled native pattern is refused, or a
@@ -82,10 +83,11 @@ impl Pattern {
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError::Invalid`] for a pattern Python rejects,
-    /// [`CompileError::Unsupported`] for one that holds a construct outside
-    /// the supported set or names a character, and [`CompileError::Native`]
-    /// for one the native engine refuses.
+    /// Returns [`CompileError::Invalid`] for a pattern Python rejects with
+    /// its `re` error, [`CompileError::Digits`] for one it rejects with the
+    /// `ValueError` of `int`, [`CompileError::Unsupported`] for one that
+    /// holds a construct outside the supported set or names a character, and
+    /// [`CompileError::Native`] for one the native engine refuses.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
         let tree = parse::parse(text, flags).tree?;
         if tree.depth > NESTING_LIMIT {
@@ -584,6 +586,13 @@ pub enum CompileError {
         /// the pattern holds a newline.
         line_column: Option<LineColumn>,
     },
+    /// A number of the pattern holds more digits than Python's `int` reads
+    /// from a text by default, which Python's parser refuses with a
+    /// `ValueError` before it checks the number: how many digits it holds.
+    #[error(
+        "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: value has {0} digits; use sys.set_int_max_str_digits() to increase the limit"
+    )]
+    Digits(usize),
     /// Python compiles the pattern, and it holds a construct outside the
     /// supported set; or the pattern names a character.
     #[error("unsupported construct: {construct}")]
@@ -614,9 +623,16 @@ pub enum InvalidReplacementError {
         /// the replacement holds a newline.
         line_column: Option<LineColumn>,
     },
+    /// A group number of the replacement holds more digits than Python's
+    /// `int` reads from a text by default, which Python refuses with a
+    /// `ValueError`: how many digits it holds.
+    #[error(
+        "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: value has {0} digits; use sys.set_int_max_str_digits() to increase the limit"
+    )]
+    Digits(usize),
     /// The replacement names a group the pattern does not have, which Python
     /// rejects with an `IndexError`.
-    #[error("unknown group name {}", py_repr(.name))]
+    #[error("unknown group name {}", repr::py_repr(.name))]
     UnknownGroup {
         /// The name.
         name: String,
@@ -1010,7 +1026,8 @@ impl Replacement {
     ///
     /// Returns [`InvalidReplacementError::Invalid`] for a text Python
     /// rejects with its `re` error, such as a reference to a group number
-    /// the pattern does not have, and
+    /// the pattern does not have, [`InvalidReplacementError::Digits`] for a
+    /// group number it rejects with the `ValueError` of `int`, and
     /// [`InvalidReplacementError::UnknownGroup`] for a name the pattern
     /// does not have.
     pub fn new(text: &str, pattern: &Pattern) -> Result<Self, InvalidReplacementError> {

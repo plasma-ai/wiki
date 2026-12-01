@@ -41,6 +41,9 @@ pub struct Region<'t> {
 }
 
 /// A directive out of its place.
+///
+/// Its message is v1's, which `lint` prints as a finding, so it keeps v1's
+/// capital letter.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegionError {
     /// A start inside an open region of its directive.

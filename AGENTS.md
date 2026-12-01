@@ -593,7 +593,13 @@ full-text table, so a binary whose C code does not work leaves none.
   names of different crates names each by its module. A function that ports a
   method of Python's `str` keeps the method's name (`text::isalpha`,
   `text::splitlines`), as the gateway's operations keep `re`'s
-  (`Pattern::findall`), so a call reads as the call it ports.
+  (`Pattern::findall`) and `difflib::SequenceMatcher` keeps `difflib`'s
+  (`get_opcodes`, though `get_` otherwise names a keyed lookup), so a call reads
+  as the call it ports. An error whose text v1 prints, or a Python exception the
+  probe answers, keeps the words of v1 or of Python as its message, capital
+  letter and all (`RegionError`, `UnicodeDecodeError`, `OSError`,
+  `StrictLoadError`, the composer's errors), and says so in its doc comment; the
+  engine's own refusals take the Rust form of a message.
 - **The format map names every home.** `parity/format_map.toml` gives each
   function of v1's `wiki.core.format` and `wiki.util.markdown`, and of its
   helpers of text in `wiki.util` (`str`, `json`, `re` and `glob`), and each
@@ -824,7 +830,7 @@ full-text table, so a binary whose C code does not work leaves none.
   `NOTE` that gives its reason. The reader's own corrections stay in the reader:
   `src/reader.rs` gives the problem of a bad hex escape in libyaml's spelling.
   No advisory check reads a path crate, so whoever runs
-  `cargo deny --locked check advisories` (at a lock refresh, a phase exit or a
+  `cargo deny --locked check advisories` (at a lock refresh and before a
   release) also reads the RustSec entries for `unsafe-libyaml` and
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
   fix that applies into the copy. The copy's MIT license is in `license-files`
@@ -896,23 +902,28 @@ full-text table, so a binary whose C code does not work leaves none.
   test drives the entry point a fuzz target calls, and a fuzz find becomes a
   fixture under `tests/fixtures/fuzzed/`, with a test that replays every fixture
   there. A test that calls fallible code returns the `TestResult` of its
-  binary's `tests/it/support.rs` and uses `?`; a table of cases is
-  `#[test_case]` attributes, or a slice of a named struct whose test collects
-  every wrong row before it asserts. `crates/wiki-pytext/tests/it/re.rs` is the
-  file to copy. A helper shared by the test binaries of two crates is written in
-  each of them, such as `oracle_side`, which reads `parity/oracle.toml`; a third
-  user moves it into a crate of test helpers, which the sdist must then ship as
-  the path dependency of a crate it holds.
+  binary's `tests/it/support.rs` and uses `?`; a property test that asks only
+  that a call returns hands the answer to `ran` of that module, which says why
+  it is dropped, as `wiki_format::fuzz` does, so every bare `let _` of the code
+  sits under its own reason; a table of cases is `#[test_case]` attributes, or a
+  slice of a named struct whose test collects every wrong row before it asserts.
+  `crates/wiki-pytext/tests/it/re.rs` is the file to copy. A helper shared by
+  the test binaries of two crates is written in each of them, such as
+  `oracle_side`, which reads `parity/oracle.toml`; a third user moves it into a
+  crate of test helpers, which the sdist must then ship as the path dependency
+  of a crate it holds.
 - **Every pattern runs through the regex gateway.** `wiki_pytext::re::Pattern`
   reads a pattern as Python's parser of the oracle's interpreter reads it, all
   of Python's syntax with its errors and its two warnings, and writes it out as
   a native pattern with nothing passed through: every class, `\b`, `$` and case
-  fold is spelled from the character tables. A pattern Python rejects is
-  `CompileError::Invalid`, whatever else it holds, and the probe answers it as
-  Python's error, with one exception: the gateway holds no table of names, so it
-  cannot tell which error Python gives once its parser has read a named
-  character `\N{...}`, and it refuses every pattern that names one, whatever
-  else it holds. A construct outside the supported set is
+  fold is spelled from the character tables. A pattern Python rejects with an
+  error of `re`'s own is `CompileError::Invalid`, and one with a number longer
+  than Python's `int` reads is `CompileError::Digits`, the `ValueError` that
+  v1's callers do not catch; either holds whatever else the pattern holds, and
+  the probe answers it as Python's error, with one exception: the gateway holds
+  no table of names, so it cannot tell which error Python gives once its parser
+  has read a named character `\N{...}`, and it refuses every pattern that names
+  one, whatever else it holds. A construct outside the supported set is
   `CompileError::Unsupported` and names its `Construct`, and a pattern the
   native engine does not compile is `CompileError::Native`: both are refusals
   under registry entry D3, never a pattern run by rules that are not Python's.
@@ -1001,9 +1012,10 @@ full-text table, so a binary whose C code does not work leaves none.
   what it cannot read and the case it is typed in. `Path.resolve` is `realpath`
   in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
   takes absolute paths only, as v1 gives it, and panics on a relative one, which
-  Python reads from the working folder. `realpath` reads bytes, so a link whose
-  target is not UTF-8 resolves as in Python; a caller that needs text decides at
-  its boundary.
+  Python reads from the working folder. `realpath` takes the working folder,
+  which the configuration module reads where it can be read, since only a
+  relative path needs it. `realpath` reads bytes, so a link whose target is not
+  UTF-8 resolves as in Python; a caller that needs text decides at its boundary.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
@@ -1019,26 +1031,36 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in five ways.
-  `zoneinfo` gives the last local time type, not the first, to a zone with no
-  transition and no rule, and the engine follows it. Where the first type is
-  daylight time and a later one that is not has another offset, `zoneinfo` reads
-  the time before the first transition in two ways at once, and the engine
-  refuses the file. Where a transition sets the clock back by more than the time
-  since the one before it, the table of local times `zoneinfo` writes an offset
-  by is out of order, and the engine refuses the file. Where a daylight type is
-  a day or more from standard time, by the transitions around it, `zoneinfo`
-  fails at each instant of that type, and the engine refuses the file. And jiff
-  refuses some files `zoneinfo` reads: a rule in the footer that disagrees with
-  the last transition, a name of fewer than three letters in that rule, an
-  offset of 26 hours or more, or no abbreviation. A file shorter than its
-  headers count is damaged, and the engine finds no zone in it, as `zoneinfo`
-  does. `strftime` fails where `%z` meets an offset of a day or more, as
-  `utcoffset()` does. jiff is taken without its default features, so neither its
-  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
-  disallows the calls that look a zone up by name or read the host's zone, and
-  the engine parses no text into jiff's zoned datetime, whose parsers look a
-  name up too.
+  on every file of the IANA database. A file outside it can differ in seven
+  ways. `zoneinfo` reads the version of each header with `int`: a version byte
+  that is neither NUL nor a digit gives no zone, and the engine reads the
+  versions first and finds none either. `zoneinfo` reads the first block where
+  the first header's byte is NUL or `1`, and the footer only where the second
+  header's version is 2 or more, so the engine refuses a file where that is
+  another block or footer than jiff reads. `zoneinfo` gives the last local time
+  type, not the first, to a zone with no transition and no rule, and the engine
+  follows it. Where the first type is daylight time and a later one that is not
+  has another offset, `zoneinfo` reads the time before the first transition in
+  two ways at once, and the engine refuses the file. Where a transition sets the
+  clock back by more than the time since the one before it, the table of local
+  times `zoneinfo` writes an offset by is out of order, and the engine refuses
+  the file. Where two transitions in a row set the clock back and the local
+  times the first repeats reach the smaller wall-clock time of the second, that
+  table finds the second's type for a local time the first repeats, and the
+  engine refuses the file. Where a daylight type is a day or more from standard
+  time, by the transitions around it, `zoneinfo` fails at each instant of that
+  type, and the engine refuses the file. And jiff refuses some files `zoneinfo`
+  reads: a rule in the footer that disagrees with the last transition, a name of
+  fewer than three letters in that rule, an offset of 26 hours or more, or no
+  abbreviation; the engine refuses each. A file that does not read or is shorter
+  than its headers count gives the engine no zone, where v1 prints Python's own
+  error (an `OSError` or `struct`'s error, which it does not catch) and not the
+  line of a zone it does not know. `strftime` fails where `%z` meets an offset
+  of a day or more, as `utcoffset()` does. jiff is taken without its default
+  features, so neither its own lookup of a zone nor a database of zones is
+  compiled; `clippy.toml` disallows the calls that look a zone up by name or
+  read the host's zone, and the engine parses no text into jiff's zoned
+  datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
