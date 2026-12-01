@@ -9,7 +9,7 @@
 //! A zone whose file no folder of the search path holds is a refusal, and so
 //! are a zone file `zoneinfo` reads otherwise than RFC 8536, one jiff
 //! refuses, such as one shorter than its headers count, one the engine's own
-//! read of it finds short, and a format whose pattern the regex gateway does
+//! second read of it does not take, and a format whose pattern the regex gateway does
 //! not compile.
 
 use std::any;

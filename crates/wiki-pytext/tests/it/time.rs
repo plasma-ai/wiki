@@ -40,6 +40,9 @@ const FIRST_INSTANT: i64 = -62_135_596_800;
 /// The last instant Python's `datetime` holds, the last second of 9999 UTC.
 const LAST_INSTANT: i64 = 253_402_300_799;
 
+/// The first instant of 2023, 2023-01-01T00:00:00Z.
+const YEAR_2023: i64 = 1_672_531_200;
+
 /// The instant of the one transition of a drawn zone file.
 const TRANSITION: i64 = 1_000_000_000;
 
@@ -48,6 +51,15 @@ const TRANSITION: i64 = 1_000_000_000;
 /// and five hours west otherwise. Daylight time is named `ABC`, as every
 /// type of [`tzif`]'s data is, so a transition to it may come last.
 const USUAL_RULE: &str = "XYZ5ABC,M3.2.0,M11.1.0";
+
+/// A rule of daylight time an hour east of UTC from the 100th to the 200th
+/// day of the year, and at UTC otherwise. Daylight time is named `ABC`, as
+/// every type of [`tzif`]'s data is, so a transition to it may come last.
+const SUMMER_RULE: &str = "XYZ0ABC,J100/0,J200/0";
+
+/// The instant [`SUMMER_RULE`] ends daylight time in 2001,
+/// 2001-07-18T23:00:00Z.
+const SUMMER_END: i64 = 995_497_200;
 
 /// The parts a drawn format is written from: each directive, and literal
 /// text with what `re` takes for syntax, white space and an apostrophe.
@@ -126,8 +138,12 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// and daylight time at the offset of standard time; two clocks set back in
 /// a row whose repeated hours do not overlap; two transitions at one
 /// instant; a rule of daylight time as the IANA database writes one, with
-/// no transition and after one; and an offset of a day, which `%z` does not
-/// write.
+/// no transition and after one; rules in the other forms of POSIX the IANA
+/// database writes, with a quoted name, signed offsets and times, minutes
+/// and seconds, and daylight time behind standard time; a rule whose first
+/// change comes just over
+/// four days after the last transition; and an offset of a day, which `%z`
+/// does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -145,6 +161,11 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (3_600, false), (7_200, false)], Some(""), TRANSITION, STAMP, Some("2001-09-09T03:46:40+0200"); "two transitions at one instant")]
 #[test_case(&[], &[(-18_000, false)], Some(USUAL_RULE), 1_688_169_600, STAMP, Some("2023-06-30T20:00:00-0400"); "a rule of daylight time with no transition")]
 #[test_case(&[(TRANSITION, 1)], &[(-18_000, false), (-14_400, true)], Some(USUAL_RULE), 2 * TRANSITION, STAMP, Some("2033-05-17T23:33:20-0400"); "a rule of daylight time after a transition")]
+#[test_case(&[], &[(0, false)], Some("<+0330>-3:30"), 1_688_169_600, STAMP, Some("2023-07-01T03:30:00+0330"); "a rule with a quoted name and minutes")]
+#[test_case(&[], &[(0, false)], Some("<-03>+3<-02>,M3.5.0/-2,M10.5.0/-1"), 1_688_169_600, STAMP, Some("2023-06-30T22:00:00-0200"); "a rule with signed offsets and times")]
+#[test_case(&[], &[(0, false)], Some("IST-1GMT0,M10.5.0,M3.5.0/1"), 1_688_169_600, STAMP, Some("2023-07-01T01:00:00+0100"); "a rule with daylight time behind standard time")]
+#[test_case(&[], &[(0, false)], Some("XYZ5ABC4:30:15,J100/1:30:45,J200"), 1_688_169_600, STAMP, Some("2023-06-30T19:29:45-043015"); "a rule with seconds in an offset and a time")]
+#[test_case(&[(SUMMER_END - 345_601, 1)], &[(7_200, false), (3_600, true)], Some(SUMMER_RULE), SUMMER_END + 1_800, STAMP, Some("2001-07-18T23:30:00+0000"); "a rule that changes the clock just over four days after the last transition")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -210,7 +231,11 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// of daylight time has a zero-based day, which `zoneinfo` reads a day
 /// early, with no transition and after one, or `J59`, which it reads as 29
 /// February in a leap year, or daylight time a day from standard time, or
-/// dates next to the end of a year or that change order between years.
+/// dates next to the end of a year or that change order between years; one
+/// whose rule changes the clock within four days of the last transition,
+/// where `zoneinfo` writes some local times by its table of transitions; and
+/// one with a transition in the last 400 years jiff holds, where an instant
+/// past them is read 400 years before.
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)], ""; "a clock set back past the transition before")]
 #[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours meet")]
@@ -223,6 +248,9 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 #[test_case(&[], &[(0, false)], "ABC12XYZ-13,M3.2.0,M11.1.0"; "daylight time a day from standard time in the rule")]
 #[test_case(&[], &[(0, false)], "ABC0XYZ,M12.5.0/48,M12.2.0"; "dates of the rule next to the end of the year")]
 #[test_case(&[], &[(0, false)], "ABC0XYZ,J56/-1,M2.5.3"; "dates of the rule that change order between years")]
+#[test_case(&[(SUMMER_END - 1_800, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock half an hour after the last transition")]
+#[test_case(&[(SUMMER_END - 345_600, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock four days after the last transition")]
+#[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], ""; "a transition in 9700")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],
@@ -372,25 +400,38 @@ proptest! {
     }
     /// Checks that no zone file makes `zoneinfo` panic, however it is cut
     /// or its bytes are changed: the counts of its first header, or any
-    /// bytes. A file that reads gives each instant a datetime or none.
+    /// bytes, with a drawn rule in its footer or none. A file that reads
+    /// gives each instant a datetime or none: at its transitions, across a
+    /// year, and at the first and the last instant Python holds.
     #[test]
     fn any_zone_file_reads_or_fails(
         transitions in prop::collection::vec((any::<i32>(), 0..4_u8), 0..4),
         types in prop::collection::vec((-90_000..90_000_i32, any::<bool>()), 1..4),
-        wide in any::<bool>(),
-        count in prop::option::of((0..6_usize, any::<u32>())),
-        bytes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
-        cut in prop::option::of(any::<prop::sample::Index>()),
+        footer in prop::option::weighted(0.8, prop::option::weighted(0.75, rule())),
+        bare in prop::bool::weighted(0.75),
+        count in prop::option::weighted(0.2, (0..6_usize, any::<u32>())),
+        bytes in prop::option::weighted(
+            0.4,
+            prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..4),
+        ),
+        cut in prop::option::weighted(0.2, any::<prop::sample::Index>()),
     ) {
-        let transitions: Vec<(i64, u8)> = transitions
+        let mut transitions: Vec<(i64, u8)> = transitions
             .into_iter()
             .map(|(instant, index)| (i64::from(instant), index))
             .collect();
-        let mut data = tzif(&transitions, &types, wide.then_some(""));
+        // NOTE: jiff refuses a rule that disagrees with the last transition,
+        // so a drawn rule reaches the engine's own reader of it mostly on a
+        // file with no transition.
+        if bare && matches!(footer, Some(Some(_))) {
+            transitions.clear();
+        }
+        let footer = footer.map(Option::unwrap_or_default);
+        let mut data = tzif(&transitions, &types, footer.as_deref());
         if let Some((index, value)) = count {
             data[20 + 4 * index..24 + 4 * index].copy_from_slice(&value.to_be_bytes());
         }
-        for (at, value) in bytes {
+        for (at, value) in bytes.into_iter().flatten() {
             let at = at.index(data.len());
             data[at] = value;
         }
@@ -401,11 +442,49 @@ proptest! {
         fs::write(folder.path().join("Zone"), &data)
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         if let Ok(tz) = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
-            for (instant, _) in &transitions {
-                support::ran(DateTime::fromtimestamp(*instant, &tz));
+            let across = (0..12).map(|month| YEAR_2023 + month * 31 * 86_400);
+            let instants = transitions
+                .iter()
+                .map(|(instant, _)| *instant)
+                .chain(across)
+                .chain([FIRST_INSTANT, LAST_INSTANT]);
+            for instant in instants {
+                support::ran(DateTime::fromtimestamp(instant, &tz));
             }
         }
     }
+}
+
+/// Returns a rule of a footer as POSIX writes the `TZ` variable, drawn from
+/// the names, offsets, dates and times it takes and one of each it refuses:
+/// of standard time alone, or with daylight time and the two dates it runs
+/// between, each with the local time it changes the clock at or none.
+fn rule() -> impl Strategy<Value = String> {
+    let name = || prop::sample::select(vec!["ABC", "XYZ", "<+0330>", "<A-1>", "AB"]);
+    let clock = || {
+        prop::sample::select(vec![
+            "0", "5", "-1", "+3:30", "4:30:15", "-12:00", "24:59:59", "167", "1:5",
+        ])
+    };
+    let date = || {
+        (
+            prop::sample::select(vec![
+                "M3.2.0", "M11.1.0", "M12.5.6", "M1.1.0", "M2.5.3", "J1", "J59", "J60", "J365",
+                "0", "100", "365", "M13.1.0",
+            ]),
+            prop::option::of(clock()),
+        )
+            .prop_map(|(date, time)| time.map_or(date.to_owned(), |time| format!("{date}/{time}")))
+    };
+    let daylight =
+        prop::option::weighted(0.75, (name(), prop::option::of(clock()), date(), date()));
+    (name(), clock(), daylight).prop_map(|(name, offset, daylight)| match daylight {
+        None => format!("{name}{offset}"),
+        Some((other, shift, start, end)) => {
+            let shift = shift.unwrap_or_default();
+            format!("{name}{offset}{other}{shift},{start},{end}")
+        }
+    })
 }
 
 /// Returns TZif data with the transitions `transitions`, each an instant
@@ -429,7 +508,10 @@ fn tzif(transitions: &[(i64, u8)], types: &[(i32, bool)], footer: Option<&str>) 
             if wide {
                 block.extend(instant.to_be_bytes());
             } else {
-                block.extend(i32::try_from(*instant).expect("a time fits").to_be_bytes());
+                // NOTE: A reader of data of version 2 skips the first block,
+                // so a time past four bytes is cut to them there.
+                let narrow = (*instant).clamp(i32::MIN.into(), i32::MAX.into());
+                block.extend(i32::try_from(narrow).expect("a time fits").to_be_bytes());
             }
         }
         block.extend(transitions.iter().map(|(_, index)| index));

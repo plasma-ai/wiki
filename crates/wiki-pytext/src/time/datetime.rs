@@ -30,7 +30,7 @@ const YEARS: RangeInclusive<i16> = 1..=9999;
 const CYCLE_YEARS: i16 = 400;
 
 /// The seconds of those years.
-const CYCLE: i64 = 146_097 * 86_400;
+pub(super) const CYCLE: i64 = 146_097 * 86_400;
 
 /// Python's `datetime` as v1 holds a timestamp: a date and a time of day to
 /// the second, and the offset from UTC of an aware one.
@@ -58,9 +58,11 @@ impl DateTime {
     /// hold.
     pub fn fromtimestamp(timestamp: i64, tz: &TzInfo) -> Result<Self, OutOfRangeError> {
         // NOTE: jiff's instants end about a day before the last second of
-        // 9999, so that every offset leaves a date it holds. An offset that
-        // late comes from the zone's rule, which repeats with the calendar
-        // every 400 years, so it is read 400 years before.
+        // 9999, so that every offset leaves a date it holds. An instant past
+        // that end is read 400 years before, when the calendar and a zone's
+        // rule repeat: the engine refuses a zone file with a transition after
+        // that earlier instant, so the offset comes from the zone's rule or
+        // its last type at both.
         let (shifted, years) = if timestamp > Timestamp::MAX.as_second() {
             (timestamp - CYCLE, CYCLE_YEARS)
         } else {

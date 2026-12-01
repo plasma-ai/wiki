@@ -6,9 +6,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::str;
 
+use jiff::Timestamp;
 use jiff::tz::Offset;
 use jiff::tz::TimeZone;
+
+use crate::time::datetime::CYCLE;
 
 /// The search path the oracle's interpreter is built with, `sysconfig`'s
 /// `TZPATH`, which is CPython's default on both hosts it runs on.
@@ -34,6 +38,16 @@ const DAYS_IN_MONTH: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 /// only within an offset of the end of a year, and an offset of jiff stays
 /// short of 26 hours.
 const RULE_MARGIN: i64 = 3 * SECONDS_IN_A_DAY;
+
+/// The time after the last transition of a zone file within which the
+/// first change of its rule is read otherwise by `zoneinfo`: four days.
+/// Past the last transition `zoneinfo` takes an instant's type from the
+/// rule, but writes the offset of a local time up to the last transition's
+/// wall-clock time by its table of transitions, and may read a repeated
+/// hour of the rule at the fold of the type before that transition. A
+/// change later than two offsets, each short of 26 hours, and a repeated
+/// hour, short of a day, after the last transition is past both.
+const TRANSITION_MARGIN: i64 = 4 * SECONDS_IN_A_DAY;
 
 /// The zone an aware datetime of v1 is in, the `tzinfo` v1 gives it: UTC, or
 /// a zone of `zoneinfo`.
@@ -171,10 +185,10 @@ pub enum ZoneInfoError {
     },
     /// The file of the key holds data jiff reads, which the engine's own read
     /// of it, for how `zoneinfo` reads it, finds shorter than its headers
-    /// count. jiff refuses every file shorter than its headers count, as
-    /// [`ZoneInfoError::Unparsed`], so this guards the engine's second read
-    /// alone.
-    #[error("the file {path:?} is shorter than its headers count")]
+    /// count or with a rule in its footer that it does not parse. jiff
+    /// refuses both first, as [`ZoneInfoError::Unparsed`], so this guards
+    /// the engine's second read alone.
+    #[error("the file {path:?} does not read a second time")]
     Damaged {
         /// The file.
         path: PathBuf,
@@ -204,8 +218,15 @@ pub enum ZoneInfoError {
     /// where `zoneinfo` fails at each instant of it; or the two dates are
     /// within three days of each other or of an end of the year in some
     /// year, where `zoneinfo` takes an instant's type from the dates of its
-    /// year in UTC and its offset from those of its local year. No file of
-    /// the IANA database is such.
+    /// year in UTC and its offset from those of its local year. Or the rule
+    /// first changes the clock within four days of the last transition:
+    /// `zoneinfo` writes the offset of a local time up to that transition's
+    /// wall-clock time by its table of transitions, not by the rule. Or a
+    /// transition comes after 9599-12-30T22:00:00Z, 400 years before jiff's
+    /// last instant, where the engine reads an instant past that last one:
+    /// it would give such an instant the type before the transition, where
+    /// `zoneinfo` gives the type after it. No file of the IANA database is
+    /// such.
     #[error("the file {path:?} holds a zone that zoneinfo reads otherwise than RFC 8536")]
     Unsupported {
         /// The file.
@@ -330,7 +351,12 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 /// more fails each datetime of that type. It bisects the instants of the
 /// transitions for an instant's type, which finds another type than jiff
 /// where an instant is below the one before it. And it reads some rules of
-/// a footer otherwise, as [`rule_agrees`] gives.
+/// a footer otherwise, as [`rule_agrees`] gives, and a rule that changes
+/// the clock within [`TRANSITION_MARGIN`] of the last transition.
+///
+/// The engine also refuses a transition later than 400 years before jiff's
+/// last instant, since `DateTime::fromtimestamp` reads an instant past that
+/// last one 400 years before.
 fn reading(data: &[u8]) -> Option<Reading> {
     let (block, time_size) = if *data.get(4)? == 0 {
         (HEADER, 4)
@@ -379,6 +405,15 @@ fn reading(data: &[u8]) -> Option<Reading> {
         if transitions.windows(2).any(|pair| pair[1].0 < pair[0].0) {
             return Some(Reading::Otherwise);
         }
+        // NOTE: `fromtimestamp` reads an instant past jiff's last 400 years
+        // before, where a transition after that earlier instant would give
+        // it the type before the transition, and `zoneinfo` gives the type
+        // after it. jiff also moves a transition past its last instant to
+        // that instant.
+        let last = transitions.last()?.0;
+        if last > Timestamp::MAX.as_second() - CYCLE {
+            return Some(Reading::Otherwise);
+        }
         // NOTE: This is the rule of `zoneinfo`'s C module, which the
         // interpreter loads. Its pure Python twin takes the type of the first
         // transition where every type is daylight time.
@@ -397,6 +432,22 @@ fn reading(data: &[u8]) -> Option<Reading> {
         }
         for daylight_offset in daylight_offsets(&transitions, counts.types, offset, daylight)? {
             if daylight_offset.abs() >= SECONDS_IN_A_DAY {
+                return Some(Reading::Otherwise);
+            }
+        }
+        // NOTE: Only the rule's first change after the last transition can
+        // come within the margin. The rule is read as a zone of its own,
+        // since jiff's search of the file's transitions can give one at the
+        // last instant again where two share it; a transition before jiff's
+        // first instant is read from that first instant.
+        if !rule.is_empty() {
+            let rule = TimeZone::posix(str::from_utf8(rule).ok()?).ok()?;
+            let after = Timestamp::from_second(last.max(Timestamp::MIN.as_second())).ok()?;
+            if rule
+                .following(after)
+                .next()
+                .is_some_and(|change| change.timestamp().as_second() - last <= TRANSITION_MARGIN)
+            {
                 return Some(Reading::Otherwise);
             }
         }
@@ -719,24 +770,16 @@ mod tests {
 
     use super::*;
 
-    /// Checks how a rule of a footer is read, beside the rows of the zone
-    /// files that reach it through jiff: the forms of POSIX jiff takes, which
-    /// the IANA database writes, and the texts that are no rule, which jiff
-    /// refuses before this read.
-    #[test_case("UTC0", Some(true); "standard time alone")]
-    #[test_case("<+0330>-3:30", Some(true); "a quoted name and minutes")]
-    #[test_case("<-03>+3<-02>,M3.5.0/-2,M10.5.0/-1", Some(true); "signed offsets and times")]
-    #[test_case("IST-1GMT0,M10.5.0,M3.5.0/1", Some(true); "daylight time behind standard time")]
-    #[test_case("XYZ5ABC4:30:15,J100/1:30:45,J200", Some(true); "seconds in an offset and a time")]
-    #[test_case("XYZ5ABC,0,J200", Some(false); "a zero-based day")]
-    #[test_case("", None; "no text")]
-    #[test_case("XYZ", None; "no offset")]
-    #[test_case("XYZ5ABC", None; "daylight time with no dates")]
-    #[test_case("XYZ5ABC,M3.2.0", None; "one date")]
-    #[test_case("XYZ5ABC,M3.2.0,M11.1.0x", None; "text after the dates")]
-    #[test_case("XYZ5ABC,M13.1.0,M11.1.0", None; "a month past December")]
-    #[test_case("XYZ5ABC,M3.2.0,J100/1:5", None; "a minute of one digit")]
-    fn a_rule_is_read_as_posix_writes_it(rule: &str, agrees: Option<bool>) {
-        assert_eq!(rule_agrees(rule.as_bytes()), agrees);
+    /// Checks that a text that is no rule is not read as one: jiff refuses
+    /// each before this read, so no zone file reaches it.
+    #[test_case(""; "no text")]
+    #[test_case("XYZ"; "no offset")]
+    #[test_case("XYZ5ABC"; "daylight time with no dates")]
+    #[test_case("XYZ5ABC,M3.2.0"; "one date")]
+    #[test_case("XYZ5ABC,M3.2.0,M11.1.0x"; "text after the dates")]
+    #[test_case("XYZ5ABC,M13.1.0,M11.1.0"; "a month past December")]
+    #[test_case("XYZ5ABC,M3.2.0,J100/1:5"; "a minute of one digit")]
+    fn a_text_that_is_no_rule_is_not_read(rule: &str) {
+        assert_eq!(rule_agrees(rule.as_bytes()), None);
     }
 }
