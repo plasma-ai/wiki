@@ -819,7 +819,12 @@ full-text table, so a binary whose C code does not work leaves none.
   `cargo deny --locked check advisories` (at a lock refresh, a phase exit or a
   release) also reads the RustSec entries for `unsafe-libyaml` and
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
-  fix that applies into the copy.
+  fix that applies into the copy. The copy's MIT license is in `license-files`
+  of `pyproject.toml`, so every wheel and the sdist carry it, and the README
+  names the copy. The notices of the other crates the binary links are owed
+  before the first 2.0 wheel is published: one generated notices file, added to
+  `license-files`, with the `license` expression left at `Apache-2.0` until
+  then.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
