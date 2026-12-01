@@ -68,8 +68,7 @@ use crate::scan::parse_regions;
 use crate::scan::wrapped_marker_lines;
 
 /// The longest text the check reads, in bytes. A page is rarely longer, and
-/// a longer text makes each run slower and reaches no branch a shorter one
-/// does not.
+/// the bound keeps each run fast.
 pub const LONGEST: usize = 16_384;
 
 /// The keys every reader and writer is asked for: those of the schema, which
@@ -104,12 +103,12 @@ pub fn check(data: &[u8]) -> bool {
     }
     let (frontmatter, content) = parse_page(text);
     let lines: Vec<&str> = text.split('\n').collect();
-    let _ = extract_frontmatter(&lines);
-    let _ = body_words(text);
+    ran(extract_frontmatter(&lines));
+    ran(body_words(text));
     // A text with no block is read as one, so the composer and the line
     // grammar meet every text.
     let block = frontmatter.unwrap_or_else(|| Frontmatter::new(text));
-    let _ = render_page(&block, content);
+    ran(render_page(&block, content));
     read(&block, &lines);
     write(&block, content);
     index(text);
@@ -117,39 +116,43 @@ pub fn check(data: &[u8]) -> bool {
     true
 }
 
+/// Drops what an entry point returned: the check asks only that the call
+/// returns.
+fn ran<T>(_answer: T) {}
+
 /// Runs the readers of a block, and the readers of its lines and fields.
 fn read(block: &Frontmatter, lines: &[&str]) {
-    let _ = (block.name(), block.title(), block.desc(), block.category());
-    let _ = (
+    ran((block.name(), block.title(), block.desc(), block.category()));
+    ran((
         block.is_nonmapping(),
         block.is_unaddressable(),
         block.issues(),
-    );
-    let _ = (
+    ));
+    ran((
         block.comment_cuts_desc(),
         block.scalar_fields(),
         block.line_keys(),
-    );
-    let _ = (block.key_at(), block.block_end());
-    let _ = block.field_line_ranges(lines, &KEYS);
+    ));
+    ran((block.key_at(), block.block_end()));
+    ran(block.field_line_ranges(lines, &KEYS));
     // The block's own first key joins the schema's, so a key of any spelling
     // reaches the patterns built for a key.
     let first = block.block().fields.first().map(|field| field.key.as_str());
     for key in KEYS.iter().copied().chain(first) {
-        let _ = (block.read_field(key), block.read_field_lines(key));
-        let _ = (block.is_collection_field(key), block.quoted_controls(key));
-        let _ = (block.field_span(key), block.field_line(key));
+        ran((block.read_field(key), block.read_field_lines(key)));
+        ran((block.is_collection_field(key), block.quoted_controls(key)));
+        ran((block.field_span(key), block.field_line(key)));
         // A key with a line break is the input it states it panics on.
         if !key.contains('\n') {
-            let _ = block.is_unset_field(key);
+            ran(block.is_unset_field(key));
         }
         if let Some(field) = block.field_text(key) {
             read_field(field);
         }
     }
     let block_lines: Vec<&str> = block.as_str().split('\n').collect();
-    let _ = end_line(&block_lines);
-    let _ = nested_too_deep(block.as_str());
+    ran(end_line(&block_lines));
+    ran(nested_too_deep(block.as_str()));
     for line in block_lines {
         read_line(line, first);
     }
@@ -158,17 +161,17 @@ fn read(block: &Frontmatter, lines: &[&str]) {
 /// Runs the readers of the text of a field: its key line and the lines
 /// below it.
 fn read_field(field: &str) {
-    let _ = folds_structure(field);
+    ran(folds_structure(field));
     let (key_line, body) = field.split_once('\n').unwrap_or((field, ""));
-    let _ = (fold_lines(body), comment_lines(body, Comments::Any));
-    let _ = comment_lines(body, Comments::Unindented);
+    ran((fold_lines(body), comment_lines(body, Comments::Any)));
+    ran(comment_lines(body, Comments::Unindented));
     // Each reader of a key line states that it panics on a line that holds
     // no colon, which a key line holds after its key.
     if key_line.contains(':') {
-        let _ = (properties(key_line), field_comments(key_line, body));
-        let _ = is_valueless(key_line, body, Nulls::Blank);
-        let _ = is_valueless(key_line, body, Nulls::Null);
-        let _ = collection_text(field);
+        ran((properties(key_line), field_comments(key_line, body)));
+        ran(is_valueless(key_line, body, Nulls::Blank));
+        ran(is_valueless(key_line, body, Nulls::Null));
+        ran(collection_text(field));
     }
 }
 
@@ -179,24 +182,24 @@ fn read_line(line: &str, key: Option<&str>) {
         .into_iter()
         .chain(key.map(LineKey::Composed))
     {
-        let _ = field_value(line, line_key);
+        ran(field_value(line, line_key));
     }
-    let _ = (join_lines(line), continues_a_scalar(line), key_of(line));
-    let _ = line_value(line);
+    ran((join_lines(line), continues_a_scalar(line), key_of(line)));
+    ran(line_value(line));
     for quote in [None, Some(Quote::Single), Some(Quote::Double)] {
-        let _ = uncommented(line, quote);
+        ran(uncommented(line, quote));
         let from = FlowDepth { depth: 1, quote };
-        let _ = (flow_depth(line, from), flow_depth_bounded(line, from, 1));
+        ran((flow_depth(line, from), flow_depth_bounded(line, from, 1)));
     }
-    let _ = (
+    ran((
         quote_close(line),
         closing_quote(line, 0),
         flow_close(line, 0),
-    );
-    let _ = (quote(line), unquote(line), is_plain_safe(line));
-    let _ = (ScalarTag::resolve(line), ScalarTag::construct(line));
+    ));
+    ran((quote(line), unquote(line), is_plain_safe(line)));
+    ran((ScalarTag::resolve(line), ScalarTag::construct(line)));
     for character in line.chars() {
-        let _ = short_escape(character);
+        ran(short_escape(character));
     }
 }
 
@@ -205,12 +208,12 @@ fn read_line(line: &str, key: Option<&str>) {
 /// is given and the content as the description of a new block.
 fn write(block: &Frontmatter, content: &str) {
     let name = content.split('\n').next().unwrap_or_default();
-    let _ = build_frontmatter(name, NOW, NOW, content);
-    let _ = (block.strip_blank_lines(), block.order());
-    let _ = (block.seed_title(name), block.seed_title_placeholder());
-    let _ = block.restamp_updated(NOW);
+    ran(build_frontmatter(name, NOW, NOW, content));
+    ran((block.strip_blank_lines(), block.order()));
+    ran((block.seed_title(name), block.seed_title_placeholder()));
+    ran(block.restamp_updated(NOW));
     for (key, before) in [("created", Some("updated")), ("updated", None)] {
-        let _ = (block.restamp(key, NOW), block.fill_stamp(key, NOW, before));
+        ran((block.restamp(key, NOW), block.fill_stamp(key, NOW, before)));
     }
     let planner = RepairOptions {
         title: true,
@@ -221,12 +224,12 @@ fn write(block: &Frontmatter, content: &str) {
         let Ok(repaired) = block.repair(name, NOW, options) else {
             continue;
         };
-        let _ = repair_breaks_frontmatter(block, &repaired);
+        ran(repair_breaks_frontmatter(block, &repaired));
         let restamped = repaired
             .restamp_updated(NOW)
             .expect("a stamp of digits should be no float a reader overflows on");
-        let _ = repair_breaks_frontmatter(block, &restamped);
-        let _ = restamped.order().strip_blank_lines().issues();
+        ran(repair_breaks_frontmatter(block, &restamped));
+        ran(restamped.order().strip_blank_lines().issues());
     }
 }
 
@@ -243,16 +246,16 @@ fn index(text: &str) {
         &read.user_content,
         DELIMITER,
     );
-    let _ = parse_index(&written, DELIMITER);
+    ran(parse_index(&written, DELIMITER));
     for link in &read.links {
-        let _ = escape_desc(&link.desc, DELIMITER);
+        ran(escape_desc(&link.desc, DELIMITER));
     }
-    let _ = escape_desc(text, DELIMITER);
+    ran(escape_desc(text, DELIMITER));
     let lines: Vec<&str> = text.split('\n').collect();
     for line in &lines {
-        let _ = match_link_row(line);
+        ran(match_link_row(line));
     }
-    let _ = reclaim_link_run(&lines);
+    ran(reclaim_link_run(&lines));
 }
 
 /// Runs the masks in the order `lint` runs them, the scans of `lint` over
@@ -261,19 +264,19 @@ fn markdown(text: &str, content: &str) {
     let masked = mask_code(text);
     let comments = mask_comments(&masked);
     let indented = mask_indented_code(&comments);
-    let _ = (mask_comments(text), mask_indented_code(text));
-    let _ = (parse_regions(&masked), no_lint_lines(&masked));
-    let _ = (
+    ran((mask_comments(text), mask_indented_code(text)));
+    ran((parse_regions(&masked), no_lint_lines(&masked)));
+    ran((
         escaped_wikilink_lines(&indented),
         hyphen_dangle_lines(&indented),
-    );
-    let _ = wrapped_marker_lines(&indented, text);
-    let _ = control_characters(text);
+    ));
+    ran(wrapped_marker_lines(&indented, text));
+    ran(control_characters(text));
     if let Some(heading) = find_heading(content) {
-        let _ = replace_heading(content, text::strip(heading.title));
+        ran(replace_heading(content, text::strip(heading.title)));
     }
-    let _ = CODE_SPAN.finditer(text).count();
+    ran(CODE_SPAN.finditer(text).count());
     for line in text.split('\n') {
-        let _ = (FENCE_OPEN.match_start(line), ESCAPED_WIKILINK.search(line));
+        ran((FENCE_OPEN.match_start(line), ESCAPED_WIKILINK.search(line)));
     }
 }

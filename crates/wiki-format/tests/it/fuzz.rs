@@ -103,11 +103,15 @@ proptest! {
     }
 }
 
-/// Checks that the check reads a text up to its bound, a block whose first
-/// key holds a line break among them, and neither a text past the bound nor
-/// bytes that are no UTF-8.
+/// Checks that the check reads a text up to its bound, a block the line
+/// grammar reads whose first key holds a line break among them, and neither
+/// a text past the bound nor bytes that are no UTF-8.
 #[test_case("a".repeat(LONGEST).as_bytes(), true; "a text of the bound")]
-#[test_case("---\n\"k\\nk\": v\n---\n".as_bytes(), true; "a first key with a line break")]
+#[test_case(
+    "---\n\"k\\nk\": v\n[a]: b\nc: \"\nk\nk: x\"\n---\n".as_bytes(),
+    true;
+    "a first key with a line break the line grammar reads"
+)]
 #[test_case("a".repeat(LONGEST + 1).as_bytes(), false; "a text past the bound")]
 #[test_case(&[b'-', 0xff, b'\n'], false; "bytes that are no UTF-8")]
 fn the_check_reads_utf8_up_to_its_bound(data: &[u8], read: bool) {

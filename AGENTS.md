@@ -613,12 +613,14 @@ full-text table, so a binary whose C code does not work leaves none.
   gives a scalar whose text states none, and whether its constructor builds a
   value of it). `index` holds the link rows and the parse and render of an
   index, `page` those of a page, `markdown` the masks and the first heading,
-  `scan` the scans `lint` runs over lines, and `patterns` every pattern. A
-  module is written with its first item, and the crate root names each public
-  item once. `patterns` is the one public module, and the root names none of its
-  items: the format map names each pattern at its path in `patterns`, which is
-  where the probe reads it, and its fifty-odd statics, texts and functions would
-  bury the crate's functions at the root.
+  `scan` the scans `lint` runs over lines, `patterns` every pattern, and `fuzz`
+  the check the fuzz target and the property test run. A module is written with
+  its first item, and the crate root names each public item once. `patterns` and
+  `fuzz` are the two public modules, and the root names none of their items: the
+  format map names each pattern at its path in `patterns`, which is where the
+  probe reads it, and its fifty-odd statics, texts and functions would bury the
+  crate's functions at the root; `fuzz` is public for the reason its bullet
+  below gives.
 - **A frontmatter block is one value.** `Frontmatter` holds the text of a block,
   and every reader and writer of a block is written to these rules. What a
   strict reader composes from the text belongs to the value: it is composed
