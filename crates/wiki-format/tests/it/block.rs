@@ -739,15 +739,17 @@ fn alias_of_the_root_as_a_key_names_the_root_line() {
     assert_eq!(lines, [(Some("a"), 2), (None, 1)]);
 }
 
-/// Checks that a flow mapping opened on each line behind a key the line
-/// grammar reads, `{a: ` on a line of its own, is refused on the line of the
-/// mapping past the bound, at a depth that a count of one call for each level
-/// would not come back from.
+/// Checks that a flow mapping that is the root, opened on each line behind a
+/// key the line grammar reads, `{a: ` on a line of its own, is read to the
+/// bound and refused on the line of the mapping past it.
 #[test]
 fn flow_mapping_opened_behind_a_key_on_each_line_is_refused_past_the_bound() {
-    let depth = 100_000;
-    let text = format!("---\n{}x{}\n---", "{a: \n".repeat(depth), "}".repeat(depth));
-    let block = Block::compose(&text);
+    let nest = |depth: usize| format!("---\n{}x{}\n---", "{a: \n".repeat(depth), "}".repeat(depth));
+    // The root mapping is level 0, so one mapping more than the bound nests
+    // to it, and one more again nests past it.
+    let at_bound = Block::compose(&nest(MAX_NESTING + 1));
+    assert!(at_bound.issues.is_empty(), "{:?}", at_bound.issues);
+    let block = Block::compose(&nest(MAX_NESTING + 2));
     assert_eq!(block.kind, BlockKind::Invalid);
     let [issue] = block.issues.as_slice() else {
         panic!(
@@ -776,6 +778,37 @@ fn block_behind_a_tag_directive_that_does_not_decode_composes_at_any_depth() {
     assert_eq!(block.kind, BlockKind::Mapping);
     assert!(block.issues.is_empty(), "{:?}", block.issues);
     assert_eq!(block.fields.len(), 1);
+}
+
+/// Checks that a tag that is no UTF-8 ends the count before the collection
+/// it is on is counted, as the loader fails to make that collection's event
+/// before v1 counts it: on the collection past the bound, the block is left
+/// to the composer, which reports the tag; on a scalar one level deeper, the
+/// collection past the bound is counted first and refused.
+#[test]
+fn tag_that_does_not_decode_ends_the_count_before_its_collection() {
+    let tag = "!<%C0%80>";
+    let closed = "]".repeat(MAX_NESTING + 1);
+    let on_collection = format!("---\nk: {}{tag} [x{closed}\n---", "[".repeat(MAX_NESTING));
+    let block = Block::compose(&on_collection);
+    assert_eq!(block.kind, BlockKind::Invalid);
+    let reasons: Vec<&str> = block
+        .issues
+        .iter()
+        .map(|issue| issue.reason.as_str())
+        .collect();
+    assert_eq!(reasons, ["invalid start byte"]);
+    let on_scalar = format!(
+        "---\nk: {}{tag} x{closed}\n---",
+        "[".repeat(MAX_NESTING + 1)
+    );
+    let block = Block::compose(&on_scalar);
+    let reasons: Vec<&str> = block
+        .issues
+        .iter()
+        .map(|issue| issue.reason.as_str())
+        .collect();
+    assert_eq!(reasons, ["collections nested deeper than 100 levels"]);
 }
 
 /// Checks that the clones of a value share the one block composed from

@@ -2574,9 +2574,11 @@ turns on something its arguments do not hold shows as a difference.
   alone breaks a line at. A nest is also drawn where v1 counts no level: inside
   a quoted scalar, a block scalar, a continued value and a comment, and behind a
   no-break space, which separates nothing. And it is drawn behind what ends the
-  parser's events before the bound, a part the reader rejects and a tag or a tag
-  directive whose escapes spell no UTF-8, where v1 leaves the block to its
-  composer. A nest of two halves often splits at the bound, so that what opens
+  parser's events before the bound or at it, where v1 leaves the block to its
+  composer: a tag directive or a tag whose escapes spell no UTF-8, which v1's
+  loader fails to make an event of before it counts the event, a tag on the
+  collection at the bound or next to it among them, and a part the reader
+  rejects. A nest of two halves often splits at the bound, so that what opens
   the second half, behind its anchor or its tag, is the collection at the bound
   or next to it. Now and then every level of a nest opens at column 0 of a line
   of its own, behind a byte order mark or two, since v1 reads each place a

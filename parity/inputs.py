@@ -3398,8 +3398,11 @@ def _block_nest(generator: random.Random) -> str:
     line above, after a second document starts, and across each character
     the parser breaks a line at. Or it is where v1 counts none: inside a
     quoted scalar, a block scalar, a continued plain value or a comment,
-    and behind a no-break space, which separates nothing. Or the parser
-    stops before the nest: at a tag or a tag directive that is no UTF-8.
+    and behind a no-break space, which separates nothing. Or the parser's
+    events end before the nest or at it: at a tag directive or a tag that is
+    no UTF-8, which v1's loader fails to make an event of, a tag on the
+    collection at the bound or next to it among them, and at a part the
+    reader rejects there.
     Now and then every level opens at column 0 of a line of its own, in a
     body a byte order mark may open, where v1 reads each place a character
     early and so names the line above.
@@ -3488,11 +3491,13 @@ def _block_nest(generator: random.Random) -> str:
         f'k: -\xa0{opened * depth}',
         f'k:\n- -\xa0{items}x',
         f'k:\n-\n \xa0{opened * depth}x',
-        # a text that is no UTF-8, which ends the parser's events before the
-        # nest, at it or past it
+        # a tag directive or a tag that is no UTF-8, which ends the parser's
+        # events before the nest, at it or past it, and a tag the reader
+        # rejects there
         f'%TAG !e! tag:%C0%80\n--- {{k: {whole}}}',
         f'%TAG !e! tag:x\n--- {{k: {whole}}}',
         f'a: !<%C0%80> x\nk: {whole}',
+        f'k: {opened * half}!<%C0%80> {opened * (depth - half)}x{closed * depth}',
         f'k: {opened * half}!<%FF> {opened * (depth - half)}x',
     )
     nest = generator.choice(nests)
