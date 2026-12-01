@@ -768,6 +768,7 @@ version = "2.0.0-dev.1"
 dependencies = [
  "anyhow",
  "proptest",
+ "test-case",
  "thiserror",
  "wiki-pytext",
  "wiki-yaml",

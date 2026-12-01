@@ -58,9 +58,15 @@ pub enum RepairError {
     /// A value the repair writes is one [`quote`] refuses.
     #[error(transparent)]
     Construct(#[from] ConstructError),
-    /// The first line of the field of a key the repair edits holds no colon:
-    /// the field spans no line, as where its key line is the last line of a
-    /// block with no closing fence.
+    /// The first line of the field of a key the repair edits holds no colon,
+    /// where v1 raises `IndexError`.
+    ///
+    /// The field spans no line where its key line is the last line of a
+    /// block with no closing fence. It also starts a line early in a closed
+    /// block a planner repairs, where the first line of the body opens with
+    /// three byte order marks or more: the repair strips one and the strict
+    /// reader one more, and the mark left opens the body, so every key line
+    /// the reader names is the line above it.
     #[error("the field of {0:?} holds no key line")]
     NoKeyLine(String),
 }
@@ -204,14 +210,20 @@ impl Frontmatter {
     /// ([`Self::order`]), and a blank line an open quote kept, which the move
     /// may leave a stray, goes.
     ///
-    /// `self` is a block that closes with its fence, as a page's block does.
+    /// A block whose body opens with a line of three byte order marks or
+    /// more still opens with one once the repair and the strict reader have
+    /// each stripped one, so the reader names every key line at the line
+    /// above it, as v1 does. Where that line holds a colon, the repair
+    /// writes over the field above the one it edits, as v1 does.
     ///
     /// # Errors
     ///
     /// Returns [`RepairError::Construct`] where [`quote`] refuses `name` or
     /// `now`, and [`RepairError::NoKeyLine`] where the field of a key the
-    /// repair edits spans no line, which is only in a block with no closing
-    /// fence.
+    /// repair edits holds no colon on its first line: in a block with no
+    /// closing fence, and in a closed block whose body a line of marks
+    /// opens. A planner turns it into the `IndexError` with which v1 ends
+    /// the command, and never unwraps it.
     pub fn repair(
         &self,
         name: &str,
@@ -407,7 +419,11 @@ impl Frontmatter {
     ///
     /// `self` is a block that closes with its fence, as a page's block
     /// does. A field whose key line is the last line of a block with no
-    /// closing fence spans no line, and the block is returned as it is.
+    /// closing fence spans no line, and the block is returned as it is. So
+    /// is a field whose first line holds no colon in a closed block whose
+    /// body a line of byte order marks opens ([`Self::repair`]), which a
+    /// planner restamps once it has repaired it. v1 raises `IndexError` on
+    /// both, so a planner tests the field's first line for a colon first.
     ///
     /// # Errors
     ///
@@ -572,10 +588,15 @@ pub fn build_frontmatter(
 ///
 /// `before` is a block a planner repairs: one that closes with its fence,
 /// and that is neither a mapping no writer can address nor valid YAML that
-/// is no mapping, which a planner keeps as it is written. In another block
-/// v1 may read the field of a quoted value the tool owns as no text at all
+/// is no mapping, which a planner keeps as it is written. v1 may read the
+/// field of a quoted value the tool owns with no colon on its first line
 /// and split its key line past its end, where the check scans no line of
-/// that value.
+/// that value and v1 raises `IndexError`. It does so in a block no planner
+/// repairs, and in one a planner does: one whose body opens with a line of
+/// two byte order marks or more, where the strict reader names each key
+/// line of `before` at the line above it, as with a quoted `name` below a
+/// line of two marks. So a planner that answers as v1 does tests for that
+/// split before it calls the check.
 pub fn repair_breaks_frontmatter(before: &Frontmatter, after: &Frontmatter) -> bool {
     let read = before.block();
     let written = after.block();
