@@ -42,15 +42,55 @@ impl Store {
         // returned to both.
         let pattern = Arc::new(build());
         let mut built = self.lock();
+        if let Some(kept) = built.get(key) {
+            return Arc::clone(kept);
+        }
         if built.len() >= CAPACITY {
             built.clear();
         }
-        Arc::clone(built.entry(key.to_owned()).or_insert(pattern))
+        built.insert(key.to_owned(), Arc::clone(&pattern));
+        pattern
     }
 
     /// Locks the map. A thread that panics while it holds the lock leaves the
     /// map whole, since the lock is never held while a pattern is built.
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Pattern>>> {
         self.built.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use wiki_pytext::re::Flags;
+    use wiki_pytext::re::Pattern;
+
+    use super::CAPACITY;
+    use super::Store;
+
+    /// Checks that a key another thread keeps while this one builds its
+    /// pattern is returned to both, and leaves a store one short of full as
+    /// it is: the thread that builds second finds the key kept and empties
+    /// nothing.
+    #[test]
+    fn a_key_kept_while_another_builds_it_is_returned_to_both() {
+        let built = || Pattern::new("a", Flags::default()).expect("the pattern compiles");
+        let store = Store::new();
+        let kept: Vec<Arc<Pattern>> = (1..CAPACITY)
+            .map(|number| store.get(&format!("k{number}"), built))
+            .collect();
+        let mut first = None;
+        let second = store.get("k0", || {
+            first = Some(store.get("k0", built));
+            built()
+        });
+        assert!(first.is_some_and(|first| Arc::ptr_eq(&first, &second)));
+        for (number, pattern) in (1..CAPACITY).zip(&kept) {
+            assert!(Arc::ptr_eq(
+                pattern,
+                &store.get(&format!("k{number}"), built)
+            ));
+        }
     }
 }
