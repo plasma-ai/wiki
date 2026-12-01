@@ -1328,14 +1328,18 @@ The supported set, as the judge decides it:
   group `(?#...)`, which leaves no node; and `\z`, which Python 3.14 reads as
   `\Z` and Python 3.13 refuses as a bad escape. A second engine that refuses one
   of them is reported.
-- **Outside the classifiers.** Four clauses of the three entries have no
+- **Outside the classifiers.** Five clauses of the three entries have no
   classifier code, so a difference of their kind is reported. Two are a test's
   to hold: the text of a failed plugin download (D1), and typer's two completion
   options, which a second engine does not have (D2). The label of a `_merge`
   error line (D1) is never excused: the merge replay runs the driver, and no
   classifier is asked about a merge. A pattern past the compiled-size limits
   (D3) is a limit of the second engine's regex library, which the judge does not
-  hold; the Rust test `the_compiled_size_limit_holds_on_both_sides` pins it.
+  hold; the Rust test `the_compiled_size_limit_holds_on_both_sides` pins it. A
+  search that exhausts the backtracking space of the second engine's regex
+  library where v1 answers (D3) is a limit of that library too, which the judge
+  does not hold; the Rust test `the_backtracking_engine_runs_out_at_its_stack`
+  pins it, and the function differential reports it as a difference.
 - **No entry.** One library text has no clause in any entry. `init --settings`
   with text that is not JSON ends in a parameter error of wiki's own code,
   `Invalid value: --settings must be valid JSON (<text>).`, whose `<text>` is
