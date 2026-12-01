@@ -313,6 +313,10 @@ _FIRST_INSTANT = -62_135_596_800
 _LAST_INSTANT = 253_402_300_799
 _PROBE_INSTANTS = (1_700_950_496, 1_702_462_354)
 _CHANGING_YEARS = (1850, 2100)
+# instants far past the years `datetime` holds that 64 bits still hold: the
+# two ends of a signed 64-bit integer and the halfway marks, past which the C
+# library's `gmtime` overflows
+_FAR_INSTANTS = (-(2**63), -(2**62), 2**62, 2**63 - 1)
 # the numbers a directive of a stamp writes, from the least to the most a
 # date in the calendar holds, and numbers past them that `strptime` still
 # reads; the years a stamp most often holds
@@ -1953,10 +1957,12 @@ def instant(generator: random.Random, known: Sequence[Any]) -> int:
     It falls anywhere in the years Python's ``datetime`` holds, in the years
     most zones change their offset in, or a second either side of a whole or
     a half hour of a month most changes fall in; or it is one of v1's own,
-    or one of the first and the last instants ``datetime`` holds, a second
-    or a day either side.
+    one of the first and the last instants ``datetime`` holds, a second or a
+    day either side, or an instant far past them that 64 bits still hold.
     """
     drawn = generator.random()
+    if drawn < 0.01:
+        return generator.choice(_FAR_INSTANTS)
     if drawn < 0.05:
         edge = generator.choice((_FIRST_INSTANT, _LAST_INSTANT))
         return edge + generator.choice((-86_401, -86_400, -1, 0, 1, 86_400, 86_401))

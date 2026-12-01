@@ -339,12 +339,13 @@ def strftime(format: str, instant: int, zone: Optional[str]) -> Optional[str]:
     ``instant`` is in seconds since the epoch, and ``zone`` is a key of
     ``zoneinfo`` or ``None`` for UTC. ``None`` where ``zoneinfo`` gives no
     zone for the key, or where the instant falls outside the years
-    ``datetime`` holds: v1 reads each as a failure.
+    ``datetime`` holds, which the C library's ``gmtime`` reports as an
+    ``OSError`` once it overflows: v1 reads each as a failure.
     """
     try:
         tz = dt.UTC if zone is None else zoneinfo.ZoneInfo(zone)
         moment = dt.datetime.fromtimestamp(instant, tz)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OverflowError):
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OverflowError, OSError):
         return None
     return moment.strftime(format)
 
