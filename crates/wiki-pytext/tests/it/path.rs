@@ -15,8 +15,8 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::fs::File;
+use std::os::unix;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -181,7 +181,7 @@ fn a_climb_past_the_root_stays_at_the_root() -> TestResult {
 #[test]
 fn a_link_to_a_target_that_is_not_utf8_resolves_to_its_bytes() -> TestResult {
     let folder = tempfile::tempdir()?;
-    symlink(OsStr::from_bytes(b"\xffdir/x"), folder.path().join("l"))?;
+    unix::fs::symlink(OsStr::from_bytes(b"\xffdir/x"), folder.path().join("l"))?;
     let resolved = path::realpath(&folder.path().join("l/y"), Path::new(UNREAD))?;
     assert!(
         resolved.as_os_str().as_bytes().ends_with(b"/\xffdir/x/y"),
@@ -415,7 +415,7 @@ fn built(tree: &[Entry]) -> TestResult<(TempDir, PathBuf)> {
         match entry {
             Entry::Dir(path) => fs::create_dir(folder.path().join(path))?,
             Entry::File(path) => drop(File::create(folder.path().join(path))?),
-            Entry::Link(path, target) => symlink(target, folder.path().join(path))?,
+            Entry::Link(path, target) => unix::fs::symlink(target, folder.path().join(path))?,
         }
     }
     let root = path::realpath(folder.path(), Path::new(UNREAD))?;

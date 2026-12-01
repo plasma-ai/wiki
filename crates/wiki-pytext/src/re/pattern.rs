@@ -13,7 +13,7 @@ use crate::re::parse::Tree;
 use crate::re::translate;
 use crate::re::translate::Boundary;
 use crate::re::translate::Dollar;
-use crate::repr::py_repr;
+use crate::repr;
 use crate::unicode;
 
 /// The size, in bytes, past which a compiled native pattern is refused, or a
@@ -632,7 +632,7 @@ pub enum InvalidReplacementError {
     Digits(usize),
     /// The replacement names a group the pattern does not have, which Python
     /// rejects with an `IndexError`.
-    #[error("unknown group name {}", py_repr(.name))]
+    #[error("unknown group name {}", repr::py_repr(.name))]
     UnknownGroup {
         /// The name.
         name: String,

@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use crate::re::CompileError;
 use crate::re::Flags;
 use crate::re::Pattern;
-use crate::repr::py_repr;
+use crate::repr;
 use crate::unicode::WHITESPACE;
 
 /// A timestamp format, as `datetime.strftime` and `datetime.strptime` take
@@ -182,7 +182,7 @@ impl Directive {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidFormatError {
     /// A `%` opens none of the eight directives.
-    #[error("unsupported directive {}", py_repr(.directive))]
+    #[error("unsupported directive {}", repr::py_repr(.directive))]
     Unsupported {
         /// The `%` and the character after it, or the `%` alone where it
         /// ends the text.

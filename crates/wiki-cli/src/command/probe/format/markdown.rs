@@ -9,9 +9,9 @@ use std::any;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
-use crate::command::probe::tuple;
 
 /// The entries, in the order of the format map.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -51,7 +51,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: |arguments| {
             let text = arguments.text("text")?;
             let heading = wiki_format::find_heading(text)
-                .map(|heading| tuple(vec![json!(heading.line), Value::from(heading.title)]));
+                .map(|heading| probe::tuple(vec![json!(heading.line), Value::from(heading.title)]));
             Ok(ProbeOutcome::Returned(heading.unwrap_or(Value::Null)))
         },
     },

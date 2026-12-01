@@ -19,15 +19,12 @@ use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
-use crate::command::probe::chain;
-use crate::command::probe::found;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::spelled;
-use crate::command::probe::tuple;
 
 /// The entries, in the order of the reference side's names.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -80,19 +77,19 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
 
 fn search(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
-        found(pattern, text, pattern.search(text).as_ref())
+        probe::found(pattern, text, pattern.search(text).as_ref())
     })
 }
 
 fn match_start(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
-        found(pattern, text, pattern.match_start(text).as_ref())
+        probe::found(pattern, text, pattern.match_start(text).as_ref())
     })
 }
 
 fn fullmatch(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
-        found(pattern, text, pattern.fullmatch(text).as_ref())
+        probe::found(pattern, text, pattern.fullmatch(text).as_ref())
     })
 }
 
@@ -100,7 +97,7 @@ fn finditer(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     on_pattern(arguments, |pattern, text| {
         let matches: Vec<Value> = pattern
             .finditer(text)
-            .map(|matched| spelled(pattern, text, &matched))
+            .map(|matched| probe::spelled(pattern, text, &matched))
             .collect();
         json!(matches)
     })
@@ -116,7 +113,7 @@ fn findall(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
         }
         let tuples: Vec<Value> = found
             .chunks(pattern.groups())
-            .map(|groups| tuple(groups.iter().map(|group| json!(group)).collect()))
+            .map(|groups| probe::tuple(groups.iter().map(|group| json!(group)).collect()))
             .collect();
         json!(tuples)
     })
@@ -187,7 +184,7 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
             return Ok(ProbeOutcome::Returned(json!([hints, null])));
         }
         Err(error @ CompileError::Digits(_)) => return Ok(uncompiled(&error)),
-        Err(error) => return Ok(ProbeOutcome::Refused(chain(&error))),
+        Err(error) => return Ok(ProbeOutcome::Refused(probe::chain(&error))),
     };
     let search = LineSearch::new(pattern);
     let pattern = search.pattern();
@@ -201,7 +198,7 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
                 verdicts.push(json!([found, filtered, whole.is_some()]));
             }
             (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
-                return Ok(ProbeOutcome::Refused(chain(&error)));
+                return Ok(ProbeOutcome::Refused(probe::chain(&error)));
             }
         }
     }
@@ -272,7 +269,7 @@ fn uncompiled(error: &CompileError) -> ProbeOutcome {
             text: error.to_string(),
         },
         CompileError::Unsupported { .. } | CompileError::Native(_) => {
-            ProbeOutcome::Refused(chain(error))
+            ProbeOutcome::Refused(probe::chain(error))
         }
     }
 }

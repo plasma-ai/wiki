@@ -4,17 +4,17 @@ use std::borrow::Cow;
 
 use wiki_pytext::text;
 
+use crate::frontmatter;
 use crate::frontmatter::Frontmatter;
-use crate::frontmatter::extract_frontmatter;
-use crate::markdown::find_heading;
+use crate::markdown;
 
 /// Reads the text of a page as its frontmatter block and its content.
 ///
-/// The block is the one [`extract_frontmatter`] finds, and the content is
-/// every line after it. A page with no block is all content.
+/// The block is the one [`frontmatter::extract_frontmatter`] finds, and the
+/// content is every line after it. A page with no block is all content.
 pub fn parse_page(text: &str) -> (Option<Frontmatter>, &str) {
     let lines: Vec<&str> = text.split('\n').collect();
-    let Some((frontmatter, line_number)) = extract_frontmatter(&lines) else {
+    let Some((frontmatter, line_number)) = frontmatter::extract_frontmatter(&lines) else {
         return (None, text);
     };
     // The content is the text after the line break that ends the block, and
@@ -23,11 +23,11 @@ pub fn parse_page(text: &str) -> (Option<Frontmatter>, &str) {
     (Some(frontmatter), content.unwrap_or_default())
 }
 
-/// Writes `# <name>` in place of the line of the heading [`find_heading`]
-/// finds in `content`, a heading outside the fenced code blocks; content with
-/// no heading is returned as it is.
+/// Writes `# <name>` in place of the line of the heading
+/// [`markdown::find_heading`] finds in `content`, a heading outside the fenced
+/// code blocks; content with no heading is returned as it is.
 pub fn replace_heading<'c>(content: &'c str, name: &str) -> Cow<'c, str> {
-    let Some(heading) = find_heading(content) else {
+    let Some(heading) = markdown::find_heading(content) else {
         return Cow::Borrowed(content);
     };
     let replaced = format!("# {name}");

@@ -12,11 +12,11 @@ use serde_json::json;
 use wiki_format::Frontmatter;
 use wiki_format::Link;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The entries, in the order of the format map.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -80,7 +80,7 @@ fn parse_index(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
     let delimiter = arguments.text("delimiter")?;
     let index = wiki_format::parse_index(text, delimiter);
     let frontmatter = index.frontmatter.as_ref().map_or("", Frontmatter::as_str);
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         Value::from(frontmatter),
         rows(&index.links),
         Value::from(index.user_content),
@@ -91,7 +91,7 @@ fn parse_index(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
 fn reclaim_link_run(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let body = arguments.texts("body")?;
     let (links, remainder) = wiki_format::reclaim_link_run(&body);
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         rows(&links),
         json!(remainder),
     ])))
@@ -138,7 +138,7 @@ fn rows(links: &[Link]) -> Value {
 /// Returns `link` as Python's tuple of its target, its label and its
 /// description.
 fn row(link: &Link) -> Value {
-    tuple(vec![
+    probe::tuple(vec![
         Value::from(link.target.as_str()),
         Value::from(link.label.as_str()),
         Value::from(link.desc.as_str()),

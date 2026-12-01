@@ -19,15 +19,14 @@ use wiki_format::Frontmatter;
 use wiki_format::LineKey;
 use wiki_format::ReadFieldError;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::TAG;
 use crate::command::probe::format::block;
 use crate::command::probe::format::scan;
-use crate::command::probe::past_list;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
@@ -68,7 +67,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let key = arguments.text("key")?;
             Ok(match block.read_field(key) {
                 Ok(value) => ProbeOutcome::Returned(json!(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
             })
         },
     },
@@ -79,7 +78,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             Ok(match block.name() {
                 Ok(value) => ProbeOutcome::Returned(json!(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
             })
         },
     },
@@ -90,7 +89,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             Ok(match block.title() {
                 Ok(value) => ProbeOutcome::Returned(Value::from(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
             })
         },
     },
@@ -101,7 +100,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             Ok(match block.desc() {
                 Ok(value) => ProbeOutcome::Returned(json!(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
             })
         },
     },
@@ -112,7 +111,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             Ok(match block.category() {
                 Ok(value) => ProbeOutcome::Returned(Value::from(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => past_list(),
+                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
             })
         },
     },
@@ -195,7 +194,7 @@ fn quoted_controls(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
         .into_iter()
         .map(|control| {
             let escape = wiki_format::short_escape(control).map(|letter| format!("\\{letter}"));
-            tuple(vec![
+            probe::tuple(vec![
                 Value::from(format!("U+{:04X}", u32::from(control))),
                 json!(escape),
             ])
@@ -213,7 +212,7 @@ fn field_line_ranges(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Inva
     let fields = arguments.texts("fields")?;
     let block_lines: Vec<&str> = block.as_str().split('\n').collect();
     if wiki_format::end_line(&block_lines) > lines.len().max(1) {
-        return Ok(past_list());
+        return Ok(probe::past_list());
     }
     let ranges = block.field_line_ranges(&lines, &fields);
     Ok(ProbeOutcome::Returned(scan::set(&ranges)))
@@ -230,7 +229,7 @@ fn is_unset_field(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
         .field_text(key)
         .and_then(|text| text.split('\n').next());
     if block.scalar_fields().is_none() && first_line.is_some_and(|line| !line.contains(':')) {
-        return Ok(past_list());
+        return Ok(probe::past_list());
     }
     Ok(ProbeOutcome::Returned(Value::Bool(
         block.is_unset_field(key),

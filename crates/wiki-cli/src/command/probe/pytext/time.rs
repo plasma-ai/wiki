@@ -21,9 +21,9 @@ use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
-use crate::command::probe::chain;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -60,7 +60,7 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
             | ZoneInfoError::Unsupported { .. }
             | ZoneInfoError::Unparsed { .. }),
         )) => {
-            return Ok(ProbeOutcome::Refused(chain(&error)));
+            return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }
         Some(Err(_)) => return Ok(ProbeOutcome::Returned(Value::Null)),
     };
@@ -79,7 +79,7 @@ fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     let moment = match DateTime::strptime(text, &format) {
         Ok(moment) => moment,
         Err(error @ StrptimeError::Uncompiled(_)) => {
-            return Ok(ProbeOutcome::Refused(chain(&error)));
+            return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }
         Err(_) => return Ok(ProbeOutcome::Returned(Value::Null)),
     };

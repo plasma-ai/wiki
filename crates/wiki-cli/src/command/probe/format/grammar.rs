@@ -18,14 +18,12 @@ use wiki_format::Nulls;
 use wiki_format::Quote;
 use wiki_pytext::text;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
-use crate::command::probe::past_list;
-use crate::command::probe::points;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The entries, in the order of the format map.
 pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
@@ -125,7 +123,7 @@ fn uncommented(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
 fn properties(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let indicator = arguments.text("indicator")?;
     if !indicator.contains(':') {
-        return Ok(past_list());
+        return Ok(probe::past_list());
     }
     Ok(ProbeOutcome::Returned(Value::from(
         wiki_format::properties(indicator),
@@ -140,7 +138,7 @@ fn flow_depth(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     let quote = quote(arguments, "quote")?;
     let reached = wiki_format::flow_depth(text, FlowDepth { depth, quote });
     let quote = reached.quote.map(|quote| quote.as_char().to_string());
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         json!(reached.depth),
         json!(quote),
     ])))
@@ -150,7 +148,7 @@ fn collection_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
     let text = arguments.text("text")?;
     let key_line = text.split('\n').next().unwrap_or_default();
     if !key_line.contains(':') {
-        return Ok(past_list());
+        return Ok(probe::past_list());
     }
     Ok(ProbeOutcome::Returned(json!(wiki_format::collection_text(
         text
@@ -173,7 +171,7 @@ fn is_valueless(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
         }
     };
     if !indicator.contains(':') {
-        return Ok(past_list());
+        return Ok(probe::past_list());
     }
     Ok(ProbeOutcome::Returned(Value::from(
         wiki_format::is_valueless(indicator, body, nulls),
@@ -198,10 +196,10 @@ fn field_comments(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
     let indicator = arguments.text("indicator")?;
     let body = arguments.text("body")?;
     if !indicator.contains(':') {
-        return Ok(past_list());
+        return Ok(probe::past_list());
     }
     let (tail, lines) = wiki_format::field_comments(indicator, body);
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         Value::from(tail),
         Value::from(lines),
     ])))
@@ -262,7 +260,7 @@ fn quote(
 
 /// Returns the position `at` of `value` as Python counts it, or -1 for none.
 fn position(value: &str, at: Option<usize>) -> Value {
-    at.map_or(json!(-1), |at| json!(points(value, at)))
+    at.map_or(json!(-1), |at| json!(probe::points(value, at)))
 }
 
 /// Returns the `IndexError` Python raises for an index past a text's end.

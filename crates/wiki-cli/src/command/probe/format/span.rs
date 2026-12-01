@@ -15,14 +15,12 @@ use serde_json::json;
 use wiki_format::Frontmatter;
 use wiki_format::RepairError;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::TAG;
-use crate::command::probe::past_list;
-use crate::command::probe::points;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
@@ -69,7 +67,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::block_end),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            let end = points(block.as_str(), block.block_end());
+            let end = probe::points(block.as_str(), block.block_end());
             Ok(ProbeOutcome::Returned(json!(end)))
         },
     },
@@ -81,9 +79,9 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
             let key = arguments.text("key")?;
             let text = block.as_str();
             let span = block.field_span(key).map(|span| {
-                tuple(vec![
-                    json!(points(text, span.start)),
-                    json!(points(text, span.end)),
+                probe::tuple(vec![
+                    json!(probe::points(text, span.start)),
+                    json!(probe::points(text, span.end)),
                 ])
             });
             Ok(ProbeOutcome::Returned(span.into()))
@@ -101,7 +99,7 @@ fn repair_breaks_frontmatter(
     Ok(
         match wiki_format::repair_breaks_frontmatter(&before, &after) {
             Ok(breaks) => ProbeOutcome::Returned(Value::Bool(breaks)),
-            Err(RepairError::NoKeyLine(_)) => past_list(),
+            Err(RepairError::NoKeyLine(_)) => probe::past_list(),
         },
     )
 }

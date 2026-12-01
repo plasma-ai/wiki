@@ -18,12 +18,12 @@ use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
 use wiki_format::ScalarStyle;
 
+use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
 use crate::command::probe::TAG;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::tuple;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
@@ -99,17 +99,17 @@ fn compose_block(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
         .keys
         .iter()
         .map(|key| {
-            tuple(vec![
+            probe::tuple(vec![
                 json!(key.key.as_deref().unwrap_or("")),
                 json!(key.line),
             ])
         })
         .collect();
-    Ok(ProbeOutcome::Returned(tuple(vec![
+    Ok(ProbeOutcome::Returned(probe::tuple(vec![
         Value::from(kind),
         fields(&block.fields),
-        tuple(block.issues.iter().map(issue).collect()),
-        tuple(keys),
+        probe::tuple(block.issues.iter().map(issue).collect()),
+        probe::tuple(keys),
         Value::Bool(block.aliased),
     ])))
 }
@@ -121,7 +121,7 @@ pub(in crate::command::probe) fn fields(fields: &[Field]) -> Value {
         .iter()
         .map(|field| {
             let value = match &field.value {
-                FieldValue::Scalar(scalar) => tuple(vec![
+                FieldValue::Scalar(scalar) => probe::tuple(vec![
                     Value::from(scalar.text.as_str()),
                     style(scalar.style),
                     Value::from(scalar.tag.as_str()),
@@ -143,7 +143,7 @@ pub(in crate::command::probe) fn issue(issue: &BlockIssue) -> Value {
         IssueCause::NonScalarKey => "nonscalar_key",
         IssueCause::DuplicateKey => "duplicate_key",
     };
-    tuple(vec![
+    probe::tuple(vec![
         json!(issue.line),
         Value::from(issue.reason.as_str()),
         Value::from(cause),

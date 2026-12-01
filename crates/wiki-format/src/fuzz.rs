@@ -9,6 +9,7 @@
 
 use wiki_pytext::text;
 
+use crate::frontmatter;
 use crate::frontmatter::Comments;
 use crate::frontmatter::FlowDepth;
 use crate::frontmatter::Frontmatter;
@@ -17,54 +18,13 @@ use crate::frontmatter::Nulls;
 use crate::frontmatter::Quote;
 use crate::frontmatter::RepairOptions;
 use crate::frontmatter::ScalarTag;
-use crate::frontmatter::build_frontmatter;
-use crate::frontmatter::closing_quote;
-use crate::frontmatter::collection_text;
-use crate::frontmatter::comment_lines;
-use crate::frontmatter::continues_a_scalar;
-use crate::frontmatter::end_line;
-use crate::frontmatter::extract_frontmatter;
-use crate::frontmatter::field_comments;
-use crate::frontmatter::field_value;
-use crate::frontmatter::flow_close;
-use crate::frontmatter::flow_depth;
-use crate::frontmatter::fold_lines;
-use crate::frontmatter::folds_structure;
-use crate::frontmatter::is_plain_safe;
-use crate::frontmatter::is_valueless;
-use crate::frontmatter::join_lines;
-use crate::frontmatter::key_of;
-use crate::frontmatter::line_value;
-use crate::frontmatter::nested_too_deep;
-use crate::frontmatter::properties;
-use crate::frontmatter::quote;
-use crate::frontmatter::quote_close;
-use crate::frontmatter::repair_breaks_frontmatter;
-use crate::frontmatter::short_escape;
-use crate::frontmatter::uncommented;
-use crate::frontmatter::unquote;
-use crate::index::escape_desc;
-use crate::index::match_link_row;
-use crate::index::parse_index;
-use crate::index::reclaim_link_run;
-use crate::index::render_index;
-use crate::markdown::find_heading;
-use crate::markdown::mask_code;
-use crate::markdown::mask_comments;
-use crate::markdown::mask_indented_code;
-use crate::page::body_words;
-use crate::page::parse_page;
-use crate::page::render_page;
-use crate::page::replace_heading;
+use crate::index;
+use crate::markdown;
+use crate::page;
 use crate::patterns::CODE_SPAN;
 use crate::patterns::ESCAPED_WIKILINK;
 use crate::patterns::FENCE_OPEN;
-use crate::scan::control_characters;
-use crate::scan::escaped_wikilink_lines;
-use crate::scan::hyphen_dangle_lines;
-use crate::scan::no_lint_lines;
-use crate::scan::parse_regions;
-use crate::scan::wrapped_marker_lines;
+use crate::scan;
 
 /// The longest text the check reads, in bytes. A page is rarely longer, and
 /// the bound keeps each run fast.
@@ -100,14 +60,14 @@ pub fn check(data: &[u8]) -> bool {
     if text.len() > LONGEST {
         return false;
     }
-    let (frontmatter, content) = parse_page(text);
+    let (frontmatter, content) = page::parse_page(text);
     let lines: Vec<&str> = text.split('\n').collect();
-    ran(extract_frontmatter(&lines));
-    ran(body_words(text));
+    ran(frontmatter::extract_frontmatter(&lines));
+    ran(page::body_words(text));
     // A text with no block is read as one, so the composer and the line
     // grammar meet every text.
     let block = frontmatter.unwrap_or_else(|| Frontmatter::new(text));
-    ran(render_page(&block, content));
+    ran(page::render_page(&block, content));
     read(&block, &lines);
     write(&block, content);
     index(text);
@@ -150,8 +110,8 @@ fn read(block: &Frontmatter, lines: &[&str]) {
         }
     }
     let block_lines: Vec<&str> = block.as_str().split('\n').collect();
-    ran(end_line(&block_lines));
-    ran(nested_too_deep(block.as_str()));
+    ran(frontmatter::end_line(&block_lines));
+    ran(frontmatter::nested_too_deep(block.as_str()));
     for line in block_lines {
         read_line(line, first);
     }
@@ -160,17 +120,23 @@ fn read(block: &Frontmatter, lines: &[&str]) {
 /// Runs the readers of the text of the field of `key`: its key line and
 /// the lines below it.
 fn read_field(key: &str, field: &str) {
-    ran(folds_structure(key, field));
+    ran(frontmatter::folds_structure(key, field));
     let (key_line, body) = field.split_once('\n').unwrap_or((field, ""));
-    ran((fold_lines(body), comment_lines(body, Comments::Any)));
-    ran(comment_lines(body, Comments::Unindented));
+    ran((
+        frontmatter::fold_lines(body),
+        frontmatter::comment_lines(body, Comments::Any),
+    ));
+    ran(frontmatter::comment_lines(body, Comments::Unindented));
     // Each reader of a key line states that it panics on a line that holds
     // no colon, which a key line holds after its key.
     if key_line.contains(':') {
-        ran((properties(key_line), field_comments(key_line, body)));
-        ran(is_valueless(key_line, body, Nulls::Blank));
-        ran(is_valueless(key_line, body, Nulls::Null));
-        ran(collection_text(field));
+        ran((
+            frontmatter::properties(key_line),
+            frontmatter::field_comments(key_line, body),
+        ));
+        ran(frontmatter::is_valueless(key_line, body, Nulls::Blank));
+        ran(frontmatter::is_valueless(key_line, body, Nulls::Null));
+        ran(frontmatter::collection_text(field));
     }
 }
 
@@ -181,23 +147,31 @@ fn read_line(line: &str, key: Option<&str>) {
         .into_iter()
         .chain(key.map(LineKey::Composed))
     {
-        ran(field_value(line, line_key));
-    }
-    ran((join_lines(line), continues_a_scalar(line), key_of(line)));
-    ran(line_value(line));
-    for quote in [None, Some(Quote::Single), Some(Quote::Double)] {
-        ran(uncommented(line, quote));
-        ran(flow_depth(line, FlowDepth { depth: 1, quote }));
+        ran(frontmatter::field_value(line, line_key));
     }
     ran((
-        quote_close(line),
-        closing_quote(line, 0),
-        flow_close(line, 0),
+        frontmatter::join_lines(line),
+        frontmatter::continues_a_scalar(line),
+        frontmatter::key_of(line),
     ));
-    ran((quote(line), unquote(line), is_plain_safe(line)));
+    ran(frontmatter::line_value(line));
+    for quote in [None, Some(Quote::Single), Some(Quote::Double)] {
+        ran(frontmatter::uncommented(line, quote));
+        ran(frontmatter::flow_depth(line, FlowDepth { depth: 1, quote }));
+    }
+    ran((
+        frontmatter::quote_close(line),
+        frontmatter::closing_quote(line, 0),
+        frontmatter::flow_close(line, 0),
+    ));
+    ran((
+        frontmatter::quote(line),
+        frontmatter::unquote(line),
+        frontmatter::is_plain_safe(line),
+    ));
     ran((ScalarTag::resolve(line), ScalarTag::construct(line)));
     for character in line.chars() {
-        ran(short_escape(character));
+        ran(frontmatter::short_escape(character));
     }
 }
 
@@ -206,7 +180,7 @@ fn read_line(line: &str, key: Option<&str>) {
 /// is given and the content as the description of a new block.
 fn write(block: &Frontmatter, content: &str) {
     let name = content.split('\n').next().unwrap_or_default();
-    ran(build_frontmatter(name, NOW, NOW, content));
+    ran(frontmatter::build_frontmatter(name, NOW, NOW, content));
     ran((block.strip_blank_lines(), block.order()));
     ran((block.seed_title(name), block.seed_title_placeholder()));
     ran(block.restamp_updated(NOW));
@@ -222,11 +196,11 @@ fn write(block: &Frontmatter, content: &str) {
         let Ok(repaired) = block.repair(name, NOW, options) else {
             continue;
         };
-        ran(repair_breaks_frontmatter(block, &repaired));
+        ran(frontmatter::repair_breaks_frontmatter(block, &repaired));
         let Ok(restamped) = repaired.restamp_updated(NOW) else {
             continue;
         };
-        ran(repair_breaks_frontmatter(block, &restamped));
+        ran(frontmatter::repair_breaks_frontmatter(block, &restamped));
         ran(restamped.order().strip_blank_lines().issues());
     }
 }
@@ -234,44 +208,47 @@ fn write(block: &Frontmatter, content: &str) {
 /// Reads the text as an index, writes it again and reads what it wrote, and
 /// runs the readers of its rows.
 fn index(text: &str) {
-    let read = parse_index(text, DELIMITER);
+    let read = index::parse_index(text, DELIMITER);
     let frontmatter = read.frontmatter.unwrap_or_else(|| Frontmatter::new(""));
-    let heading = find_heading(text).map_or("Index", |heading| heading.title);
-    let written = render_index(
+    let heading = markdown::find_heading(text).map_or("Index", |heading| heading.title);
+    let written = index::render_index(
         heading,
         &frontmatter,
         &read.links,
         &read.user_content,
         DELIMITER,
     );
-    ran(parse_index(&written, DELIMITER));
+    ran(index::parse_index(&written, DELIMITER));
     for link in &read.links {
-        ran(escape_desc(&link.desc, DELIMITER));
+        ran(index::escape_desc(&link.desc, DELIMITER));
     }
-    ran(escape_desc(text, DELIMITER));
+    ran(index::escape_desc(text, DELIMITER));
     let lines: Vec<&str> = text.split('\n').collect();
     for line in &lines {
-        ran(match_link_row(line));
+        ran(index::match_link_row(line));
     }
-    ran(reclaim_link_run(&lines));
+    ran(index::reclaim_link_run(&lines));
 }
 
 /// Runs the masks in the order `lint` runs them, the scans of `lint` over
 /// what they leave, the heading of the content and the three hand scanners.
 fn markdown(text: &str, content: &str) {
-    let masked = mask_code(text);
-    let comments = mask_comments(&masked);
-    let indented = mask_indented_code(&comments);
-    ran((mask_comments(text), mask_indented_code(text)));
-    ran((parse_regions(&masked), no_lint_lines(&masked)));
+    let masked = markdown::mask_code(text);
+    let comments = markdown::mask_comments(&masked);
+    let indented = markdown::mask_indented_code(&comments);
     ran((
-        escaped_wikilink_lines(&indented),
-        hyphen_dangle_lines(&indented),
+        markdown::mask_comments(text),
+        markdown::mask_indented_code(text),
     ));
-    ran(wrapped_marker_lines(&indented, text));
-    ran(control_characters(text));
-    if let Some(heading) = find_heading(content) {
-        ran(replace_heading(content, text::strip(heading.title)));
+    ran((scan::parse_regions(&masked), scan::no_lint_lines(&masked)));
+    ran((
+        scan::escaped_wikilink_lines(&indented),
+        scan::hyphen_dangle_lines(&indented),
+    ));
+    ran(scan::wrapped_marker_lines(&indented, text));
+    ran(scan::control_characters(text));
+    if let Some(heading) = markdown::find_heading(content) {
+        ran(page::replace_heading(content, text::strip(heading.title)));
     }
     ran(CODE_SPAN.finditer(text).count());
     for line in text.split('\n') {

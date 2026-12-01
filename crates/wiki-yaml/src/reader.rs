@@ -13,15 +13,10 @@ use std::ptr::NonNull;
 use std::slice;
 
 use unsafe_libyaml_norway::yaml_error_type_t;
-use unsafe_libyaml_norway::yaml_event_delete;
 use unsafe_libyaml_norway::yaml_event_t;
 use unsafe_libyaml_norway::yaml_event_type_t;
 use unsafe_libyaml_norway::yaml_mapping_style_t;
 use unsafe_libyaml_norway::yaml_mark_t;
-use unsafe_libyaml_norway::yaml_parser_delete;
-use unsafe_libyaml_norway::yaml_parser_initialize;
-use unsafe_libyaml_norway::yaml_parser_parse;
-use unsafe_libyaml_norway::yaml_parser_set_input_string;
 use unsafe_libyaml_norway::yaml_parser_t;
 use unsafe_libyaml_norway::yaml_scalar_style_t;
 use unsafe_libyaml_norway::yaml_sequence_style_t;
@@ -100,7 +95,7 @@ impl<'text> Reader<'text> {
         // SAFETY: the pointer is to an allocation of the parser's size and
         // alignment that nothing else reaches, and the call writes every byte
         // of it before it reads one.
-        let initialized = unsafe { yaml_parser_initialize(parser.as_ptr()) };
+        let initialized = unsafe { unsafe_libyaml_norway::yaml_parser_initialize(parser.as_ptr()) };
         assert!(
             initialized.ok,
             "libyaml's initializer should report no failure: it aborts when memory runs out"
@@ -110,7 +105,13 @@ impl<'text> Reader<'text> {
         // SAFETY: the parser is initialized and has no input yet. The text is
         // `length` bytes that stay borrowed for as long as the reader lives,
         // and libyaml only reads them.
-        unsafe { yaml_parser_set_input_string(parser.as_ptr(), text.as_ptr(), length) };
+        unsafe {
+            unsafe_libyaml_norway::yaml_parser_set_input_string(
+                parser.as_ptr(),
+                text.as_ptr(),
+                length,
+            );
+        }
         // No encoding is set: libyaml then detects it and reads past a byte
         // order mark that opens the text, as it does for the oracle's loader.
         let bom = if text.starts_with(BYTE_ORDER_MARK) {
@@ -137,7 +138,9 @@ impl<'text> Reader<'text> {
         // through the pointer it was set up with. `event` is memory of the
         // event's size and alignment, which the call zeroes before it reads
         // any of it.
-        let parsed = unsafe { yaml_parser_parse(self.parser.as_ptr(), event.as_mut_ptr()) };
+        let parsed = unsafe {
+            unsafe_libyaml_norway::yaml_parser_parse(self.parser.as_ptr(), event.as_mut_ptr())
+        };
         if parsed.fail {
             return Err(self.error());
         }
@@ -217,7 +220,7 @@ impl Drop for Reader<'_> {
     fn drop(&mut self) {
         // SAFETY: the parser is initialized and is deleted this once. The call
         // frees what the parser owns at any point of a stream.
-        unsafe { yaml_parser_delete(self.parser.as_ptr()) };
+        unsafe { unsafe_libyaml_norway::yaml_parser_delete(self.parser.as_ptr()) };
         let parser = self.parser.cast::<MaybeUninit<yaml_parser_t>>();
         // SAFETY: the pointer is the one `new` leaked from a `Box` of this
         // type, and nothing reads it after this.
@@ -453,7 +456,7 @@ impl Drop for ParsedEvent {
     fn drop(&mut self) {
         // SAFETY: a parse filled the event, and it is deleted this once, so
         // each pointer it owns is to live memory.
-        unsafe { yaml_event_delete(&raw mut self.0) };
+        unsafe { unsafe_libyaml_norway::yaml_event_delete(&raw mut self.0) };
     }
 }
 

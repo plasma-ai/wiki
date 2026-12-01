@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use wiki_pytext::repr::py_repr;
+use wiki_pytext::repr;
 use wiki_pytext::text;
 use wiki_yaml::EventKind;
 use wiki_yaml::Mark;
@@ -176,7 +176,7 @@ impl Block {
             if reached.contains(key_id) {
                 let alias_line = lines.file_line(value_node.start);
                 let anchor_line = lines.file_line(key_node.start);
-                let key = py_repr(key.unwrap_or(""));
+                let key = repr::py_repr(key.unwrap_or(""));
                 issues.push(BlockIssue {
                     line: alias_line,
                     reason: format!("key {key} is an alias of the node at line {anchor_line}"),
@@ -225,7 +225,7 @@ impl Block {
                 continue;
             };
             if let Some(first) = seen.get(key) {
-                let key = py_repr(key);
+                let key = repr::py_repr(key);
                 issues.push(BlockIssue {
                     line: file_line,
                     reason: format!("duplicate key {key} (first at line {first})"),
@@ -619,7 +619,7 @@ fn nested_findings(graph: &Graph, lines: &Lines<'_>, issues: &mut Vec<BlockIssue
                         continue;
                     };
                     if id != graph.root() && !nested.insert(key.as_str()) {
-                        let key = py_repr(key);
+                        let key = repr::py_repr(key);
                         issues.push(BlockIssue {
                             line: lines.file_line(key_node.start),
                             reason: format!("duplicate key {key} in a nested mapping"),

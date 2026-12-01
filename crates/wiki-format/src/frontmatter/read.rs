@@ -18,7 +18,7 @@ use crate::frontmatter::grammar;
 use crate::frontmatter::grammar::FlowDepth;
 use crate::frontmatter::grammar::Nulls;
 use crate::frontmatter::grammar::Quote;
-use crate::frontmatter::scalar::unquote;
+use crate::frontmatter::scalar;
 use crate::patterns;
 
 /// The tag of a scalar a strict reader resolves to null ends in this.
@@ -515,7 +515,7 @@ impl Frontmatter {
         // at the next key line or the end of the block.
         if let Some(quote) = value.chars().next().and_then(Quote::of) {
             if let Some(close) = grammar::quote_close(&value) {
-                return Some(unquote(&value[..=close]).into_owned());
+                return Some(scalar::unquote(&value[..=close]).into_owned());
             }
             let mut parts = vec![&*value];
             for line in below {
@@ -533,7 +533,7 @@ impl Frontmatter {
                 }
                 parts.push(stripped);
             }
-            return Some(unquote(&grammar::fold_lines(&parts.join("\n"))).into_owned());
+            return Some(scalar::unquote(&grammar::fold_lines(&parts.join("\n"))).into_owned());
         }
         // A flow collection reads as its text up to the closing bracket: a
         // ` #` inside its quotes is kept, and a comment outside them dropped.
@@ -597,8 +597,8 @@ impl Frontmatter {
 
 /// Returns the value a line of a block holds, for a search of one line.
 ///
-/// A key and its colon, the node properties after them and the quotes
-/// around the value are stripped ([`unquote`]); a line that opens no key is
+/// A key and its colon, the node properties after them and the quotes around
+/// the value are stripped ([`scalar::unquote`]); a line that opens no key is
 /// stripped of its white space alone. This is the reverse of the quoting a
 /// writer does, kept beside it. Where [`Frontmatter::read_field`] reads the
 /// value of a whole field, this reads one line, so a match keeps its line.
@@ -665,13 +665,13 @@ fn unquoted_value(value: &str) -> Cow<'_, str> {
         .next()
         .filter(|&char| Quote::of(char).is_some())
     else {
-        return unquote(grammar::uncommented(value, None));
+        return scalar::unquote(grammar::uncommented(value, None));
     };
     // A quote that closes on a later line: the opening quote is no text of
     // the value, and a quote inside the text (an apostrophe) is text.
     match grammar::quote_close(value) {
-        Some(close) => unquote(&value[..=close]),
-        None => Cow::Owned(unquote(&format!("{value}{quote}")).into_owned()),
+        Some(close) => scalar::unquote(&value[..=close]),
+        None => Cow::Owned(scalar::unquote(&format!("{value}{quote}")).into_owned()),
     }
 }
 
@@ -734,7 +734,7 @@ fn plain_value(frontmatter: &str, key: &str, value: &str) -> Option<String> {
         }
         parts.push(quoted);
     }
-    Some(unquote(&grammar::fold_lines(&parts.join("\n"))).into_owned())
+    Some(scalar::unquote(&grammar::fold_lines(&parts.join("\n"))).into_owned())
 }
 
 /// Returns the value of a field of `key` whose value is a block scalar as the

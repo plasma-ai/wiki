@@ -15,7 +15,7 @@ use crate::re::Construct;
 use crate::re::Flags;
 use crate::re::InvalidReplacementError;
 use crate::re::LineColumn;
-use crate::repr::py_repr;
+use crate::repr;
 use crate::text;
 use crate::unicode;
 
@@ -487,7 +487,7 @@ impl<'a> Tokenizer<'a> {
             return Ok(());
         }
         Err(self.error(
-            format!("bad character in group name {}", py_repr(name)),
+            format!("bad character in group name {}", repr::py_repr(name)),
             name.chars().count() + offset,
         ))
     }
@@ -1275,7 +1275,7 @@ impl Parser<'_> {
                 return Err(self.error(
                     format!(
                         "redefinition of group name {} as group {index}; was group {other}",
-                        py_repr(&name),
+                        repr::py_repr(&name),
                     ),
                     name.chars().count() + 1,
                 ));
@@ -1291,7 +1291,10 @@ impl Parser<'_> {
         self.source.check_group_name(&name, 1)?;
         let offset = name.chars().count() + 1;
         let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
-            return Err(self.error(format!("unknown group name {}", py_repr(&name)), offset));
+            return Err(self.error(
+                format!("unknown group name {}", repr::py_repr(&name)),
+                offset,
+            ));
         };
         let Some(width) = self.widths[group] else {
             return Err(self.error("cannot refer to an open group", offset));
@@ -1395,7 +1398,10 @@ impl Parser<'_> {
         } else {
             self.source.check_group_name(&name, 1)?;
             let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
-                return Err(self.error(format!("unknown group name {}", py_repr(&name)), offset));
+                return Err(self.error(
+                    format!("unknown group name {}", repr::py_repr(&name)),
+                    offset,
+                ));
             };
             group
         };
