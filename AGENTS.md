@@ -1051,16 +1051,18 @@ full-text table, so a binary whose C code does not work leaves none.
   time, by the transitions around it, `zoneinfo` fails at each instant of that
   type, and the engine refuses the file. And jiff refuses some files `zoneinfo`
   reads: a rule in the footer that disagrees with the last transition, a name of
-  fewer than three letters in that rule, an offset of 26 hours or more, or no
-  abbreviation; the engine refuses each. A file that does not read or is shorter
-  than its headers count gives the engine no zone, where v1 prints Python's own
-  error (an `OSError` or `struct`'s error, which it does not catch) and not the
-  line of a zone it does not know. `strftime` fails where `%z` meets an offset
-  of a day or more, as `utcoffset()` does. jiff is taken without its default
-  features, so neither its own lookup of a zone nor a database of zones is
-  compiled; `clippy.toml` disallows the calls that look a zone up by name or
-  read the host's zone, and the engine parses no text into jiff's zoned
-  datetime, whose parsers look a name up too.
+  fewer than three letters in that rule, an offset of 26 hours or more, no
+  abbreviation, or data shorter than its headers count; the engine refuses each
+  as `Unparsed`. `Damaged` guards only the engine's own second read of data jiff
+  has read. For a short file v1 prints `struct`'s error, which it does not
+  catch. A file that does not read gives the engine no zone, where v1 prints
+  Python's own error (an `OSError`, which it does not catch) and not the line of
+  a zone it does not know. `strftime` fails where `%z` meets an offset of a day
+  or more, as `utcoffset()` does. jiff is taken without its default features, so
+  neither its own lookup of a zone nor a database of zones is compiled;
+  `clippy.toml` disallows the calls that look a zone up by name or read the
+  host's zone, and the engine parses no text into jiff's zoned datetime, whose
+  parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

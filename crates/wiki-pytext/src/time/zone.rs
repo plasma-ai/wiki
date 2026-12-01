@@ -53,8 +53,9 @@ impl TzInfo {
     /// [`ZoneInfoError::InvalidFile`] for one that holds no TZif data as
     /// `zoneinfo` reads its headers, [`ZoneInfoError::Unsupported`] for one
     /// `zoneinfo` reads otherwise than RFC 8536 in a way the engine does not
-    /// follow, [`ZoneInfoError::Unparsed`] for one jiff refuses, and
-    /// [`ZoneInfoError::Damaged`] for one shorter than its headers count.
+    /// follow, and [`ZoneInfoError::Unparsed`] for one jiff refuses, such as
+    /// one shorter than its headers count. [`ZoneInfoError::Damaged`] guards
+    /// the engine's own read of data jiff has read.
     pub fn zoneinfo(key: &str, tzpath: &[PathBuf]) -> Result<Self, ZoneInfoError> {
         if !is_key(key) {
             return Err(ZoneInfoError::InvalidKey {
@@ -155,10 +156,11 @@ pub enum ZoneInfoError {
         #[source]
         source: jiff::Error,
     },
-    /// The file of the key holds data jiff reads and the counts of its
-    /// headers do not fit. `zoneinfo` reads such data short, and Python's
-    /// `struct` raises an error v1 does not catch, so v1 prints Python's own
-    /// error and not the line of a zone it does not know.
+    /// The file of the key holds data jiff reads, which the engine's own read
+    /// of it, for how `zoneinfo` reads it, finds shorter than its headers
+    /// count. jiff refuses every file shorter than its headers count, as
+    /// [`ZoneInfoError::Unparsed`], so this guards the engine's second read
+    /// alone.
     #[error("the file {path:?} is shorter than its headers count")]
     Damaged {
         /// The file.
@@ -283,8 +285,8 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 }
 
 /// Returns how `zoneinfo` reads the TZif data `data`, which jiff has read,
-/// or `None` for data shorter than its headers count, which jiff does not
-/// read either.
+/// or `None` where this read finds the data shorter than its headers count,
+/// which jiff refuses.
 ///
 /// RFC 8536 gives the first local time type before the first transition,
 /// and at every instant for data with no transition and no rule in its
