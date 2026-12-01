@@ -300,10 +300,12 @@ may include breaking changes, each listed under a Breaking heading.
   explicit key or any kind of key all count, as do the levels that hold it, so
   100 levels of `[` in a `- ` item nest 101 deep. Before, many such blocks
   reached the YAML reader uncounted, which read them down to its own limit, a
-  limit that differs by build, and on some builds the process crashed. A valid
-  block that only holds many brackets or dashes as text is no longer refused.
-  Before, some were, such as a quoted value wrapped to column 0 holding more
-  than 100 `[`.
+  limit that differs by build, and on some builds the process crashed. A wiki
+  that linted clean with such a block, such as 100 levels of `[` under a `- `
+  item, now exits 1 with `invalid_yaml` until the nesting is reduced. A wiki
+  with no such block draws no new issue. A valid block that only holds many
+  brackets or dashes as text is no longer refused. Before, some were, such as a
+  quoted value wrapped to column 0 holding more than 100 `[`.
 
 ## [1.10.0] - 2026-11-27
 

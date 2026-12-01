@@ -1826,7 +1826,8 @@ def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     the composer recurses, so the count is the depth that loader would
     compose, whatever the shape. The root collection, which holds the
     fields, is level 0. A parse error before the bound returns ``None``,
-    left for the composer to report.
+    left for the composer to report. libyaml's own 1000-level cap is not
+    such an error: that body is refused on the line that passes the bound.
     """
     # each collection opens on a character of its own -- a bracket, a `-`
     # item, or a key's `?` or `:` -- so a body holding no more of them than
@@ -1838,7 +1839,7 @@ def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     depth = -1  # the root collection opens level 0
     try:
         for event in yaml.parse(body, Loader=loader):
-            if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            if isinstance(event, yaml.CollectionStartEvent):
                 depth += 1
                 if depth > _MAX_NESTING:
                     return body.count('\n', 0, event.start_mark.index)
@@ -1847,9 +1848,14 @@ def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     except (yaml.YAMLError, UnicodeEncodeError, ValueError) as e:
         # libyaml stops at 1000 levels, and scanning ahead to resolve a key it
         # can stop before emitting the event past the bound: the pure parser,
-        # which has no such cap, counts that body
+        # which has no cap, counts that body, and where it stops first on a
+        # character libyaml accepts, the cap's own line holds the opener, as
+        # libyaml holds back only the tokens of the line it scans
         if getattr(e, 'problem', None) == 'exceeded maximum nesting depth':
-            return _nested_too_deep(body, yaml.SafeLoader)
+            line = _nested_too_deep(body, yaml.SafeLoader)
+            if line is None:
+                line = body.count('\n', 0, e.problem_mark.index)
+            return line
     return None
 
 

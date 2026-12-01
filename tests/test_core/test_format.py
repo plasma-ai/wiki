@@ -1340,6 +1340,24 @@ def test_compose_refuses_nesting_past_the_bound(body: str, line: Optional[int]) 
         assert issues == [(line, reason, 'parse')]
 
 
+@pytest.mark.skipif(not hasattr(yaml, 'CSafeLoader'), reason='requires the C loader')
+@pytest.mark.parametrize(
+    argnames='above',
+    argvalues=['desc: b\t#c', 'desc: [x,\ty]'],
+    ids=['tab-before-a-comment', 'tab-in-a-flow-sequence'],
+)
+def test_c_loader_refuses_nesting_past_its_cap_after_a_tab(above: str) -> None:
+    """Nesting past libyaml's own cap is refused on its line though the pure parser stops earlier.
+
+    libyaml accepts the tab, which the pure parser rejects before the
+    bound, so the pure loader names the tab instead.
+    """
+    body = f'{above}\ntags: ' + '[' * 1001 + 'x' + ']' * 1001
+    issues = format.frontmatter_issues(f'---\nname: {NAME}\n{body}\n---')
+    reason = f'collections nested deeper than {format._MAX_NESTING} levels'
+    assert issues == [(4, reason, 'parse')]
+
+
 @pytest.mark.usefixtures('_vary_loader')
 def test_tab_on_the_last_block_line_is_named() -> None:
     """A tab on a whitespace-only line closing the block is reported on that line, not the one above."""
