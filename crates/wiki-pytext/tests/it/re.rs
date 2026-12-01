@@ -7,6 +7,7 @@
 //! shape adds, a fallible search and a pattern shared between threads.
 
 use std::error::Error as _;
+use std::ops::Range;
 use std::sync::LazyLock;
 use std::thread;
 
@@ -648,6 +649,30 @@ fn a_construct_outside_the_set_is_refused(pattern: &str, construct: Construct, n
 #[test_case(r"(?i)(?-i:(a)\1)"; "backreference in a group without i")]
 fn a_construct_beside_the_line_compiles(pattern: &str) -> TestResult {
     Pattern::new(pattern, Flags::default())?;
+    Ok(())
+}
+
+/// Checks that a repeat of a repeat, which the backtracking engine would
+/// rewrite by a rule of its own, matches as Python's does: each row is a
+/// pattern that runs on that engine, a text, and the spans of the match
+/// and of group 1 of each match, as CPython 3.14 finds them. The last row is
+/// the drawn case that showed the rewrite, reduced.
+#[test_case(r"(a+?)*a(?=)", "aaaa", &[(0..4, Some(2..3))]; "lazy repeat in a group under a star")]
+#[test_case(r"(a+?)*?b(?=)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat in a group under a lazy star")]
+#[test_case(r"(a+?)*b|(?=x)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat beside a lookahead")]
+#[test_case(r"(?:a+?)*a(?=)", "aaab", &[(0..3, None)]; "lazy repeat in a group that does not capture")]
+#[test_case(r"(?s)(.+?){0,}.(?=)", "ab\ncd", &[(0..5, Some(3..4))]; "counted star over a newline")]
+fn a_repeat_of_a_repeat_matches_as_python_does(
+    pattern: &str,
+    text: &str,
+    expected: &[(Range<usize>, Option<Range<usize>>)],
+) -> TestResult {
+    let pattern = Pattern::new(pattern, Flags::default())?;
+    let found: Vec<_> = pattern
+        .try_finditer(text)
+        .map(|found| found.map(|found| (found.range(), found.span(1))))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(found, expected);
     Ok(())
 }
 
