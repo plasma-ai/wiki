@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::str;
 
 use jiff::Timestamp;
 use jiff::tz::Offset;
@@ -37,6 +38,16 @@ const DAYS_IN_MONTH: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 /// only within an offset of the end of a year, and an offset of jiff stays
 /// short of 26 hours.
 const RULE_MARGIN: i64 = 3 * SECONDS_IN_A_DAY;
+
+/// The time after the last transition of a zone file within which the
+/// first change of its rule is read otherwise by `zoneinfo`: four days.
+/// Past the last transition `zoneinfo` takes an instant's type from the
+/// rule, but writes the offset of a local time up to the last transition's
+/// wall-clock time by its table of transitions, and may read a repeated
+/// hour of the rule at the fold of the type before that transition. A
+/// change later than two offsets, each short of 26 hours, and a repeated
+/// hour, short of a day, after the last transition is past both.
+const TRANSITION_MARGIN: i64 = 4 * SECONDS_IN_A_DAY;
 
 /// The zone an aware datetime of v1 is in, the `tzinfo` v1 gives it: UTC, or
 /// a zone of `zoneinfo`.
@@ -207,7 +218,10 @@ pub enum ZoneInfoError {
     /// where `zoneinfo` fails at each instant of it; or the two dates are
     /// within three days of each other or of an end of the year in some
     /// year, where `zoneinfo` takes an instant's type from the dates of its
-    /// year in UTC and its offset from those of its local year. Or a
+    /// year in UTC and its offset from those of its local year. Or the rule
+    /// first changes the clock within four days of the last transition:
+    /// `zoneinfo` writes the offset of a local time up to that transition's
+    /// wall-clock time by its table of transitions, not by the rule. Or a
     /// transition comes after 9599-12-30T22:00:00Z, 400 years before jiff's
     /// last instant, where the engine reads an instant past that last one:
     /// it would give such an instant the type before the transition, where
@@ -337,7 +351,8 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 /// more fails each datetime of that type. It bisects the instants of the
 /// transitions for an instant's type, which finds another type than jiff
 /// where an instant is below the one before it. And it reads some rules of
-/// a footer otherwise, as [`rule_agrees`] gives.
+/// a footer otherwise, as [`rule_agrees`] gives, and a rule that changes
+/// the clock within [`TRANSITION_MARGIN`] of the last transition.
 ///
 /// The engine also refuses a transition later than 400 years before jiff's
 /// last instant, since `DateTime::fromtimestamp` reads an instant past that
@@ -417,6 +432,22 @@ fn reading(data: &[u8]) -> Option<Reading> {
         }
         for daylight_offset in daylight_offsets(&transitions, counts.types, offset, daylight)? {
             if daylight_offset.abs() >= SECONDS_IN_A_DAY {
+                return Some(Reading::Otherwise);
+            }
+        }
+        // NOTE: Only the rule's first change after the last transition can
+        // come within the margin. The rule is read as a zone of its own,
+        // since jiff's search of the file's transitions can give one at the
+        // last instant again where two share it; a transition before jiff's
+        // first instant is read from that first instant.
+        if !rule.is_empty() {
+            let rule = TimeZone::posix(str::from_utf8(rule).ok()?).ok()?;
+            let after = Timestamp::from_second(last.max(Timestamp::MIN.as_second())).ok()?;
+            if rule
+                .following(after)
+                .next()
+                .is_some_and(|change| change.timestamp().as_second() - last <= TRANSITION_MARGIN)
+            {
                 return Some(Reading::Otherwise);
             }
         }

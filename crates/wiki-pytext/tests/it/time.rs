@@ -49,6 +49,15 @@ const TRANSITION: i64 = 1_000_000_000;
 /// type of [`tzif`]'s data is, so a transition to it may come last.
 const USUAL_RULE: &str = "XYZ5ABC,M3.2.0,M11.1.0";
 
+/// A rule of daylight time an hour east of UTC from the 100th to the 200th
+/// day of the year, and at UTC otherwise. Daylight time is named `ABC`, as
+/// every type of [`tzif`]'s data is, so a transition to it may come last.
+const SUMMER_RULE: &str = "XYZ0ABC,J100/0,J200/0";
+
+/// The instant [`SUMMER_RULE`] ends daylight time in 2001,
+/// 2001-07-18T23:00:00Z.
+const SUMMER_END: i64 = 995_497_200;
+
 /// The parts a drawn format is written from: each directive, and literal
 /// text with what `re` takes for syntax, white space and an apostrophe.
 const FORMAT_PARTS: &[&str] = &[
@@ -126,8 +135,9 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// and daylight time at the offset of standard time; two clocks set back in
 /// a row whose repeated hours do not overlap; two transitions at one
 /// instant; a rule of daylight time as the IANA database writes one, with
-/// no transition and after one; and an offset of a day, which `%z` does not
-/// write.
+/// no transition and after one; a rule whose first change comes just over
+/// four days after the last transition; and an offset of a day, which `%z`
+/// does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -145,6 +155,7 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (3_600, false), (7_200, false)], Some(""), TRANSITION, STAMP, Some("2001-09-09T03:46:40+0200"); "two transitions at one instant")]
 #[test_case(&[], &[(-18_000, false)], Some(USUAL_RULE), 1_688_169_600, STAMP, Some("2023-06-30T20:00:00-0400"); "a rule of daylight time with no transition")]
 #[test_case(&[(TRANSITION, 1)], &[(-18_000, false), (-14_400, true)], Some(USUAL_RULE), 2 * TRANSITION, STAMP, Some("2033-05-17T23:33:20-0400"); "a rule of daylight time after a transition")]
+#[test_case(&[(SUMMER_END - 345_601, 1)], &[(7_200, false), (3_600, true)], Some(SUMMER_RULE), SUMMER_END + 1_800, STAMP, Some("2001-07-18T23:30:00+0000"); "a rule that changes the clock just over four days after the last transition")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -210,7 +221,9 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// of daylight time has a zero-based day, which `zoneinfo` reads a day
 /// early, with no transition and after one, or `J59`, which it reads as 29
 /// February in a leap year, or daylight time a day from standard time, or
-/// dates next to the end of a year or that change order between years; and
+/// dates next to the end of a year or that change order between years; one
+/// whose rule changes the clock within four days of the last transition,
+/// where `zoneinfo` writes some local times by its table of transitions; and
 /// one with a transition in the last 400 years jiff holds, where an instant
 /// past them is read 400 years before.
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
@@ -225,6 +238,8 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 #[test_case(&[], &[(0, false)], "ABC12XYZ-13,M3.2.0,M11.1.0"; "daylight time a day from standard time in the rule")]
 #[test_case(&[], &[(0, false)], "ABC0XYZ,M12.5.0/48,M12.2.0"; "dates of the rule next to the end of the year")]
 #[test_case(&[], &[(0, false)], "ABC0XYZ,J56/-1,M2.5.3"; "dates of the rule that change order between years")]
+#[test_case(&[(SUMMER_END - 1_800, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock half an hour after the last transition")]
+#[test_case(&[(SUMMER_END - 345_600, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock four days after the last transition")]
 #[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], ""; "a transition in 9700")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
