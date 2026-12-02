@@ -157,9 +157,10 @@ class Home:
             has one.
         note: Why the home is not a function or a static of v1's own
             name; empty if it is.
-        operations: The operations of :data:`OPERATIONS` the probe
-            answers a pattern by; empty for a function and for a pattern
-            the probe does not answer for.
+        operations: The operations of :data:`OPERATIONS` v1 calls on a
+            pattern, which the probe answers it by; empty for a function,
+            for a pattern the probe does not answer for and for one a
+            caller gives whole, which the probe answers as a function.
         rewrite: A piece of v1's text and the piece the engine's text
             holds in its place, which matches what v1's piece matches;
             empty where the engine's text is v1's.
@@ -292,8 +293,10 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             function whose home has
             another name, more than one path or a path another function
             shares gives no note, if a pattern row states no text or two
-            or names no site, if a row states operations and no probe or
-            others than one or more of :data:`OPERATIONS`, each once, if
+            or names no site, if a row with a probe states no operations
+            but one of a pattern a caller gives whole, if a row with no
+            probe or of such a pattern states operations, or others than
+            one or more of :data:`OPERATIONS`, each once, if
             a row states a rewrite and no probe, or one that is not two
             texts that differ, the first of them not empty, if
             two rows state one text under the same flags, if one probe
@@ -356,7 +359,7 @@ def load(path: Optional[pathlib.Path] = None) -> Map:
             raise ValueError(f'{where}: a pattern with a home names a probe.')
         home = dataclasses.replace(
             home,
-            operations=_operations(row, home, where),
+            operations=_operations(row, home, pattern, where),
             rewrite=_rewrite(row, home, where),
         )
         key = (pattern.form, pattern.text, pattern.flags)
@@ -1117,19 +1120,36 @@ def _home(row: Any, where: str, *, fields: Sequence[str]) -> Home:
     return Home(rust=rust, **texts)
 
 
-def _operations(row: dict[str, Any], home: Home, where: str) -> tuple[str, ...]:
-    """Return the operations the pattern row ``row`` states, all four where it states none.
+def _operations(
+    row: dict[str, Any], home: Home, pattern: Pattern, where: str
+) -> tuple[str, ...]:
+    """Return the operations the pattern row ``row`` states v1 calls on its text.
+
+    A row with a probe states them, but for a pattern a caller gives whole,
+    which the probe answers as a function that says what it compares.
 
     Raises:
-        ValueError: If the row states operations and no probe, or others
-            than one or more of :data:`OPERATIONS`, each once.
+        ValueError: If a row with a probe states none, but for a pattern a
+            caller gives whole, if a row with no probe or for such a
+            pattern states some, or others than one or more of
+            :data:`OPERATIONS`, each once.
 
     """
+    whole = _whole(pattern)
     if _OPERATIONS not in row:
-        return OPERATIONS if home.probe else ()
+        if home.probe and not whole:
+            raise ValueError(
+                f'{where}: a row with a probe states the operations v1 calls on its text.'
+            )
+        return ()
     operations = row[_OPERATIONS]
     if not home.probe:
         raise ValueError(f'{where}: a row with no probe states no operations.')
+    if whole:
+        raise ValueError(
+            f'{where}: a pattern a caller gives whole, which the probe answers'
+            ' as a function, states no operations.'
+        )
     if (
         (not isinstance(operations, list))
         or (not operations)

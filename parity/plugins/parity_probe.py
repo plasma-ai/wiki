@@ -151,19 +151,34 @@ def re_escape(text: str) -> str:
     return re.escape(text)
 
 
-def pattern_spans(pattern: str, flags: str, text: str) -> list[Any]:
-    """Return what ``re`` finds in ``text`` with ``pattern``, by each operation of a pattern.
+def pattern_spans(
+    pattern: str, flags: str, text: str, operations: list[str]
+) -> list[Any]:
+    """Return what ``re`` finds in ``text`` with ``pattern`` by each of ``operations``, in order.
 
-    The list holds what ``search``, ``match`` and ``fullmatch`` find, each a
-    match or ``None``, and then every match ``finditer`` gives, in that
-    order. It stands behind every pattern of v1 a second engine answers
-    for: the engine's own name for the pattern is the driver's to turn
-    into the pattern's text.
+    ``search``, ``match`` and ``fullmatch`` each find a match or ``None``,
+    and ``finditer`` finds the list of every match it gives. It stands
+    behind every pattern of v1 a second engine answers for: the engine's
+    own name for the pattern is the driver's to turn into the pattern's
+    text, and the operations into those v1 calls on it. No other runs, as
+    one v1 never calls can backtrack past any limit of time on a text v1
+    puts the pattern to.
+
+    Raises:
+        ValueError: If an operation is not one of the four.
+
     """
     compiled = _compile(pattern, flags)
-    found = [compiled.search(text), compiled.match(text), compiled.fullmatch(text)]
-    single = [None if item is None else _match(item) for item in found]
-    return [*single, [_match(item) for item in compiled.finditer(text)]]
+    found = []
+    for operation in operations:
+        if operation == 'finditer':
+            found.append([_match(item) for item in compiled.finditer(text)])
+        elif operation in ('search', 'match', 'fullmatch'):
+            item = getattr(compiled, operation)(text)
+            found.append(None if item is None else _match(item))
+        else:
+            raise ValueError(f'{operation!r} is no operation of a pattern.')
+    return found
 
 
 def regex_verdict(pattern: str, flags: str, texts: list[str]) -> list[Any]:

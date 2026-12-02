@@ -199,65 +199,65 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"pathlib_with_name","rust":"wiki_pytext::path::PurePath::with_name"}
     {"name":"pathlib_with_suffix","rust":"wiki_pytext::path::PurePath::with_suffix"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
-    {"flags":"","name":"LINK_ROW","operations":["search","match","fullmatch","finditer"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
-    {"flags":"","name":"REGION_DIRECTIVE","operations":["search","match","fullmatch","finditer"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
+    {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
+    {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
-    {"flags":"","name":"HYPHEN_DANGLE","operations":["search","match","fullmatch","finditer"],"pattern":"\\w-$","rust":"wiki_format::patterns::HYPHEN_DANGLE"}
-    {"flags":"","name":"WORD_START","operations":["search","match","fullmatch","finditer"],"pattern":"\\w","rust":"wiki_format::patterns::WORD_START"}
-    {"flags":"","name":"SUSPENDED_HYPHEN","operations":["search","match","fullmatch","finditer"],"pattern":"(?:and|n?or) ","rust":"wiki_format::patterns::SUSPENDED_HYPHEN"}
-    {"flags":"","name":"LIST_MARKER","operations":["search","match","fullmatch","finditer"],"pattern":"(?:[-+*]|\\d+[.)]) ","rust":"wiki_format::patterns::LIST_MARKER"}
-    {"flags":"","name":"BULLET","operations":["search","match","fullmatch","finditer"],"pattern":"[-+*] ","rust":"wiki_format::patterns::BULLET"}
-    {"flags":"","name":"THEMATIC_BREAK","operations":["search","match","fullmatch","finditer"],"pattern":"\\*{3,}|-{3,}|_{3,}","rust":"wiki_format::patterns::THEMATIC_BREAK"}
-    {"flags":"","name":"SCALAR_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"\\w+:\\s*[|>][-+0-9]*","rust":"wiki_format::patterns::SCALAR_HEADER"}
-    {"flags":"","name":"ESCAPED_CHARS","operations":["search","match","fullmatch","finditer"],"pattern":"[\\x00-\\x08\\x0a-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ud800-\\udfff\\ufffe\\uffff]","rust":"wiki_format::patterns::ESCAPED_CHARS"}
-    {"flags":"","name":"FIELD_CONTROLS","operations":["search","match","fullmatch","finditer"],"pattern":"[\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]","rust":"wiki_format::patterns::FIELD_CONTROLS"}
-    {"flags":"","name":"CONTENT_CONTROLS","operations":["search","match","fullmatch","finditer"],"pattern":"[\\x00-\\x08\\x0b-\\x1f\\x7f]","rust":"wiki_format::patterns::CONTENT_CONTROLS"}
-    {"flags":"","name":"KEY_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"([\\w.-]+)\"|\\'([\\w.-]+)\\'|([\\w.-]+))[ \\t]*:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEY_LINE"}
-    {"flags":"","name":"FORMATTER_ESCAPE","operations":["search","match","fullmatch","finditer"],"pattern":"\\\\([\\[\\]_])","rust":"wiki_format::patterns::FORMATTER_ESCAPE"}
-    {"flags":"","name":"H1_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"^#\\s","rust":"wiki_format::patterns::H1_LINE"}
-    {"flags":"","name":"PROPERTIES_THEN_SPACE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*\\s+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE"}
-    {"flags":"","name":"BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"([|>][-+]?([0-9])?[-+]?)(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::BLOCK_HEADER"}
-    {"flags":"m","name":"LINE_BOM","operations":["search","match","fullmatch","finditer"],"pattern":"^\\ufeff","rust":"wiki_format::patterns::LINE_BOM"}
-    {"flags":"","name":"GRAMMAR_KEY","operations":["search","match","fullmatch","finditer"],"pattern":"[\\w.-]+","rust":"wiki_format::patterns::GRAMMAR_KEY"}
-    {"flags":"","name":"PROPERTIES_THEN_SPACE_OR_END","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*(?:\\s+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"}
-    {"flags":"","name":"KEYED_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:\\S.*?)?:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEYED_LINE"}
-    {"flags":"","name":"ITEM_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"-(?:[ \\t]|$)","rust":"wiki_format::patterns::ITEM_LINE"}
-    {"flags":"","name":"COMMENT_AFTER_TEXT","operations":["search","match","fullmatch","finditer"],"pattern":"\\S[ \\t]+#","rust":"wiki_format::patterns::COMMENT_AFTER_TEXT"}
-    {"flags":"","name":"keyed_value","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::keyed_value"}
-    {"flags":"","name":"PROPERTIES_THEN_BLANK","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK"}
-    {"flags":"","name":"DOUBLE_QUOTED_ESCAPE","operations":["search","match","fullmatch","finditer"],"pattern":"\\\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))","rust":"wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"}
-    {"flags":"","name":"PROPERTIES_RUN","operations":["search","match","fullmatch","finditer"],"pattern":"\\s*((?:[&!]\\S*\\s*)+)","rust":"wiki_format::patterns::PROPERTIES_RUN"}
-    {"flags":"","name":"ITEM_MARKERS","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:-[ \\t]+)+","rust":"wiki_format::patterns::ITEM_MARKERS"}
-    {"flags":"","name":"KEY_PREFIX","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:\"[^\"]*\"|\\'[^\\']*\\'|[^\\s#\"\\'][^:]*)[ \\t]*:(?:[ \\t]+|$)","rust":"wiki_format::patterns::KEY_PREFIX"}
-    {"flags":"","name":"BARE_BLOCK_HEADER","operations":["search","match","fullmatch","finditer"],"pattern":"[|>][-+0-9]*","rust":"wiki_format::patterns::BARE_BLOCK_HEADER"}
-    {"flags":"","name":"COMMENT_TAIL","operations":["search","match","fullmatch","finditer"],"pattern":"(?:^|\\s)(#.*)$","rust":"wiki_format::patterns::COMMENT_TAIL"}
-    {"flags":"","name":"COMMENT_LINE","operations":["search","match","fullmatch","finditer"],"pattern":"[ \\t]*#","rust":"wiki_format::patterns::COMMENT_LINE"}
-    {"flags":"","name":"DOCUMENT_END","operations":["search","match","fullmatch","finditer"],"pattern":"\\.\\.\\.(?:[ \\t]+#.*)?[ \\t]*","rust":"wiki_format::patterns::DOCUMENT_END"}
-    {"flags":"m","name":"field_extent","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::field_extent"}
-    {"flags":"m","name":"valued_extent","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::valued_extent"}
-    {"flags":"m","name":"key_value","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::key_value"}
-    {"flags":"","name":"PROPERTIES_THEN_BLANK_OR_END","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[&!]\\S*(?:[ \\t]+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK_OR_END"}
-    {"flags":"m","name":"plain_body","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::plain_body"}
-    {"flags":"m","name":"block_body","operations":["search","match","fullmatch","finditer"],"rust":"wiki_format::patterns::block_body"}
-    {"flags":"","name":"INDENT_DIGIT","operations":["search","match","fullmatch","finditer"],"pattern":"[0-9]","rust":"wiki_format::patterns::INDENT_DIGIT"}
-    {"flags":"","name":"QUOTE_TAIL","operations":["search","match","fullmatch","finditer"],"pattern":"[ \\t]*(?:#.*)?","rust":"wiki_format::patterns::QUOTE_TAIL"}
+    {"flags":"","name":"HYPHEN_DANGLE","operations":["search"],"pattern":"\\w-$","rust":"wiki_format::patterns::HYPHEN_DANGLE"}
+    {"flags":"","name":"WORD_START","operations":["match"],"pattern":"\\w","rust":"wiki_format::patterns::WORD_START"}
+    {"flags":"","name":"SUSPENDED_HYPHEN","operations":["match"],"pattern":"(?:and|n?or) ","rust":"wiki_format::patterns::SUSPENDED_HYPHEN"}
+    {"flags":"","name":"LIST_MARKER","operations":["match"],"pattern":"(?:[-+*]|\\d+[.)]) ","rust":"wiki_format::patterns::LIST_MARKER"}
+    {"flags":"","name":"BULLET","operations":["match"],"pattern":"[-+*] ","rust":"wiki_format::patterns::BULLET"}
+    {"flags":"","name":"THEMATIC_BREAK","operations":["fullmatch"],"pattern":"\\*{3,}|-{3,}|_{3,}","rust":"wiki_format::patterns::THEMATIC_BREAK"}
+    {"flags":"","name":"SCALAR_HEADER","operations":["fullmatch"],"pattern":"\\w+:\\s*[|>][-+0-9]*","rust":"wiki_format::patterns::SCALAR_HEADER"}
+    {"flags":"","name":"ESCAPED_CHARS","operations":["search","finditer"],"pattern":"[\\x00-\\x08\\x0a-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ud800-\\udfff\\ufffe\\uffff]","rust":"wiki_format::patterns::ESCAPED_CHARS"}
+    {"flags":"","name":"FIELD_CONTROLS","operations":["finditer"],"pattern":"[\\x00-\\x1f\\x7f\\x85\\u2028\\u2029]","rust":"wiki_format::patterns::FIELD_CONTROLS"}
+    {"flags":"","name":"CONTENT_CONTROLS","operations":["search","finditer"],"pattern":"[\\x00-\\x08\\x0b-\\x1f\\x7f]","rust":"wiki_format::patterns::CONTENT_CONTROLS"}
+    {"flags":"","name":"KEY_LINE","operations":["match"],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"([\\w.-]+)\"|\\'([\\w.-]+)\\'|([\\w.-]+))[ \\t]*:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEY_LINE"}
+    {"flags":"","name":"FORMATTER_ESCAPE","operations":["finditer"],"pattern":"\\\\([\\[\\]_])","rust":"wiki_format::patterns::FORMATTER_ESCAPE"}
+    {"flags":"","name":"H1_LINE","operations":["match"],"pattern":"^#\\s","rust":"wiki_format::patterns::H1_LINE"}
+    {"flags":"","name":"PROPERTIES_THEN_SPACE","operations":["finditer"],"pattern":"^(?:[&!]\\S*\\s+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE"}
+    {"flags":"","name":"BLOCK_HEADER","operations":["fullmatch"],"pattern":"([|>][-+]?([0-9])?[-+]?)(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::BLOCK_HEADER"}
+    {"flags":"m","name":"LINE_BOM","operations":["finditer"],"pattern":"^\\ufeff","rust":"wiki_format::patterns::LINE_BOM"}
+    {"flags":"","name":"GRAMMAR_KEY","operations":["fullmatch"],"pattern":"[\\w.-]+","rust":"wiki_format::patterns::GRAMMAR_KEY"}
+    {"flags":"","name":"PROPERTIES_THEN_SPACE_OR_END","operations":["finditer"],"pattern":"^(?:[&!]\\S*(?:\\s+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"}
+    {"flags":"","name":"KEYED_LINE","operations":["match"],"pattern":"^(?:\\S.*?)?:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEYED_LINE"}
+    {"flags":"","name":"ITEM_LINE","operations":["match"],"pattern":"-(?:[ \\t]|$)","rust":"wiki_format::patterns::ITEM_LINE"}
+    {"flags":"","name":"COMMENT_AFTER_TEXT","operations":["search"],"pattern":"\\S[ \\t]+#","rust":"wiki_format::patterns::COMMENT_AFTER_TEXT"}
+    {"flags":"","name":"keyed_value","operations":["match"],"rust":"wiki_format::patterns::keyed_value"}
+    {"flags":"","name":"PROPERTIES_THEN_BLANK","operations":["finditer"],"pattern":"^(?:[&!]\\S*[ \\t]+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK"}
+    {"flags":"","name":"DOUBLE_QUOTED_ESCAPE","operations":["finditer"],"pattern":"\\\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))","rust":"wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"}
+    {"flags":"","name":"PROPERTIES_RUN","operations":["match"],"pattern":"\\s*((?:[&!]\\S*\\s*)+)","rust":"wiki_format::patterns::PROPERTIES_RUN"}
+    {"flags":"","name":"ITEM_MARKERS","operations":["finditer"],"pattern":"^(?:-[ \\t]+)+","rust":"wiki_format::patterns::ITEM_MARKERS"}
+    {"flags":"","name":"KEY_PREFIX","operations":["finditer"],"pattern":"^(?:\"[^\"]*\"|\\'[^\\']*\\'|[^\\s#\"\\'][^:]*)[ \\t]*:(?:[ \\t]+|$)","rust":"wiki_format::patterns::KEY_PREFIX"}
+    {"flags":"","name":"BARE_BLOCK_HEADER","operations":["fullmatch"],"pattern":"[|>][-+0-9]*","rust":"wiki_format::patterns::BARE_BLOCK_HEADER"}
+    {"flags":"","name":"COMMENT_TAIL","operations":["search"],"pattern":"(?:^|\\s)(#.*)$","rust":"wiki_format::patterns::COMMENT_TAIL"}
+    {"flags":"","name":"COMMENT_LINE","operations":["match"],"pattern":"[ \\t]*#","rust":"wiki_format::patterns::COMMENT_LINE"}
+    {"flags":"","name":"DOCUMENT_END","operations":["fullmatch"],"pattern":"\\.\\.\\.(?:[ \\t]+#.*)?[ \\t]*","rust":"wiki_format::patterns::DOCUMENT_END"}
+    {"flags":"m","name":"field_extent","operations":["search"],"rust":"wiki_format::patterns::field_extent"}
+    {"flags":"m","name":"valued_extent","operations":["search"],"rust":"wiki_format::patterns::valued_extent"}
+    {"flags":"m","name":"key_value","operations":["search"],"rust":"wiki_format::patterns::key_value"}
+    {"flags":"","name":"PROPERTIES_THEN_BLANK_OR_END","operations":["finditer"],"pattern":"^(?:[&!]\\S*(?:[ \\t]+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_BLANK_OR_END"}
+    {"flags":"m","name":"plain_body","operations":["search"],"rust":"wiki_format::patterns::plain_body"}
+    {"flags":"m","name":"block_body","operations":["search"],"rust":"wiki_format::patterns::block_body"}
+    {"flags":"","name":"INDENT_DIGIT","operations":["search"],"pattern":"[0-9]","rust":"wiki_format::patterns::INDENT_DIGIT"}
+    {"flags":"","name":"QUOTE_TAIL","operations":["fullmatch"],"pattern":"[ \\t]*(?:#.*)?","rust":"wiki_format::patterns::QUOTE_TAIL"}
     {"flags":"","name":"FENCE_OPEN","operations":["match"],"pattern":"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})","rust":"wiki_format::patterns::FENCE_OPEN"}
-    {"flags":"","name":"FENCE_CLOSE","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}(`+|~+)[ \\t]*$","rust":"wiki_format::patterns::FENCE_CLOSE"}
+    {"flags":"","name":"FENCE_CLOSE","operations":["match"],"pattern":"^ {0,3}(`+|~+)[ \\t]*$","rust":"wiki_format::patterns::FENCE_CLOSE"}
     {"flags":"","name":"CODE_SPAN","operations":["finditer"],"pattern":"(?<!`)(`+)(?!`)(?:[^`\\n]|\\n(?![ \\t]*\\n)|(?!\\1(?!`))`+(?!`))+?\\1(?!`)","rust":"wiki_format::patterns::CODE_SPAN"}
-    {"flags":"","name":"LIST_MARKER_LINE","operations":["search","match","fullmatch","finditer"],"pattern":" {0,3}(?:[-*+]|\\d{1,9}[.)])(?:\\s|$)","rust":"wiki_format::patterns::LIST_MARKER_LINE"}
-    {"flags":"","name":"HEADING","operations":["search","match","fullmatch","finditer"],"pattern":"^ {0,3}# (.+)$","rust":"wiki_format::patterns::HEADING"}
-    {"flags":"s","name":"HTML_COMMENT","operations":["search","match","fullmatch","finditer"],"pattern":"<!--.*?-->","rust":"wiki_format::patterns::HTML_COMMENT"}
-    {"flags":"x","name":"IMPLICIT_BOOL","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:yes|Yes|YES|no|No|NO\n                    |true|True|TRUE|false|False|FALSE\n                    |on|On|ON|off|Off|OFF)$","rust":"wiki_format::patterns::IMPLICIT_BOOL"}
-    {"flags":"x","name":"IMPLICIT_FLOAT","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[-+]?(?:[0-9][0-9_]*)\\.[0-9_]*(?:[eE][-+][0-9]+)?\n                    |\\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?\n                    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*\n                    |[-+]?\\.(?:inf|Inf|INF)\n                    |\\.(?:nan|NaN|NAN))$","rust":"wiki_format::patterns::IMPLICIT_FLOAT"}
-    {"flags":"x","name":"IMPLICIT_INT","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[-+]?0b[0-1_]+\n                    |[-+]?0[0-7_]+\n                    |[-+]?(?:0|[1-9][0-9_]*)\n                    |[-+]?0x[0-9a-fA-F_]+\n                    |[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$","rust":"wiki_format::patterns::IMPLICIT_INT"}
-    {"flags":"","name":"IMPLICIT_MERGE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:<<)$","rust":"wiki_format::patterns::IMPLICIT_MERGE"}
-    {"flags":"x","name":"IMPLICIT_NULL","operations":["search","match","fullmatch","finditer"],"pattern":"^(?: ~\n                    |null|Null|NULL\n                    | )$","rust":"wiki_format::patterns::IMPLICIT_NULL"}
-    {"flags":"x","name":"IMPLICIT_TIMESTAMP","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\n                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?\n                     (?:[Tt]|[ \\t]+)[0-9][0-9]?\n                     :[0-9][0-9] :[0-9][0-9] (?:\\.[0-9]*)?\n                     (?:[ \\t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$","rust":"wiki_format::patterns::IMPLICIT_TIMESTAMP"}
-    {"flags":"","name":"IMPLICIT_VALUE","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:=)$","rust":"wiki_format::patterns::IMPLICIT_VALUE"}
-    {"flags":"","name":"IMPLICIT_YAML","operations":["search","match","fullmatch","finditer"],"pattern":"^(?:!|&|\\*)$","rust":"wiki_format::patterns::IMPLICIT_YAML"}
-    {"flags":"x","name":"TIMESTAMP_REGEXP","operations":["search","match","fullmatch","finditer"],"pattern":"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$","rust":"wiki_format::patterns::TIMESTAMP_REGEXP"}
-    {"flags":"","name":"NON_PRINTABLE","operations":["search","match","fullmatch","finditer"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
-    {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["search","match","fullmatch","finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
+    {"flags":"","name":"LIST_MARKER_LINE","operations":["match"],"pattern":" {0,3}(?:[-*+]|\\d{1,9}[.)])(?:\\s|$)","rust":"wiki_format::patterns::LIST_MARKER_LINE"}
+    {"flags":"","name":"HEADING","operations":["match"],"pattern":"^ {0,3}# (.+)$","rust":"wiki_format::patterns::HEADING"}
+    {"flags":"s","name":"HTML_COMMENT","operations":["finditer"],"pattern":"<!--.*?-->","rust":"wiki_format::patterns::HTML_COMMENT"}
+    {"flags":"x","name":"IMPLICIT_BOOL","operations":["match"],"pattern":"^(?:yes|Yes|YES|no|No|NO\n                    |true|True|TRUE|false|False|FALSE\n                    |on|On|ON|off|Off|OFF)$","rust":"wiki_format::patterns::IMPLICIT_BOOL"}
+    {"flags":"x","name":"IMPLICIT_FLOAT","operations":["match"],"pattern":"^(?:[-+]?(?:[0-9][0-9_]*)\\.[0-9_]*(?:[eE][-+][0-9]+)?\n                    |\\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?\n                    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*\n                    |[-+]?\\.(?:inf|Inf|INF)\n                    |\\.(?:nan|NaN|NAN))$","rust":"wiki_format::patterns::IMPLICIT_FLOAT"}
+    {"flags":"x","name":"IMPLICIT_INT","operations":["match"],"pattern":"^(?:[-+]?0b[0-1_]+\n                    |[-+]?0[0-7_]+\n                    |[-+]?(?:0|[1-9][0-9_]*)\n                    |[-+]?0x[0-9a-fA-F_]+\n                    |[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$","rust":"wiki_format::patterns::IMPLICIT_INT"}
+    {"flags":"","name":"IMPLICIT_MERGE","operations":["match"],"pattern":"^(?:<<)$","rust":"wiki_format::patterns::IMPLICIT_MERGE"}
+    {"flags":"x","name":"IMPLICIT_NULL","operations":["match"],"pattern":"^(?: ~\n                    |null|Null|NULL\n                    | )$","rust":"wiki_format::patterns::IMPLICIT_NULL"}
+    {"flags":"x","name":"IMPLICIT_TIMESTAMP","operations":["match"],"pattern":"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\n                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?\n                     (?:[Tt]|[ \\t]+)[0-9][0-9]?\n                     :[0-9][0-9] :[0-9][0-9] (?:\\.[0-9]*)?\n                     (?:[ \\t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$","rust":"wiki_format::patterns::IMPLICIT_TIMESTAMP"}
+    {"flags":"","name":"IMPLICIT_VALUE","operations":["match"],"pattern":"^(?:=)$","rust":"wiki_format::patterns::IMPLICIT_VALUE"}
+    {"flags":"","name":"IMPLICIT_YAML","operations":["match"],"pattern":"^(?:!|&|\\*)$","rust":"wiki_format::patterns::IMPLICIT_YAML"}
+    {"flags":"x","name":"TIMESTAMP_REGEXP","operations":["match"],"pattern":"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$","rust":"wiki_format::patterns::TIMESTAMP_REGEXP"}
+    {"flags":"","name":"NON_PRINTABLE","operations":["search"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
+    {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     "#);
     Ok(())
 }
@@ -342,17 +342,19 @@ fn a_hand_scanner_answers_the_spans_of_its_pattern() -> TestResult {
     Ok(())
 }
 
-/// Checks that a pattern of the gateway answers every operation with the
-/// spans Python's `re` gives, and that a pattern built for a key also
-/// answers the text it built: for a key and for none, and with the arm of a
-/// sequence item and without it. A pattern with `$` and no multiline flag
-/// finds no line that a later line follows.
+/// Checks that a pattern of the gateway answers each operation v1 calls on
+/// it, and no other, with the spans Python's `re` gives, and that a pattern
+/// built for a key also answers the text it built: for a key and for none,
+/// and with the arm of a sequence item and without it. A pattern with `$`
+/// and no multiline flag finds no line that a later line follows.
 #[test]
-fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
+fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestResult {
     let sandbox = Sandbox::new()?;
     let requests = [
         r#"{"name": "LINK_ROW", "args": {"text": "[[\u00e9|b]]: c"}}"#,
         r#"{"name": "HEADING", "args": {"text": " # a\n # b"}}"#,
+        r#"{"name": "REGION_DIRECTIVE", "args": {"text": "<!-- start: a-b c -->"}}"#,
+        r#"{"name": "CONTENT_CONTROLS", "args": {"text": "a\u0001b\u007f"}}"#,
         r#"{"name": "JSON_NESTING_TOKEN", "args": {"text": "[\"[\", {\"a\\\"]\": [1]}"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
@@ -365,18 +367,20 @@ fn a_pattern_answers_each_operation_and_a_built_one_its_text() -> TestResult {
         r#"{"name": "block_body", "args": {"text": "desc: |-\n  a\n", "key": "desc"}}"#,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
-    {"returned":{"finditer":[[[[0,10],[2,3],[4,5],[9,10]],[]]],"fullmatch":[[[0,10],[2,3],[4,5],[9,10]],[]],"match":[[[0,10],[2,3],[4,5],[9,10]],[]],"search":[[[0,10],[2,3],[4,5],[9,10]],[]]}}
-    {"returned":{"finditer":[],"fullmatch":null,"match":null,"search":null}}
-    {"returned":{"finditer":[[[[0,1]],[]],[[[1,4]],[]],[[[6,7]],[]],[[[7,13]],[]],[[[15,16]],[]],[[[17,18]],[]],[[[18,19]],[]]],"fullmatch":null,"match":[[[0,1]],[]],"search":[[[0,1]],[]]}}
+    {"returned":{"match":[[[0,10],[2,3],[4,5],[9,10]],[]]}}
+    {"returned":{"match":null}}
+    {"returned":{"fullmatch":[[[0,21],[5,10],[12,15],[15,17]],[]]}}
+    {"returned":{"finditer":[[[[1,2]],[]],[[[3,4]],[]]],"search":[[[1,2]],[]]}}
+    {"returned":{"finditer":[[[[0,1]],[]],[[[1,4]],[]],[[[6,7]],[]],[[[7,13]],[]],[[[15,16]],[]],[[[17,18]],[]],[[[18,19]],[]]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
-    {"returned":{"finditer":[[[[0,8]],[]]],"fullmatch":null,"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,8]],[]]}}
-    {"returned":{"finditer":[[[[0,5]],[]]],"fullmatch":null,"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)","search":[[[0,5]],[]]}}
-    {"returned":{"finditer":[[[[0,10],[5,5]],[]]],"fullmatch":null,"match":[[[0,10],[5,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:([ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*","search":[[[0,10],[5,5]],[]]}}
-    {"returned":{"finditer":[[[[0,12]],[]]],"fullmatch":null,"match":[[[0,12]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*","search":[[[0,12]],[]]}}
-    {"returned":{"finditer":[[[[5,10],[9,10]],[]]],"fullmatch":null,"match":null,"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"né\"|\\'né\\'|né)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)$","search":[[[5,10],[9,10]],[]]}}
-    {"returned":{"finditer":[[[[0,10],[5,5],[6,10]],[]]],"fullmatch":[[[0,10],[5,5],[6,10]],[]],"match":[[[0,10],[5,5],[6,10]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n|-(?:[ \\t].*)?\\n)*)","search":[[[0,10],[5,5],[6,10]],[]]}}
-    {"returned":{"finditer":[[[[0,6],[5,5],[6,6]],[]]],"fullmatch":null,"match":[[[0,6],[5,5],[6,6]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
-    {"returned":{"finditer":[[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]],"fullmatch":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"match":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)","search":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]}}
+    {"returned":{"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)"}}
+    {"returned":{"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)"}}
+    {"returned":{"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:([ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|-(?:[ \\t].*)?\\n|#.*\\n)*","search":[[[0,10],[5,5]],[]]}}
+    {"returned":{"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t].*|)\\n(?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*","search":[[[0,12]],[]]}}
+    {"returned":{"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"né\"|\\'né\\'|né)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)$","search":[[[5,10],[9,10]],[]]}}
+    {"returned":{"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n|-(?:[ \\t].*)?\\n)*)","search":[[[0,10],[5,5],[6,10]],[]]}}
+    {"returned":{"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"tags\"|\\'tags\\'|tags)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n|#.*\\n)*)","search":[[[0,6],[5,5],[6,6]],[]]}}
+    {"returned":{"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"desc\"|\\'desc\\'|desc)[ \\t]*:(?:[ \\t][^\\S\\n]*|$)(?:[&!]\\S*[ \\t]+)*([|>])([-+0-9]*)[^\\S\\n]*(.*)\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)","search":[[[0,13],[6,7],[7,8],[8,8],[9,13]],[]]}}
     "#);
     Ok(())
 }

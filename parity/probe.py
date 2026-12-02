@@ -1306,13 +1306,13 @@ def _referred(
     expecting: Probe,
     stated: Stated,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Return what ``re`` finds for each case of a pattern by every operation, and the text it runs.
+    """Return what ``re`` finds for each case of a pattern by its row's operations, and the text it runs.
 
     The text is the one the format map states, or for a pattern built for a
     key the one v1 builds for the arguments of the case, with the key
     escaped by the reference side as v1 escapes it. The reference side runs
-    it under the row's flags. A case the engine was not asked has no such
-    answer.
+    it under the row's flags, by the operations v1 calls on it and no other.
+    A case the engine was not asked has no such answer.
 
     Args:
         batch: The cases.
@@ -1353,7 +1353,12 @@ def _referred(
         texts[place] = pattern
         text = case.args.get(_TEXT)
         if isinstance(text, str):
-            args = {'pattern': pattern, 'flags': stated.flags, 'text': text}
+            args = {
+                'pattern': pattern,
+                'flags': stated.flags,
+                'text': text,
+                'operations': list(stated.home.operations),
+            }
             asked.append(dataclasses.replace(case, name=_SPANS, args=args))
             places.append(place)
     expected: list[dict[str, Any]] = [{} for _ in batch]
@@ -1374,8 +1379,10 @@ def _spans(
 
     An answer holds each operation the engine lists for the pattern, and
     for a pattern built for a key the text it built, which is the one v1
-    builds, with the piece its row rewrites put the row's way. Each
-    operation is held to what ``re`` finds by it with v1's text.
+    builds, with the piece its row rewrites put the row's way. Each listed
+    operation that v1 calls on the pattern is held to what ``re`` finds by
+    it with v1's text; one v1 never calls is the listing's finding, and the
+    reference side is not asked it.
 
     Args:
         stated: The pattern.
@@ -1393,11 +1400,12 @@ def _spans(
 
     """
     found: dict[str, Any] = dict(
-        zip(formatmap.OPERATIONS, expected.get('returned') or ())
+        zip(stated.home.operations, expected.get('returned') or ())
     )
+    compared = [name for name in operations if name in found]
     builds = stated.rewritten(runs)
     if found:
-        held = {name: found[name] for name in operations}
+        held = {name: found[name] for name in compared}
         expected = {'returned': {**held, _BUILT: builds} if stated.built else held}
     if 'returned' not in got:
         return False, '', '', expected
@@ -1412,7 +1420,7 @@ def _spans(
         if builds != runs:
             detail += f', which its row rewrites as {builds!r}'
         return False, 'template', detail, expected
-    same = bool(found) and all(_same(value[name], found[name]) for name in operations)
+    same = bool(found) and all(_same(value[name], found[name]) for name in compared)
     return same, '', '', expected
 
 

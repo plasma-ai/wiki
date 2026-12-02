@@ -172,7 +172,8 @@ rust = "wiki_format::index::match_row"
 probe = "other"
 """
 # one map that keeps every rule: a function under v1's name, one under
-# another, a dropped one, and a pattern row of each form
+# another, a dropped one, a pattern row of each form, and a pattern a caller
+# gives whole
 _MAP = """
 [function."wiki.core.format.match_row"]
 rust = "wiki_format::index::match_row"
@@ -192,6 +193,7 @@ flags = "DOTALL|MULTILINE"
 sites = ["wiki.core.format.read"]
 rust = "wiki_format::patterns::LEADING_X"
 probe = "LEADING_X"
+operations = ["finditer"]
 
 [[pattern]]
 template = '^{spelled}:{{2}}'
@@ -212,6 +214,12 @@ literal = '(?: .*\\n)*'
 sites = ["wiki.core.format.EXTENT", "wiki.core.format.read"]
 rust = "wiki_format::patterns::EXTENT"
 piece = true
+
+[[pattern]]
+template = '{pattern}'
+sites = ["wiki.core.wiki.Wiki.match"]
+rust = "wiki_pytext::re::pattern::Pattern::new"
+probe = "verdict"
 """
 
 
@@ -407,6 +415,12 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
             'piece = true\noperations = ["match"]',
             'states no operations',
         ),
+        ('operations = ["finditer"]\n', '', 'states the operations v1 calls'),
+        (
+            'probe = "verdict"',
+            'probe = "verdict"\noperations = ["search"]',
+            'gives whole, which the probe answers as a function, states no operations',
+        ),
         ('["match", "search"]', '[]', 'operations must be one or more'),
         ('["match", "search"]', '["match", "scan"]', 'operations must be one or more'),
         ('["match", "search"]', '["match", "match"]', 'operations must be one or more'),
@@ -422,10 +436,11 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         ),
         ('probe = "key_line"', 'probe = "LEADING_X"', 'stands for another home'),
         (
-            'probe = "LEADING_X"\n',
-            'probe = "LEADING_X"\n\n[[pattern]]\nliteral = \'^y\'\n'
+            'operations = ["finditer"]\n',
+            'operations = ["finditer"]\n\n[[pattern]]\nliteral = \'^y\'\n'
             'sites = ["wiki.core.format.read"]\n'
-            'rust = "wiki_format::patterns::LEADING_X"\nprobe = "LEADING_X"\n',
+            'rust = "wiki_format::patterns::LEADING_X"\nprobe = "LEADING_X"\n'
+            'operations = ["match"]\n',
             'stands for another row',
         ),
     ],
@@ -458,6 +473,8 @@ def test_walk_follows_a_wrapper_to_the_calls_that_name_it() -> None:
         'probed piece',
         'no piece',
         'unprobed operations',
+        'unstated operations',
+        'whole operations',
         'no operation',
         'unknown operation',
         'operation twice',
@@ -484,8 +501,9 @@ def test_map_that_breaks_a_rule_is_refused(
     places, or shared with another function is a decision, so its row
     says why. A public function and a pattern are what the differential
     runs, so each names its probe; a piece is run inside other patterns
-    alone, so it names none. A pattern the probe answers for is put to
-    the four operations of ``re``, or to those its row states, and a
+    alone, so it names none. A pattern the probe answers for states the
+    operations of ``re`` v1 calls on it, but one a caller gives whole, which
+    the probe answers as a function, and a
     rewrite of a piece of its text is a pair of texts that differ. A pattern
     row states one text, where v1 names it, and no text twice. A map that
     keeps the rules comes back row by row, with a text marked as JSON
@@ -526,27 +544,36 @@ def test_map_that_breaks_a_rule_is_refused(
         ('template', '^{spelled}:{{2}}', ''),
         ('literal', '[\ud800]', ''),
         ('literal', r'(?: .*\n)*', ''),
+        ('template', '{pattern}', ''),
     ]
     assert [pattern.piece for pattern, _ in held.patterns] == [
         False,
         False,
         False,
         True,
+        False,
     ]
     assert [home.operations for _, home in held.patterns] == [
-        formatmap.OPERATIONS,
+        ('finditer',),
         ('search', 'match'),
         (),
         (),
+        (),
     ]
-    assert [home.rewrite for _, home in held.patterns] == [(), ('{2}', '{2,2}'), (), ()]
+    assert [home.rewrite for _, home in held.patterns] == [
+        (),
+        ('{2}', '{2,2}'),
+        (),
+        (),
+        (),
+    ]
 
 
 def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) -> None:
     """A difference between the map and v1 is reported from the side that holds it.
 
     The map of this module covers a listing with its three functions and
-    its four texts. A function and a text that v1 gains have no row, a
+    its five texts. A function and a text that v1 gains have no row, a
     function and a text that v1 loses leave a row behind, a text that a
     second function comes to name has a row with the wrong sites, and a
     piece that v1 comes to run by itself has a row that still marks it.
@@ -570,6 +597,7 @@ def test_check_names_what_the_map_and_v1_do_not_share(tmp_path: pathlib.Path) ->
             moved,
             patterns[2],
             dataclasses.replace(patterns[3], piece=False),
+            patterns[4],
         ),
     )
     assert formatmap.check(listing, held) == [
@@ -593,6 +621,7 @@ literal = '^(?:<<)$'
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:merge]"
 rust = "wiki_format::patterns::IMPLICIT_MERGE"
 probe = "IMPLICIT_MERGE"
+operations = ["match"]
 """
 
 

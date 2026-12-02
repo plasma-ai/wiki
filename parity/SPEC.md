@@ -2323,12 +2323,19 @@ piece = true
   engine's probe answers under: every pattern with a home has one unless it is a
   piece, and so has every function with a home whose name opens with no
   underscore. Two pattern rows share a probe name only where they share a home.
-- **Operations.** `operations` lists the operations of `re` the probe answers a
-  pattern by, one or more of `search`, `match`, `fullmatch` and `finditer`, each
-  once; a row with a probe that states none is put to all four. A hand scanner
-  offers the operations v1 calls on its pattern or, for `sub`, the `finditer` it
-  steps by, and its row names them, so a pattern held by fewer than four is a
-  committed row that says why in its note.
+- **Operations.** `operations` lists the operations of `re` v1 calls on the
+  pattern, one or more of `search`, `match`, `fullmatch` and `finditer`, each
+  once: a call of `search`, `match` or `fullmatch` is that operation, and one of
+  `finditer`, `findall`, `split`, `sub` or `subn` is `finditer`, whose matches
+  each of them steps through. A pattern v1 calls in more than one way at its
+  sites lists each, and a pattern of the loader lists those the loader calls. A
+  row with a probe states them, but for a pattern a caller gives whole, which
+  the probe answers as a function that says what it compares. The probe answers
+  a pattern by these alone: an operation v1 never calls is none of v1's
+  behavior, and `re` can run past any limit of time on it, as `fullmatch` does
+  with the extent of a valued field, which v1 only searches with, on lines each
+  indented a space more than the last: it splits every indent every way before
+  it fails.
 - **Rewrite.** `rewrite` is a pair: a piece of v1's text, and the piece the
   engine's text holds in its place, which matches what v1's piece matches, with
   the same groups. A row states one where v1's form would run the engine on a
@@ -2344,12 +2351,14 @@ piece = true
   with both `rust` and `dropped` or with neither, a Rust path that opens with no
   crate, a dropped row or a piece with a probe, a row that lacks the probe or
   the note the rules above ask for, a pattern row with no text, with both forms
-  or with no site, a row that states operations and no probe, or others than one
-  or more of the four, each once, a row that states a rewrite and no probe, or
-  one that is not two texts that differ, the first of them not empty, two rows
-  that state one text under the same flags, a probe name that stands for two
-  homes, or a row that names both sites and a place of the loader, or a place of
-  the loader on a template, a piece or a dropped row.
+  or with no site, a row with a probe that states no operations but for a
+  pattern a caller gives whole, a row with no probe or for such a pattern that
+  states some, or others than one or more of the four, each once, a row that
+  states a rewrite and no probe, or one that is not two texts that differ, the
+  first of them not empty, two rows that state one text under the same flags, a
+  probe name that stands for two homes, or a row that names both sites and a
+  place of the loader, or a place of the loader on a template, a piece or a
+  dropped row.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
   row for a function or a text v1 does not have, a row whose sites are not the
   text's, and a row that marks a piece where v1 has none or none where v1 has
@@ -2514,18 +2523,20 @@ turns on something its arguments do not hold shows as a difference.
 - **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
   under the name the format map gives the text as `probe`. No function of v1
   stands behind such a name: the text does. The reference side runs it under
-  `re` through `pattern_spans`, which takes `pattern`, `flags` and `text` and
-  returns what `search`, `match` and `fullmatch` find and then every match of
-  `finditer`, each match as above. An engine lists a pattern with its `pattern`
-  text and its `flags`, as letters in the order `i`, `m`, `s`, `x`, and both
-  must be those of its row (`literal`). It also lists its `operations`, each
-  once, which must be those of its row (`operations`): all four, or the ones a
-  hand scanner offers. A request gives the `text`, and the answer is an object
-  that holds what each listed operation finds, under the operation's name. Each
-  is held to what `re` finds by it with the row's text under the row's flags. An
-  answer that does not hold exactly the listed operations is a difference and a
-  finding (`operations`). A name the reference side lists as a function is that
-  function first, as `regex_verdict` is.
+  `re` through `pattern_spans`, which takes `pattern`, `flags`, `text` and
+  `operations` and returns what each of the operations finds, in their order: a
+  match or none for `search`, `match` and `fullmatch`, and every match of
+  `finditer`, each match as above. It runs no other operation. An engine lists a
+  pattern with its `pattern` text and its `flags`, as letters in the order `i`,
+  `m`, `s`, `x`, and both must be those of its row (`literal`). It also lists
+  its `operations`, each once, which must be those of its row (`operations`),
+  the ones v1 calls on the pattern. A request gives the `text`, and the answer
+  is an object that holds what each listed operation finds, under the
+  operation's name. Each that the row states is held to what `re` finds by it
+  with the row's text under the row's flags, and the reference side is asked
+  those of the row alone. An answer that does not hold exactly the listed
+  operations is a difference and a finding (`operations`). A name the reference
+  side lists as a function is that function first, as `regex_verdict` is.
 - **A pattern built for a key.** Where the row states a template, the engine
   builds the text for each request. It lists the flags and the operations and no
   text. A request gives the `text`, the `key` and whatever else the engine

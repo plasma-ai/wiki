@@ -702,14 +702,16 @@ full-text table, so a binary whose C code does not work leaves none.
   it is a `const` text of the module, or a function that builds one for a key,
   and it has no compiled static and no probe. A hand scanner that stands for a
   pattern carries the pattern's name, its doc comment states the text, and it
-  offers the operations v1 calls on the pattern or, for `sub`, the `finditer` it
-  steps by, which its row lists as `operations`. A static that the gateway runs
-  on the backtracking engine, or whose `$` is outside the multiline flag, says
-  in its doc comment which text v1 runs it on. The patterns of the loader v1
-  reads a block with, which v1's sources never name, are statics of the module
-  too, after v1's, under the texts the oracle's PyYAML holds: their rows of the
-  format map name where the loader holds each (`library`) in place of sites, and
-  every run of the probe holds those rows to the installed package.
+  offers the operations its row lists. Every row with a probe lists as
+  `operations` the ones v1 calls on the pattern, `finditer` for `findall`,
+  `split` and `sub`, and the probe asks both sides those alone. A static that
+  the gateway runs on the backtracking engine, or whose `$` is outside the
+  multiline flag, says in its doc comment which text v1 runs it on. The patterns
+  of the loader v1 reads a block with, which v1's sources never name, are
+  statics of the module too, after v1's, under the texts the oracle's PyYAML
+  holds: their rows of the format map name where the loader holds each
+  (`library`) in place of sites, and every run of the probe holds those rows to
+  the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
@@ -1225,16 +1227,15 @@ judge holds (`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the
 gateway's constants of the same names), so the differential meets both sides of
 each on every pull request. A pattern of v1 the engine answers for has no
 function behind it: its text does, which the reference side runs under `re`
-through `pattern_spans`, and each operation its row of the format map lists (all
-four, or the ones a hand scanner offers) is compared in spans and groups. A
-pattern v1 builds for a key needs a row in `PARAMETERS`; the harness builds v1's
-text for each case from the template and the pieces of the format map (`_PIECES`
-in `parity/probe.py` names the piece of each brace), and the engine's answer
-must state that text. A pattern v1 holds whole is put to the texts
-`inputs.reaching` draws, which plant a text the pattern takes and run the
-characters it names, and a pattern no drawn case matches is a finding. A change
-to a rule of the differential changes the spec and its test in
-`parity/tests/test_probe.py` in the same commit.
+through `pattern_spans`, and each operation its row of the format map lists,
+those v1 calls on it, is compared in spans and groups. A pattern v1 builds for a
+key needs a row in `PARAMETERS`; the harness builds v1's text for each case from
+the template and the pieces of the format map (`_PIECES` in `parity/probe.py`
+names the piece of each brace), and the engine's answer must state that text. A
+pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant
+a text the pattern takes and run the characters it names, and a pattern no drawn
+case matches is a finding. A change to a rule of the differential changes the
+spec and its test in `parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

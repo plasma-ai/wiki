@@ -14,6 +14,7 @@ use wiki_pytext::re::Pattern;
 
 use crate::command::CommandError;
 use crate::command::CommandOutcome;
+use crate::command::probe::format::patterns::Operation;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 use crate::command::probe::request::Request;
@@ -66,8 +67,9 @@ struct PatternEntry {
     text: Option<fn() -> &'static str>,
     /// Returns the flags the pattern is compiled under.
     flags: fn() -> Flags,
-    /// The operations an answer holds, by the names of Python's `re`.
-    operations: &'static [&'static str],
+    /// The operations of Python's `re` an answer holds: those v1 calls on
+    /// the pattern.
+    operations: &'static [Operation],
     /// Runs the operations on the arguments of one request.
     answer: fn(&mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError>,
 }
@@ -145,11 +147,16 @@ pub(crate) fn run(
             output.data(&line.to_string())?;
         }
         for entry in pattern_entries() {
+            let operations: Vec<&str> = entry
+                .operations
+                .iter()
+                .map(|operation| operation.name())
+                .collect();
             let mut line = json!({
                 "name": entry.name,
                 "rust": entry.home,
                 "flags": letters((entry.flags)()),
-                "operations": entry.operations,
+                "operations": operations,
             });
             if let Some(text) = entry.text {
                 line["pattern"] = Value::from(text());

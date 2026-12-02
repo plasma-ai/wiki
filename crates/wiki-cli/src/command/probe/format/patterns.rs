@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use wiki_format::patterns;
@@ -22,192 +23,270 @@ use crate::command::probe::ProbeOutcome;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
-/// The four operations of `re` a compiled pattern answers.
-pub(in crate::command::probe) const OPERATIONS: [&str; 4] =
-    ["search", "match", "fullmatch", "finditer"];
+/// An operation of Python's `re` that a compiled pattern answers, as v1
+/// calls it on the pattern; `findall`, `split` and `sub` step through the
+/// matches of `finditer`.
+#[derive(Clone, Copy)]
+pub(in crate::command::probe) enum Operation {
+    /// `search`: the first match.
+    Search,
+    /// `match`: a match at the start of the text.
+    Match,
+    /// `fullmatch`: a match of the whole text.
+    Fullmatch,
+    /// `finditer`: every match.
+    Finditer,
+}
+
+impl Operation {
+    /// Returns the name Python's `re` gives the operation.
+    pub(in crate::command::probe) const fn name(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Match => "match",
+            Self::Fullmatch => "fullmatch",
+            Self::Finditer => "finditer",
+        }
+    }
+
+    /// Returns what the operation finds with `pattern` in `text`: a match or
+    /// none, or for `finditer` the list of every match.
+    fn found(self, pattern: &Pattern, text: &str) -> Value {
+        match self {
+            Self::Search => probe::found(pattern, text, pattern.search(text).as_ref()),
+            Self::Match => probe::found(pattern, text, pattern.match_start(text).as_ref()),
+            Self::Fullmatch => probe::found(pattern, text, pattern.fullmatch(text).as_ref()),
+            Self::Finditer => pattern
+                .finditer(text)
+                .map(|matched| probe::spelled(pattern, text, &matched))
+                .collect(),
+        }
+    }
+}
 
 /// The key a pattern built for a key is built for where `--list` reads its
 /// flags.
 const ANY_KEY: &str = "";
 
 /// Makes the entry of a static of the gateway, which answers under its name
-/// with every operation: `gateway!(LINK_ROW)`.
+/// with the operations v1 calls on it: `gateway!(LINK_ROW, [Match])`.
 macro_rules! gateway {
-    ($name:ident) => {
+    ($name:ident, [$($operation:ident),+]) => {
         PatternEntry {
             name: stringify!($name),
             home: concat!("wiki_format::patterns::", stringify!($name)),
             text: Some(|| patterns::$name.as_str()),
             flags: || patterns::$name.flags(),
-            operations: &OPERATIONS,
-            answer: |arguments| operated(&patterns::$name, arguments),
+            operations: &[$(Operation::$operation),+],
+            answer: |arguments| {
+                operated(&patterns::$name, &[$(Operation::$operation),+], arguments)
+            },
         }
     };
 }
 
 /// Makes the entry of a hand scanner, which answers under the name of its
-/// static with the operations it offers:
-/// `scanner!(FENCE_OPEN, ["match"], fence_open)`.
+/// static with the operations v1 calls on the pattern it stands for:
+/// `scanner!(FENCE_OPEN, [Match], fence_open)`.
 macro_rules! scanner {
-    ($name:ident, $operations:expr, $answer:ident) => {
+    ($name:ident, [$($operation:ident),+], $answer:ident) => {
         PatternEntry {
             name: stringify!($name),
             home: concat!("wiki_format::patterns::", stringify!($name)),
             text: Some(|| patterns::$name.as_str()),
             flags: Flags::default,
-            operations: &$operations,
+            operations: &[$(Operation::$operation),+],
             answer: $answer,
         }
     };
 }
 
 /// Makes the entry of a function that builds a pattern for a key, which
-/// answers under its name with every operation and the text it built:
-/// `built!(key_value, patterns::key_value(ANY_KEY), key_value)`.
+/// answers under its name with the operations v1 calls on the pattern and
+/// the text it built:
+/// `built!(key_value, patterns::key_value(ANY_KEY), [Search], key_value)`.
 macro_rules! built {
-    ($name:ident, $flags:expr, $answer:ident) => {
+    ($name:ident, $flags:expr, [$($operation:ident),+], $answer:ident) => {
         PatternEntry {
             name: stringify!($name),
             home: concat!("wiki_format::patterns::", stringify!($name)),
             text: None,
             flags: || $flags.flags(),
-            operations: &OPERATIONS,
-            answer: $answer,
+            operations: &[$(Operation::$operation),+],
+            answer: |arguments| $answer(arguments, &[$(Operation::$operation),+]),
         }
     };
 }
 
 /// The entries, in the order of the format map.
 pub(in crate::command::probe) const ENTRIES: &[PatternEntry] = &[
-    gateway!(LINK_ROW),
-    gateway!(REGION_DIRECTIVE),
-    scanner!(ESCAPED_WIKILINK, ["search"], escaped_wikilink),
-    gateway!(HYPHEN_DANGLE),
-    gateway!(WORD_START),
-    gateway!(SUSPENDED_HYPHEN),
-    gateway!(LIST_MARKER),
-    gateway!(BULLET),
-    gateway!(THEMATIC_BREAK),
-    gateway!(SCALAR_HEADER),
-    gateway!(ESCAPED_CHARS),
-    gateway!(FIELD_CONTROLS),
-    gateway!(CONTENT_CONTROLS),
-    gateway!(KEY_LINE),
-    gateway!(FORMATTER_ESCAPE),
-    gateway!(H1_LINE),
-    gateway!(PROPERTIES_THEN_SPACE),
-    gateway!(BLOCK_HEADER),
-    gateway!(LINE_BOM),
-    gateway!(GRAMMAR_KEY),
-    gateway!(PROPERTIES_THEN_SPACE_OR_END),
-    gateway!(KEYED_LINE),
-    gateway!(ITEM_LINE),
-    gateway!(COMMENT_AFTER_TEXT),
-    built!(keyed_value, patterns::keyed_value(None), keyed_value),
-    gateway!(PROPERTIES_THEN_BLANK),
-    gateway!(DOUBLE_QUOTED_ESCAPE),
-    gateway!(PROPERTIES_RUN),
-    gateway!(ITEM_MARKERS),
-    gateway!(KEY_PREFIX),
-    gateway!(BARE_BLOCK_HEADER),
-    gateway!(COMMENT_TAIL),
-    gateway!(COMMENT_LINE),
-    gateway!(DOCUMENT_END),
-    built!(field_extent, patterns::field_extent(ANY_KEY), field_extent),
+    gateway!(LINK_ROW, [Match]),
+    gateway!(REGION_DIRECTIVE, [Fullmatch]),
+    scanner!(ESCAPED_WIKILINK, [Search], escaped_wikilink),
+    gateway!(HYPHEN_DANGLE, [Search]),
+    gateway!(WORD_START, [Match]),
+    gateway!(SUSPENDED_HYPHEN, [Match]),
+    gateway!(LIST_MARKER, [Match]),
+    gateway!(BULLET, [Match]),
+    gateway!(THEMATIC_BREAK, [Fullmatch]),
+    gateway!(SCALAR_HEADER, [Fullmatch]),
+    gateway!(ESCAPED_CHARS, [Search, Finditer]),
+    gateway!(FIELD_CONTROLS, [Finditer]),
+    gateway!(CONTENT_CONTROLS, [Search, Finditer]),
+    gateway!(KEY_LINE, [Match]),
+    gateway!(FORMATTER_ESCAPE, [Finditer]),
+    gateway!(H1_LINE, [Match]),
+    gateway!(PROPERTIES_THEN_SPACE, [Finditer]),
+    gateway!(BLOCK_HEADER, [Fullmatch]),
+    gateway!(LINE_BOM, [Finditer]),
+    gateway!(GRAMMAR_KEY, [Fullmatch]),
+    gateway!(PROPERTIES_THEN_SPACE_OR_END, [Finditer]),
+    gateway!(KEYED_LINE, [Match]),
+    gateway!(ITEM_LINE, [Match]),
+    gateway!(COMMENT_AFTER_TEXT, [Search]),
+    built!(
+        keyed_value,
+        patterns::keyed_value(None),
+        [Match],
+        keyed_value
+    ),
+    gateway!(PROPERTIES_THEN_BLANK, [Finditer]),
+    gateway!(DOUBLE_QUOTED_ESCAPE, [Finditer]),
+    gateway!(PROPERTIES_RUN, [Match]),
+    gateway!(ITEM_MARKERS, [Finditer]),
+    gateway!(KEY_PREFIX, [Finditer]),
+    gateway!(BARE_BLOCK_HEADER, [Fullmatch]),
+    gateway!(COMMENT_TAIL, [Search]),
+    gateway!(COMMENT_LINE, [Match]),
+    gateway!(DOCUMENT_END, [Fullmatch]),
+    built!(
+        field_extent,
+        patterns::field_extent(ANY_KEY),
+        [Search],
+        field_extent
+    ),
     built!(
         valued_extent,
         patterns::valued_extent(ANY_KEY),
+        [Search],
         valued_extent
     ),
-    built!(key_value, patterns::key_value(ANY_KEY), key_value),
-    gateway!(PROPERTIES_THEN_BLANK_OR_END),
-    built!(plain_body, patterns::plain_body(ANY_KEY, false), plain_body),
-    built!(block_body, patterns::block_body(ANY_KEY), block_body),
-    gateway!(INDENT_DIGIT),
-    gateway!(QUOTE_TAIL),
-    scanner!(FENCE_OPEN, ["match"], fence_open),
-    gateway!(FENCE_CLOSE),
-    scanner!(CODE_SPAN, ["finditer"], code_span),
-    gateway!(LIST_MARKER_LINE),
-    gateway!(HEADING),
-    gateway!(HTML_COMMENT),
-    gateway!(IMPLICIT_BOOL),
-    gateway!(IMPLICIT_FLOAT),
-    gateway!(IMPLICIT_INT),
-    gateway!(IMPLICIT_MERGE),
-    gateway!(IMPLICIT_NULL),
-    gateway!(IMPLICIT_TIMESTAMP),
-    gateway!(IMPLICIT_VALUE),
-    gateway!(IMPLICIT_YAML),
-    gateway!(TIMESTAMP_REGEXP),
-    gateway!(NON_PRINTABLE),
+    built!(key_value, patterns::key_value(ANY_KEY), [Search], key_value),
+    gateway!(PROPERTIES_THEN_BLANK_OR_END, [Finditer]),
+    built!(
+        plain_body,
+        patterns::plain_body(ANY_KEY, false),
+        [Search],
+        plain_body
+    ),
+    built!(
+        block_body,
+        patterns::block_body(ANY_KEY),
+        [Search],
+        block_body
+    ),
+    gateway!(INDENT_DIGIT, [Search]),
+    gateway!(QUOTE_TAIL, [Fullmatch]),
+    scanner!(FENCE_OPEN, [Match], fence_open),
+    gateway!(FENCE_CLOSE, [Match]),
+    scanner!(CODE_SPAN, [Finditer], code_span),
+    gateway!(LIST_MARKER_LINE, [Match]),
+    gateway!(HEADING, [Match]),
+    gateway!(HTML_COMMENT, [Finditer]),
+    gateway!(IMPLICIT_BOOL, [Match]),
+    gateway!(IMPLICIT_FLOAT, [Match]),
+    gateway!(IMPLICIT_INT, [Match]),
+    gateway!(IMPLICIT_MERGE, [Match]),
+    gateway!(IMPLICIT_NULL, [Match]),
+    gateway!(IMPLICIT_TIMESTAMP, [Match]),
+    gateway!(IMPLICIT_VALUE, [Match]),
+    gateway!(IMPLICIT_YAML, [Match]),
+    gateway!(TIMESTAMP_REGEXP, [Match]),
+    gateway!(NON_PRINTABLE, [Search]),
 ];
 
-fn keyed_value(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+fn keyed_value(
+    arguments: &mut Arguments<'_>,
+    operations: &[Operation],
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let key = arguments.optional_text("key")?;
-    built(&patterns::keyed_value(key), arguments)
+    built(&patterns::keyed_value(key), operations, arguments)
 }
 
-fn field_extent(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+fn field_extent(
+    arguments: &mut Arguments<'_>,
+    operations: &[Operation],
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let key = arguments.text("key")?;
-    built(&patterns::field_extent(key), arguments)
+    built(&patterns::field_extent(key), operations, arguments)
 }
 
-fn valued_extent(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+fn valued_extent(
+    arguments: &mut Arguments<'_>,
+    operations: &[Operation],
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let key = arguments.text("key")?;
-    built(&patterns::valued_extent(key), arguments)
+    built(&patterns::valued_extent(key), operations, arguments)
 }
 
-fn key_value(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+fn key_value(
+    arguments: &mut Arguments<'_>,
+    operations: &[Operation],
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let key = arguments.text("key")?;
-    built(&patterns::key_value(key), arguments)
+    built(&patterns::key_value(key), operations, arguments)
 }
 
-fn plain_body(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+fn plain_body(
+    arguments: &mut Arguments<'_>,
+    operations: &[Operation],
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let key = arguments.text("key")?;
     let items = arguments.boolean("items")?;
-    built(&patterns::plain_body(key, items), arguments)
+    built(&patterns::plain_body(key, items), operations, arguments)
 }
 
-fn block_body(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+fn block_body(
+    arguments: &mut Arguments<'_>,
+    operations: &[Operation],
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let key = arguments.text("key")?;
-    built(&patterns::block_body(key), arguments)
+    built(&patterns::block_body(key), operations, arguments)
 }
 
-/// Answers what each operation of `re` finds with `pattern` in the text of
-/// a request.
+/// Answers what each of `operations` finds with `pattern` in the text of a
+/// request.
 pub(in crate::command::probe) fn operated(
     pattern: &Pattern,
+    operations: &[Operation],
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
-    Ok(ProbeOutcome::Returned(operations(pattern, text)))
+    Ok(ProbeOutcome::Returned(found(pattern, operations, text)))
 }
 
 /// Answers as [`operated`] does, with the text of `pattern`, which was built
 /// for the key of the request.
 fn built(
     pattern: &Pattern,
+    operations: &[Operation],
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
-    let mut found = operations(pattern, text);
+    let mut found = found(pattern, operations, text);
     found["pattern"] = Value::from(pattern.as_str());
     Ok(ProbeOutcome::Returned(found))
 }
 
-/// Returns what each operation of `re` finds with `pattern` in `text`.
-fn operations(pattern: &Pattern, text: &str) -> Value {
-    let matches: Vec<Value> = pattern
-        .finditer(text)
-        .map(|matched| probe::spelled(pattern, text, &matched))
-        .collect();
-    json!({
-        "search": probe::found(pattern, text, pattern.search(text).as_ref()),
-        "match": probe::found(pattern, text, pattern.match_start(text).as_ref()),
-        "fullmatch": probe::found(pattern, text, pattern.fullmatch(text).as_ref()),
-        "finditer": matches,
-    })
+/// Returns what each of `operations` finds with `pattern` in `text`, under
+/// the operation's name. No other runs: one v1 never calls on the pattern
+/// can run out of time on a text v1 puts it to.
+fn found(pattern: &Pattern, operations: &[Operation], text: &str) -> Value {
+    operations
+        .iter()
+        .map(|operation| (operation.name().to_owned(), operation.found(pattern, text)))
+        .collect::<Map<String, Value>>()
+        .into()
 }
 
 fn escaped_wikilink(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {

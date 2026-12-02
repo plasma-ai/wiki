@@ -415,6 +415,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::LINK_ROW"
 probe = "LINK_ROW"
+operations = ["match"]
 
 [[pattern]]
 literal = '<!--\s+(start|end):\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\s+-->'
@@ -424,6 +425,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::REGION_DIRECTIVE"
 probe = "REGION_DIRECTIVE"
+operations = ["fullmatch"]
 
 [[pattern]]
 literal = '(?<!\[)\\\[\\?\['
@@ -444,6 +446,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::HYPHEN_DANGLE"
 probe = "HYPHEN_DANGLE"
+operations = ["search"]
 
 [[pattern]]
 literal = '\w'
@@ -453,6 +456,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::WORD_START"
 probe = "WORD_START"
+operations = ["match"]
 
 [[pattern]]
 literal = '(?:and|n?or) '
@@ -462,6 +466,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::SUSPENDED_HYPHEN"
 probe = "SUSPENDED_HYPHEN"
+operations = ["match"]
 
 [[pattern]]
 literal = '(?:[-+*]|\d+[.)]) '
@@ -471,6 +476,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::LIST_MARKER"
 probe = "LIST_MARKER"
+operations = ["match"]
 
 [[pattern]]
 literal = '[-+*] '
@@ -480,6 +486,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::BULLET"
 probe = "BULLET"
+operations = ["match"]
 
 [[pattern]]
 literal = '\*{3,}|-{3,}|_{3,}'
@@ -491,6 +498,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::THEMATIC_BREAK"
 probe = "THEMATIC_BREAK"
+operations = ["fullmatch"]
 note = "One static serves both modules of the Python tool."
 
 [[pattern]]
@@ -501,6 +509,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::SCALAR_HEADER"
 probe = "SCALAR_HEADER"
+operations = ["fullmatch"]
 
 [[pattern]]
 literal = '[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]'
@@ -512,6 +521,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::ESCAPED_CHARS"
 probe = "ESCAPED_CHARS"
+operations = ["search", "finditer"]
 
 [[pattern]]
 literal = '[\x00-\x1f\x7f\x85\u2028\u2029]'
@@ -521,6 +531,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::FIELD_CONTROLS"
 probe = "FIELD_CONTROLS"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '[\x00-\x08\x0b-\x1f\x7f]'
@@ -530,6 +541,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::CONTENT_CONTROLS"
 probe = "CONTENT_CONTROLS"
+operations = ["search", "finditer"]
 
 [[pattern]]
 literal = '[\ud800-\udfff]'
@@ -547,6 +559,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::KEY_LINE"
 probe = "KEY_LINE"
+operations = ["match"]
 
 [[pattern]]
 literal = '(?:[ \t]+.*\n|[ \t]*\n|-(?:[ \t].*)?\n|#.*\n)*'
@@ -576,6 +589,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::FORMATTER_ESCAPE"
 probe = "FORMATTER_ESCAPE"
+operations = ["finditer"]
 note = "One static serves both modules of the Python tool."
 
 [[pattern]]
@@ -587,6 +601,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::H1_LINE"
 probe = "H1_LINE"
+operations = ["match"]
 note = "One static serves both modules of the Python tool."
 
 [[pattern]]
@@ -598,12 +613,14 @@ sites = [
 ]
 rust = "wiki_format::patterns::PROPERTIES_THEN_SPACE"
 probe = "PROPERTIES_THEN_SPACE"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '([|>][-+]?([0-9])?[-+]?)(?:[ \t]+#.*)?'
 sites = ["wiki.core.format.strip_blank_lines"]
 rust = "wiki_format::patterns::BLOCK_HEADER"
 probe = "BLOCK_HEADER"
+operations = ["fullmatch"]
 
 [[pattern]]
 literal = '^\ufeff'
@@ -614,12 +631,14 @@ sites = [
 ]
 rust = "wiki_format::patterns::LINE_BOM"
 probe = "LINE_BOM"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '[\w.-]+'
 sites = ["wiki.core.format.order_frontmatter"]
 rust = "wiki_format::patterns::GRAMMAR_KEY"
 probe = "GRAMMAR_KEY"
+operations = ["fullmatch"]
 
 [[pattern]]
 literal = '^(?:[&!]\S*(?:\s+|$))+'
@@ -631,6 +650,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"
 probe = "PROPERTIES_THEN_SPACE_OR_END"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '^(?:\S.*?)?:(?:[ \t]|$)'
@@ -641,6 +661,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::KEYED_LINE"
 probe = "KEYED_LINE"
+operations = ["match"]
 
 [[pattern]]
 literal = '-(?:[ \t]|$)'
@@ -650,12 +671,14 @@ sites = [
 ]
 rust = "wiki_format::patterns::ITEM_LINE"
 probe = "ITEM_LINE"
+operations = ["match"]
 
 [[pattern]]
 literal = '\S[ \t]+#'
 sites = ["wiki.core.format.comment_cuts_desc"]
 rust = "wiki_format::patterns::COMMENT_AFTER_TEXT"
 probe = "COMMENT_AFTER_TEXT"
+operations = ["search"]
 
 [[pattern]]
 literal = '''(?:"[^"]*"|\'[^\']*\'|[\w.-]+)'''
@@ -676,6 +699,7 @@ template = '^(?:[&!]\S*[ \t]+)*{opener}[ \t]*:(?:[^\S\n]+|$)'
 sites = ["wiki.core.format.field_value"]
 rust = "wiki_format::patterns::keyed_value"
 probe = "keyed_value"
+operations = ["match"]
 note = "A function builds the pattern for a key and keeps it."
 
 [[pattern]]
@@ -683,54 +707,63 @@ literal = '^(?:[&!]\S*[ \t]+)+'
 sites = ["wiki.core.format.field_value"]
 rust = "wiki_format::patterns::PROPERTIES_THEN_BLANK"
 probe = "PROPERTIES_THEN_BLANK"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '\\(?:U([0-9a-fA-F]{8})|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))'
 sites = ["wiki.core.format.unquote"]
 rust = "wiki_format::patterns::DOUBLE_QUOTED_ESCAPE"
 probe = "DOUBLE_QUOTED_ESCAPE"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '\s*((?:[&!]\S*\s*)+)'
 sites = ["wiki.core.format._properties"]
 rust = "wiki_format::patterns::PROPERTIES_RUN"
 probe = "PROPERTIES_RUN"
+operations = ["match"]
 
 [[pattern]]
 literal = '^(?:-[ \t]+)+'
 sites = ["wiki.core.format._line_value"]
 rust = "wiki_format::patterns::ITEM_MARKERS"
 probe = "ITEM_MARKERS"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '''^(?:"[^"]*"|\'[^\']*\'|[^\s#"\'][^:]*)[ \t]*:(?:[ \t]+|$)'''
 sites = ["wiki.core.format._line_value"]
 rust = "wiki_format::patterns::KEY_PREFIX"
 probe = "KEY_PREFIX"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '[|>][-+0-9]*'
 sites = ["wiki.core.format._is_valueless"]
 rust = "wiki_format::patterns::BARE_BLOCK_HEADER"
 probe = "BARE_BLOCK_HEADER"
+operations = ["fullmatch"]
 
 [[pattern]]
 literal = '(?:^|\s)(#.*)$'
 sites = ["wiki.core.format._field_comments"]
 rust = "wiki_format::patterns::COMMENT_TAIL"
 probe = "COMMENT_TAIL"
+operations = ["search"]
 
 [[pattern]]
 literal = '[ \t]*#'
 sites = ["wiki.core.format._end_line"]
 rust = "wiki_format::patterns::COMMENT_LINE"
 probe = "COMMENT_LINE"
+operations = ["match"]
 
 [[pattern]]
 literal = '\.\.\.(?:[ \t]+#.*)?[ \t]*'
 sites = ["wiki.core.format._end_line"]
 rust = "wiki_format::patterns::DOCUMENT_END"
 probe = "DOCUMENT_END"
+operations = ["fullmatch"]
 
 [[pattern]]
 template = '{_key_pattern(key)}(.*)\n{FIELD_EXTENT}'
@@ -738,6 +771,7 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._field_span"]
 rust = "wiki_format::patterns::field_extent"
 probe = "field_extent"
+operations = ["search"]
 rewrite = ['(?=[ \t]|$)(.*)\n', '([ \t].*|)\n']
 note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, in a form that matches what v1's matches, with the same group 1, so that a whole block runs on the automaton: the backtracking engine runs out of its stack on a line of about a million characters that opens with `&` or `!`."
 
@@ -747,6 +781,7 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._field_span"]
 rust = "wiki_format::patterns::valued_extent"
 probe = "valued_extent"
+operations = ["search"]
 rewrite = ['(?=[ \t]|$).*\n', '(?:[ \t].*|)\n']
 note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, as `field_extent` does."
 
@@ -769,6 +804,7 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::key_value"
 probe = "key_value"
+operations = ["search"]
 rewrite = ['(?=[ \t]|$)[^\S\n]*', '(?:[ \t][^\S\n]*|$)']
 note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon and the white space after it out, in a form that matches what v1's matches, so that a whole block runs on the automaton, as `field_extent` does."
 
@@ -777,6 +813,7 @@ literal = '^(?:[&!]\S*(?:[ \t]+|$))+'
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::PROPERTIES_THEN_BLANK_OR_END"
 probe = "PROPERTIES_THEN_BLANK_OR_END"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '|-(?:[ \t].*)?\n'
@@ -791,6 +828,7 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::plain_body"
 probe = "plain_body"
+operations = ["search"]
 rewrite = ['(?=[ \t]|$)[^\S\n]*', '(?:[ \t][^\S\n]*|$)']
 note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, as `key_value` does."
 
@@ -800,6 +838,7 @@ flags = "MULTILINE"
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::block_body"
 probe = "block_body"
+operations = ["search"]
 rewrite = ['(?=[ \t]|$)[^\S\n]*', '(?:[ \t][^\S\n]*|$)']
 note = "A function builds the pattern for a key and keeps it. It writes the lookahead after the key's colon out, as `key_value` does."
 
@@ -808,12 +847,14 @@ literal = '[0-9]'
 sites = ["wiki.core.format._read_field_lines"]
 rust = "wiki_format::patterns::INDENT_DIGIT"
 probe = "INDENT_DIGIT"
+operations = ["search"]
 
 [[pattern]]
 literal = '[ \t]*(?:#.*)?'
 sites = ["wiki.core.format._quote_close"]
 rust = "wiki_format::patterns::QUOTE_TAIL"
 probe = "QUOTE_TAIL"
+operations = ["fullmatch"]
 
 # the pattern texts wiki.util.markdown spells first, in its order
 [[pattern]]
@@ -837,6 +878,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::FENCE_CLOSE"
 probe = "FENCE_CLOSE"
+operations = ["match"]
 
 [[pattern]]
 literal = '(?<!`)(`+)(?!`)(?:[^`\n]|\n(?![ \t]*\n)|(?!\1(?!`))`+(?!`))+?\1(?!`)'
@@ -857,6 +899,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::LIST_MARKER_LINE"
 probe = "LIST_MARKER_LINE"
+operations = ["match"]
 
 [[pattern]]
 literal = '^ {0,3}# (.+)$'
@@ -866,6 +909,7 @@ sites = [
 ]
 rust = "wiki_format::patterns::HEADING"
 probe = "HEADING"
+operations = ["match"]
 
 [[pattern]]
 literal = '<!--.*?-->'
@@ -873,6 +917,7 @@ flags = "DOTALL"
 sites = ["wiki.util.markdown.mask_comments"]
 rust = "wiki_format::patterns::HTML_COMMENT"
 probe = "HTML_COMMENT"
+operations = ["finditer"]
 
 # the pattern texts wiki.core.wiki spells first, in its order
 [[pattern]]
@@ -883,6 +928,7 @@ sites = [
 ]
 rust = "wiki_cli"
 probe = "PINNED_INSTANT"
+operations = ["fullmatch"]
 
 [[pattern]]
 literal = '^(<{7,}|>{7,})( |$)'
@@ -892,6 +938,7 @@ sites = [
 ]
 rust = "wiki_core"
 probe = "CONFLICT_MARKER"
+operations = ["match"]
 
 [[pattern]]
 template = '''{policy['pattern']}'''
@@ -910,6 +957,7 @@ flags = "DOTALL"
 sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
 rust = "wiki_core"
 probe = "TIMESTAMP_DIRECTIVE"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '%.|[^%]'
@@ -917,6 +965,7 @@ flags = "DOTALL"
 sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
 rust = "wiki_core"
 probe = "TIMESTAMP_TOKEN"
+operations = ["finditer"]
 
 [[pattern]]
 template = '{wiki.util.glob.translate(pattern)}'
@@ -930,24 +979,28 @@ literal = '^\[\[.+?\|.+?\]\](?::\s*.*)?$'
 sites = ["wiki.core.wiki.Wiki._index_mangled_marker"]
 rust = "wiki_core"
 probe = "LINK_ROW_SHAPE"
+operations = ["match"]
 
 [[pattern]]
 literal = '\S+'
 sites = ["wiki.core.wiki.Wiki._slice"]
 rust = "wiki_core"
 probe = "WORD"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '^\[([^\]]+)\] (.+)$'
 sites = ["wiki.core.wiki.Wiki._parse_category"]
 rust = "wiki_core"
 probe = "CATEGORY_LABEL"
+operations = ["match"]
 
 [[pattern]]
 literal = '\[\[([^\]|]+)(?:\|([^\]]*))?'
 sites = ["wiki.core.wiki.Wiki._lint_stale_links"]
 rust = "wiki_core"
 probe = "WIKILINK"
+operations = ["finditer"]
 
 # the pattern texts wiki.core._search spells first, in its order
 [[pattern]]
@@ -959,6 +1012,7 @@ sites = [
 ]
 rust = "wiki_core"
 probe = "SEARCH_HEADING"
+operations = ["finditer"]
 
 # the pattern texts wiki.core.event spells first, in its order
 [[pattern]]
@@ -972,12 +1026,14 @@ literal = '\*{2,}'
 sites = ["wiki.util.glob._translate_segment"]
 rust = "wiki_core"
 probe = "GLOB_STAR_RUN"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '([&~|])'
 sites = ["wiki.util.glob._translate_segment"]
 rust = "wiki_core"
 probe = "GLOB_SET_OPERATOR"
+operations = ["finditer"]
 
 # the pattern texts wiki.util.json spells first, in its order
 [[pattern]]
@@ -989,6 +1045,7 @@ sites = [
 ]
 rust = "wiki_pytext::json::NESTING_TOKEN"
 probe = "JSON_NESTING_TOKEN"
+operations = ["finditer"]
 
 [[pattern]]
 literal = '"[\ud800-\udfff]"'
@@ -1024,6 +1081,7 @@ sites = [
 ]
 rust = "wiki_cli"
 probe = "INTEGER"
+operations = ["fullmatch"]
 
 [[pattern]]
 template = '{pattern}'
@@ -1048,6 +1106,7 @@ flags = "VERBOSE"
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:bool]"
 rust = "wiki_format::patterns::IMPLICIT_BOOL"
 probe = "IMPLICIT_BOOL"
+operations = ["match"]
 
 [[pattern]]
 literal = '"^(?:[-+]?(?:[0-9][0-9_]*)\\.[0-9_]*(?:[eE][-+][0-9]+)?\n                    |\\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?\n                    |[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*\n                    |[-+]?\\.(?:inf|Inf|INF)\n                    |\\.(?:nan|NaN|NAN))$"'
@@ -1056,6 +1115,7 @@ flags = "VERBOSE"
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:float]"
 rust = "wiki_format::patterns::IMPLICIT_FLOAT"
 probe = "IMPLICIT_FLOAT"
+operations = ["match"]
 
 [[pattern]]
 literal = '"^(?:[-+]?0b[0-1_]+\n                    |[-+]?0[0-7_]+\n                    |[-+]?(?:0|[1-9][0-9_]*)\n                    |[-+]?0x[0-9a-fA-F_]+\n                    |[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$"'
@@ -1064,12 +1124,14 @@ flags = "VERBOSE"
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:int]"
 rust = "wiki_format::patterns::IMPLICIT_INT"
 probe = "IMPLICIT_INT"
+operations = ["match"]
 
 [[pattern]]
 literal = '^(?:<<)$'
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:merge]"
 rust = "wiki_format::patterns::IMPLICIT_MERGE"
 probe = "IMPLICIT_MERGE"
+operations = ["match"]
 
 [[pattern]]
 literal = '"^(?: ~\n                    |null|Null|NULL\n                    | )$"'
@@ -1078,6 +1140,7 @@ flags = "VERBOSE"
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:null]"
 rust = "wiki_format::patterns::IMPLICIT_NULL"
 probe = "IMPLICIT_NULL"
+operations = ["match"]
 
 [[pattern]]
 literal = '"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\n                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?\n                     (?:[Tt]|[ \\t]+)[0-9][0-9]?\n                     :[0-9][0-9] :[0-9][0-9] (?:\\.[0-9]*)?\n                     (?:[ \\t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$"'
@@ -1086,18 +1149,21 @@ flags = "VERBOSE"
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:timestamp]"
 rust = "wiki_format::patterns::IMPLICIT_TIMESTAMP"
 probe = "IMPLICIT_TIMESTAMP"
+operations = ["match"]
 
 [[pattern]]
 literal = '^(?:=)$'
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:value]"
 rust = "wiki_format::patterns::IMPLICIT_VALUE"
 probe = "IMPLICIT_VALUE"
+operations = ["match"]
 
 [[pattern]]
 literal = '^(?:!|&|\*)$'
 library = "yaml.resolver.Resolver.yaml_implicit_resolvers[tag:yaml.org,2002:yaml]"
 rust = "wiki_format::patterns::IMPLICIT_YAML"
 probe = "IMPLICIT_YAML"
+operations = ["match"]
 
 [[pattern]]
 literal = '"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$"'
@@ -1106,6 +1172,7 @@ flags = "VERBOSE"
 library = "yaml.constructor.SafeConstructor.timestamp_regexp"
 rust = "wiki_format::patterns::TIMESTAMP_REGEXP"
 probe = "TIMESTAMP_REGEXP"
+operations = ["match"]
 
 [[pattern]]
 literal = '"[^\t\n\r -~\u0085\u00a0-\ud7ff\ue000-\ufffd\ud800\udc00-\udbff\udfff]"'
@@ -1113,3 +1180,4 @@ json = true
 library = "yaml.reader.Reader.NON_PRINTABLE"
 rust = "wiki_format::patterns::NON_PRINTABLE"
 probe = "NON_PRINTABLE"
+operations = ["search"]
