@@ -113,6 +113,9 @@ _YEAR = 365 * _DAY
 _MONTHS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _RULE_MARGIN = 3 * _DAY
 _TRANSITION_MARGIN = 4 * _DAY
+# the least and the most instant 64 bits hold, and so a case
+_LEAST = -(2**63)
+_MOST = 2**63 - 1
 # the last instant the engine's own instants reach, which it reads an
 # instant past 400 years before; the last transition it reads, 400 years
 # before that instant; and the first, 2**63 - 1 seconds before the last
@@ -120,7 +123,7 @@ _TRANSITION_MARGIN = 4 * _DAY
 _REACHED = 253_402_207_200
 _CYCLE = 146_097 * _DAY
 _LATE = _REACHED - _CYCLE
-_EARLY = -(2**63) + 253_402_300_799
+_EARLY = _LEAST + 253_402_300_799
 # the first and the last instant `datetime` holds, and the offset past which
 # the engine's reader refuses a type
 _FIRST = -62_135_596_800
@@ -328,7 +331,7 @@ def instants(key: str) -> tuple[int, ...]:
             if 1 < year < 9999:
                 for change in _changes(rule, year):
                     found.update(change + moment for moment in _AROUND)
-    return tuple(sorted(found))
+    return _held(found)
 
 
 def near(key: str) -> tuple[int, ...]:
@@ -384,10 +387,15 @@ def near(key: str) -> tuple[int, ...]:
                 for change in _changes(rule, year):
                     found.update(change + moment for moment in _AROUND)
         found.update(_margins(rule, years))
-    return tuple(sorted(found))
+    return _held(found)
 
 
 # ------ helper functions
+
+
+def _held(found: Iterable[int]) -> tuple[int, ...]:
+    """Return the instants of ``found`` that 64 bits hold, which a case holds alone, in order."""
+    return tuple(sorted(instant for instant in found if _LEAST <= instant <= _MOST))
 
 
 def _spread(start: int, span: int) -> set[int]:
@@ -596,7 +604,7 @@ def _edged(generator: random.Random) -> _Zone:
         # next one
         first = _EARLY + step
         if step == -1:
-            first = -(2**63) + generator.choice((0, 1, 3_600))
+            first = _LEAST + generator.choice((0, 1, 3_600))
         if len(transitions) < 2:
             later = max(transitions[0][0], 0) + 10**6
             transitions.append((later, transitions[0][1]))

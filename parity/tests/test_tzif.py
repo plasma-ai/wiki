@@ -86,12 +86,14 @@ def test_each_class_meets_an_instant_zoneinfo_reads_otherwise(
     where the two differ, so an engine that lost its check of the class
     would differ from v1 there. A file of no transition and no rule meets
     one where RFC 8536 reads its first type otherwise, which an engine that
-    followed RFC 8536 there would show. A clean file meets none.
+    followed RFC 8536 there would show. A clean file meets none. Every
+    instant is one 64 bits hold, as a case asks.
     """
     generator = random.Random('0/tzif')
     files: dict[str, list[str]] = collections.defaultdict(list)
     for _ in range(_KEYS):
         key = tzif.draw(generator)
+        assert all(-(2**63) <= instant < 2**63 for instant in tzif.instants(key))
         name = key.split('/')[1]
         if (name == tzif.CLEAN) and _last_type(key):
             name = _LAST_TYPE
