@@ -2869,11 +2869,13 @@ turns on something its arguments do not hold shows as a difference.
   of the last transition, where `zoneinfo` writes the offset of a local time up
   to that transition's wall-clock time by its table of transitions, not by the
   rule. It may refuse one with a transition in the last 400 years its own
-  instants reach, where it reads an instant past them 400 years before. It may
-  also refuse a file its own reader of TZif data refuses, which `zoneinfo` may
-  read, and a format whose pattern is past its regex engine's size limit. The
-  judge excuses none of them: no file of the IANA database and no drawn format
-  is such.
+  instants reach, where it reads an instant past them 400 years before, and one
+  with a transition more than `i64::MAX` seconds before the last second of 9999,
+  where `zoneinfo`'s 64-bit sums of a transition and an offset, and of an
+  instant less a transition, wrap. It may also refuse a file its own reader of
+  TZif data refuses, which `zoneinfo` may read, and a format whose pattern is
+  past its regex engine's size limit. The judge excuses none of them: no file of
+  the IANA database and no drawn format is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1

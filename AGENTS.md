@@ -1039,7 +1039,7 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in eleven
+  on every file of the IANA database. A file outside it can differ in twelve
   ways. `zoneinfo` reads the version of each header with `int`: a version byte
   that is neither NUL nor a digit gives no zone, and the engine reads the
   versions first and finds none either. `zoneinfo` reads the first block where
@@ -1077,20 +1077,23 @@ full-text table, so a binary whose C code does not work leaves none.
   of 9999, and the engine reads an instant past them 400 years before, so it
   refuses a file with a transition after 9599-12-30T22:00:00Z, where the instant
   read would find the type before that transition and `zoneinfo` finds the type
-  after it. And jiff refuses some files `zoneinfo` reads: a rule in the footer
-  that disagrees with the last transition, a name of fewer than three letters in
-  that rule, an offset of 26 hours or more, no abbreviation, or data shorter
-  than its headers count; the engine refuses each as `Unparsed`. `Damaged`
-  guards only the engine's own second read of data jiff has read. For a short
-  file v1 prints `struct`'s error, which it does not catch. A file that does not
-  read gives the engine no zone, where v1 prints Python's own error (an
-  `OSError`, which it does not catch) and not the line of a zone it does not
-  know. `strftime` fails where `%z` meets an offset of a day or more, as
-  `utcoffset()` does. jiff is taken without its default features, so neither its
-  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
-  disallows the calls that look a zone up by name or read the host's zone, and
-  the engine parses no text into jiff's zoned datetime, whose parsers look a
-  name up too.
+  after it. `zoneinfo` adds an offset to each transition and subtracts the
+  transition before an instant from the instant in 64 bits, which wrap for a
+  transition more than `i64::MAX` seconds before the last second of 9999, so the
+  engine refuses a file with such a transition. And jiff refuses some files
+  `zoneinfo` reads: a rule in the footer that disagrees with the last
+  transition, a name of fewer than three letters in that rule, an offset of 26
+  hours or more, no abbreviation, or data shorter than its headers count; the
+  engine refuses each as `Unparsed`. `Damaged` guards only the engine's own
+  second read of data jiff has read. For a short file v1 prints `struct`'s
+  error, which it does not catch. A file that does not read gives the engine no
+  zone, where v1 prints Python's own error (an `OSError`, which it does not
+  catch) and not the line of a zone it does not know. `strftime` fails where
+  `%z` meets an offset of a day or more, as `utcoffset()` does. jiff is taken
+  without its default features, so neither its own lookup of a zone nor a
+  database of zones is compiled; `clippy.toml` disallows the calls that look a
+  zone up by name or read the host's zone, and the engine parses no text into
+  jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

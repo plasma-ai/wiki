@@ -39,6 +39,10 @@ const DAYS_IN_MONTH: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 /// short of 26 hours.
 const RULE_MARGIN: i64 = 3 * SECONDS_IN_A_DAY;
 
+/// The last instant Python's `datetime` holds, the last second of 9999 in
+/// UTC: `fromtimestamp` refuses a later one before it asks the zone.
+const LAST_INSTANT: i64 = 253_402_300_799;
+
 /// The time after the last transition of a zone file within which the
 /// first change of its rule is read otherwise by `zoneinfo`: four days.
 /// Past the last transition `zoneinfo` takes an instant's type from the
@@ -225,8 +229,11 @@ pub enum ZoneInfoError {
     /// transition comes after 9599-12-30T22:00:00Z, 400 years before jiff's
     /// last instant, where the engine reads an instant past that last one:
     /// it would give such an instant the type before the transition, where
-    /// `zoneinfo` gives the type after it. No file of the IANA database is
-    /// such.
+    /// `zoneinfo` gives the type after it. Or a transition comes more than
+    /// `i64::MAX` seconds before the last second of 9999: `zoneinfo` adds an
+    /// offset to it and subtracts it from an instant in 64 bits, which wrap,
+    /// so it writes another offset than the instant's. No file of the IANA
+    /// database is such.
     #[error("the file {path:?} holds a zone that zoneinfo reads otherwise than RFC 8536")]
     Unsupported {
         /// The file.
@@ -412,6 +419,15 @@ fn reading(data: &[u8]) -> Option<Reading> {
         // that instant.
         let last = transitions.last()?.0;
         if last > Timestamp::MAX.as_second() - CYCLE {
+            return Some(Reading::Otherwise);
+        }
+        // NOTE: `zoneinfo` adds an offset to each transition, and subtracts
+        // the transition before an instant from the instant, in 64 bits: both
+        // wrap for a transition more than `i64::MAX` seconds before the last
+        // instant Python holds, so `zoneinfo` looks a local time up before
+        // every transition, or writes the offset of the next type an hour
+        // early.
+        if transitions.first()?.0 <= i64::MIN + LAST_INSTANT {
             return Some(Reading::Otherwise);
         }
         // NOTE: This is the rule of `zoneinfo`'s C module, which the
