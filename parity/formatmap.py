@@ -71,6 +71,18 @@ _SINKS = {
     'sub': 4,
     'subn': 4,
 }
+# the operation of :data:`OPERATIONS` each sink, or each method of a compiled
+# pattern, stands for: one that steps through every match stands for finditer
+_OPERATION = {
+    'search': 'search',
+    'match': 'match',
+    'fullmatch': 'fullmatch',
+    'finditer': 'finditer',
+    'findall': 'finditer',
+    'split': 'finditer',
+    'sub': 'finditer',
+    'subn': 'finditer',
+}
 # the short names of the flags of ``re``, by the long name a row states
 _FLAGS = {
     'A': 'ASCII',
@@ -136,11 +148,15 @@ class Listing:
             qualified name.
         patterns: The pattern texts of every module, each form of a text
             under each set of flags once.
+        operations: The operations of :data:`OPERATIONS` v1 calls on each
+            text it hands to ``re`` whole, by its form, its text and its
+            flags, in the order of :data:`OPERATIONS`.
 
     """
 
     functions: tuple[str, ...]
     patterns: tuple[Pattern, ...]
+    operations: Mapping[tuple[str, str, str], tuple[str, ...]]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -236,13 +252,19 @@ def walk(sources: Mapping[str, str]) -> Listing:
     call is one the caller's module resolves by name: a function of the
     module, a name it imports, or a dotted path that opens with one.
 
+    The operations of a text are those of the sinks it reaches. A text
+    that is compiled takes the methods called on the compiled pattern:
+    on the call itself, or on the name its scope binds the call to. A
+    wrapper that returns the compiled pattern hands the same on to each
+    call of it.
+
     Args:
         sources: The source of each module, by module name, from
             :func:`sources`.
 
     """
     functions: set[str] = set()
-    found = _Found(sites={}, whole=set(), wrappers={})
+    found = _Found(sites={}, whole=set(), operations={}, wrappers={})
     walks = []
     for module in sorted(sources):
         tree = ast.parse(sources[module])
@@ -263,6 +285,7 @@ def walk(sources: Mapping[str, str]) -> Listing:
         known = sum(len(wrappers) for wrappers in found.wrappers.values())
         found.sites.clear()
         found.whole.clear()
+        found.operations.clear()
         for item in walks:
             item.run()
         if sum(len(wrappers) for wrappers in found.wrappers.values()) == known:
@@ -277,7 +300,15 @@ def walk(sources: Mapping[str, str]) -> Listing:
         )
         for key, sites in sorted(found.sites.items())
     )
-    return Listing(functions=tuple(sorted(functions)), patterns=patterns)
+    operations = {
+        key: tuple(item for item in OPERATIONS if item in found.operations.get(key, ()))
+        for key in sorted(found.whole)
+    }
+    return Listing(
+        functions=tuple(sorted(functions)),
+        patterns=patterns,
+        operations=operations,
+    )
 
 
 def load(path: Optional[pathlib.Path] = None) -> Map:
@@ -392,7 +423,8 @@ def check(listing: Listing, named: Map) -> list[str]:
     flags, and every such row a text; the sites of the row are the sites
     of the text, and the row marks a piece when the text is one. A row
     for a text of the loader is held to the installed loader by the run of
-    the probe, not here.
+    the probe, not here. A row that states operations states those v1
+    calls on the text.
 
     Args:
         listing: What v1's sources hold, from :func:`walk`.
@@ -412,16 +444,16 @@ def check(listing: Listing, named: Map) -> list[str]:
             findings.append(f'{_FUNCTION} {name}: the map has a row, and v1 has none')
     listed = {(item.form, item.text, item.flags): item for item in listing.patterns}
     rows = {
-        (item.form, item.text, item.flags): item
-        for item, _ in named.patterns
+        (item.form, item.text, item.flags): (item, home)
+        for item, home in named.patterns
         if not item.library
     }
     for key, item in listed.items():
-        row = rows.get(key)
-        if row is None:
+        if key not in rows:
             detail = f'v1 has it at {list(item.sites)}, and the map has no row'
             findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
             continue
+        row, home = rows[key]
         if row.sites != item.sites:
             detail = f'its sites in v1 are {list(item.sites)}'
             findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
@@ -430,7 +462,11 @@ def check(listing: Listing, named: Map) -> list[str]:
             if item.piece:
                 detail = 'v1 hands it to re only inside other texts, and the row marks no piece'
             findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
-    for key, row in rows.items():
+        called = listing.operations.get(key, ())
+        if home.operations and (home.operations != called):
+            detail = f'the operations v1 calls on it are {list(called)}'
+            findings.append(f'{_PATTERN} {_spell(item)}: {detail}')
+    for key, (row, _) in rows.items():
         if key not in listed:
             detail = 'the map has a row, and v1 has no such text'
             findings.append(f'{_PATTERN} {_spell(row)}: {detail}')
@@ -468,6 +504,7 @@ class _Wrapper:
         compiles: Whether the function returns the compiled pattern.
         held: Whether an f-string holds the parameter where it reaches
             the sink.
+        operations: The operations the function calls on the parameter.
 
     """
 
@@ -476,6 +513,7 @@ class _Wrapper:
     unstated: str
     compiles: bool
     held: bool
+    operations: frozenset[str]
 
 
 @dataclasses.dataclass
@@ -486,6 +524,8 @@ class _Found:
         sites: The sites of each text, by its form, its text and its
             flags.
         whole: The texts that reach a sink by themselves.
+        operations: The operations called on each text that reaches a
+            sink by itself.
         wrappers: The wrappers of each top-level function that has one,
             by its module and its name.
 
@@ -493,6 +533,7 @@ class _Found:
 
     sites: dict[tuple[str, str, str], set[str]]
     whole: set[tuple[str, str, str]]
+    operations: dict[tuple[str, str, str], set[str]]
     wrappers: dict[tuple[str, str], list[_Wrapper]]
 
 
@@ -555,6 +596,7 @@ class _Use:
         held: Whether an f-string holds the expression. A held
             expression the source does not trace is already in the
             template that holds it, and is no text by itself.
+        operations: The operations called on the pattern.
 
     """
 
@@ -562,6 +604,7 @@ class _Use:
     given: Optional[tuple[_Scope, _Parameter]] = None
     returned: Optional[_Scope] = None
     held: bool = False
+    operations: frozenset[str] = frozenset()
 
 
 class _Walk:
@@ -608,6 +651,27 @@ class _Walk:
         self.functions: dict[str, list[_Scope]] = {}
         self.named: dict[str, set[tuple[str, str, str]]] = {}
         self._open(tree, name='', outer=None)
+        # the methods of a compiled pattern called on each name, by the scope
+        # that binds it, and on each call
+        self.applied: dict[tuple[int, str], set[str]] = {}
+        self.chained: dict[int, set[str]] = {}
+        for scope in self.scopes:
+            for node in _own(scope.node):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                if (not isinstance(func, ast.Attribute)) or (
+                    func.attr not in _OPERATION
+                ):
+                    continue
+                operation = _OPERATION[func.attr]
+                if isinstance(func.value, ast.Call):
+                    self.chained.setdefault(id(func.value), set()).add(operation)
+                elif isinstance(func.value, ast.Name):
+                    knower = self._knower(func.value.id, scope)
+                    if knower is not None:
+                        key = (id(knower), func.value.id)
+                        self.applied.setdefault(key, set()).add(operation)
 
     def run(self: _Walk) -> None:
         """Walk the module once, with the wrappers found so far."""
@@ -719,7 +783,16 @@ class _Walk:
             else:
                 flags, given = self._stated(keywords.get('flags'), scope)
             compiled = (sink == _COMPILE) and _returns(call, scope)
-            use = _Use(flags=flags, given=given, returned=scope if compiled else None)
+            if sink == _COMPILE:
+                operations = self._applied(call, scope)
+            else:
+                operations = frozenset({_OPERATION[sink]})
+            use = _Use(
+                flags=flags,
+                given=given,
+                returned=scope if compiled else None,
+                operations=operations,
+            )
             self._expand(pattern, scope, use=use, site=site, seen=set())
             return
         callee = self._callee(call, scope)
@@ -735,11 +808,15 @@ class _Walk:
                 if stated is not None:
                     flags, given = self._stated(stated, scope)
             compiled = wrapper.compiles and _returns(call, scope)
+            operations = wrapper.operations
+            if wrapper.compiles:
+                operations |= self._applied(call, scope)
             use = _Use(
                 flags=flags,
                 given=given,
                 returned=scope if compiled else None,
                 held=wrapper.held,
+                operations=operations,
             )
             # follow the pattern the call states for it
             pattern = _argument(call, wrapper.pattern)
@@ -786,6 +863,18 @@ class _Walk:
         path = '.'.join([knower.imported[func.id], *reversed(parts)])
         module, _, name = path.rpartition('.')
         return module, name
+
+    def _applied(self: _Walk, call: ast.Call, scope: _Scope) -> frozenset[str]:
+        """Return the operations called on the compiled pattern ``call`` gives.
+
+        They are the methods called on the call itself, and on each name
+        ``scope`` binds to the call.
+        """
+        operations = set(self.chained.get(id(call), ()))
+        for name, values in scope.bound.items():
+            if any(value is call for value in values):
+                operations.update(self.applied.get((id(scope), name), ()))
+        return frozenset(operations)
 
     def _compiles(self: _Walk, call: ast.Call, scope: _Scope) -> bool:
         """Return whether ``call`` gives a compiled pattern and no text."""
@@ -958,6 +1047,7 @@ class _Walk:
             unstated=unstated,
             compiles=use.returned is function,
             held=use.held,
+            operations=use.operations,
         )
         known = self.found.wrappers.setdefault((self.module, function.name), [])
         if wrapper not in known:
@@ -978,6 +1068,7 @@ class _Walk:
         self.found.sites.setdefault(key, set()).add(where)
         if not use.held:
             self.found.whole.add(key)
+            self.found.operations.setdefault(key, set()).update(use.operations)
         if name:
             self.named.setdefault(name, set()).add(key)
 

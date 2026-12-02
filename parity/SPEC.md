@@ -2329,21 +2329,24 @@ piece = true
   once: a call of `search`, `match` or `fullmatch` is that operation, and one of
   `finditer`, `findall`, `split`, `sub` or `subn` is `finditer`, whose matches
   each of them steps through. A pattern v1 calls in more than one way at its
-  sites lists each, and a pattern of the loader lists those the loader calls. A
-  row with a probe states them, but for a pattern a caller gives whole, which
-  the probe answers as a function that says what it compares. The probe answers
-  a pattern by these alone: an operation v1 never calls is none of v1's
-  behavior, and `re` can run past any limit of time on it, as `fullmatch` does
-  with the extent of a valued field, which v1 only searches with, on lines each
-  indented a space more than the last: it splits every indent every way before
-  it fails.
+  sites lists each, and a pattern of the loader lists those the loader calls.
+  The walk finds them for a text of v1: those of the functions of `re` it
+  reaches, and for a compiled text the methods called on the compiled pattern,
+  on the call itself or on the name the call is bound to, and on what a wrapper
+  that returns it gives. A row with a probe states them, but for a pattern a
+  caller gives whole, which the probe answers as a function that says what it
+  compares. The probe answers a pattern by these alone: an operation v1 never
+  calls is none of v1's behavior, and `re` can run past any limit of time on it,
+  as `fullmatch` does with the extent of a valued field, which v1 only searches
+  with, on lines each indented a space more than the last: it splits every
+  indent every way before it fails.
 - **Rewrite.** `rewrite` is a pair: a piece of v1's text, and the piece the
   engine's text holds in its place, which matches what v1's piece matches, with
   the same groups. A row states one where v1's form would run the engine on a
   path it cannot finish, such as a lookaround the backtracking engine runs over
   a whole block, and its note says why. The engine's text is v1's with the piece
-  replaced, and the probe still holds every operation to what `re` finds with
-  v1's text. A row with no probe states none.
+  replaced, and the probe still holds each operation the row states to what `re`
+  finds with v1's text. A row with no probe states none.
 - **Note.** By default a function's home is one function of v1's name, less the
   underscores it opens with. A home of another name, a home in more than one
   place and a home that two functions share each state why in `note`.
@@ -2362,8 +2365,9 @@ piece = true
   dropped row.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
   row for a function or a text v1 does not have, a row whose sites are not the
-  text's, and a row that marks a piece where v1 has none or none where v1 has
-  one. Each finding is one line that says what the map must state, with a text
+  text's, a row that marks a piece where v1 has none or none where v1 has one,
+  and a row whose operations are not those the walk finds v1 calls on the text.
+  Each finding is one line that says what the map must state, with a text
   spelled as a row spells it. The command exits 0 when there is none, 1 when
   there is one, and 2 on a map it refuses.
 

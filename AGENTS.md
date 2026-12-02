@@ -704,12 +704,13 @@ full-text table, so a binary whose C code does not work leaves none.
   pattern carries the pattern's name, its doc comment states the text, and it
   offers the operations its row lists. Every row with a probe lists as
   `operations` the ones v1 calls on the pattern, `finditer` for `findall`,
-  `split` and `sub`, and the probe asks both sides those alone. A static that
-  the gateway runs on the backtracking engine, or whose `$` is outside the
-  multiline flag, says in its doc comment which text v1 runs it on. The patterns
-  of the loader v1 reads a block with, which v1's sources never name, are
-  statics of the module too, after v1's, under the texts the oracle's PyYAML
-  holds: their rows of the format map name where the loader holds each
+  `split` and `sub`, and the probe asks both sides those alone;
+  `python -m parity formatmap` holds them to the calls v1's sources make. A
+  static that the gateway runs on the backtracking engine, or whose `$` is
+  outside the multiline flag, says in its doc comment which text v1 runs it on.
+  The patterns of the loader v1 reads a block with, which v1's sources never
+  name, are statics of the module too, after v1's, under the texts the oracle's
+  PyYAML holds: their rows of the format map name where the loader holds each
   (`library`) in place of sites, and every run of the probe holds those rows to
   the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
