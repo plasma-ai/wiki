@@ -306,6 +306,13 @@ may include breaking changes, each listed under a Breaking heading.
   with no such block draws no new issue. A valid block that only holds many
   brackets or dashes as text is no longer refused. Before, some were, such as a
   quoted value wrapped to column 0 holding more than 100 `[`.
+- A frontmatter block behind a `%TAG` directive whose prefix is not UTF-8, such
+  as `%TAG !e! tag:%C0%80`, is held to the same 100-level nesting bound as any
+  other block. Before, the count of levels stopped at such a directive while the
+  YAML reader still read the block, so it was read at any depth: past tens of
+  thousands of levels a command failed with
+  `collections nested too deep to read`, and on some Python versions the process
+  crashed.
 
 ## [1.10.0] - 2026-11-27
 

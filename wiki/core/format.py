@@ -1828,6 +1828,8 @@ def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     fields, is level 0. A parse error before the bound returns ``None``,
     left for the composer to report. libyaml's own 1000-level cap is not
     such an error: that body is refused on the line that passes the bound.
+    Nor is a tag directive whose prefix is not UTF-8, which the C loader
+    reads and its composer never decodes.
     """
     # each collection opens on a character of its own -- a bracket, a `-`
     # item, or a key's `?` or `:` -- so a body holding no more of them than
@@ -1837,14 +1839,38 @@ def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     import yaml
 
     depth = -1  # the root collection opens level 0
+    previous = None
     try:
-        for event in yaml.parse(body, Loader=loader):
-            if isinstance(event, yaml.CollectionStartEvent):
-                depth += 1
-                if depth > _MAX_NESTING:
-                    return body.count('\n', 0, event.start_mark.index)
-            elif isinstance(event, yaml.CollectionEndEvent):
-                depth -= 1
+        parser = loader(body)
+        try:
+            while True:
+                # the C loader decodes an event's text as it hands the event
+                # over, and a text that is not UTF-8 fails only that event, the
+                # parser already past it. After the stream's or a document's
+                # end, that event opens a document, whose tag directives the
+                # composer never decodes, so the count goes on; any other,
+                # the document's root among them, is a node whose tag the
+                # composer decodes and fails on before it nests further
+                try:
+                    if not parser.check_event():
+                        break
+                    event = parser.get_event()
+                except UnicodeDecodeError:
+                    if isinstance(
+                        previous, (yaml.StreamStartEvent, yaml.DocumentEndEvent)
+                    ):
+                        previous = None
+                        continue
+                    return None
+                if isinstance(event, yaml.CollectionStartEvent):
+                    depth += 1
+                    if depth > _MAX_NESTING:
+                        return body.count('\n', 0, event.start_mark.index)
+                elif isinstance(event, yaml.CollectionEndEvent):
+                    depth -= 1
+                previous = event
+        finally:
+            parser.dispose()
     except (yaml.YAMLError, UnicodeEncodeError, ValueError) as e:
         # libyaml stops at 1000 levels, and scanning ahead to resolve a key it
         # can stop before emitting the event past the bound: the pure parser,

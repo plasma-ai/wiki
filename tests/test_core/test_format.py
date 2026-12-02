@@ -1358,6 +1358,72 @@ def test_c_loader_refuses_nesting_past_its_cap_after_a_tab(above: str) -> None:
     assert issues == [(4, reason, 'parse')]
 
 
+@pytest.mark.parametrize(
+    argnames=('prefix', 'depth', 'line'),
+    argvalues=[
+        ('%C0%80', _BOUND, None),
+        ('%C0%80', _DEEP, 3),
+        ('%ED%A0%80', _DEEP, 3),
+        ('%C0%80', 30_000, 3),
+    ],
+    ids=[
+        'overlong-at-the-bound',
+        'overlong-past-the-bound',
+        'surrogate-past-the-bound',
+        'overlong-far-past-the-bound',
+    ],
+)
+@pytest.mark.usefixtures('_vary_loader')
+def test_compose_counts_nesting_behind_a_tag_directive_that_is_not_utf8(
+    prefix: str,
+    depth: int,
+    line: Optional[int],
+) -> None:
+    """A tag directive whose prefix is not UTF-8 hides no nesting from the bound.
+
+    libyaml reads the escaped prefix, which Python's codec refuses, and the
+    C loader's composer never decodes a directive, so it composes such a
+    block: nesting past the bound is refused on its line as in any other.
+    The pure loader's scanner decodes the prefix and refuses the block on
+    the directive's line, at any depth.
+    """
+    nest = '[' * depth + 'x' + ']' * depth
+    text = f'---\n%TAG !e! tag:{prefix}\n--- {{k: {nest}}}\n---'
+    issues = format.frontmatter_issues(text)
+    reason = f'collections nested deeper than {format._MAX_NESTING} levels'
+    if not hasattr(yaml, 'CSafeLoader'):
+        assert [(line, cause) for line, _, cause in issues] == [(2, 'parse')]
+    elif line is None:
+        assert issues == []
+    else:
+        assert issues == [(line, reason, 'parse')]
+
+
+@pytest.mark.parametrize(
+    argnames='block',
+    argvalues=[
+        '---\nname: {name}\nk: !<%C0%80> {nest}\n---',
+        '---\n%TAG !e! tag:%C0%80\n--- !e!x {{k: {nest}}}\n---',
+    ],
+    ids=['a-verbatim-tag', 'the-root-tagged-through-the-directive'],
+)
+@pytest.mark.skipif(not hasattr(yaml, 'CSafeLoader'), reason='requires the C loader')
+def test_c_loader_refuses_a_node_tag_that_is_not_utf8_before_its_nesting(
+    block: str,
+) -> None:
+    """A node's tag that is not UTF-8 is refused for the tag, whatever nests under it.
+
+    The composer decodes a node's tag before it nests further, so the count
+    stops at that node and leaves the block to the composer's error, the
+    document's root behind a tag directive whose prefix is not UTF-8 too.
+    """
+    nest = '[' * (_DEEP + 1) + 'x' + ']' * (_DEEP + 1)
+    issues = format.frontmatter_issues(block.format(name=NAME, nest=nest))
+    assert [(reason, cause) for _, reason, cause in issues] == [
+        ('invalid start byte', 'parse')
+    ]
+
+
 @pytest.mark.usefixtures('_vary_loader')
 def test_tab_on_the_last_block_line_is_named() -> None:
     """A tab on a whitespace-only line closing the block is reported on that line, not the one above."""
