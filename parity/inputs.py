@@ -28,7 +28,7 @@ import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import formatmap, judge
+from . import formatmap, judge, tzif
 
 __all__ = []
 
@@ -1181,6 +1181,10 @@ class Kind:
             holds nothing to change, such as the raw text of a page beside
             the text masked from it. ``False`` for a parameter drawn there
             as in any case.
+        zone_file: Reads the drawn zone file a value names as its key, which
+            the run writes below its zone folder before the case is asked,
+            with the classes of refusal the file is in; ``None`` for a value
+            that names none. ``None`` for a kind whose values name no file.
 
     """
 
@@ -1194,6 +1198,7 @@ class Kind:
     cut: Optional[Callable[[str], Sequence[Any]]] = None
     fixed: Any = None
     copied: bool = False
+    zone_file: Optional[Callable[[Any], Optional[tzif.File]]] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1982,15 +1987,27 @@ def stamp_format(generator: random.Random, known: Sequence[Any]) -> str:
     return ''.join(parts)
 
 
-def instant(generator: random.Random, known: Sequence[Any]) -> int:
-    """Draw an instant, in seconds since the epoch.
+def instant(
+    generator: random.Random, known: Sequence[Any], zone: Optional[str] = None
+) -> int:
+    """Draw an instant, in seconds since the epoch, beside the key of a zone.
 
     It falls anywhere in the years Python's ``datetime`` holds, in the years
     most zones change their offset in, or a second either side of a whole or
     a half hour of a month most changes fall in; or it is one of v1's own,
     one of the first and the last instants ``datetime`` holds, a second or a
     day either side, or an instant far past them that 64 bits still hold.
+    Beside a drawn zone file it most often lies around a transition of the
+    file or a change of its rule, and above all around its last transition
+    and the rule's first change after it, where the transitions give way to
+    the rule.
     """
+    if (zone is not None) and (tzif.read(zone) is not None):
+        drawn = generator.random()
+        if (drawn < 0.4) and tzif.near(zone):
+            return generator.choice(tzif.near(zone))
+        if drawn < 0.8:
+            return generator.choice(tzif.instants(zone))
     drawn = generator.random()
     if drawn < 0.01:
         return generator.choice(_FAR_INSTANTS)
@@ -2017,9 +2034,12 @@ def instant(generator: random.Random, known: Sequence[Any]) -> int:
 def zone(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
     """Draw the key of a zone, or ``None`` for UTC.
 
-    A key is one of the IANA database, one changed in its case or its
-    folder, or one that holds no zone or that ``zoneinfo`` refuses.
+    A key is one of a drawn zone file, one of the IANA database, one changed
+    in its case or its folder, or one that holds no zone or that
+    ``zoneinfo`` refuses.
     """
+    if generator.random() < 0.4:
+        return tzif.draw(generator)
     drawn = generator.random()
     if drawn < 0.25:
         return None
@@ -3049,12 +3069,13 @@ STRICT_JSON = Kind(name='strict_json', draw=strict_json, worded='json')
 PLAIN_JSON = Kind(name='plain_json', draw=plain_json, worded='json')
 INDENT = Kind(name='indent', draw=indent)
 FLAG = Kind(name='flag', draw=flag)
-#: a timestamp format, an instant in seconds since the epoch, the key of a
-#: zone, which an engine may refuse where the judge finds no file of it on
-#: the search path, and a stamp written beside the format it is in
+#: a timestamp format, an instant in seconds since the epoch drawn beside
+#: the key of a zone, the key, which an engine may refuse where the judge
+#: finds no file of it on the search path and which may name a drawn zone
+#: file, and a stamp written beside the format it is in
 STAMP_FORMAT = Kind(name='stamp format', draw=stamp_format)
-INSTANT = Kind(name='instant', draw=instant)
-ZONE = Kind(name='zone', draw=zone, judged='zone')
+INSTANT = Kind(name='instant', draw=instant, beside='zone')
+ZONE = Kind(name='zone', draw=zone, judged='zone', zone_file=tzif.read)
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
 #: the two sequences of lines a diff compares: the first, and the second
 #: drawn beside it, most often a changed copy of it

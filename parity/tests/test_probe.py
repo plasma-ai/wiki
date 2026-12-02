@@ -29,6 +29,7 @@ from parity import (
     runner,
     side,
     suite,
+    tzif,
 )
 from parity.routing import Route
 
@@ -42,6 +43,8 @@ __all__ = [
     'test_engine_that_dies_shows_the_case_and_answers_the_rest',
     'test_engine_that_dies_often_is_not_asked_the_rest',
     'test_refusal_is_excused_only_outside_the_supported_set',
+    'test_drawn_zone_file_shows_a_reader_that_drops_its_rule',
+    'test_refusal_of_a_drawn_zone_file_waits_only_in_a_class',
     'test_syntax_error_of_json_is_held_without_its_words',
     'test_request_an_engine_does_not_take_is_a_finding',
     'test_recorded_call_that_cannot_be_asked_is_a_finding',
@@ -94,10 +97,12 @@ __all__ = [
 # points it leaves out, `patterns` the patterns it answers for, each with
 # what it lists for the pattern, the text it runs or builds and the
 # operations it answers, `log` a file it writes every request to, `tmpdir` a
-# file it writes the `TMPDIR` it answers under to, and `exit` the code it
-# ends with once it has answered every request
+# file it writes the `TMPDIR` it answers under to, `zones` how it reads a
+# drawn zone file otherwise (`footless`, with the rule of its footer cut, or
+# `refused`, not at all), and `exit` the code it ends with once it has
+# answered every request
 _STANDIN = """
-import json, os, pathlib, sys, unicodedata
+import datetime, io, json, os, pathlib, sys, unicodedata, zoneinfo
 sys.path.insert(0, {plugins!r})
 import parity_probe
 settings = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -134,8 +139,23 @@ for line in sys.stdin.buffer:
     if edit == 'hang':
         import time
         time.sleep(60)
+    zone = request['args'].get('zone') if request['name'] == 'strftime' else None
     if edit is not None:
         answer = edit
+    elif settings['zones'] and isinstance(zone, str) and zone.startswith('Drawn/'):
+        folder = os.environ['PYTHONTZPATH'].split(os.pathsep)[0]
+        data = pathlib.Path(folder, zone).read_bytes()
+        if settings['zones'] == 'refused':
+            answer = {{'refused': f'the file {{zone!r}} is no zone the engine reads'}}
+        else:
+            if (data[4:5] != b'\\x00') and data.endswith(b'\\n'):
+                data = data[: data.rindex(b'\\n', 0, len(data) - 1)] + b'\\n\\n'
+            try:
+                tz = zoneinfo.ZoneInfo.from_file(io.BytesIO(data))
+                moment = datetime.datetime.fromtimestamp(request['args']['instant'], tz)
+                answer = {{'returned': moment.strftime(request['args']['format'])}}
+            except Exception:
+                answer = parity_probe._answer(functions, request)
     elif request['name'] in held:
         left = settings['tables'][request['name']]
         entries = []
@@ -247,6 +267,7 @@ def _engine(
     identity: Optional[Mapping[str, str]] = None,
     log: Optional[pathlib.Path] = None,
     tmpdir: Optional[pathlib.Path] = None,
+    zones: str = '',
     code: int = 0,
 ) -> side.Side:
     """Return a stand-in engine that answers for the functions ``listed``.
@@ -275,6 +296,10 @@ def _engine(
         identity: The identity record the side owes and never writes.
         log: File the stand-in writes every request it reads to.
         tmpdir: File the stand-in writes the ``TMPDIR`` it answers under to.
+        zones: How the stand-in reads a drawn zone file otherwise than v1:
+            ``footless``, with the rule of its footer cut, as a reader of
+            zone files with a seeded bug would; ``refused``, not at all;
+            empty for as v1 reads it.
         code: The exit code of a run that answered every request.
 
     """
@@ -322,6 +347,7 @@ def _engine(
         'tables': tables or {},
         'log': f'{log}' if log else '',
         'tmpdir': f'{tmpdir}' if tmpdir else '',
+        'zones': zones,
         'exit': code,
     }
     path = tmp_path / 'standin.json'
@@ -728,6 +754,76 @@ def test_refusal_is_excused_only_outside_the_supported_set(
     assert item.got == {'refused': 'not supported'}
     assert result.report['functions']['quote']['excused'] == 1
     assert result.findings == ()
+
+
+@_needs_git
+@pytest.mark.parametrize(('zones', 'shown'), [('', False), ('footless', True)])
+def test_drawn_zone_file_shows_a_reader_that_drops_its_rule(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    zones: str,
+    shown: bool,
+) -> None:
+    """An engine whose reader of zone files drops a footer's rule shows on drawn files.
+
+    The doctored check of the drawn zone files: both sides read each file
+    from one folder, so an engine that reads them as v1 does shows nothing,
+    and one that misses the rule after the last transition shows the cases
+    of the files whose rule it misses.
+    """
+    second = _engine(tmp_path, engine, named, listed=['strftime'], zones=zones)
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        cases=300,
+        work=tmp_path / 'work',
+    )
+    assert result.findings == ()
+    tally = result.report['functions']['strftime']
+    assert tally['pending'] == {}
+    assert bool(result.differences) is shown
+    for item in result.differences:
+        assert item.case.args['zone'].startswith(f'{tzif.FOLDER}/')
+        assert tzif.read(item.case.args['zone']) is not None
+
+
+@_needs_git
+def test_refusal_of_a_drawn_zone_file_waits_only_in_a_class(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A refusal of a drawn zone file in a class an engine may refuse waits; any other shows.
+
+    The engine refuses every drawn file. A refusal of one in a class it may
+    refuse is counted under the file's classes, with its words and what v1
+    answers there, and is no difference. A refusal of a clean file, or of
+    one whose only class is one v1 raises on, is a difference.
+    """
+    second = _engine(tmp_path, engine, named, listed=['strftime'], zones='refused')
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        cases=300,
+        work=tmp_path / 'work',
+    )
+    assert result.findings == ()
+    tally = result.report['functions']['strftime']
+    assert tally['pending']
+    for classes, counts in tally['pending'].items():
+        assert set(classes.split('+')) - {'offset-day'}
+        assert counts['cases'] == sum(counts['v1'].values())
+        assert counts['cases'] == sum(counts['refusals'].values())
+    assert result.differences
+    for item in result.differences:
+        file = tzif.read(item.case.args['zone'])
+        assert file is not None
+        assert set(file.classes) <= {'offset-day'}
 
 
 @_needs_git

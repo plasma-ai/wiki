@@ -1216,31 +1216,39 @@ cases back. `.python-version` names the interpreter, the line that prints the
 seed prints its version, and the result file records it as `host.python`. Give a
 kind whose values an engine may refuse under registry entry D3 its `judged`
 input, and the judge then decides each refusal; any other refusal is a
-difference. A pattern is judged under the flags of its case, which the parameter
-whose kind is judged as `flags` gives. Where the reference side raised an error
-of `re`'s own on a pattern (`re.error`, `OverflowError`, `RecursionError`), an
-engine that raised agrees whatever type and text it gives, since the words are
-the library's; any other exception, such as the `IndexError` of a replacement
-that names no group, is compared whole. The pattern functions draw from the
-kinds `pattern`, `flags`, `subject`, `replacement`, `user flags` and `texts`.
-Python's backtracking over a pattern that nests repeats takes several times as
-long for each character more, so `subject` and `texts` are drawn beside the
-pattern and cut the text where any reading of it nests repeats, and cut it
-shorter where one repeats what can match the empty text, which the gateway
-refuses; now and then a drawn pattern nests a level either side of a limit the
-judge holds (`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the
-gateway's constants of the same names), so the differential meets both sides of
-each on every pull request. A pattern of v1 the engine answers for has no
-function behind it: its text does, which the reference side runs under `re`
-through `pattern_spans`, and each operation its row of the format map lists,
-those v1 calls on it, is compared in spans and groups. A pattern v1 builds for a
-key needs a row in `PARAMETERS`; the harness builds v1's text for each case from
-the template and the pieces of the format map (`_PIECES` in `parity/probe.py`
-names the piece of each brace), and the engine's answer must state that text. A
-pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant
-a text the pattern takes and run the characters it names, and a pattern no drawn
-case matches is a finding. A change to a rule of the differential changes the
-spec and its test in `parity/tests/test_probe.py` in the same commit.
+difference, unless it waits on a ruling. The zone of `strftime` names a drawn
+zone file four times in ten (`parity/tzif.py`): the run writes the file from its
+key below a zone folder both sides read through `PYTHONTZPATH`, and the key
+names the classes the file is in, the ways the spec lists in which an engine may
+refuse it or v1 raises on it. Until the user rules on those zone files, such an
+answer on a file of a class waits on the ruling, counted under the class, and is
+no difference. A margin an engine starts to enforce gets its class in
+`tzif.CLASSES`, its rule in `tzif._classes` and its row in the spec's table. A
+pattern is judged under the flags of its case, which the parameter whose kind is
+judged as `flags` gives. Where the reference side raised an error of `re`'s own
+on a pattern (`re.error`, `OverflowError`, `RecursionError`), an engine that
+raised agrees whatever type and text it gives, since the words are the
+library's; any other exception, such as the `IndexError` of a replacement that
+names no group, is compared whole. The pattern functions draw from the kinds
+`pattern`, `flags`, `subject`, `replacement`, `user flags` and `texts`. Python's
+backtracking over a pattern that nests repeats takes several times as long for
+each character more, so `subject` and `texts` are drawn beside the pattern and
+cut the text where any reading of it nests repeats, and cut it shorter where one
+repeats what can match the empty text, which the gateway refuses; now and then a
+drawn pattern nests a level either side of a limit the judge holds
+(`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the gateway's constants
+of the same names), so the differential meets both sides of each on every pull
+request. A pattern of v1 the engine answers for has no function behind it: its
+text does, which the reference side runs under `re` through `pattern_spans`, and
+each operation its row of the format map lists, those v1 calls on it, is
+compared in spans and groups. A pattern v1 builds for a key needs a row in
+`PARAMETERS`; the harness builds v1's text for each case from the template and
+the pieces of the format map (`_PIECES` in `parity/probe.py` names the piece of
+each brace), and the engine's answer must state that text. A pattern v1 holds
+whole is put to the texts `inputs.reaching` draws, which plant a text the
+pattern takes and run the characters it names, and a pattern no drawn case
+matches is a finding. A change to a rule of the differential changes the spec
+and its test in `parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal

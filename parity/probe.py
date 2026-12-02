@@ -135,6 +135,11 @@ _SYNTAX = 'JSONDecodeError'
 # options of the repair, each of which a planner sets
 _REPAIRED = 'repaired'
 _OPTIONS = ('title', 'category', 'order')
+# the folder of a run that holds the zone files its cases draw, the first
+# of the search path both sides read zone files on; and a quoted text of a
+# refusal, such as a path, which a count of refusals leaves out
+_ZONES = 'zones'
+_QUOTED = re.compile(r'"[^"]*"')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -319,6 +324,7 @@ class Probe:
         counterparts: Optional[Mapping[str, str]] = None,
         seed: str = '',
         temp: Optional[pathlib.Path] = None,
+        tzpath: str = '',
     ) -> None:
         """Initialize the probe.
 
@@ -338,6 +344,10 @@ class Probe:
                 sides of a run share one, so that a path that climbs out of
                 a tree reaches the same folders on each. ``None`` for the
                 one the side finds by itself.
+            tzpath: The folders a zone file is looked for in, as
+                ``PYTHONTZPATH`` names them; the sides of a run share them, so
+                that a key names one file on each. Empty for those the side
+                finds by itself.
 
         """
         self.item = item
@@ -352,6 +362,8 @@ class Probe:
         del self.env['WIKI_FREEZE_TIME']
         if temp is not None:
             self.env['TMPDIR'] = f'{temp}'
+        if tzpath:
+            self.env['PYTHONTZPATH'] = tzpath
         self._command: tuple[str, ...] = (*item.argv, '_probe')
         if python is not None:
             names = work / 'names.json'
@@ -854,6 +866,10 @@ def run(
     instead: a pattern built for a key needs one, which names the text, the
     key and whatever else the engine builds the pattern from.
 
+    Both sides look for a zone file first in the run's zone folder, where a
+    drawn zone file a case names is written before the case is asked; an
+    answer on such a file that waits on a ruling is counted as pending.
+
     Args:
         reference: The v1 side.
         engine: The second engine, or ``None``.
@@ -902,8 +918,16 @@ def run(
     work.mkdir(parents=True)
     temp = work / 'temp'
     temp.mkdir()
+    zones = work / _ZONES
+    zones.mkdir()
+    tzpath = os.pathsep.join((f'{zones}', _search_path(python)))
     folder = work / reference.name
-    scripted = {'python': python, 'counterparts': behind, 'temp': temp}
+    scripted = {
+        'python': python,
+        'counterparts': behind,
+        'temp': temp,
+        'tzpath': tzpath,
+    }
     expecting = Probe(reference, work=folder, **scripted, seed=_SEEDS[0])
     known = expecting.listing()
     findings: set[Finding] = set(loaded(named, expecting.library()))
@@ -913,7 +937,7 @@ def run(
         answering = Probe(reference, work=folder, **scripted, seed=_SEEDS[1])
         listed = answering.listing()
     else:
-        answering = Probe(engine, work=work / engine.name, temp=temp)
+        answering = Probe(engine, work=work / engine.name, temp=temp, tzpath=tzpath)
         listed = answering.listing()
         found, waiting = hold(
             listed, known, named, routes=routes or {}, every=every, crates=crates
@@ -1006,6 +1030,7 @@ def run(
             'unheld': 0,
             'excused': 0,
             'unasked': 0,
+            'pending': {},
             'differences': 0,
         }
         functions[name] = tally
@@ -1042,7 +1067,7 @@ def run(
                 (case for case in given if case.name == name),
             )
             found, shown = _compare(
-                stream,
+                _written(stream, kinds, zones),
                 expecting,
                 answering,
                 text=True,
@@ -1067,7 +1092,7 @@ def run(
                 (case for case in given if case.name == name),
             )
             found, shown = _compare(
-                stream,
+                _written(stream, kinds, zones),
                 expecting,
                 answering,
                 text=engine is not None,
@@ -1268,6 +1293,8 @@ def _compare(
                 continue
             if _unparsed(got, expected, kinds):
                 tally['excused'] += 1
+                continue
+            if _pending(case, kinds, expected, got, tally):
                 continue
             if ('refused' in got) and _outside(case, kinds, judge):
                 tally['excused'] += 1
@@ -1852,6 +1879,80 @@ def _unparsed(
     if not any(kind.worded == 'json' for kind in kinds.values()):
         return False
     return got.get('raised') == expected.get('raised') == _SYNTAX
+
+
+def _search_path(python: pathlib.Path) -> str:
+    """Return the folders the interpreter ``python`` looks for a zone file in where ``PYTHONTZPATH`` is not set."""
+    found = subprocess.run(
+        [
+            f'{python}',
+            '-c',
+            'import sysconfig; print(sysconfig.get_config_var("TZPATH") or "")',
+        ],
+        capture_output=True,
+        encoding='utf-8',
+        check=True,
+    )
+    return found.stdout.strip()
+
+
+def _written(
+    cases: Iterable[Case], kinds: Mapping[str, Kind], zones: pathlib.Path
+) -> Iterator[Case]:
+    """Yield each case once the drawn zone files it names are written below ``zones``."""
+    for case in cases:
+        for parameter, kind in kinds.items():
+            if kind.zone_file is None:
+                continue
+            file = kind.zone_file(case.args.get(parameter))
+            if file is None:
+                continue
+            path = zones / case.args[parameter]
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(file.data)
+        yield case
+
+
+def _pending(
+    case: Case,
+    kinds: Mapping[str, Kind],
+    expected: Mapping[str, Any],
+    got: Mapping[str, Any],
+    tally: dict[str, Any],
+) -> bool:
+    """Return whether an answer on a drawn zone file waits on a ruling, and count it.
+
+    The rulings on the zone files an engine refuses where ``zoneinfo`` reads
+    them, and on the errors v1 raises on a zone file, are pending: an
+    engine's refusal of a file in a class it may refuse, and an error v1
+    raises on a file in a class v1 raises on, are no difference until then.
+    Each is counted under the classes of the file, with the words of the
+    refusal, its quoted texts left out, and with what v1 answers there. A
+    refusal of a drawn file in no such class is a difference.
+    """
+    for parameter, kind in kinds.items():
+        if kind.zone_file is None:
+            continue
+        file = kind.zone_file(case.args[parameter])
+        if (file is None) or not file.pends(expected, got):
+            continue
+        counts = tally['pending'].setdefault(
+            '+'.join(file.classes),
+            {'cases': 0, 'v1': {'value': 0, 'null': 0, 'raised': 0}, 'refusals': {}},
+        )
+        counts['cases'] += 1
+        if 'raised' in expected:
+            counts['v1']['raised'] += 1
+        elif expected.get('returned') is None:
+            counts['v1']['null'] += 1
+        else:
+            counts['v1']['value'] += 1
+        if 'refused' in got:
+            words = _QUOTED.sub('""', f'{got["refused"]}')
+            counts['refusals'][words] = counts['refusals'].get(words, 0) + 1
+        return True
+    return False
 
 
 def _outside(case: Case, kinds: Mapping[str, Kind], judge: Optional[Judge]) -> bool:

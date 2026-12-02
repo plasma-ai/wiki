@@ -2187,6 +2187,21 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         count = sum(tally[key] for tally in functions.values())
         if count:
             print(f'{_PROBE}: {count:,} cases {key}')
+    # the cases of drawn zone files that wait on a ruling, under each class
+    pending: dict[str, int] = {}
+    for tally in functions.values():
+        for classes, counts in tally['pending'].items():
+            for name in classes.split('+'):
+                pending[name] = pending.get(name, 0) + counts['cases']
+    if pending:
+        count = sum(
+            counts['cases']
+            for tally in functions.values()
+            for counts in tally['pending'].values()
+        )
+        print(f'{_PROBE}: {count:,} cases pending a ruling, by class of zone file:')
+        for name in sorted(pending, key=lambda name: (-pending[name], name)):
+            print(f'  {name}: {pending[name]:,}')
     # each function that differs, with the first of its differences
     shown: dict[str, list[probe.Difference]] = {}
     for item in result.differences:
