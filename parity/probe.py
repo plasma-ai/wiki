@@ -50,7 +50,8 @@ GENERATED = 'generated'
 CORPUS = 'corpus'
 TABLES = 'tables'
 GIVEN = 'given'
-SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN)
+UNSET = 'unset'
+SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN, UNSET)
 
 # the hash seeds the reference side answers under: the first gives what is
 # expected, and with no second engine the second is compared with it
@@ -140,6 +141,9 @@ _OPTIONS = ('title', 'category', 'order')
 # refusal, such as a path, which a count of refusals leaves out
 _ZONES = 'zones'
 _QUOTED = re.compile(r'"[^"]*"')
+# how many of the first drawn cases of a function that takes a zone are
+# asked again where `PYTHONTZPATH` is not set
+_UNSET = 1_000
 
 
 @dataclasses.dataclass(frozen=True)
@@ -868,7 +872,11 @@ def run(
 
     Both sides look for a zone file first in the run's zone folder, where a
     drawn zone file a case names is written before the case is asked; an
-    answer on such a file that waits on a ruling is counted as pending.
+    answer on such a file that waits on a ruling is counted as pending. The
+    first drawn cases of a function that takes a zone and name no drawn
+    file are asked again of two probes where ``PYTHONTZPATH`` is not set,
+    as cases of :data:`UNSET`, which hold an engine's own search path to
+    the folders the interpreter is built with.
 
     Args:
         reference: The v1 side.
@@ -1100,6 +1108,28 @@ def run(
                 judge=judge,
                 tally=tally,
             )
+            # ask again where the variable is not set, so that each side looks
+            # for a zone on its own search path
+            if (engine is not None) and any(kind.zone_file for kind in kinds.values()):
+                unset = work / UNSET / name
+                again, shown_again = _compare(
+                    _unset(name, kinds, seeds, count=min(cases, _UNSET), seed=seed),
+                    Probe(
+                        reference,
+                        work=unset / reference.name,
+                        python=python,
+                        counterparts=behind,
+                        temp=temp,
+                        seed=_SEEDS[0],
+                    ),
+                    Probe(engine, work=unset / engine.name, temp=temp),
+                    text=True,
+                    kinds=kinds,
+                    judge=judge,
+                    tally=tally,
+                )
+                found.extend(again)
+                shown.extend(shown_again)
         else:
             continue
         findings.update(found)
@@ -1669,6 +1699,24 @@ def _generated(
     for number in range(count):
         args = _drawn(generator, kinds, known, {})
         yield Case(name=name, args=args, source=GENERATED, origin=f'draw {number}')
+
+
+def _unset(
+    name: str,
+    kinds: Mapping[str, Kind],
+    known: Mapping[str, Sequence[Any]],
+    *,
+    count: int,
+    seed: int,
+) -> Iterator[Case]:
+    """Yield the cases of the first ``count`` drawn for ``name`` that name no drawn zone file, as cases of :data:`UNSET`."""
+    for case in _generated(name, kinds, known, count=count, seed=seed):
+        if not any(
+            (kind.zone_file is not None)
+            and (kind.zone_file(case.args[parameter]) is not None)
+            for parameter, kind in kinds.items()
+        ):
+            yield dataclasses.replace(case, source=UNSET)
 
 
 def _pooled(

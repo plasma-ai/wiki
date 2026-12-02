@@ -33,6 +33,7 @@ __all__ = [
     'CLASSES',
     'CLEAN',
     'FOLDER',
+    'PENDING',
     'RAISING',
     'File',
     'draw',
@@ -99,6 +100,11 @@ CLASSES = {
 #: where an engine answers otherwise: every other class is one of a file an
 #: engine may refuse
 RAISING = frozenset({'offset-day', 'damaged'})
+#: the classes whose answers wait on the user's rulings on zone files: those
+#: an engine refuses where `zoneinfo` reads them or where its own reader of
+#: TZif data refuses them, and the errors v1 raises on a zone file; each
+#: holds a release until it is ruled an excuse or a difference
+PENDING = frozenset(CLASSES)
 
 # the seconds of a day and of a year of 365 days, the days of each month of
 # such a year, and the margins of a rule's dates and of its first change
@@ -107,9 +113,13 @@ _YEAR = 365 * _DAY
 _MONTHS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _RULE_MARGIN = 3 * _DAY
 _TRANSITION_MARGIN = 4 * _DAY
-# the last transition the engine reads, 400 years before its last instant;
-# the first, 2**63 - 1 seconds before the last instant `datetime` holds
-_LATE = 253_402_207_200 - 146_097 * _DAY
+# the last instant the engine's own instants reach, which it reads an
+# instant past 400 years before; the last transition it reads, 400 years
+# before that instant; and the first, 2**63 - 1 seconds before the last
+# instant `datetime` holds
+_REACHED = 253_402_207_200
+_CYCLE = 146_097 * _DAY
+_LATE = _REACHED - _CYCLE
 _EARLY = -(2**63) + 253_402_300_799
 # the first and the last instant `datetime` holds, and the offset past which
 # the engine's reader refuses a type
@@ -189,14 +199,16 @@ class File:
     def pends(self: File, expected: Mapping[str, Any], got: Mapping[str, Any]) -> bool:
         """Return whether an engine's answer ``got`` waits on the ruling on a class of the file.
 
-        A refusal does where the file is in a class an engine may refuse,
-        every class but ``offset-day``; and an error v1 raises, ``expected``,
-        does where the file is in a class of :data:`RAISING`.
+        A refusal does where the file is in a pending class an engine may
+        refuse, any of :data:`PENDING` but ``offset-day``; and an error v1
+        raises, ``expected``, does where the file is in a pending class of
+        :data:`RAISING`.
         """
+        pending = set(self.classes) & PENDING
         if 'refused' in got:
-            return bool(set(self.classes) - {'offset-day'})
+            return bool(pending - {'offset-day'})
         if 'raised' in expected:
-            return bool(set(self.classes) & RAISING)
+            return bool(pending & RAISING)
         return False
 
 
@@ -298,10 +310,11 @@ def instants(key: str) -> tuple[int, ...]:
     """Return the instants a case of the drawn file ``key`` is put to.
 
     They lie around each transition and each change of its rule in a few
-    years, before the first transition and at the edges of ``datetime``.
+    years, before the first transition and at the edges of ``datetime``,
+    and they hold every instant of :func:`near`.
     """
     zone = _zone(_number(key))
-    found = {_FIRST - 1, _FIRST, 0, _LAST, _LAST + 1}
+    found = {_FIRST - 1, _FIRST, 0, _LAST, _LAST + 1, *near(key)}
     transitions = _transitions(zone)
     for instant, _ in transitions:
         found.update(instant + moment for moment in _AROUND)
@@ -319,31 +332,117 @@ def instants(key: str) -> tuple[int, ...]:
 
 
 def near(key: str) -> tuple[int, ...]:
-    """Return the instants around the last transition of the drawn file ``key`` and its rule's first change after it.
+    """Return the instants where the readers of the drawn file ``key`` part most often.
 
-    There the transitions give way to the rule, where the readers of a zone
-    file part most often. Empty for a file with no transition.
+    Those are the instants around its last transition and its rule's first
+    change after it, where the transitions give way to the rule; and those
+    of each margin the file stands near: past the last instant the engine
+    reaches, up to its last transition 400 years on; before the transition
+    after a first one near the 64-bit bound; and, for a rule whose dates
+    come near an end of the year, each other or 29 February, the hours in
+    which the local year and the year in UTC differ, and the day after
+    each change of a leap year (:func:`_margins`). Empty for a file with no
+    transition and no rule.
     """
     zone = _zone(_number(key))
     transitions = _transitions(zone)
-    if not transitions:
-        return ()
-    last = transitions[-1][0]
-    found = {last + moment for moment in _AROUND}
     rule = _parse(zone.footer) if _wide(zone) else None
+    found: set[int] = set()
+    if transitions:
+        last = transitions[-1][0]
+        found.update(last + moment for moment in _AROUND)
+        if (rule is not None) and rule.dates:
+            following = [change for change in _around(rule, last) if change > last]
+            if following:
+                change = min(following)
+                found.update(change + moment for moment in _AROUND)
+                # and instants spread from the last transition to that change,
+                # and from it over the time a clock set back by the rule repeats
+                for start, span in ((last, change - last), (change, _SPREAD)):
+                    found.update(_spread(start, span))
+        # an instant past the engine's last reads 400 years before, where a
+        # last transition after that earlier instant has not yet come
+        if last > _LATE - _DAY:
+            end = min(last + _CYCLE, _LAST)
+            found.update({_REACHED + 1, end - 1, end, end + 1})
+            found.update(_spread(_REACHED, end - _REACHED))
+        # the local times the transition after the first repeats, which
+        # `zoneinfo` looks up in the other fold where its sums wrap
+        if (transitions[0][0] < _EARLY + _DAY) and (len(transitions) > 1):
+            second = transitions[1][0]
+            found.update(second + moment for moment in _AROUND)
+            found.update(_spread(second - _SPREAD, _SPREAD))
+    # a rule alone changes the clock in a leap year and the year after it,
+    # and after the last transition it governs the years that follow
     if (rule is not None) and rule.dates:
-        following = [change for change in _around(rule, last) if change > last]
-        if following:
-            change = min(following)
-            found.update(change + moment for moment in _AROUND)
-            # and instants spread from the last transition to that change, and
-            # from it over the time a clock set back by the rule repeats
-            for start, span in ((last, change - last), (change, _SPREAD)):
-                found.update(start + span * part // _PARTS for part in range(1, _PARTS))
+        years = (2024, 2025)
+        if transitions:
+            year = min(_year(transitions[-1][0]), 9995)
+            years = (year + 1, year + 2)
+        else:
+            for year in years:
+                for change in _changes(rule, year):
+                    found.update(change + moment for moment in _AROUND)
+        found.update(_margins(rule, years))
     return tuple(sorted(found))
 
 
 # ------ helper functions
+
+
+def _spread(start: int, span: int) -> set[int]:
+    """Return the instants that cut ``span`` seconds from ``start`` in :data:`_PARTS` parts."""
+    return {start + span * part // _PARTS for part in range(1, _PARTS)}
+
+
+def _margins(rule: _Rule, years: Sequence[int]) -> set[int]:
+    """Return the instants of ``years`` around the margins the dates of a rule come near.
+
+    Where a date comes within four days of an end of the year or of the
+    other date, they are the hours of a year's start in which the local
+    year and the year in UTC differ, either of which a reader may take the
+    rule's dates from. The starts are the first two, in the 28 years from
+    ``years`` on in which the weekdays of the calendar repeat, that a change
+    comes within four days of or that daylight time runs across in one of
+    the years it parts and not in the other; or else those of ``years``.
+    Where a date is a day of the year from ``J58`` to ``J60``, they are the
+    day after each change of the next leap year, which holds 29 February.
+    """
+    found: set[int] = set()
+    edges = [_span(date) for date in rule.dates if date.form != 'n']
+    close = (len(edges) == 2) and not (
+        (edges[0][1] + _TRANSITION_MARGIN < edges[1][0])
+        or (edges[1][1] + _TRANSITION_MARGIN < edges[0][0])
+    )
+    if close or any(
+        (earliest < _TRANSITION_MARGIN) or (latest > _YEAR - _TRANSITION_MARGIN)
+        for earliest, latest in edges
+    ):
+        starts: dict[int, None] = {}
+        for year in range(years[0], min(years[0] + 28, 9997)):
+            changes, following = _changes(rule, year), _changes(rule, year + 1)
+            if (changes[0] < changes[1]) != (following[0] < following[1]):
+                starts[_start(year + 1)] = None
+            for change in changes:
+                for start in (_start(year), _start(year + 1)):
+                    if abs(change - start) < _TRANSITION_MARGIN:
+                        starts[start] = None
+        for start in list(starts)[:2] or [_start(year) for year in years]:
+            found.update({start - 1, start, start + 1})
+            for offset in _offsets(rule):
+                found.update(_spread(start - offset, offset))
+    if any((date.form == 'J') and (58 <= date.numbers[0] <= 60) for date in rule.dates):
+        leap = next(
+            year for year in range(years[0], years[0] + 8) if calendar.isleap(year)
+        )
+        for change in _changes(rule, leap):
+            found.update(_spread(change, _DAY))
+    return found
+
+
+def _start(year: int) -> int:
+    """Return the instant ``year`` starts at in UTC."""
+    return _local(_Date('n', (0,), 0), year)
 
 
 def _number(key: str) -> int:
@@ -362,16 +461,17 @@ def _file(number: int) -> File:
 def _zone(number: int) -> _Zone:
     """Return the parts of the drawn file of ``number``.
 
-    A third is a rule alone, from the whole grammar an engine reads or a
-    sound one, now and then at a margin of its dates; most of the rest are
-    transitions and types, with a footer they agree with or not; and some
-    stand at one margin each. One in twenty is cut or has a byte changed.
+    Three in ten are a rule alone, from the whole grammar an engine reads or
+    a sound one, now and then at a margin of its dates; four in ten are
+    transitions and types, with a footer they agree with or not; and three
+    in ten stand at one margin each. One in twenty is cut or has a byte
+    changed.
     """
     generator = random.Random(number)
     drawn = generator.random()
     if drawn < 0.3:
         zone = _ruled(generator)
-    elif drawn < 0.8:
+    elif drawn < 0.7:
         zone = _transitioned(generator)
     else:
         zone = _edged(generator)
@@ -386,7 +486,24 @@ def _zone(number: int) -> _Zone:
 
 
 def _ruled(generator: random.Random) -> _Zone:
-    """Draw a zone of a rule alone, with one type and no transition."""
+    """Draw a zone of no transition: a rule alone, with one type.
+
+    Now and then it has no rule and two or three types, of which
+    ``zoneinfo`` reads the last at every instant, and RFC 8536 the first.
+    """
+    if generator.random() < 0.1:
+        offsets = generator.sample(_OFFSETS, generator.randint(2, 3))
+        types = tuple(
+            (offset, generator.choice(_DAYLIGHT), generator.choice(_NAMES))
+            for offset in offsets
+        )
+        version = generator.choice((_VERSION_1, b'2', b'3'))
+        return _Zone(
+            versions=(version, version),
+            transitions=(),
+            types=types,
+            indicators=_indicators(generator),
+        )
     drawn = generator.random()
     if drawn < 0.5:
         footer = _wild(generator)
@@ -454,13 +571,38 @@ def _edged(generator: random.Random) -> _Zone:
     transitions = list(zone.transitions)
     types = list(zone.types)
     if edge == 0:
-        # a last transition about 400 years before the last instant
+        # a last transition a second before the last the engine reads, or at
+        # it; or past it by up to the hours from the engine's last instant to
+        # the last of `datetime`, where an instant read 400 years before
+        # comes before the transition; to a type of another offset than the
+        # one before
+        if step == 1:
+            step = generator.randint(1, _LAST - _REACHED)
         transitions[-1] = (_LATE + step, transitions[-1][1])
         transitions = _sorted(transitions)
+        rule = _parse(zone.footer) if zone.footer else None
+        if rule is not None:
+            transitions = _agreeing(generator, rule, types, transitions, near=True)
+        last = transitions[-1]
+        before = types[transitions[-2][1]] if len(transitions) > 1 else types[0]
+        if before[0] == types[last[1]][0]:
+            types.append((types[last[1]][0] + 3_600, 0, 'PRE'))
+            transitions.insert(-1, (last[0] - 10**6, len(types) - 1))
     elif edge == 1:
-        # a first transition near the 64-bit bound
-        transitions[0] = (_EARLY + step, transitions[0][1])
-        transitions = _sorted(transitions)
+        # a first transition a second after the 64-bit bound, or at it; or
+        # down at the least instant 64 bits hold, where the sums of
+        # `zoneinfo` wrap and it looks the local times the next transition
+        # repeats up in the other fold; to a type an hour or two ahead of the
+        # next one
+        first = _EARLY + step
+        if step == -1:
+            first = -(2**63) + generator.choice((0, 1, 3_600))
+        if len(transitions) < 2:
+            later = max(transitions[0][0], 0) + 10**6
+            transitions.append((later, transitions[0][1]))
+        following = types[transitions[1][1]][0]
+        types.append((following + generator.choice((3_600, 7_200)), 0, 'LMT'))
+        transitions[0] = (first, len(types) - 1)
     elif edge == 2:
         # a rule whose first change falls four days after the last
         # transition, a second either side, or sooner; and now and then a
@@ -513,13 +655,23 @@ def _edged(generator: random.Random) -> _Zone:
         offset = (margin - 1 + max(step, 0)) * generator.choice((-1, 1))
         types.append((offset, 0, 'FAR'))
         transitions.append((transitions[-1][0] + 10**6, len(types) - 1))
-    else:
+    elif generator.random() < 0.5:
         # a transition one second either side of the one before it
         if len(transitions) < 2:
             transitions.append((transitions[0][0], transitions[0][1]))
         at = generator.randrange(1, len(transitions))
         instant = transitions[at - 1][0] + step
         transitions[at] = (instant, transitions[at][1])
+    else:
+        # two last transitions, the second below the first, each to an offset
+        # that far above the one before: the wall-clock times stay in order,
+        # and only the instants are out of it
+        gap = generator.choice((1, 1_800, 3_600, 7_200))
+        offset = types[transitions[-1][1]][0]
+        start = transitions[-1][0] + 10**6
+        types.extend([(offset + gap, 0, 'ONE'), (offset + 2 * gap, 0, 'TWO')])
+        transitions.extend([(start, len(types) - 2), (start - gap, len(types) - 1)])
+        zone = dataclasses.replace(zone, footer='')
     if zone.versions[0] == _VERSION_1 and edge in (0, 1, 2):
         zone = dataclasses.replace(zone, versions=(b'2', b'2'))
     return dataclasses.replace(zone, transitions=tuple(transitions), types=tuple(types))
@@ -659,9 +811,10 @@ def _marginal(generator: random.Random) -> _Rule:
         # a date three days before the year ends
         end = _Date('J', (362,), -step)
     elif edge == 2:
-        # two dates three days apart
+        # two dates three days apart: `J100` spans two days, so a later date
+        # four days on reads from a time past midnight
         start = _Date('J', (100,), 0)
-        end = _Date('J', (103,), step)
+        end = _Date('J', (104,), step)
     elif edge == 3:
         # a zero-based day
         start = _Date('n', (generator.randint(1, 364),), 7_200)

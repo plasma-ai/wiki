@@ -1208,8 +1208,9 @@ tests = []
   `--registered` says that side `b` is a second engine. The self-check and its
   doctored checks run one engine and fail the same way.
 - **Release.** `python -m parity registry --release` also exits 1 while an entry
-  is proposed, or names no test where tests check it. Without `--release` the
-  command prints the same lines and they do not fail it.
+  is proposed, or names no test where tests check it, or while a class of drawn
+  zone file waits on a ruling (Function Differential, Pending). Without
+  `--release` the command prints the same lines and they do not fail it.
 
 ### Classifiers
 
@@ -2874,12 +2875,16 @@ turns on something its arguments do not hold shows as a difference.
   `zoneinfo` does. A run sets it for both sides, to its zone folder (Zone Files,
   below) and then the folders the reference side's interpreter is built with, so
   both sides read one file for a key; a key no folder holds a file of is a
-  refusal, which the judge excuses where it finds no such file either. An engine
-  may also refuse a zone file that `zoneinfo` reads otherwise than RFC 8536: one
-  whose first header is of version 1 by the digit `1`, where `zoneinfo` reads
-  the first block, or whose second header is of a version below 2 over a footer
-  that holds a rule, which `zoneinfo` does not read; one whose first local time
-  type is daylight time while a later type that is not has another offset, which
+  refusal, which the judge excuses where it finds no such file either. The first
+  1,000 drawn cases of `strftime` that name no drawn zone file are asked again
+  of two probes where the variable is not set, as cases of the source `unset`,
+  so an engine's own search path is held to the folders the interpreter is built
+  with, as a user who does not set the variable meets it. An engine may also
+  refuse a zone file that `zoneinfo` reads otherwise than RFC 8536: one whose
+  first header is of version 1 by the digit `1`, where `zoneinfo` reads the
+  first block, or whose second header is of a version below 2 over a footer that
+  holds a rule, which `zoneinfo` does not read; one whose first local time type
+  is daylight time while a later type that is not has another offset, which
   `zoneinfo` reads in two ways at once before its first transition; one with a
   transition that sets the clock back by more than the time since the one before
   it, or with two in a row that set it back where the local times the first
@@ -2916,13 +2921,32 @@ turns on something its arguments do not hold shows as a difference.
   zero-based day and `J59` among them, and times to a week either way. Now and
   then a part stands a second either side of a margin at which an engine may
   refuse the file, as Timestamps lists them, or one at which v1 raises, a type a
-  day from UTC; and one file in twenty is cut short or has a byte changed. The
-  key `Drawn/<classes>/<number>` names the file whole: the run writes it from
-  the number below its zone folder before the case is asked, and the classes are
+  day from UTC; and one file in twenty is cut short or has a byte changed. Where
+  `zoneinfo` misreads a file only some way past a margin, the far side is drawn
+  there: a last transition up to 26 hours past the 400-year bound, to another
+  offset than the type before it; a first transition at the least instants 64
+  bits hold, to a type an hour or two ahead of the next transition's; two
+  transitions out of order whose offsets keep the wall-clock times in order, so
+  the file is in `descending` alone; and dates of a rule four days apart from a
+  time past midnight. A file of no transition and no rule now and then has two
+  or three types of other offsets, of which `zoneinfo` reads the last and RFC
+  8536 the first; an engine follows `zoneinfo` there. The key
+  `Drawn/<classes>/<number>` names the file whole: the run writes it from the
+  number below its zone folder before the case is asked, and the classes are
   those of the table below that the file is in, joined by `+`, or `clean`. A key
   whose classes are not its file's names no drawn file. An instant drawn beside
   a drawn file lies, four times in five, around one of its transitions or a
-  change of its rule, at the edges of `datetime`, or at the epoch.
+  change of its rule, at the edges of `datetime`, or at the epoch; or where
+  `zoneinfo` misreads the file past a margin: past the last instant the engine
+  reaches, before the transition after a first one near the 64-bit bound, in the
+  hours of a year's start in which the local year and the year in UTC differ for
+  a rule whose dates come near an end of the year or each other, and the day
+  after a change of a leap year for a rule of `J58` to `J60`. A test puts a file
+  of each class `zoneinfo` reads otherwise to the reference interpreter's
+  `zoneinfo` at those instants, and holds it to misread one of them, so an
+  engine that reads a class as RFC 8536 does differs there; a clean file it
+  holds to misread none. A `descending` file has no reading by RFC 8536 to hold
+  it to; it is held by the seeded bugs of the engine's reader alone.
 
   | Class              | The file                                                                                          |
   | ------------------ | ------------------------------------------------------------------------------------------------- |
@@ -2947,17 +2971,21 @@ turns on something its arguments do not hold shows as a difference.
   | `damaged`          | Bytes are cut from its end or changed.                                                            |
 
 - **Pending.** Two rulings on zone files are pending: on the files an engine
-  refuses where `zoneinfo` reads them, and on the errors v1 raises on a zone
-  file. Until they land, a case of a drawn file whose classes the rulings cover
-  is no difference: a refusal, where the file is in a class other than
-  `offset-day`, and an error the reference side raised where the engine answers
-  otherwise, where the file is in `offset-day` or `damaged`. Each such case is
-  counted under the classes of its file (`pending`), with the words of each
-  refusal, its quoted texts left out, and whether v1 answers a value, null or an
-  error there, and the run prints how many cases each class holds. A refusal of
-  a drawn file in no such class is a difference. Once the rulings land, each
-  class becomes an excuse of the registry, with the judge's check of the file,
-  or a difference.
+  refuses where `zoneinfo` reads them, and every file its own reader of TZif
+  data refuses, whether `zoneinfo` reads it or not; and on the errors v1 raises
+  on a zone file. The first covers two cases where v1 answers null and does not
+  raise: a rule that spells an offset of 25 hours or more (`rule-unread`), which
+  `zoneinfo` refuses, and some `damaged` files. Until they land, a case of a
+  drawn file whose classes the rulings cover is no difference: a refusal, where
+  the file is in a class other than `offset-day`, and an error the reference
+  side raised where the engine answers otherwise, where the file is in
+  `offset-day` or `damaged`. Each such case is counted under the classes of its
+  file (`pending`), with the words of each refusal, its quoted texts left out,
+  and whether v1 answers a value, null or an error there, and the run prints how
+  many cases each class holds. A refusal of a drawn file in no such class is a
+  difference. Once the rulings land, each class becomes an excuse of the
+  registry, with a check of the file, or a difference; until then each holds a
+  release (Registry, Release).
 
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
@@ -3132,12 +3160,13 @@ turns on something its arguments do not hold shows as a difference.
   (`exit`), and a format test of v1 that does not pass.
 
 - **Result.** `<out>/probe.json` holds the sides, the seed, and for each
-  function its two paths, its cases by source, and how many were unheld,
-  excused, not asked and different, the cases pending under each set of classes
-  of a zone file, and for a pattern also its operations and how many cases held
-  a match; what waits; the corpora read; the findings; and up to twenty
-  differences of each function, each with its case and both answers.
-  `--name NAME` (repeatable) compares those functions alone. The command exits 0
-  when there is no difference and no finding and then removes its work folder, 1
-  when there is one, and 2 on a function `--name` gives that the second side
-  does not answer for, on `--every` with no engine, and where `replay` does.
+  function its two paths, its cases by source (`unset` among them, Timestamps),
+  and how many were unheld, excused, not asked and different, the cases pending
+  under each set of classes of a zone file, and for a pattern also its
+  operations and how many cases held a match; what waits; the corpora read; the
+  findings; and up to twenty differences of each function, each with its case
+  and both answers. `--name NAME` (repeatable) compares those functions alone.
+  The command exits 0 when there is no difference and no finding and then
+  removes its work folder, 1 when there is one, and 2 on a function `--name`
+  gives that the second side does not answer for, on `--every` with no engine,
+  and where `replay` does.

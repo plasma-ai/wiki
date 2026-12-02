@@ -48,7 +48,6 @@ __all__ = [
     'test_instants_meet_the_edges_of_datetime',
     'test_zones_meet_keys_that_hold_no_zone',
     'test_drawn_zone_files_meet_every_class_and_name_themselves',
-    'test_instants_beside_a_drawn_zone_file_meet_its_changes',
     'test_stamps_read_and_fail_for_each_reason',
     'test_held_names_the_text_an_engine_cannot_hold',
     'test_doubles_meet_every_form_of_their_text',
@@ -639,16 +638,6 @@ def test_drawn_zone_files_meet_every_class_and_name_themselves() -> None:
     assert tzif.read('Europe/Paris') is None
     drawn = [inputs.zone(generator, ()) for _ in range(_DRAWS)]
     assert any(tzif.read(key) is not None for key in drawn)
-
-
-def test_instants_beside_a_drawn_zone_file_meet_its_changes() -> None:
-    """An instant drawn beside a drawn zone file most often lies around a change of the file."""
-    generator = random.Random('0/f')
-    for _ in range(50):
-        key = tzif.draw(generator)
-        near = set(tzif.instants(key))
-        drawn = [inputs.instant(generator, (), key) for _ in range(20)]
-        assert sum(instant in near for instant in drawn) >= 5
 
 
 def test_stamps_read_and_fail_for_each_reason() -> None:

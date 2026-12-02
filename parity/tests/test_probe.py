@@ -43,7 +43,7 @@ __all__ = [
     'test_engine_that_dies_shows_the_case_and_answers_the_rest',
     'test_engine_that_dies_often_is_not_asked_the_rest',
     'test_refusal_is_excused_only_outside_the_supported_set',
-    'test_drawn_zone_file_shows_a_reader_that_drops_its_rule',
+    'test_zone_files_show_an_engine_that_reads_them_otherwise',
     'test_refusal_of_a_drawn_zone_file_waits_only_in_a_class',
     'test_syntax_error_of_json_is_held_without_its_words',
     'test_request_an_engine_does_not_take_is_a_finding',
@@ -98,9 +98,10 @@ __all__ = [
 # what it lists for the pattern, the text it runs or builds and the
 # operations it answers, `log` a file it writes every request to, `tmpdir` a
 # file it writes the `TMPDIR` it answers under to, `zones` how it reads a
-# drawn zone file otherwise (`footless`, with the rule of its footer cut, or
-# `refused`, not at all), and `exit` the code it ends with once it has
-# answered every request
+# zone file otherwise (`footless`, a drawn one with the rule of its footer
+# cut; `refused`, a drawn one not at all; `pathless`, any where
+# `PYTHONTZPATH` is not set, on a search path that holds none), and `exit`
+# the code it ends with once it has answered every request
 _STANDIN = """
 import datetime, io, json, os, pathlib, sys, unicodedata, zoneinfo
 sys.path.insert(0, {plugins!r})
@@ -118,6 +119,8 @@ if sys.argv[3:] == ['--list']:
         print(json.dumps({{'name': name, 'rust': settings['listed'][name]}}))
     sys.exit(0)
 functions = parity_probe._functions(pathlib.Path(settings['names']))
+if (settings['zones'] == 'pathless') and ('PYTHONTZPATH' not in os.environ):
+    zoneinfo.reset_tzpath(to=[])
 if settings['tmpdir']:
     pathlib.Path(settings['tmpdir']).write_text(os.environ.get('TMPDIR', ''))
 held = {{
@@ -142,7 +145,7 @@ for line in sys.stdin.buffer:
     zone = request['args'].get('zone') if request['name'] == 'strftime' else None
     if edit is not None:
         answer = edit
-    elif settings['zones'] and isinstance(zone, str) and zone.startswith('Drawn/'):
+    elif (settings['zones'] in ('footless', 'refused')) and isinstance(zone, str) and zone.startswith('Drawn/'):
         folder = os.environ['PYTHONTZPATH'].split(os.pathsep)[0]
         data = pathlib.Path(folder, zone).read_bytes()
         if settings['zones'] == 'refused':
@@ -296,10 +299,12 @@ def _engine(
         identity: The identity record the side owes and never writes.
         log: File the stand-in writes every request it reads to.
         tmpdir: File the stand-in writes the ``TMPDIR`` it answers under to.
-        zones: How the stand-in reads a drawn zone file otherwise than v1:
-            ``footless``, with the rule of its footer cut, as a reader of
-            zone files with a seeded bug would; ``refused``, not at all;
-            empty for as v1 reads it.
+        zones: How the stand-in reads a zone file otherwise than v1:
+            ``footless``, a drawn one with the rule of its footer cut, as a
+            reader of zone files with a seeded bug would; ``refused``, a
+            drawn one not at all; ``pathless``, any where ``PYTHONTZPATH``
+            is not set, on a search path that holds none, as an engine whose
+            own search path is wrong would; empty for as v1 reads it.
         code: The exit code of a run that answered every request.
 
     """
@@ -757,20 +762,25 @@ def test_refusal_is_excused_only_outside_the_supported_set(
 
 
 @_needs_git
-@pytest.mark.parametrize(('zones', 'shown'), [('', False), ('footless', True)])
-def test_drawn_zone_file_shows_a_reader_that_drops_its_rule(
+@pytest.mark.parametrize(
+    ('zones', 'shown'),
+    [('', ''), ('footless', probe.GENERATED), ('pathless', probe.UNSET)],
+)
+def test_zone_files_show_an_engine_that_reads_them_otherwise(
     tmp_path: pathlib.Path,
     engine: side.Side,
     named: formatmap.Map,
     zones: str,
-    shown: bool,
+    shown: str,
 ) -> None:
-    """An engine whose reader of zone files drops a footer's rule shows on drawn files.
+    """An engine that reads a zone file otherwise than v1 shows on the cases that meet it.
 
-    The doctored check of the drawn zone files: both sides read each file
-    from one folder, so an engine that reads them as v1 does shows nothing,
-    and one that misses the rule after the last transition shows the cases
-    of the files whose rule it misses.
+    The doctored checks of the zone files: both sides read each drawn file
+    from one folder, so an engine that reads them as v1 does shows nothing;
+    one that misses the rule after the last transition shows the drawn
+    cases of the files whose rule it misses; and one whose own search path
+    holds no zone shows the cases asked again where ``PYTHONTZPATH`` is not
+    set, and no other.
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones=zones)
     result = probe.run(
@@ -784,10 +794,13 @@ def test_drawn_zone_file_shows_a_reader_that_drops_its_rule(
     assert result.findings == ()
     tally = result.report['functions']['strftime']
     assert tally['pending'] == {}
-    assert bool(result.differences) is shown
+    assert tally['cases'][probe.UNSET]
+    assert {item.case.source for item in result.differences} == ({shown} - {''})
     for item in result.differences:
-        assert item.case.args['zone'].startswith(f'{tzif.FOLDER}/')
-        assert tzif.read(item.case.args['zone']) is not None
+        if shown == probe.GENERATED:
+            assert tzif.read(item.case.args['zone']) is not None
+        else:
+            assert tzif.read(item.case.args['zone']) is None
 
 
 @_needs_git

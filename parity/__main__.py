@@ -34,7 +34,7 @@ one the sides file declares, a v1 side of ``oracle.toml``, or ``rust``: the
 binary of a release build of this checkout. A run of the Rust side records
 and prints what differs from the commit among the paths a build reads.
 ``registry --release`` also exits 1 while an entry of the registry is not
-ready for a release.
+ready for a release, or a class of drawn zone file waits on a ruling.
 
 ``suite`` runs v1's CLI tests and the terminal table through the dispatcher,
 which sends the calls of the ported commands to the side ``--engine`` names
@@ -235,6 +235,7 @@ from . import (
     suite,
     tables,
     terminal,
+    tzif,
 )
 from .classify import Excused
 from .compare import Difference
@@ -353,7 +354,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         command.add_argument('--now', type=_instant, default=_NOW, help=now_help)
         if name == 'registry':
             # release flag
-            release_help = 'Also fail while an entry is not ready for a release.'
+            release_help = (
+                'Also fail while an entry is not ready for a release, or a class'
+                ' of drawn zone file waits on a ruling.'
+            )
             command.add_argument('--release', action='store_true', help=release_help)
         else:
             # sample seed option
@@ -897,9 +901,15 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     # run each corpus and write its result file
     options.out.mkdir(parents=True, exist_ok=True)
     failed = False
-    # list the entries that are not ready for a release
+    # list the entries that are not ready for a release, and the classes of
+    # drawn zone file that wait on a ruling, which hold one as well
     if options.command == 'registry':
         waits = registry.unready(entries)
+        if tzif.PENDING:
+            names = ', '.join(sorted(tzif.PENDING))
+            waits.append(
+                f'zone files of {len(tzif.PENDING)} classes wait on a ruling: {names}'
+            )
         for line in waits:
             print(f'registry: {line}')
         failed = options.release and bool(waits)
