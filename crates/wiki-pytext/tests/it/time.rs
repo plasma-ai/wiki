@@ -45,7 +45,7 @@ const LAST_INSTANT: i64 = 253_402_300_799;
 const LAST_TRANSITION: i64 = 240_779_426_400;
 
 /// The first transition of a zone file the engine reads, `i64::MAX` seconds
-/// and one before the last instant Python's `datetime` holds.
+/// before the last instant Python's `datetime` holds.
 const FIRST_TRANSITION: i64 = i64::MIN + LAST_INSTANT + 1;
 
 /// The first instant of 2023, 2023-01-01T00:00:00Z.
@@ -178,7 +178,7 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[], &[(0, false)], Some("XYZ5ABC4:30:15,J100/1:30:45,J200"), 1_688_169_600, STAMP, Some("2023-06-30T19:29:45-043015"); "a rule with seconds in an offset and a time")]
 #[test_case(&[(SUMMER_END - 345_601, 1)], &[(7_200, false), (3_600, true)], Some(SUMMER_RULE), SUMMER_END + 1_800, STAMP, Some("2001-07-18T23:30:00+0000"); "a rule that changes the clock just over four days after the last transition")]
 #[test_case(&[(LAST_TRANSITION, 1)], &[(0, false), (-3_600, false)], Some(""), LAST_INSTANT, STAMP, Some("9999-12-31T22:59:59-0100"); "a transition 400 years before jiff's last instant")]
-#[test_case(&[(FIRST_TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], Some(""), TRANSITION - 1_800, STAMP, Some("2001-09-09T03:16:40+0200"); "a first transition i64::MAX seconds and one before the last instant")]
+#[test_case(&[(FIRST_TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], Some(""), TRANSITION - 1_800, STAMP, Some("2001-09-09T03:16:40+0200"); "a first transition i64::MAX seconds before the last instant")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -248,8 +248,8 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// whose rule changes the clock within four days of the last transition,
 /// where `zoneinfo` writes some local times by its table of transitions; one
 /// with a transition in the last 400 years jiff holds, where an instant past
-/// them is read 400 years before; and one with a transition `i64::MAX`
-/// seconds or more before the last instant Python holds, where `zoneinfo`
+/// them is read 400 years before; and one with a transition more than
+/// `i64::MAX` seconds before the last instant Python holds, where `zoneinfo`
 /// adds an offset to it, or subtracts it from an instant, in 64 bits, which
 /// wrap.
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
@@ -269,7 +269,7 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 #[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], ""; "a transition in 9700")]
 #[test_case(&[(LAST_TRANSITION + 1, 1)], &[(0, false), (-3_600, false)], ""; "a transition a second past 400 years before jiff's last instant")]
 #[test_case(&[(i64::MIN, 1)], &[(-18_000, false), (-14_400, false)], ""; "a transition at the first instant of 64 bits")]
-#[test_case(&[(FIRST_TRANSITION - 1, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], ""; "a first transition i64::MAX seconds before the last instant")]
+#[test_case(&[(FIRST_TRANSITION - 1, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], ""; "a first transition a second more than i64::MAX seconds before the last instant")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],

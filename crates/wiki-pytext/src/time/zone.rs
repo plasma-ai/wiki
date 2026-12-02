@@ -363,7 +363,9 @@ fn version(data: &[u8], at: usize) -> Option<u8> {
 ///
 /// The engine also refuses a transition later than 400 years before jiff's
 /// last instant, since `DateTime::fromtimestamp` reads an instant past that
-/// last one 400 years before.
+/// last one 400 years before; and a first transition more than `i64::MAX`
+/// seconds before the last instant Python holds, where `zoneinfo`'s sums of
+/// 64 bits wrap.
 fn reading(data: &[u8]) -> Option<Reading> {
     let (block, time_size) = if *data.get(4)? == 0 {
         (HEADER, 4)
