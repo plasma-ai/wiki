@@ -31,7 +31,7 @@ impl Config {
     /// folder.
     #[expect(
         clippy::disallowed_methods,
-        reason = "this is the one place that reads the environment"
+        reason = "this is the one place that reads the environment and the working folder"
     )]
     pub(crate) fn from_env() -> Self {
         Self {
