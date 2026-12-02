@@ -49,11 +49,13 @@ composed node graph, with the line grammar as the fallback for a block a strict
 reader rejects, and every write stays byte-level; the composed blocks and
 quoting verdicts are memoized for one public `Wiki` operation, bracketed by
 `format.run_scoped`), `event.py` (the payload-only `Event` base), `_obsidian.py`
-(the internal Obsidian integration), and `_search.py` (the internal SQLite FTS5
-index). Engine diagnostics are typed notice events: each kind has an `on_<kind>`
-hook delegating to the `on_notice` funnel, which logs `event.description`
-through the stdlib `Wiki.logger`; hosts intercept by overriding hooks (the CLI
-swaps `on_notice` per instance to capture and condense narration).
+(the internal Obsidian integration), `_search.py` (the internal SQLite FTS5
+index), and `_tzif.py` (the internal judge of the zone file a
+`timestamp.timezone` names). Engine diagnostics are typed notice events: each
+kind has an `on_<kind>` hook delegating to the `on_notice` funnel, which logs
+`event.description` through the stdlib `Wiki.logger`; hosts intercept by
+overriding hooks (the CLI swaps `on_notice` per instance to capture and condense
+narration).
 
 ## Build & Development
 
@@ -513,7 +515,7 @@ settled on a wiki with a broken block elsewhere. A settings check that follows a
 path in the checkout stays out of the routine: the one there is,
 `_refuse_aliased_link_folders`, runs in `lint` and `init`. The routine's one
 read outside the settings file is the lookup of a named `timestamp.timezone` in
-the interpreter's zone database.
+the interpreter's zone database, which reads its zone file.
 
 `init`, `update`, `new` and `lint` then call `self._warn_settings()`, which
 emits a `settings_warning` notice for each setting the file holds to no effect,

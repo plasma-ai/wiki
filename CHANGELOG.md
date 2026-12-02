@@ -313,6 +313,29 @@ may include breaking changes, each listed under a Breaking heading.
   thousands of levels a command failed with
   `collections nested too deep to read`, and on some Python versions the process
   crashed.
+- A `timestamp.timezone` whose zone file cannot write stamps is a settings error
+  that names the zone and the reason, such as
+  `timestamp.timezone 'Etc/Built' names a zone file that cannot be used (its transitions are out of order) in .wiki/settings.json.`
+  That is a file with no TZif data; one cut short, or malformed in its counts,
+  abbreviations, indicators or offsets; one whose footer is not a valid rule or
+  disagrees with its last transition; and one Python's `zoneinfo` reads
+  otherwise than RFC 8536 specifies, writing another offset or failing on some
+  stamps: transitions out of order, after 9599-12-30T22:00:00Z or too early for
+  64-bit arithmetic; a first local time type of daylight time at another offset
+  than standard time; a transition that sets the clock back past the one before
+  it, or two in a row that set it back over the same local times; a daylight
+  time type a day or more from standard time; a first header that gives version
+  1 as a digit, or a footer rule after a second header below version 2; and a
+  footer rule with a zero-based day, `J59`, daylight time a day or more from
+  standard time, two changes within three days of each other or of a year's end,
+  or a first change within four days of the last transition. Before, wiki wrote
+  stamps from such a file, some with the wrong offset, called a file with no
+  TZif data an unknown zone, and stopped on a cut short file or a broken footer
+  with Python's own error. No zone of the current IANA data is refused, as the
+  `tzdata` package holds it or as `zic` builds it in full. Two that `zic` builds
+  otherwise are, since `zoneinfo` writes some stamps from them with the wrong
+  time: a zone whose rules end in daylight time all year, and `America/Ojinaga`
+  as `zic` 2022g builds it slim.
 
 ## [1.10.0] - 2026-11-27
 

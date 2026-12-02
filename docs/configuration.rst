@@ -285,7 +285,15 @@ are rendered (see :doc:`/guide/generation` for when they are written).
 
 ``timestamp.timezone``
    IANA zone name (e.g. ``America/New_York``) or ``null``, default ``null``
-   (UTC). An unknown zone name is rejected when the policy loads.
+   (UTC). An unknown zone name is rejected when the policy loads, and so is a
+   zone whose file cannot write stamps: one with no TZif data, one cut short
+   or otherwise malformed, and one Python's ``zoneinfo`` reads otherwise than
+   RFC 8536 specifies. The error names the reason. No zone of the current
+   IANA data is refused, as the ``tzdata`` package holds it or as ``zic``
+   builds it in full. Two that ``zic`` builds otherwise are, since
+   ``zoneinfo`` writes some stamps from them with the wrong time: a zone
+   whose rules end in daylight time all year, and ``America/Ojinaga`` as
+   ``zic`` 2022g builds it slim.
 
 ``timestamp.format``
    strftime string, default ``%Y-%m-%dT%H:%M:%SZ``. When a ``timezone`` is
