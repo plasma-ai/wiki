@@ -40,6 +40,14 @@ const FIRST_INSTANT: i64 = -62_135_596_800;
 /// The last instant Python's `datetime` holds, the last second of 9999 UTC.
 const LAST_INSTANT: i64 = 253_402_300_799;
 
+/// The last instant a transition of a zone file the engine reads may come
+/// at, 9599-12-30T22:00:00Z: 400 years before jiff's last instant.
+const LAST_TRANSITION: i64 = 240_779_426_400;
+
+/// The first transition of a zone file the engine reads, `i64::MAX` seconds
+/// before the last instant Python's `datetime` holds.
+const FIRST_TRANSITION: i64 = i64::MIN + LAST_INSTANT + 1;
+
 /// The first instant of 2023, 2023-01-01T00:00:00Z.
 const YEAR_2023: i64 = 1_672_531_200;
 
@@ -142,7 +150,10 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// database writes, with a quoted name, signed offsets and times, minutes
 /// and seconds, and daylight time behind standard time; a rule whose first
 /// change comes just over
-/// four days after the last transition; and an offset of a day, which `%z`
+/// four days after the last transition; a transition at the last instant
+/// the engine reads one at, 400 years before jiff's last instant, with an
+/// instant past jiff's last; a first transition a second past where
+/// `zoneinfo`'s sums in 64 bits wrap; and an offset of a day, which `%z`
 /// does not write.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
@@ -166,6 +177,8 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[], &[(0, false)], Some("IST-1GMT0,M10.5.0,M3.5.0/1"), 1_688_169_600, STAMP, Some("2023-07-01T01:00:00+0100"); "a rule with daylight time behind standard time")]
 #[test_case(&[], &[(0, false)], Some("XYZ5ABC4:30:15,J100/1:30:45,J200"), 1_688_169_600, STAMP, Some("2023-06-30T19:29:45-043015"); "a rule with seconds in an offset and a time")]
 #[test_case(&[(SUMMER_END - 345_601, 1)], &[(7_200, false), (3_600, true)], Some(SUMMER_RULE), SUMMER_END + 1_800, STAMP, Some("2001-07-18T23:30:00+0000"); "a rule that changes the clock just over four days after the last transition")]
+#[test_case(&[(LAST_TRANSITION, 1)], &[(0, false), (-3_600, false)], Some(""), LAST_INSTANT, STAMP, Some("9999-12-31T22:59:59-0100"); "a transition 400 years before jiff's last instant")]
+#[test_case(&[(FIRST_TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], Some(""), TRANSITION - 1_800, STAMP, Some("2001-09-09T03:16:40+0200"); "a first transition i64::MAX seconds before the last instant")]
 #[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
 #[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
@@ -233,9 +246,12 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 /// February in a leap year, or daylight time a day from standard time, or
 /// dates next to the end of a year or that change order between years; one
 /// whose rule changes the clock within four days of the last transition,
-/// where `zoneinfo` writes some local times by its table of transitions; and
-/// one with a transition in the last 400 years jiff holds, where an instant
-/// past them is read 400 years before.
+/// where `zoneinfo` writes some local times by its table of transitions; one
+/// with a transition in the last 400 years jiff holds, where an instant past
+/// them is read 400 years before; and one with a transition more than
+/// `i64::MAX` seconds before the last instant Python holds, where `zoneinfo`
+/// adds an offset to it, or subtracts it from an instant, in 64 bits, which
+/// wrap.
 #[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
 #[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)], ""; "a clock set back past the transition before")]
 #[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours meet")]
@@ -251,6 +267,9 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
 #[test_case(&[(SUMMER_END - 1_800, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock half an hour after the last transition")]
 #[test_case(&[(SUMMER_END - 345_600, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock four days after the last transition")]
 #[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], ""; "a transition in 9700")]
+#[test_case(&[(LAST_TRANSITION + 1, 1)], &[(0, false), (-3_600, false)], ""; "a transition a second past 400 years before jiff's last instant")]
+#[test_case(&[(i64::MIN, 1)], &[(-18_000, false), (-14_400, false)], ""; "a transition at the first instant of 64 bits")]
+#[test_case(&[(FIRST_TRANSITION - 1, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], ""; "a first transition a second more than i64::MAX seconds before the last instant")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],
@@ -509,8 +528,13 @@ fn tzif(transitions: &[(i64, u8)], types: &[(i32, bool)], footer: Option<&str>) 
                 block.extend(instant.to_be_bytes());
             } else {
                 // NOTE: A reader of data of version 2 skips the first block,
-                // so a time past four bytes is cut to them there.
-                let narrow = (*instant).clamp(i32::MIN.into(), i32::MAX.into());
+                // so a time past four bytes is cut to them there; in data of
+                // version 1 it is the only block, and such a time fails.
+                let narrow = if footer.is_some() {
+                    (*instant).clamp(i32::MIN.into(), i32::MAX.into())
+                } else {
+                    *instant
+                };
                 block.extend(i32::try_from(narrow).expect("a time fits").to_be_bytes());
             }
         }

@@ -37,11 +37,13 @@ __all__ = []
 _constants: Any = importlib.import_module('re._constants')
 _parser: Any = importlib.import_module('re._parser')
 
-#: the pools of a corpus: the frontmatter block of every Markdown file, and
-#: the text of every index
+#: the pools of a corpus: the frontmatter block of every Markdown file, the
+#: text of every index, and the text of every page, which a run reads only
+#: where it is asked to
 BLOCKS = 'blocks'
 INDEXES = 'indexes'
-POOLS = (BLOCKS, INDEXES)
+PAGES = 'pages'
+POOLS = (BLOCKS, INDEXES, PAGES)
 
 # the file an index is
 INDEX_NAME = '_index.md'
@@ -1145,6 +1147,10 @@ class Kind:
         pool: The pool of a corpus whose every value the parameter is given
             once, one of :data:`POOLS`; empty for a parameter that takes
             none.
+        wider: The pool that takes the place of ``pool`` where the run
+            reads it, one that holds every value of ``pool`` and more: every
+            page in place of the indexes. Empty for a parameter that takes
+            ``pool`` alone.
         judged: The input of the registry's refusal entry the parameter is,
             as the judge names it (``regex`` or ``zone``): an engine may
             refuse a value the judge calls outside the supported set.
@@ -1181,6 +1187,7 @@ class Kind:
     name: str
     draw: Callable[..., Any]
     pool: str = ''
+    wider: str = ''
     judged: str = ''
     worded: str = ''
     beside: str = ''
@@ -3078,13 +3085,14 @@ DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
 LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
 DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
 REPAIR = Kind(name='repair', draw=always, fixed=True)
-PAGE = Kind(name='page', draw=page, pool=INDEXES)
+PAGE = Kind(name='page', draw=page, pool=INDEXES, wider=PAGES)
 FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
 #: the text of a page as the masks, the first heading and the scans of lint
-#: read it, an index of a corpus each, which a scan and the masks after the
-#: first take as v1's masks make it, and the text a masked one was masked
-#: from, the index itself in a corpus case
-MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES)
+#: read it, an index of a corpus each, or a page where the run reads them,
+#: which a scan and the masks after the first take as v1's masks make it,
+#: and the text a masked one was masked from, the page itself in a corpus
+#: case
+MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES, wider=PAGES)
 UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked', copied=True)
 # the masks `lint` puts a page through before a scan reads it, or before the
 # mask of comments, which the mask of indented code follows

@@ -15,7 +15,7 @@ use crate::command::probe::ProbeOutcome;
 use crate::command::probe::PythonException;
 use crate::command::probe::TAG;
 use crate::command::probe::format::patterns;
-use crate::command::probe::format::patterns::OPERATIONS;
+use crate::command::probe::format::patterns::Operation;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -40,14 +40,15 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
 ];
 
 /// The pattern v1's strict reader counts the nesting of a text with, under
-/// the name its row of the format map states, with every operation.
+/// the name its row of the format map states, with the one operation v1
+/// calls on it.
 pub(in crate::command::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
     name: "JSON_NESTING_TOKEN",
     home: "wiki_pytext::json::NESTING_TOKEN",
     text: Some(|| json::NESTING_TOKEN.as_str()),
     flags: || json::NESTING_TOKEN.flags(),
-    operations: &OPERATIONS,
-    answer: |arguments| patterns::operated(&json::NESTING_TOKEN, arguments),
+    operations: &[Operation::Finditer],
+    answer: |arguments| patterns::operated(&json::NESTING_TOKEN, &[Operation::Finditer], arguments),
 }];
 
 /// Answers the value v1's strict reader reads from `text`, in the form of

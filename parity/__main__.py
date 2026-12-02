@@ -156,7 +156,8 @@ render, byte for byte. It exits 0 when they are and 1 when they are not.
 
 ``probe`` puts each function a probe answers for to the same cases on two
 sides: the calls v1's format tests make, cases drawn from a seed, the blocks
-and the indexes of the corpora ``--corpora`` names, each character table
+and the indexes of the corpora ``--corpora`` names, with ``--pages`` every
+page of them too, each character table
 over every code point, and each request of the file ``--requests`` names,
 one JSON object of a ``name`` and its ``args`` on each line. With no
 ``--engine`` the second side is v1 under another hash seed; with one it is
@@ -687,6 +688,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # corpus label option
     corpus_help = 'Label of a corpus to read (repeatable; default: every corpus).'
     command.add_argument('--corpus', action='append', help=corpus_help)
+    # pages flag
+    pages_help = (
+        "Read every page of the corpora too, for the functions that take a page's"
+        ' text (default: the indexes alone).'
+    )
+    command.add_argument('--pages', action='store_true', help=pages_help)
     # function name option
     name_help = (
         'Name of a function to compare, as the probe answers for it (repeatable;'
@@ -2055,6 +2062,10 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     unknown = [label for label in labels if label not in corpora]
     if unknown:
         parser.error(f'{options.corpora} declares no corpus named {unknown!r}.')
+    if options.pages and (options.corpora is None):
+        parser.error(
+            '--pages reads the pages of the corpora, and no --corpora is given.'
+        )
     if options.fresh and (options.seed is not None):
         parser.error('--fresh draws the seed, and --seed names one.')
     seed = options.seed or 0
@@ -2104,6 +2115,7 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             named=held,
             formats=recording.formats,
             corpora=[corpora[label] for label in labels],
+            pages=options.pages,
             routes=routes,
             routed=routes,
             cases=options.cases,
@@ -2165,9 +2177,11 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             f' {", ".join(waiting["crates"]) or "no crate"}'
         )
     for label, count in result.report['corpora'].items():
+        pages = f', {count["pages"]:,} pages' if options.pages else ''
         print(
             f'{_PROBE}: {label}: {count["files"]:,} files, {count["blocks"]:,}'
-            f' blocks, {count["indexes"]:,} indexes, {count["unread"]:,} no text'
+            f' blocks, {count["indexes"]:,} indexes{pages}, {count["unread"]:,}'
+            ' no text'
         )
     for key in ('unheld', 'excused', 'unasked'):
         count = sum(tally[key] for tally in functions.values())

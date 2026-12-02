@@ -753,19 +753,23 @@ def pools(
     reference: Probe,
     *,
     work: pathlib.Path,
+    pages: bool = False,
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, dict[str, int]]]:
-    """Read the pools of the corpora: every block and every index.
+    """Read the pools of the corpora: every block and every index, and every page if asked.
 
     Each corpus is snapshotted and read from the snapshot, which is removed
     once the pools hold its values. A pool holds a value for every Markdown
     file below the wiki root that is UTF-8 text, outside the folders whose
     names open with a dot: the frontmatter block the reference side cuts
-    from the file, where it cuts one, and the whole text of an index.
+    from the file, where it cuts one, the whole text of an index, and with
+    ``pages`` the whole text of every file.
 
     Args:
         corpora: The corpora.
         reference: The probe of the reference side, which cuts the blocks.
         work: New folder for the snapshots.
+        pages: Whether the pool of pages holds every file's text; empty
+            where not.
 
     Returns:
         Each pool of :data:`parity.inputs.POOLS` as pairs of a value and
@@ -805,6 +809,9 @@ def pools(
             if path.name == inputs.INDEX_NAME:
                 held[inputs.INDEXES].append((path.read_text(encoding='utf-8'), origin))
                 count[inputs.INDEXES] += 1
+            if pages:
+                held[inputs.PAGES].append((path.read_text(encoding='utf-8'), origin))
+                count[inputs.PAGES] += 1
         counts[corpus.label] = count
     for tree in snapshots.values():
         shutil.rmtree(tree)
@@ -819,6 +826,7 @@ def run(
     named: Map,
     formats: Sequence[Mapping[str, Any]] = (),
     corpora: Sequence[Corpus] = (),
+    pages: bool = False,
     routes: Optional[Mapping[str, Route]] = None,
     routed: Iterable[str] = (),
     parameters: Optional[Mapping[str, Mapping[str, Kind]]] = None,
@@ -855,6 +863,9 @@ def run(
         formats: The calls of v1's format tests, from
             :attr:`parity.record.Recording.formats`.
         corpora: The corpora whose blocks and indexes are cases.
+        pages: Whether every page of the corpora is a case too, of a
+            parameter whose kind takes a page's text in place of an
+            index's.
         routes: The routing table, by test.
         routed: The tests another check holds: a call of theirs that
             cannot be put to an engine is no finding.
@@ -977,7 +988,7 @@ def run(
     held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
     counts: dict[str, dict[str, int]] = {}
     if corpora and pooled:
-        held, counts = pools(corpora, expecting, work=work / 'corpora')
+        held, counts = pools(corpora, expecting, work=work / 'corpora', pages=pages)
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
     judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
@@ -1306,13 +1317,13 @@ def _referred(
     expecting: Probe,
     stated: Stated,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Return what ``re`` finds for each case of a pattern by every operation, and the text it runs.
+    """Return what ``re`` finds for each case of a pattern by its row's operations, and the text it runs.
 
     The text is the one the format map states, or for a pattern built for a
     key the one v1 builds for the arguments of the case, with the key
     escaped by the reference side as v1 escapes it. The reference side runs
-    it under the row's flags. A case the engine was not asked has no such
-    answer.
+    it under the row's flags, by the operations v1 calls on it and no other.
+    A case the engine was not asked has no such answer.
 
     Args:
         batch: The cases.
@@ -1353,7 +1364,12 @@ def _referred(
         texts[place] = pattern
         text = case.args.get(_TEXT)
         if isinstance(text, str):
-            args = {'pattern': pattern, 'flags': stated.flags, 'text': text}
+            args = {
+                'pattern': pattern,
+                'flags': stated.flags,
+                'text': text,
+                'operations': list(stated.home.operations),
+            }
             asked.append(dataclasses.replace(case, name=_SPANS, args=args))
             places.append(place)
     expected: list[dict[str, Any]] = [{} for _ in batch]
@@ -1374,8 +1390,10 @@ def _spans(
 
     An answer holds each operation the engine lists for the pattern, and
     for a pattern built for a key the text it built, which is the one v1
-    builds, with the piece its row rewrites put the row's way. Each
-    operation is held to what ``re`` finds by it with v1's text.
+    builds, with the piece its row rewrites put the row's way. Each listed
+    operation that v1 calls on the pattern is held to what ``re`` finds by
+    it with v1's text; one v1 never calls is the listing's finding, and the
+    reference side is not asked it.
 
     Args:
         stated: The pattern.
@@ -1393,11 +1411,12 @@ def _spans(
 
     """
     found: dict[str, Any] = dict(
-        zip(formatmap.OPERATIONS, expected.get('returned') or ())
+        zip(stated.home.operations, expected.get('returned') or ())
     )
+    compared = [name for name in operations if name in found]
     builds = stated.rewritten(runs)
     if found:
-        held = {name: found[name] for name in operations}
+        held = {name: found[name] for name in compared}
         expected = {'returned': {**held, _BUILT: builds} if stated.built else held}
     if 'returned' not in got:
         return False, '', '', expected
@@ -1412,7 +1431,7 @@ def _spans(
         if builds != runs:
             detail += f', which its row rewrites as {builds!r}'
         return False, 'template', detail, expected
-    same = bool(found) and all(_same(value[name], found[name]) for name in operations)
+    same = bool(found) and all(_same(value[name], found[name]) for name in compared)
     return same, '', '', expected
 
 
@@ -1526,7 +1545,7 @@ def _seeds(
             json.dumps(case.args[parameter]): case.args[parameter] for case in recorded
         }
         known[parameter] = list(values.values())
-        pool = held.get(kind.pool, ())
+        pool = _pool(kind, held)
         if pool:
             generator = random.Random(f'{seed}/{kind.pool}')
             sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
@@ -1656,6 +1675,13 @@ def _pooled(
         yield dataclasses.replace(case, args=args)
 
 
+def _pool(
+    kind: Kind, held: Mapping[str, Sequence[tuple[str, str]]]
+) -> Sequence[tuple[str, str]]:
+    """Return the values of the pool ``kind`` takes: its wider pool where the run read it."""
+    return held.get(kind.wider) or held.get(kind.pool, ())
+
+
 def _pool_values(
     kinds: Mapping[str, Kind],
     held: Mapping[str, Sequence[tuple[str, str]]],
@@ -1678,7 +1704,7 @@ def _pool_values(
             if other.copied and (other.beside == taking)
         ]
         given: set[str] = set()
-        for value, origin in held.get(kind.pool, ()):
+        for value, origin in _pool(kind, held):
             for part in _parts(kind, value):
                 if kind.cut is not None:
                     spelled = json.dumps(part)

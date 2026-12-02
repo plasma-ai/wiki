@@ -2033,14 +2033,15 @@ an output folder and a log below the gate's.
   differential, the fixture families, the perturbation in both modes, and the
   fixed sample of the merge history with no cache. With an engine it then
   compares v1 with the engine on the corpora, on the fixture families and on the
-  perturbation in both modes, and function by function on the blocks and the
-  indexes of the corpora. It ends with the whole merge history: v1 alone on
-  every merge the cache does not hold, which stores them, then the engine on
-  every merge.
+  perturbation in both modes, and function by function on the blocks, the
+  indexes and every page of the corpora: both runs of the function differential
+  pass `--pages`. It ends with the whole merge history: v1 alone on every merge
+  the cache does not hold, which stores them, then the engine on every merge.
 - **Daily gate.** The comparison with the engine on fresh snapshots, without the
-  loop of fresh seeds, and the merges made since the last gate: the engine on
-  every merge the cache does not hold, against v1 as it runs there, and then v1
-  alone on those merges, which stores them.
+  loop of fresh seeds and without the function differential, so it reads no page
+  as a case, and the merges made since the last gate: the engine on every merge
+  the cache does not hold, against v1 as it runs there, and then v1 alone on
+  those merges, which stores them.
 - **No engine.** Without `--engine` a gate has no layer that compares two
   engines, and says so. A full gate is then the check of the harness and the
   fill of the cache, and a daily gate the fill alone.
@@ -2323,19 +2324,29 @@ piece = true
   engine's probe answers under: every pattern with a home has one unless it is a
   piece, and so has every function with a home whose name opens with no
   underscore. Two pattern rows share a probe name only where they share a home.
-- **Operations.** `operations` lists the operations of `re` the probe answers a
-  pattern by, one or more of `search`, `match`, `fullmatch` and `finditer`, each
-  once; a row with a probe that states none is put to all four. A hand scanner
-  offers the operations v1 calls on its pattern or, for `sub`, the `finditer` it
-  steps by, and its row names them, so a pattern held by fewer than four is a
-  committed row that says why in its note.
+- **Operations.** `operations` lists the operations of `re` v1 calls on the
+  pattern, one or more of `search`, `match`, `fullmatch` and `finditer`, each
+  once: a call of `search`, `match` or `fullmatch` is that operation, and one of
+  `finditer`, `findall`, `split`, `sub` or `subn` is `finditer`, whose matches
+  each of them steps through. A pattern v1 calls in more than one way at its
+  sites lists each, and a pattern of the loader lists those the loader calls.
+  The walk finds them for a text of v1: those of the functions of `re` it
+  reaches, and for a compiled text the methods called on the compiled pattern,
+  on the call itself or on the name the call is bound to, and on what a wrapper
+  that returns it gives. A row with a probe states them, but for a pattern a
+  caller gives whole, which the probe answers as a function that says what it
+  compares. The probe answers a pattern by these alone: an operation v1 never
+  calls is none of v1's behavior, and `re` can run past any limit of time on it,
+  as `fullmatch` does with the extent of a valued field, which v1 only searches
+  with, on lines each indented a space more than the last: it splits every
+  indent every way before it fails.
 - **Rewrite.** `rewrite` is a pair: a piece of v1's text, and the piece the
   engine's text holds in its place, which matches what v1's piece matches, with
   the same groups. A row states one where v1's form would run the engine on a
   path it cannot finish, such as a lookaround the backtracking engine runs over
   a whole block, and its note says why. The engine's text is v1's with the piece
-  replaced, and the probe still holds every operation to what `re` finds with
-  v1's text. A row with no probe states none.
+  replaced, and the probe still holds each operation the row states to what `re`
+  finds with v1's text. A row with no probe states none.
 - **Note.** By default a function's home is one function of v1's name, less the
   underscores it opens with. A home of another name, a home in more than one
   place and a home that two functions share each state why in `note`.
@@ -2344,16 +2355,19 @@ piece = true
   with both `rust` and `dropped` or with neither, a Rust path that opens with no
   crate, a dropped row or a piece with a probe, a row that lacks the probe or
   the note the rules above ask for, a pattern row with no text, with both forms
-  or with no site, a row that states operations and no probe, or others than one
-  or more of the four, each once, a row that states a rewrite and no probe, or
-  one that is not two texts that differ, the first of them not empty, two rows
-  that state one text under the same flags, a probe name that stands for two
-  homes, or a row that names both sites and a place of the loader, or a place of
-  the loader on a template, a piece or a dropped row.
+  or with no site, a row with a probe that states no operations but for a
+  pattern a caller gives whole, a row with no probe or for such a pattern that
+  states some, or others than one or more of the four, each once, a row that
+  states a rewrite and no probe, or one that is not two texts that differ, the
+  first of them not empty, two rows that state one text under the same flags, a
+  probe name that stands for two homes, or a row that names both sites and a
+  place of the loader, or a place of the loader on a template, a piece or a
+  dropped row.
 - **Findings.** A function or a text of v1 with no row is a finding, and so is a
   row for a function or a text v1 does not have, a row whose sites are not the
-  text's, and a row that marks a piece where v1 has none or none where v1 has
-  one. Each finding is one line that says what the map must state, with a text
+  text's, a row that marks a piece where v1 has none or none where v1 has one,
+  and a row whose operations are not those the walk finds v1 calls on the text.
+  Each finding is one line that says what the map must state, with a text
   spelled as a row spells it. The command exits 0 when there is none, 1 when
   there is one, and 2 on a map it refuses.
 
@@ -2514,18 +2528,20 @@ turns on something its arguments do not hold shows as a difference.
 - **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
   under the name the format map gives the text as `probe`. No function of v1
   stands behind such a name: the text does. The reference side runs it under
-  `re` through `pattern_spans`, which takes `pattern`, `flags` and `text` and
-  returns what `search`, `match` and `fullmatch` find and then every match of
-  `finditer`, each match as above. An engine lists a pattern with its `pattern`
-  text and its `flags`, as letters in the order `i`, `m`, `s`, `x`, and both
-  must be those of its row (`literal`). It also lists its `operations`, each
-  once, which must be those of its row (`operations`): all four, or the ones a
-  hand scanner offers. A request gives the `text`, and the answer is an object
-  that holds what each listed operation finds, under the operation's name. Each
-  is held to what `re` finds by it with the row's text under the row's flags. An
-  answer that does not hold exactly the listed operations is a difference and a
-  finding (`operations`). A name the reference side lists as a function is that
-  function first, as `regex_verdict` is.
+  `re` through `pattern_spans`, which takes `pattern`, `flags`, `text` and
+  `operations` and returns what each of the operations finds, in their order: a
+  match or none for `search`, `match` and `fullmatch`, and every match of
+  `finditer`, each match as above. It runs no other operation. An engine lists a
+  pattern with its `pattern` text and its `flags`, as letters in the order `i`,
+  `m`, `s`, `x`, and both must be those of its row (`literal`). It also lists
+  its `operations`, each once, which must be those of its row (`operations`),
+  the ones v1 calls on the pattern. A request gives the `text`, and the answer
+  is an object that holds what each listed operation finds, under the
+  operation's name. Each that the row states is held to what `re` finds by it
+  with the row's text under the row's flags, and the reference side is asked
+  those of the row alone. An answer that does not hold exactly the listed
+  operations is a difference and a finding (`operations`). A name the reference
+  side lists as a function is that function first, as `regex_verdict` is.
 - **A pattern built for a key.** Where the row states a template, the engine
   builds the text for each request. It lists the flags and the operations and no
   text. A request gives the `text`, the `key` and whatever else the engine
@@ -2745,16 +2761,16 @@ turns on something its arguments do not hold shows as a difference.
   delimiter, what a formatter leaves in its place or none ends the rows, and
   user content follows. A drawn page is an index, or a block and a text that may
   hold a line that only looks like a fence, and a page of a corpus is an index
-  of the pool, which holds no other page whole. A part of a corpus is cut from
-  each index: its lines, all of them as the lines of a file, the lines below its
-  block and its heading, the description of each row with the lines that go on
-  with it, and its rows as a writer is given them. The delimiter a reader or a
-  writer is given is most often v1's `***`, and now and then another, which a
-  port that holds none of its own reads alike. A corpus case gives each the
-  delimiter v1's callers give, `***`, so every part of the pool is read as the
-  tool reads it. v1's flag `repair` is set in every case, as every caller of v1
-  sets it, and an engine may take the flag cleared as a request it does not
-  take.
+  of the pool, or any page with `--pages` (Corpus cases). A part of a corpus is
+  cut from each index: its lines, all of them as the lines of a file, the lines
+  below its block and its heading, the description of each row with the lines
+  that go on with it, and its rows as a writer is given them. The delimiter a
+  reader or a writer is given is most often v1's `***`, and now and then
+  another, which a port that holds none of its own reads alike. A corpus case
+  gives each the delimiter v1's callers give, `***`, so every part of the pool
+  is read as the tool reads it. v1's flag `repair` is set in every case, as
+  every caller of v1 sets it, and an engine may take the flag cleared as a
+  request it does not take.
 - **Markdown.** v1's masks and first heading (the four functions of
   `wiki.util.markdown`), its `replace_heading` and the scans `lint` runs over
   the lines of a page (`parse_regions` to `control_characters` in the format
@@ -2770,15 +2786,16 @@ turns on something its arguments do not hold shows as a difference.
   items, nested and out of form; indented code, by spaces and by tabs, after a
   list item and after prose; escaped wikilinks; lines a hyphen ends, with the
   words of a suspended hyphen after some; and control characters. A page of a
-  corpus is an index of the pool. `wrapped_marker_lines` also takes the raw text
-  a page was masked from, drawn beside it: its lines, some with a code span
-  before them or in place of a blank line, and now and then one line short,
-  where v1 reads past the end of the raw lines and raises `IndexError`. A corpus
-  case gives each scan and `mask_comments` what v1's `mask_code` makes of the
-  index, and `mask_indented_code` what v1's `mask_comments` then makes of that,
-  as `lint` chains the masks, each asked of the reference side as the case is
-  drawn; it gives `wrapped_marker_lines` the index itself as the raw text, so
-  every index reaches each scan in the form `lint` gives it. A set of lines is
+  corpus is an index of the pool, or any page with `--pages` (Corpus cases).
+  `wrapped_marker_lines` also takes the raw text a page was masked from, drawn
+  beside it: its lines, some with a code span before them or in place of a blank
+  line, and now and then one line short, where v1 reads past the end of the raw
+  lines and raises `IndexError`. A corpus case gives each scan and
+  `mask_comments` what v1's `mask_code` makes of the page, and
+  `mask_indented_code` what v1's `mask_comments` then makes of that, as `lint`
+  chains the masks, each asked of the reference side as the case is drawn; it
+  gives `wrapped_marker_lines` the page itself as the raw text, so every page of
+  the pool reaches each scan in the form `lint` gives it. A set of lines is
   answered in its marked form, its members in the order of their JSON text, and
   the regions as v1's mapping of each directive, in the order its first region
   closes, to the tuples of the first and the last line of its regions.
@@ -2858,11 +2875,13 @@ turns on something its arguments do not hold shows as a difference.
   of the last transition, where `zoneinfo` writes the offset of a local time up
   to that transition's wall-clock time by its table of transitions, not by the
   rule. It may refuse one with a transition in the last 400 years its own
-  instants reach, where it reads an instant past them 400 years before. It may
-  also refuse a file its own reader of TZif data refuses, which `zoneinfo` may
-  read, and a format whose pattern is past its regex engine's size limit. The
-  judge excuses none of them: no file of the IANA database and no drawn format
-  is such.
+  instants reach, where it reads an instant past them 400 years before, and one
+  with a transition more than `i64::MAX` seconds before the last second of 9999,
+  where `zoneinfo`'s 64-bit sums of a transition and an offset, and of an
+  instant less a transition, wrap. It may also refuse a file its own reader of
+  TZif data refuses, which `zoneinfo` may read, and a format whose pattern is
+  past its regex engine's size limit. The judge excuses none of them: no file of
+  the IANA database and no drawn format is such.
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
@@ -2960,16 +2979,20 @@ turns on something its arguments do not hold shows as a difference.
   except one whose kind fixes the value it takes there (`fixed`), such as the
   delimiter of an index, which takes the one v1's callers give: `blocks` holds
   the block the reference side cuts from each file, and `indexes` the text of
-  each `_index.md`. A kind may cut each value of its pool into the parts its
-  parameter takes, such as the lines of a block or its fields: the parameter is
-  then given every distinct part of the pool once, with the file of the first
-  value that holds it as its origin, and the values a draw changes are the parts
-  of the sample. A file that is no UTF-8 text is counted and gives nothing. The
-  pools are read only when a function of the run has such a parameter. A
-  function with a row that is given no value of a pool is a finding
-  (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
-  takes no block and no index: a row that states a block as plain text fails the
-  run and does not pass with no corpus case.
+  each `_index.md`. With `--pages`, `pages` holds the text of every file, and a
+  kind that takes the text of a page (`wider`), as `parse_page`, `body_words`,
+  the masks and the scans of `lint` do, takes it in place of `indexes`; the full
+  gate passes it (Gates), and any other run reads the indexes alone, a pool a
+  fraction the size. `--pages` with no `--corpora` exits 2. A kind may cut each
+  value of its pool into the parts its parameter takes, such as the lines of a
+  block or its fields: the parameter is then given every distinct part of the
+  pool once, with the file of the first value that holds it as its origin, and
+  the values a draw changes are the parts of the sample. A file that is no UTF-8
+  text is counted and gives nothing. The pools are read only when a function of
+  the run has such a parameter. A function with a row that is given no value of
+  a pool is a finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py`
+  names it as one that takes no block and no index: a row that states a block as
+  plain text fails the run and does not pass with no corpus case.
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
   an object of a `name` and its `args`, and puts each request to both sides as a
   case of its own source, `given`, besides the cases of the other sources. A

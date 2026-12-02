@@ -56,10 +56,12 @@ __all__ = [
     'test_pattern_is_held_to_what_re_finds_with_its_text',
     'test_pattern_that_finds_otherwise_shows_the_case',
     'test_pattern_answer_is_held_to_its_listing_and_its_template',
+    'test_pattern_is_put_to_the_operations_v1_calls_alone',
     'test_pattern_no_drawn_case_reaches_is_a_finding',
     'test_template_is_built_from_the_pieces_of_the_format_map',
-    'test_pools_hold_every_block_and_every_index',
+    'test_pools_hold_every_block_and_every_index_and_every_page_if_asked',
     'test_every_value_of_a_pool_is_a_case',
+    'test_text_of_a_page_is_every_page_where_the_run_reads_them',
     'test_kind_drawn_beside_another_is_handed_its_value',
     'test_kind_that_cuts_its_pool_is_given_every_distinct_part_once',
     'test_joint_row_draws_each_case_whole_with_v1s_answers',
@@ -157,9 +159,10 @@ for line in sys.stdin.buffer:
             text = mine['builds'].replace('KEY_LINE', key_line)
             if mine['rewrites']:
                 text = text.replace(*mine['rewrites'])
-        found = parity_probe.pattern_spans(text, mine['flags'], request['args']['text'])
-        found = dict(zip(('search', 'match', 'fullmatch', 'finditer'), found))
-        answer = {{'returned': {{name: found[name] for name in mine['answers']}}}}
+        found = parity_probe.pattern_spans(
+            text, mine['flags'], request['args']['text'], mine['answers']
+        )
+        answer = {{'returned': dict(zip(mine['answers'], found))}}
         if mine['builds']:
             stated = text if mine['states'] is None else mine['states']
             answer['returned']['pattern'] = stated
@@ -1121,8 +1124,8 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     table, or a pattern text of the format map. A pattern is listed with
     the text and the flags of its row, or with the flags alone where the
     engine builds the text for a key, and with the operations its row
-    states, which for a hand scanner are the ones it offers. A test
-    routed to a function the engine does not answer for is a finding.
+    states, those v1 calls on it. A test routed to a function the engine
+    does not answer for is a finding.
     Under ``every``, so is each name that waits on a crate whose port is
     complete; the names of the other crates wait.
     """
@@ -1140,7 +1143,7 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
             'rust': 'wiki_format::patterns::KEY_LINE',
             'pattern': stated['KEY_LINE'].pattern.text,
             'flags': '',
-            'operations': ['search', 'match', 'fullmatch', 'finditer'],
+            'operations': ['match'],
         },
         'FENCE_OPEN': {
             'name': 'FENCE_OPEN',
@@ -1153,7 +1156,7 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
             'name': 'key_value',
             'rust': 'wiki_format::patterns::key_value',
             'flags': 'm',
-            'operations': ['search'],
+            'operations': ['search', 'fullmatch'],
         },
         'LINE_BOM': {
             'name': 'LINE_BOM',
@@ -1204,20 +1207,23 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
     }
     findings, waiting = probe.hold(listed, known, named, routes=routes)
     home = "at wiki_format::quote, and the format map names ['wiki_format::frontmatter::scalar::quote']"
-    operations = (
-        "and the format map states ['search', 'match', 'fullmatch', 'finditer']"
-    )
     heading = stated['HEADING'].pattern.text
     assert findings == [
         probe.Finding('home', 'quote', home),
-        probe.Finding('operations', 'key_value', f"['search'] listed, {operations}"),
+        probe.Finding(
+            'operations',
+            'key_value',
+            "['search', 'fullmatch'] listed, and the format map states ['search']",
+        ),
         probe.Finding(
             'literal',
             'LINE_BOM',
             "the flags '' listed, and the format map states 'm'",
         ),
         probe.Finding(
-            'operations', 'LINE_BOM', f"['search', 'scan'] listed, {operations}"
+            'operations',
+            'LINE_BOM',
+            "['search', 'scan'] listed, and the format map states ['finditer']",
         ),
         probe.Finding(
             'home',
@@ -1229,13 +1235,14 @@ def test_listing_is_held_to_the_format_map(named: formatmap.Map) -> None:
             'HEADING',
             f"'^ {{0,3}}# (.+)' listed, and the format map states {heading!r}",
         ),
-        probe.Finding('operations', 'HEADING', f'[] listed, {operations}'),
+        probe.Finding(
+            'operations', 'HEADING', "[] listed, and the format map states ['match']"
+        ),
         probe.Finding(
             'literal',
             'plain_body',
             "'a text' listed, and the format map states a template",
         ),
-        probe.Finding('operations', 'plain_body', f"['search'] listed, {operations}"),
         probe.Finding(
             'counterpart', 'NO_SUCH_PATTERN', 'nothing of v1 stands behind it'
         ),
@@ -1337,8 +1344,8 @@ def test_pattern_is_held_to_what_re_finds_with_its_text(
 
     The reference side runs the text the format map states under the row's
     flags, and for a pattern built for a key the text v1 builds for the
-    case. Each operation the row states is compared, so a hand scanner that
-    answers one operation is held by that one. Two drawn texts in five hold
+    case. Each operation the row states is compared, those v1 calls on the
+    pattern, and the reference side runs no other. Two drawn texts in five hold
     a text the pattern takes, one in four is a run of the characters it
     names, and half the cases of a key hold a field of the key, so every
     pattern is held on matches too.
@@ -1382,8 +1389,8 @@ def test_pattern_is_held_to_what_re_finds_with_its_text(
     for tally in functions.values():
         assert tally['cases'][probe.GENERATED] == 200
         assert 0 < tally['matched'] <= 200
-    assert functions['LINK_ROW']['operations'] == list(formatmap.OPERATIONS)
-    assert functions['FENCE_OPEN']['operations'] == ['match']
+    assert functions['LINK_ROW']['operations'] == ['match']
+    assert functions['LINE_BOM']['operations'] == ['finditer']
     assert functions['LINE_BOM']['rust'] == 'wiki_format::patterns::LINE_BOM'
     assert 'LINK_ROW' not in result.report['waiting']['patterns']
     assert 'HEADING' in result.report['waiting']['patterns']
@@ -1426,14 +1433,9 @@ def test_pattern_that_finds_otherwise_shows_the_case(
     assert tally['differences'] == len(result.differences) > 0
     (shown,) = (item for item in result.differences if item.case == asked)
     assert shown.expected == {
-        'returned': {
-            'search': [[[0, 12], [2, 3], [4, 7], [11, 12]], []],
-            'match': [[[0, 12], [2, 3], [4, 7], [11, 12]], []],
-            'fullmatch': [[[0, 12], [2, 3], [4, 7], [11, 12]], []],
-            'finditer': [[[[0, 12], [2, 3], [4, 7], [11, 12]], []]],
-        }
+        'returned': {'match': [[[0, 12], [2, 3], [4, 7], [11, 12]], []]}
     }
-    assert shown.got['returned']['search'] == [[[0, 12], [2, 5], [6, 7], [11, 12]], []]
+    assert shown.got['returned']['match'] == [[[0, 12], [2, 5], [6, 7], [11, 12]], []]
 
 
 @_needs_git
@@ -1497,8 +1499,7 @@ def test_pattern_answer_is_held_to_its_listing_and_its_template(
         (finding.kind, finding.subject): finding.detail for finding in result.findings
     }
     assert details['operations', 'LINK_ROW'] == (
-        "an answer holds ['match', 'search'], and the pattern is listed with"
-        " ['finditer', 'fullmatch', 'match', 'search']"
+        "an answer holds ['match', 'search'], and the pattern is listed with ['match']"
     )
     assert details['template', 'block_body'].startswith('7 built, and v1 builds')
     assert details['template', 'field_extent'].startswith("'^(?:[&!]")
@@ -1564,6 +1565,55 @@ def test_pattern_built_in_another_form_is_held_to_v1s_text(
     functions = result.report['functions']
     assert functions['field_extent']['differences'] == 0
     assert functions['valued_extent']['differences'] == 20
+
+
+@_needs_git
+def test_pattern_is_put_to_the_operations_v1_calls_alone(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reference side runs a pattern by the operations v1 calls on it, and by no other.
+
+    v1 only searches with the extent of a field that has a value. Its
+    ``fullmatch`` of a text of lines each indented a space more than the
+    last, with no newline at the end, splits each indent as many ways as it
+    has spaces and runs past any limit, so a probe that asked it would stop
+    at the hour, here cut to a minute. The case is answered at once and
+    agrees.
+    """
+    monkeypatch.setattr(probe, '_TIMEOUT', 60)
+    stated = probe.patterns(named)
+    second = _engine(
+        tmp_path,
+        engine,
+        named,
+        listed=[],
+        patterns={
+            'valued_extent': {
+                'builds': _VALUED,
+                'rewrites': list(stated['valued_extent'].home.rewrite),
+            },
+        },
+    )
+    text = '\n'.join(' ' * depth + f'a{depth % 3}:' for depth in range(16))
+    asked = probe.Case(
+        'valued_extent', {'text': text, 'key': 'a0'}, probe.GIVEN, 'line 1'
+    )
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        parameters=inputs.PARAMETERS,
+        given=[asked],
+        work=tmp_path / 'work',
+    )
+    assert (result.findings, result.differences) == ((), ())
+    tally = result.report['functions']['valued_extent']
+    assert tally['operations'] == ['search']
+    assert (tally['cases'][probe.GIVEN], tally['matched']) == (1, 1)
 
 
 @_needs_git
@@ -1665,16 +1715,17 @@ def _wiki(tmp_path: pathlib.Path) -> runner.Corpus:
 
 
 @_needs_git
-def test_pools_hold_every_block_and_every_index(
+def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
     tmp_path: pathlib.Path,
     engine: side.Side,
     named: formatmap.Map,
 ) -> None:
-    """The pools of a corpus are the blocks v1 cuts and the texts of the indexes.
+    """The pools of a corpus are the blocks v1 cuts and the texts of the indexes, and of every page if asked.
 
     A file below a folder whose name opens with a dot is not read, and
     neither is a link. A file with no block gives none, and a file that is
-    no UTF-8 text is counted and gives nothing.
+    no UTF-8 text is counted and gives nothing. The pool of pages is empty
+    unless the run asks for it.
     """
     reference = probe.Probe(
         engine,
@@ -1692,7 +1743,22 @@ def test_pools_hold_every_block_and_every_index(
         ('---\nname: wiki\n---\n# wiki\n', 'small: _index.md'),
         ('---\nname: folder\n---\n# folder\n', 'small: folder/_index.md'),
     ]
-    assert counts == {'small': {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2}}
+    assert held[inputs.PAGES] == []
+    counted = {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2}
+    assert counts == {'small': {**counted, 'pages': 0}}
+    every, counts = probe.pools(
+        [_wiki(tmp_path / 'again')], reference, work=tmp_path / 'every', pages=True
+    )
+    assert every[inputs.PAGES] == [
+        ('---\nname: wiki\n---\n# wiki\n', 'small: _index.md'),
+        ('---\nname: page\n---\nbody\n', 'small: page.md'),
+        ('---\nname: folder\n---\n# folder\n', 'small: folder/_index.md'),
+        ('no block\n', 'small: folder/bare.md'),
+    ]
+    assert {name: every[name] for name in (inputs.BLOCKS, inputs.INDEXES)} == {
+        name: held[name] for name in (inputs.BLOCKS, inputs.INDEXES)
+    }
+    assert counts == {'small': {**counted, 'pages': 4}}
 
 
 @_needs_git
@@ -1735,6 +1801,43 @@ def test_every_value_of_a_pool_is_a_case(
     (item,) = result.differences
     assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: page.md')
     assert item.expected == {'returned': 'page'}
+
+
+@pytest.mark.parametrize(('pages', 'paged'), [(False, 2), (True, 4)])
+@_needs_git
+def test_text_of_a_page_is_every_page_where_the_run_reads_them(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    pages: bool,
+    paged: int,
+) -> None:
+    """A parameter that takes a page's text is given every page where the run reads them, and the indexes otherwise.
+
+    The text of an index is no page's text for its other readers, which
+    take the indexes either way.
+    """
+    parameters = {
+        'parse_page': {'text': inputs.PAGE},
+        'mask_code': {'text': inputs.MARKDOWN},
+        'parse_index': {'text': inputs.INDEX, 'delimiter': inputs.LINE},
+    }
+    second = _engine(tmp_path, engine, named, listed=list(parameters))
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        pages=pages,
+        parameters=parameters,
+        work=tmp_path / 'work',
+    )
+    assert (result.findings, result.differences) == ((), ())
+    functions = result.report['functions']
+    corpus = {name: tally['cases'][probe.CORPUS] for name, tally in functions.items()}
+    assert corpus == {'parse_page': paged, 'mask_code': paged, 'parse_index': 2}
+    assert result.report['corpora']['small']['pages'] == (paged if pages else 0)
 
 
 def test_sides_build_their_trees_in_one_folder(
@@ -2669,8 +2772,9 @@ def test_probe_command_holds_every_waiting_name_of_a_ported_crate(
         (['--engine', 'oracle'], "--engine names 'oracle', the side v1 runs as"),
         (['--seed', '1', '--fresh'], '--fresh draws the seed'),
         (['--engine', 'no-such-side'], "No side is named 'no-such-side'"),
+        (['--pages'], '--pages reads the pages of the corpora'),
     ],
-    ids=['name', 'every', 'reference', 'seed', 'side'],
+    ids=['name', 'every', 'reference', 'seed', 'side', 'pages'],
 )
 @_needs_git
 def test_probe_command_refuses_what_compares_nothing(

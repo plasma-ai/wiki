@@ -702,14 +702,17 @@ full-text table, so a binary whose C code does not work leaves none.
   it is a `const` text of the module, or a function that builds one for a key,
   and it has no compiled static and no probe. A hand scanner that stands for a
   pattern carries the pattern's name, its doc comment states the text, and it
-  offers the operations v1 calls on the pattern or, for `sub`, the `finditer` it
-  steps by, which its row lists as `operations`. A static that the gateway runs
-  on the backtracking engine, or whose `$` is outside the multiline flag, says
-  in its doc comment which text v1 runs it on. The patterns of the loader v1
-  reads a block with, which v1's sources never name, are statics of the module
-  too, after v1's, under the texts the oracle's PyYAML holds: their rows of the
-  format map name where the loader holds each (`library`) in place of sites, and
-  every run of the probe holds those rows to the installed package.
+  offers the operations its row lists. Every row with a probe lists as
+  `operations` the ones v1 calls on the pattern, `finditer` for `findall`,
+  `split` and `sub`, and the probe asks both sides those alone;
+  `python -m parity formatmap` holds them to the calls v1's sources make. A
+  static that the gateway runs on the backtracking engine, or whose `$` is
+  outside the multiline flag, says in its doc comment which text v1 runs it on.
+  The patterns of the loader v1 reads a block with, which v1's sources never
+  name, are statics of the module too, after v1's, under the texts the oracle's
+  PyYAML holds: their rows of the format map name where the loader holds each
+  (`library`) in place of sites, and every run of the probe holds those rows to
+  the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
   (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
@@ -1016,11 +1019,12 @@ full-text table, so a binary whose C code does not work leaves none.
   in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
   takes absolute paths only, as v1 gives it, and panics on a relative one, which
   Python reads from the working folder. `realpath` takes the working folder,
-  which the configuration module reads once and keeps with the error where it
-  cannot be read, since only a relative path needs it and Python prints that
-  error's own text (`[Errno n] <strerror>`) there. `realpath` reads bytes, so a
-  link whose target is not UTF-8 resolves as in Python; a caller that needs text
-  decides at its boundary.
+  which the configuration module reads once (`clippy.toml` disallows
+  `env::current_dir` elsewhere) and keeps with the error where it cannot be
+  read, since only a relative path needs it and Python prints that error's own
+  text (`[Errno n] <strerror>`) there. `realpath` reads bytes, so a link whose
+  target is not UTF-8 resolves as in Python; a caller that needs text decides at
+  its boundary.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
@@ -1036,7 +1040,7 @@ full-text table, so a binary whose C code does not work leaves none.
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
   no folder holds a file of is a refusal under registry entry D3. `jiff` builds
   the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in eleven
+  on every file of the IANA database. A file outside it can differ in twelve
   ways. `zoneinfo` reads the version of each header with `int`: a version byte
   that is neither NUL nor a digit gives no zone, and the engine reads the
   versions first and finds none either. `zoneinfo` reads the first block where
@@ -1074,20 +1078,23 @@ full-text table, so a binary whose C code does not work leaves none.
   of 9999, and the engine reads an instant past them 400 years before, so it
   refuses a file with a transition after 9599-12-30T22:00:00Z, where the instant
   read would find the type before that transition and `zoneinfo` finds the type
-  after it. And jiff refuses some files `zoneinfo` reads: a rule in the footer
-  that disagrees with the last transition, a name of fewer than three letters in
-  that rule, an offset of 26 hours or more, no abbreviation, or data shorter
-  than its headers count; the engine refuses each as `Unparsed`. `Damaged`
-  guards only the engine's own second read of data jiff has read. For a short
-  file v1 prints `struct`'s error, which it does not catch. A file that does not
-  read gives the engine no zone, where v1 prints Python's own error (an
-  `OSError`, which it does not catch) and not the line of a zone it does not
-  know. `strftime` fails where `%z` meets an offset of a day or more, as
-  `utcoffset()` does. jiff is taken without its default features, so neither its
-  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
-  disallows the calls that look a zone up by name or read the host's zone, and
-  the engine parses no text into jiff's zoned datetime, whose parsers look a
-  name up too.
+  after it. `zoneinfo` adds an offset to each transition and subtracts the
+  transition before an instant from the instant in 64 bits, which wrap for a
+  transition more than `i64::MAX` seconds before the last second of 9999, so the
+  engine refuses a file with such a transition. And jiff refuses some files
+  `zoneinfo` reads: a rule in the footer that disagrees with the last
+  transition, a name of fewer than three letters in that rule, an offset of 26
+  hours or more, no abbreviation, or data shorter than its headers count; the
+  engine refuses each as `Unparsed`. `Damaged` guards only the engine's own
+  second read of data jiff has read. For a short file v1 prints `struct`'s
+  error, which it does not catch. A file that does not read gives the engine no
+  zone, where v1 prints Python's own error (an `OSError`, which it does not
+  catch) and not the line of a zone it does not know. `strftime` fails where
+  `%z` meets an offset of a day or more, as `utcoffset()` does. jiff is taken
+  without its default features, so neither its own lookup of a zone nor a
+  database of zones is compiled; `clippy.toml` disallows the calls that look a
+  zone up by name or read the host's zone, and the engine parses no text into
+  jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
@@ -1180,18 +1187,19 @@ which calls v1's functions, and Python's own under the names of `OWN`, in the
 oracle's interpreter) and the engine's (`wiki _probe`); with no `--engine`, v1
 under a second hash seed is the second side. The cases are the calls v1's format
 tests make, which the run records itself; cases drawn from a seed; with
-`--corpora`, every frontmatter block and every index of the corpora; and each
-character table at every code point. `parity/inputs.py` states what each
-parameter of a function takes, as a kind that draws it and may name the pool of
-a corpus the parameter is given whole; an engine's function with no row there
-fails the run, as does a row that does not name v1's parameters, so a sync that
-changes a signature changes the row. A name of the format map the engine does
-not answer for waits, and so does a test the routing table sends to the probe
-before its function exists, whose row names the crate it waits on. `--every`
-fails while a name waits on a crate that `crates` of `parity/ported.toml` lists,
-so the change that completes a crate's port adds the crate there, and a list of
-every crate is what a release asks. Only a name with a row, of the format map or
-the routing table, can wait; the listing snapshot of
+`--corpora`, every frontmatter block and every index of the corpora, and with
+`--pages`, which the full gate passes, every page for the functions that read a
+page's text; and each character table at every code point. `parity/inputs.py`
+states what each parameter of a function takes, as a kind that draws it and may
+name the pool of a corpus the parameter is given whole; an engine's function
+with no row there fails the run, as does a row that does not name v1's
+parameters, so a sync that changes a signature changes the row. A name of the
+format map the engine does not answer for waits, and so does a test the routing
+table sends to the probe before its function exists, whose row names the crate
+it waits on. `--every` fails while a name waits on a crate that `crates` of
+`parity/ported.toml` lists, so the change that completes a crate's port adds the
+crate there, and a list of every crate is what a release asks. Only a name with
+a row, of the format map or the routing table, can wait; the listing snapshot of
 `crates/wiki-cli/tests/it/probe.rs` pins the names that have none, such as the
 character tables. The `suite` job draws the default count of cases from seed
 zero on every pull request, under `--every`, and each of the four shards of the
@@ -1224,16 +1232,15 @@ judge holds (`NESTING_LIMIT` and `PARSE_LIMIT` of `parity/judge.py`, the
 gateway's constants of the same names), so the differential meets both sides of
 each on every pull request. A pattern of v1 the engine answers for has no
 function behind it: its text does, which the reference side runs under `re`
-through `pattern_spans`, and each operation its row of the format map lists (all
-four, or the ones a hand scanner offers) is compared in spans and groups. A
-pattern v1 builds for a key needs a row in `PARAMETERS`; the harness builds v1's
-text for each case from the template and the pieces of the format map (`_PIECES`
-in `parity/probe.py` names the piece of each brace), and the engine's answer
-must state that text. A pattern v1 holds whole is put to the texts
-`inputs.reaching` draws, which plant a text the pattern takes and run the
-characters it names, and a pattern no drawn case matches is a finding. A change
-to a rule of the differential changes the spec and its test in
-`parity/tests/test_probe.py` in the same commit.
+through `pattern_spans`, and each operation its row of the format map lists,
+those v1 calls on it, is compared in spans and groups. A pattern v1 builds for a
+key needs a row in `PARAMETERS`; the harness builds v1's text for each case from
+the template and the pieces of the format map (`_PIECES` in `parity/probe.py`
+names the piece of each brace), and the engine's answer must state that text. A
+pattern v1 holds whole is put to the texts `inputs.reaching` draws, which plant
+a text the pattern takes and run the characters it names, and a pattern no drawn
+case matches is a finding. A change to a rule of the differential changes the
+spec and its test in `parity/tests/test_probe.py` in the same commit.
 
 `python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
 checkout, unedited) and a short table of commands on a pseudo-terminal
