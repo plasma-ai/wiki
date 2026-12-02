@@ -131,11 +131,12 @@ def test_layers_of_the_merge_history_share_the_cache(
 
 
 def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) -> None:
-    """A full gate runs the function differential on the blocks of its corpora.
+    """A full gate runs the function differential on the blocks, indexes and pages of its corpora.
 
     v1 is held to itself with the rest of the harness's own check, and an
     engine is held to v1 function by function in one step that reads every
-    corpus of the gate. A daily gate compares commands alone.
+    corpus of the gate, every page among it. A daily gate compares commands
+    alone, so it reads no page as a case.
     """
 
     def planned(kind: str) -> dict[str, tuple[str, ...]]:
@@ -159,6 +160,7 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
     read = (
         '--corpora',
         f'{tmp_path / "corpora.toml"}',
+        '--pages',
         '--corpus',
         'one',
         '--corpus',

@@ -2033,14 +2033,15 @@ an output folder and a log below the gate's.
   differential, the fixture families, the perturbation in both modes, and the
   fixed sample of the merge history with no cache. With an engine it then
   compares v1 with the engine on the corpora, on the fixture families and on the
-  perturbation in both modes, and function by function on the blocks and the
-  indexes of the corpora. It ends with the whole merge history: v1 alone on
-  every merge the cache does not hold, which stores them, then the engine on
-  every merge.
+  perturbation in both modes, and function by function on the blocks, the
+  indexes and every page of the corpora: both runs of the function differential
+  pass `--pages`. It ends with the whole merge history: v1 alone on every merge
+  the cache does not hold, which stores them, then the engine on every merge.
 - **Daily gate.** The comparison with the engine on fresh snapshots, without the
-  loop of fresh seeds, and the merges made since the last gate: the engine on
-  every merge the cache does not hold, against v1 as it runs there, and then v1
-  alone on those merges, which stores them.
+  loop of fresh seeds and without the function differential, so it reads no page
+  as a case, and the merges made since the last gate: the engine on every merge
+  the cache does not hold, against v1 as it runs there, and then v1 alone on
+  those merges, which stores them.
 - **No engine.** Without `--engine` a gate has no layer that compares two
   engines, and says so. A full gate is then the check of the harness and the
   fill of the cache, and a daily gate the fill alone.
@@ -2756,16 +2757,16 @@ turns on something its arguments do not hold shows as a difference.
   delimiter, what a formatter leaves in its place or none ends the rows, and
   user content follows. A drawn page is an index, or a block and a text that may
   hold a line that only looks like a fence, and a page of a corpus is an index
-  of the pool, which holds no other page whole. A part of a corpus is cut from
-  each index: its lines, all of them as the lines of a file, the lines below its
-  block and its heading, the description of each row with the lines that go on
-  with it, and its rows as a writer is given them. The delimiter a reader or a
-  writer is given is most often v1's `***`, and now and then another, which a
-  port that holds none of its own reads alike. A corpus case gives each the
-  delimiter v1's callers give, `***`, so every part of the pool is read as the
-  tool reads it. v1's flag `repair` is set in every case, as every caller of v1
-  sets it, and an engine may take the flag cleared as a request it does not
-  take.
+  of the pool, or any page with `--pages` (Corpus cases). A part of a corpus is
+  cut from each index: its lines, all of them as the lines of a file, the lines
+  below its block and its heading, the description of each row with the lines
+  that go on with it, and its rows as a writer is given them. The delimiter a
+  reader or a writer is given is most often v1's `***`, and now and then
+  another, which a port that holds none of its own reads alike. A corpus case
+  gives each the delimiter v1's callers give, `***`, so every part of the pool
+  is read as the tool reads it. v1's flag `repair` is set in every case, as
+  every caller of v1 sets it, and an engine may take the flag cleared as a
+  request it does not take.
 - **Markdown.** v1's masks and first heading (the four functions of
   `wiki.util.markdown`), its `replace_heading` and the scans `lint` runs over
   the lines of a page (`parse_regions` to `control_characters` in the format
@@ -2781,15 +2782,16 @@ turns on something its arguments do not hold shows as a difference.
   items, nested and out of form; indented code, by spaces and by tabs, after a
   list item and after prose; escaped wikilinks; lines a hyphen ends, with the
   words of a suspended hyphen after some; and control characters. A page of a
-  corpus is an index of the pool. `wrapped_marker_lines` also takes the raw text
-  a page was masked from, drawn beside it: its lines, some with a code span
-  before them or in place of a blank line, and now and then one line short,
-  where v1 reads past the end of the raw lines and raises `IndexError`. A corpus
-  case gives each scan and `mask_comments` what v1's `mask_code` makes of the
-  index, and `mask_indented_code` what v1's `mask_comments` then makes of that,
-  as `lint` chains the masks, each asked of the reference side as the case is
-  drawn; it gives `wrapped_marker_lines` the index itself as the raw text, so
-  every index reaches each scan in the form `lint` gives it. A set of lines is
+  corpus is an index of the pool, or any page with `--pages` (Corpus cases).
+  `wrapped_marker_lines` also takes the raw text a page was masked from, drawn
+  beside it: its lines, some with a code span before them or in place of a blank
+  line, and now and then one line short, where v1 reads past the end of the raw
+  lines and raises `IndexError`. A corpus case gives each scan and
+  `mask_comments` what v1's `mask_code` makes of the page, and
+  `mask_indented_code` what v1's `mask_comments` then makes of that, as `lint`
+  chains the masks, each asked of the reference side as the case is drawn; it
+  gives `wrapped_marker_lines` the page itself as the raw text, so every page of
+  the pool reaches each scan in the form `lint` gives it. A set of lines is
   answered in its marked form, its members in the order of their JSON text, and
   the regions as v1's mapping of each directive, in the order its first region
   closes, to the tuples of the first and the last line of its regions.
@@ -2973,16 +2975,20 @@ turns on something its arguments do not hold shows as a difference.
   except one whose kind fixes the value it takes there (`fixed`), such as the
   delimiter of an index, which takes the one v1's callers give: `blocks` holds
   the block the reference side cuts from each file, and `indexes` the text of
-  each `_index.md`. A kind may cut each value of its pool into the parts its
-  parameter takes, such as the lines of a block or its fields: the parameter is
-  then given every distinct part of the pool once, with the file of the first
-  value that holds it as its origin, and the values a draw changes are the parts
-  of the sample. A file that is no UTF-8 text is counted and gives nothing. The
-  pools are read only when a function of the run has such a parameter. A
-  function with a row that is given no value of a pool is a finding
-  (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
-  takes no block and no index: a row that states a block as plain text fails the
-  run and does not pass with no corpus case.
+  each `_index.md`. With `--pages`, `pages` holds the text of every file, and a
+  kind that takes the text of a page (`wider`), as `parse_page`, `body_words`,
+  the masks and the scans of `lint` do, takes it in place of `indexes`; the full
+  gate passes it (Gates), and any other run reads the indexes alone, a pool a
+  fraction the size. `--pages` with no `--corpora` exits 2. A kind may cut each
+  value of its pool into the parts its parameter takes, such as the lines of a
+  block or its fields: the parameter is then given every distinct part of the
+  pool once, with the file of the first value that holds it as its origin, and
+  the values a draw changes are the parts of the sample. A file that is no UTF-8
+  text is counted and gives nothing. The pools are read only when a function of
+  the run has such a parameter. A function with a row that is given no value of
+  a pool is a finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py`
+  names it as one that takes no block and no index: a row that states a block as
+  plain text fails the run and does not pass with no corpus case.
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
   an object of a `name` and its `args`, and puts each request to both sides as a
   case of its own source, `given`, besides the cases of the other sources. A

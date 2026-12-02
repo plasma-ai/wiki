@@ -59,8 +59,9 @@ __all__ = [
     'test_pattern_is_put_to_the_operations_v1_calls_alone',
     'test_pattern_no_drawn_case_reaches_is_a_finding',
     'test_template_is_built_from_the_pieces_of_the_format_map',
-    'test_pools_hold_every_block_and_every_index',
+    'test_pools_hold_every_block_and_every_index_and_every_page_if_asked',
     'test_every_value_of_a_pool_is_a_case',
+    'test_text_of_a_page_is_every_page_where_the_run_reads_them',
     'test_kind_drawn_beside_another_is_handed_its_value',
     'test_kind_that_cuts_its_pool_is_given_every_distinct_part_once',
     'test_joint_row_draws_each_case_whole_with_v1s_answers',
@@ -1714,16 +1715,17 @@ def _wiki(tmp_path: pathlib.Path) -> runner.Corpus:
 
 
 @_needs_git
-def test_pools_hold_every_block_and_every_index(
+def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
     tmp_path: pathlib.Path,
     engine: side.Side,
     named: formatmap.Map,
 ) -> None:
-    """The pools of a corpus are the blocks v1 cuts and the texts of the indexes.
+    """The pools of a corpus are the blocks v1 cuts and the texts of the indexes, and of every page if asked.
 
     A file below a folder whose name opens with a dot is not read, and
     neither is a link. A file with no block gives none, and a file that is
-    no UTF-8 text is counted and gives nothing.
+    no UTF-8 text is counted and gives nothing. The pool of pages is empty
+    unless the run asks for it.
     """
     reference = probe.Probe(
         engine,
@@ -1741,7 +1743,22 @@ def test_pools_hold_every_block_and_every_index(
         ('---\nname: wiki\n---\n# wiki\n', 'small: _index.md'),
         ('---\nname: folder\n---\n# folder\n', 'small: folder/_index.md'),
     ]
-    assert counts == {'small': {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2}}
+    assert held[inputs.PAGES] == []
+    counted = {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2}
+    assert counts == {'small': {**counted, 'pages': 0}}
+    every, counts = probe.pools(
+        [_wiki(tmp_path / 'again')], reference, work=tmp_path / 'every', pages=True
+    )
+    assert every[inputs.PAGES] == [
+        ('---\nname: wiki\n---\n# wiki\n', 'small: _index.md'),
+        ('---\nname: page\n---\nbody\n', 'small: page.md'),
+        ('---\nname: folder\n---\n# folder\n', 'small: folder/_index.md'),
+        ('no block\n', 'small: folder/bare.md'),
+    ]
+    assert {name: every[name] for name in (inputs.BLOCKS, inputs.INDEXES)} == {
+        name: held[name] for name in (inputs.BLOCKS, inputs.INDEXES)
+    }
+    assert counts == {'small': {**counted, 'pages': 4}}
 
 
 @_needs_git
@@ -1784,6 +1801,43 @@ def test_every_value_of_a_pool_is_a_case(
     (item,) = result.differences
     assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: page.md')
     assert item.expected == {'returned': 'page'}
+
+
+@pytest.mark.parametrize(('pages', 'paged'), [(False, 2), (True, 4)])
+@_needs_git
+def test_text_of_a_page_is_every_page_where_the_run_reads_them(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    pages: bool,
+    paged: int,
+) -> None:
+    """A parameter that takes a page's text is given every page where the run reads them, and the indexes otherwise.
+
+    The text of an index is no page's text for its other readers, which
+    take the indexes either way.
+    """
+    parameters = {
+        'parse_page': {'text': inputs.PAGE},
+        'mask_code': {'text': inputs.MARKDOWN},
+        'parse_index': {'text': inputs.INDEX, 'delimiter': inputs.LINE},
+    }
+    second = _engine(tmp_path, engine, named, listed=list(parameters))
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        pages=pages,
+        parameters=parameters,
+        work=tmp_path / 'work',
+    )
+    assert (result.findings, result.differences) == ((), ())
+    functions = result.report['functions']
+    corpus = {name: tally['cases'][probe.CORPUS] for name, tally in functions.items()}
+    assert corpus == {'parse_page': paged, 'mask_code': paged, 'parse_index': 2}
+    assert result.report['corpora']['small']['pages'] == (paged if pages else 0)
 
 
 def test_sides_build_their_trees_in_one_folder(
@@ -2718,8 +2772,9 @@ def test_probe_command_holds_every_waiting_name_of_a_ported_crate(
         (['--engine', 'oracle'], "--engine names 'oracle', the side v1 runs as"),
         (['--seed', '1', '--fresh'], '--fresh draws the seed'),
         (['--engine', 'no-such-side'], "No side is named 'no-such-side'"),
+        (['--pages'], '--pages reads the pages of the corpora'),
     ],
-    ids=['name', 'every', 'reference', 'seed', 'side'],
+    ids=['name', 'every', 'reference', 'seed', 'side', 'pages'],
 )
 @_needs_git
 def test_probe_command_refuses_what_compares_nothing(

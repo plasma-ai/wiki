@@ -1186,18 +1186,19 @@ which calls v1's functions, and Python's own under the names of `OWN`, in the
 oracle's interpreter) and the engine's (`wiki _probe`); with no `--engine`, v1
 under a second hash seed is the second side. The cases are the calls v1's format
 tests make, which the run records itself; cases drawn from a seed; with
-`--corpora`, every frontmatter block and every index of the corpora; and each
-character table at every code point. `parity/inputs.py` states what each
-parameter of a function takes, as a kind that draws it and may name the pool of
-a corpus the parameter is given whole; an engine's function with no row there
-fails the run, as does a row that does not name v1's parameters, so a sync that
-changes a signature changes the row. A name of the format map the engine does
-not answer for waits, and so does a test the routing table sends to the probe
-before its function exists, whose row names the crate it waits on. `--every`
-fails while a name waits on a crate that `crates` of `parity/ported.toml` lists,
-so the change that completes a crate's port adds the crate there, and a list of
-every crate is what a release asks. Only a name with a row, of the format map or
-the routing table, can wait; the listing snapshot of
+`--corpora`, every frontmatter block and every index of the corpora, and with
+`--pages`, which the full gate passes, every page for the functions that read a
+page's text; and each character table at every code point. `parity/inputs.py`
+states what each parameter of a function takes, as a kind that draws it and may
+name the pool of a corpus the parameter is given whole; an engine's function
+with no row there fails the run, as does a row that does not name v1's
+parameters, so a sync that changes a signature changes the row. A name of the
+format map the engine does not answer for waits, and so does a test the routing
+table sends to the probe before its function exists, whose row names the crate
+it waits on. `--every` fails while a name waits on a crate that `crates` of
+`parity/ported.toml` lists, so the change that completes a crate's port adds the
+crate there, and a list of every crate is what a release asks. Only a name with
+a row, of the format map or the routing table, can wait; the listing snapshot of
 `crates/wiki-cli/tests/it/probe.rs` pins the names that have none, such as the
 character tables. The `suite` job draws the default count of cases from seed
 zero on every pull request, under `--every`, and each of the four shards of the
