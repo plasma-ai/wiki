@@ -4,13 +4,13 @@
 reads some malformed data at all, where the engine of wiki 2.0 refuses it or
 reads it by the RFC. So a zone file writes stamps only where both read it
 alike: a strict reader of RFC 8536 reads it, within that reader's limits
-(offsets within 25:59:59 of UTC, the years -9999 to 9999), and ``zoneinfo``
-reads it as RFC 8536 does. No zone file of the current IANA data is
-refused, as the tzdata package holds it or as zic builds it in full. A zone
-file zic builds otherwise can be: zoneinfo writes some stamps with the wrong
-time from a rule of daylight time all year, which zic writes for a zone
-whose rules end in daylight time, and from the slim file zic 2022g builds
-for America/Ojinaga.
+(the years -9999 to 9999), ``zoneinfo`` reads it as RFC 8536 does, and
+Python's ``datetime`` holds its offsets. No zone file of the current IANA
+data is refused, as the tzdata package holds it or as zic builds it in
+full. A zone file zic builds otherwise can be: zoneinfo writes some stamps
+with the wrong time from a rule of daylight time all year, which zic writes
+for a zone whose rules end in daylight time, and from the slim file zic
+2022g builds for America/Ojinaga.
 """
 
 from __future__ import annotations
@@ -29,8 +29,6 @@ _YEAR = 365 * _DAY
 _NANOS = 1_000_000_000
 # the days of each month of a year of 365 days
 _MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-# the widest offset from UTC a local time type or rule may give: 25:59:59
-_OFFSET_MAX = 93_599
 # the first and last instants the strict reader holds, -9999-01-02T01:59:59Z
 # and 9999-12-30T22:00:00Z: a transition outside them is read at the nearer
 _FIRST = -377_705_023_201
@@ -61,7 +59,8 @@ _TRANSITION_MARGIN = 4 * _DAY
 _NO_DATA = 'it holds no TZif data'
 _SHORT = 'it is cut short'
 _MALFORMED = 'it is not valid TZif data'
-_OFFSET = 'a local time type is 26 hours or more from UTC'
+_OFFSET = 'a local time type is a day or more from UTC'
+_RULE_OFFSET = 'its footer rule is a day or more from UTC'
 _FOOTER = 'its footer is not a valid rule'
 _DISAGREES = 'its footer rule disagrees with its last transition'
 _VERSION_ONE = 'its first header gives version 1 as a digit'
@@ -244,7 +243,8 @@ def _read(data: bytes) -> _Block:
     The strict reader reads the first block of data whose first version
     byte is NUL, and else the second block and its footer, and holds the
     data to every count and range the RFC gives, to the limits of its own
-    types, and a footer rule to the type of the last transition.
+    types, and a footer rule to the type of the last transition. Every
+    offset stays within a day of UTC, which Python's datetime holds.
     """
     counts = _header(data, 0)
     if data[4] == 0:
@@ -254,8 +254,12 @@ def _read(data: bytes) -> _Block:
     counts = _header(data, start)
     block, end = _block(data, start + _HEADER, counts, 8)
     rule = _footer(data, end)
-    if (rule is not None) and block.times:
-        _check_last_type(block, rule)
+    if rule is not None:
+        daylight = [] if rule.daylight is None else [rule.daylight.offset]
+        if any(abs(offset) >= _DAY for offset in [rule.offset, *daylight]):
+            raise _Unusable(_RULE_OFFSET)
+        if block.times:
+            _check_last_type(block, rule)
     return block._replace(rule=rule)
 
 
@@ -301,13 +305,14 @@ def _block(
     if any(index >= types for index in indices):
         raise _Unusable(_MALFORMED)
     # read the local time types, each an offset, a daylight byte and the
-    # start of its abbreviation
+    # start of its abbreviation: Python's datetime holds an offset strictly
+    # within a day of UTC, and the strict reader within 25:59:59
     raw = take(types * 6)
     offsets = [
         int.from_bytes(raw[i : i + 4], 'big', signed=True)
         for i in range(0, len(raw), 6)
     ]
-    if any(abs(offset) > _OFFSET_MAX for offset in offsets):
+    if any(abs(offset) >= _DAY for offset in offsets):
         raise _Unusable(_OFFSET)
     daylight = list(raw[4::6])
     # each abbreviation runs from its start, on a character of UTF-8 text,

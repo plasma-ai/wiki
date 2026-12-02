@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 from typing import Optional
 
@@ -1263,6 +1264,64 @@ def test_malformed_settings_block_stops_every_policy_command(
         assert result.returncode == 2, (args, result.stdout + result.stderr)
         assert result.stderr == error, args
         assert _tree(root) == before, args
+
+
+# TZif data of version 1 with one local time type, a day east of UTC
+_ZONE_A_DAY_EAST = (
+    b'TZif'
+    + bytes(16)
+    + struct.pack('>6l', 0, 0, 0, 0, 1, 4)
+    + struct.pack('>lBB', 86_400, 0, 0)
+    + b'UTC\0'
+)
+
+
+@pytest.mark.parametrize(
+    argnames=('data', 'mode', 'reason'),
+    argvalues=[
+        pytest.param(
+            _ZONE_A_DAY_EAST,
+            0,
+            'it cannot be read: Permission denied',
+            marks=_needs_unprivileged,
+        ),
+        (_ZONE_A_DAY_EAST[:46], 0o644, 'it is cut short'),
+        (_ZONE_A_DAY_EAST, 0o644, 'a local time type is a day or more from UTC'),
+    ],
+    ids=['unreadable', 'cut-short', 'a-day-from-utc'],
+)
+def test_zone_file_python_cannot_use_stops_every_policy_command(
+    tmp_path: pathlib.Path,
+    data: bytes,
+    mode: int,
+    reason: str,
+) -> None:
+    """A zone file Python cannot read or write a stamp in stops every policy command with the settings line.
+
+    Each command names the zone and the reason, with the settings error's
+    exit code, in place of Python's own error for the read, the struct, or
+    the offset of a stamp.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / '_index.md', _index('Core', 'Core concepts.', 'Text.'))
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    zone = tmp_path / 'zones' / 'Built' / 'Zone'
+    zone.parent.mkdir(parents=True)
+    zone.write_bytes(data)
+    zone.chmod(mode)
+    settings = {'timestamp': {'timezone': 'Built/Zone'}}
+    _write(root / '.wiki' / 'settings.json', json.dumps(settings))
+
+    error = (
+        "Error: timestamp.timezone 'Built/Zone' names a zone file that cannot be"
+        f' used ({reason}) in .wiki/settings.json.\n'
+    )
+    env = {'PYTHONTZPATH': str(tmp_path / 'zones')}
+    for args in _POLICY_COMMANDS:
+        result = _wiki(tmp_path, *args, '--path', str(root), env=env)
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr == error, args
 
 
 def test_settings_are_validated_before_the_scope(tmp_path: pathlib.Path) -> None:

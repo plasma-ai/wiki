@@ -19,6 +19,7 @@ from typing import Optional
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki import Wiki
 from wiki.core import wiki as wiki_module
 
@@ -27,6 +28,8 @@ from ._helpers import _make_wiki
 __all__ = [
     'test_zone_file_that_cannot_write_stamps_is_a_settings_error',
     'test_footer_rule_outside_the_grammar_is_a_settings_error',
+    'test_zone_file_that_does_not_read_is_a_settings_error',
+    'test_key_that_names_no_zone_file_is_an_unknown_zone',
     'test_zone_file_read_as_rfc_8536_writes_stamps',
     'test_every_zone_of_the_iana_database_writes_stamps',
 ]
@@ -169,9 +172,14 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
         (_tzif(chars=b'\xffUTC\0'), 'it is not valid TZif data'),
         (_tzif(chars=b'\xc3\xa9UTC\0', types=[(0, 0, 1)]), 'it is not valid TZif data'),
         (_tzif(chars=b'U' * 256 + b'\0'), 'it is not valid TZif data'),
+        # Python's datetime holds no offset of a day or more
+        (_tzif(types=[(86_400, 0, 0)]), 'a local time type is a day or more from UTC'),
+        (_tzif(types=[(-86_400, 0, 0)]), 'a local time type is a day or more from UTC'),
+        (_tzif(types=[(93_600, 0, 0)]), 'a local time type is a day or more from UTC'),
+        (_tzif(footer=b'\nXXX-24\n'), 'its footer rule is a day or more from UTC'),
         (
-            _tzif(types=[(93_600, 0, 0)]),
-            'a local time type is 26 hours or more from UTC',
+            _tzif(footer=b'\nXXX-23YYY,M3.2.0,M11.1.0\n'),
+            'its footer rule is a day or more from UTC',
         ),
         (_tzif(footer=b'UTC0\n'), 'its footer is not a valid rule'),
         (_tzif(footer=b'\nUTC0'), 'its footer is not a valid rule'),
@@ -389,7 +397,11 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
         'abbreviations-not-utf8',
         'abbreviation-inside-a-character',
         'abbreviation-past-byte-255',
+        'offset-a-day-east',
+        'offset-a-day-west',
         'offset-26h',
+        'rule-a-day-from-utc',
+        'rule-daylight-a-day-from-utc',
         'footer-without-a-line-break',
         'footer-without-an-end',
         'footer-disagrees',
@@ -671,6 +683,44 @@ def test_zone_file_read_as_rfc_8536_writes_stamps(
     _zoned_wiki(tmp_path, {'timezone': KEY, 'format': '%Y-%m-%d %H:%M%z'})
     monkeypatch.setenv('WIKI_FREEZE_TIME', instant)
     assert Wiki(tmp_path)._utc_now() == stamp
+
+
+@_needs_unprivileged
+def test_zone_file_that_does_not_read_is_a_settings_error(
+    tmp_path: pathlib.Path,
+    zone_folder: pathlib.Path,
+) -> None:
+    """A zone file the user cannot read stops every policy command with the cause, not Python's error."""
+    _write_zone(zone_folder, CLEAN)
+    (zone_folder / KEY).chmod(0)
+    _zoned_wiki(tmp_path, {'timezone': KEY})
+    message = (
+        f"timestamp.timezone '{KEY}' names a zone file that cannot be used"
+        ' (it cannot be read: Permission denied) in .wiki/settings.json.'
+    )
+    with pytest.raises(ValueError) as excinfo:
+        Wiki(tmp_path).lint()
+    assert str(excinfo.value) == message
+
+
+@pytest.mark.parametrize(
+    argnames='key',
+    argvalues=['America', 'A' * 300],
+    ids=['a-folder', 'a-name-too-long-for-a-file'],
+)
+def test_key_that_names_no_zone_file_is_an_unknown_zone(
+    tmp_path: pathlib.Path,
+    zone_folder: pathlib.Path,
+    key: str,
+) -> None:
+    """A key that names a folder of the tzdata package, or a name too long for a file, is an unknown zone, not a file that cannot be read."""
+    pytest.importorskip('tzdata')
+    _zoned_wiki(tmp_path, {'timezone': key})
+    with pytest.raises(ValueError) as excinfo:
+        Wiki(tmp_path).lint()
+    assert str(excinfo.value) == (
+        f'Unknown timestamp.timezone {key!r} in .wiki/settings.json.'
+    )
 
 
 def _zone_keys(folder: pathlib.Path) -> list[str]:

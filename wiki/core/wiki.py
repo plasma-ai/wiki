@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import difflib
+import errno
 import functools
 import hashlib
 import http.client
@@ -7709,7 +7710,7 @@ def _timestamp_zone(key: str) -> zoneinfo.ZoneInfo:
 
     Raises:
         ValueError: If ``zoneinfo`` finds no zone file for ``key``, or the
-            file cannot write stamps.
+            file does not read or cannot write stamps.
 
     """
     unknown = f'Unknown timestamp.timezone {key!r} in {WIKI_SETTINGS}.'
@@ -7725,7 +7726,14 @@ def _timestamp_zone(key: str) -> zoneinfo.ZoneInfo:
             data = pathlib.Path(path).read_bytes()
     except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
         raise ValueError(unknown) from e
-    reason = _tzif.refusal(data)
+    except OSError as e:
+        # a folder, or a name too long for a file, holds no zone, though
+        # zoneinfo's lookup in the tzdata package raises an OSError for it
+        if isinstance(e, IsADirectoryError) or (e.errno == errno.ENAMETOOLONG):
+            raise ValueError(unknown) from e
+        reason = f'it cannot be read: {e.strerror}'
+    else:
+        reason = _tzif.refusal(data)
     if reason is not None:
         raise ValueError(
             f'timestamp.timezone {key!r} names a zone file that cannot be used'
