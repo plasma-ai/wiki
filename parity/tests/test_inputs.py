@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from parity import formatmap, inputs, judge, probe
+from parity import formatmap, inputs, judge, probe, tzif
 
 __all__ = [
     'test_one_seed_draws_one_sequence',
@@ -47,6 +47,7 @@ __all__ = [
     'test_stamp_formats_meet_what_strptime_reads_otherwise',
     'test_instants_meet_the_edges_of_datetime',
     'test_zones_meet_keys_that_hold_no_zone',
+    'test_drawn_zone_files_meet_every_class_and_name_themselves',
     'test_stamps_read_and_fail_for_each_reason',
     'test_held_names_the_text_an_engine_cannot_hold',
     'test_doubles_meet_every_form_of_their_text',
@@ -613,6 +614,30 @@ def test_zones_meet_keys_that_hold_no_zone() -> None:
     assert drawn & keys
     assert (drawn & cased) - keys
     assert {'zone.tab', '../_/UTC', ''} & drawn
+
+
+def test_drawn_zone_files_meet_every_class_and_name_themselves() -> None:
+    """Drawn zone keys name files of every class, and clean ones, each written again from its key.
+
+    A key whose classes are not those of its file, and a key of the
+    database, name no drawn file.
+    """
+    generator = random.Random('0/f')
+    keys = [tzif.draw(generator) for _ in range(_DRAWS * 5)]
+    files = [tzif.read(key) for key in keys]
+    met = {name for file in files if file is not None for name in file.classes}
+    assert met == set(tzif.CLASSES)
+    assert any((file is not None) and not file.classes for file in files)
+    for key, file in zip(keys[:50], files):
+        assert file is not None
+        assert file.data.startswith(b'TZif')
+        assert tzif.read(key) == file
+        _, classes, number = key.split('/')
+        assert classes == ('+'.join(file.classes) or tzif.CLEAN)
+        assert tzif.read(f'{tzif.FOLDER}/other/{number}') is None
+    assert tzif.read('Europe/Paris') is None
+    drawn = [inputs.zone(generator, ()) for _ in range(_DRAWS)]
+    assert any(tzif.read(key) is not None for key in drawn)
 
 
 def test_stamps_read_and_fail_for_each_reason() -> None:

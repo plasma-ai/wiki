@@ -1208,8 +1208,9 @@ tests = []
   `--registered` says that side `b` is a second engine. The self-check and its
   doctored checks run one engine and fail the same way.
 - **Release.** `python -m parity registry --release` also exits 1 while an entry
-  is proposed, or names no test where tests check it. Without `--release` the
-  command prints the same lines and they do not fail it.
+  is proposed, or names no test where tests check it, or while a class of drawn
+  zone file waits on a ruling (Function Differential, Pending). Without
+  `--release` the command prints the same lines and they do not fail it.
 
 ### Classifiers
 
@@ -2455,6 +2456,7 @@ turns on something its arguments do not hold shows as a difference.
   and, as `rust`, the path of the function or of the static it reads. The object
   of a pattern (below) also holds its `flags`, its `operations` and, where the
   engine does not build the text for a key, its `pattern` text.
+
 - **Answers.** `returned` with the value; `raised` with the type of the
   exception v1 raises and its `text`; `refused` with the engine's own message
   for input it does not run; or `invalid` with the reason the request is not one
@@ -2467,6 +2469,7 @@ turns on something its arguments do not hold shows as a difference.
   with no answer, and the files that keep that request and all of the run's,
   after a line that prints the seed. So a probe writes out each answer before it
   reads the next request.
+
 - **Values.** An argument and a returned value have the JSON form of a recorded
   format call (Replay, Format Calls), so a value is spelled as Python holds it:
   a tuple, a set and a mapping as their marked objects, a position as a count of
@@ -2477,6 +2480,7 @@ turns on something its arguments do not hold shows as a difference.
   every NaN alike. So an engine writes a float with a float's spelling (`1.0`
   for the float, `1` for the integer), and a float that is no number as Python's
   `json` does (`NaN`, `Infinity`, `-Infinity`).
+
 - **Reference.** The reference side answers through
   `parity/plugins/parity_probe.py`, in its own interpreter and under a fixed
   hash seed. Behind a name stands the function of v1 that the format map gives
@@ -2493,6 +2497,7 @@ turns on something its arguments do not hold shows as a difference.
   arguments alone. The script lists each name with its function and that
   function's parameters, binds a recorded call to the request that makes it, and
   cuts the frontmatter block from a file as v1 reads and splits it.
+
 - **Patterns.** Python's `re` stands behind eight names of the reference side.
   `re_search`, `re_match`, `re_fullmatch`, `re_finditer`, `re_findall` and
   `re_split` take `pattern`, `flags` and `text`, `re_sub` takes `repl` after
@@ -2505,6 +2510,7 @@ turns on something its arguments do not hold shows as a difference.
   `re_finditer` a list of matches. `re_findall` and `re_split` return Python's
   lists as they are, so `re_findall` holds a tuple for each match of a pattern
   with two groups or more.
+
 - **A pattern a user wrote.** `regex_verdict` takes `pattern`, `flags` and
   `texts`, a list of texts, and stands for the three places v1 takes such a
   pattern: `match`, which compiles it under `i` where `--ignore-case` asks and
@@ -2525,6 +2531,7 @@ turns on something its arguments do not hold shows as a difference.
   come first. A pattern nested past the interpreter's own stack raises that
   `RecursionError`, which no engine's hints can follow, so it is judged as a
   refusal is (below).
+
 - **A pattern of v1.** An engine also answers for each pattern v1 hands to `re`,
   under the name the format map gives the text as `probe`. No function of v1
   stands behind such a name: the text does. The reference side runs it under
@@ -2542,6 +2549,7 @@ turns on something its arguments do not hold shows as a difference.
   those of the row alone. An answer that does not hold exactly the listed
   operations is a difference and a finding (`operations`). A name the reference
   side lists as a function is that function first, as `regex_verdict` is.
+
 - **A pattern built for a key.** Where the row states a template, the engine
   builds the text for each request. It lists the flags and the operations and no
   text. A request gives the `text`, the `key` and whatever else the engine
@@ -2561,6 +2569,7 @@ turns on something its arguments do not hold shows as a difference.
   way: an answer that states another, or none, is a difference and a finding
   (`template`). A template with a brace the harness puts no piece in is a
   `template` finding, and its pattern is put to no case.
+
 - **Pattern cases.** A pattern is put to drawn cases and to given ones. Its
   `text` is a passage, one line or a text of several: written from the grammar
   of a text, or changed from a text the recorded calls hand to v1's format
@@ -2586,6 +2595,7 @@ turns on something its arguments do not hold shows as a difference.
   pattern in which `re` finds a match by a listed operation, and a pattern none
   of whose drawn cases holds one is a finding (`unmatched`): it was held to
   nothing.
+
 - **Line grammar.** v1's line grammar of a block (`fold_lines` and the thirteen
   helpers of `_uncommented` to `_quote_close` in the format map) is put to the
   parts of a block it reads: a line, a value a quote opens and where in a value
@@ -2597,6 +2607,7 @@ turns on something its arguments do not hold shows as a difference.
   drawn block now and then opens with no fence. A part of a corpus is cut from
   each block of the pool: its lines, the values on them a quote opens, and the
   fields that open at a column-0 line holding a colon, each running to the next.
+
 - **Blocks.** v1's reading of a block through its strict loader
   (`_compose_block`, the three verdicts v1 reads from it, `_nested_too_deep` and
   `_continues_a_scalar`) is put to drawn blocks and to every block of a corpus.
@@ -2639,6 +2650,7 @@ turns on something its arguments do not hold shows as a difference.
   often, and some blocks have none, one after a byte order mark, or a body a
   second mark opens. `_nested_too_deep` takes the body of a block: a drawn one,
   and the lines between the fences of each block of the pool.
+
 - **Fields and repairs.** v1's span of a field (`_field_span`, and `field_text`
   and `field_line`, which read it), its key lines (`_key_at`) and the end of a
   block (`_block_end`) take a block, and the three that take a `key` are given
@@ -2664,6 +2676,7 @@ turns on something its arguments do not hold shows as a difference.
   removes; and one in twenty is one no planner repairs, in which v1 may split
   the key line of such a field past its end and raise `IndexError`, which an
   engine answers as v1 raises it.
+
 - **Readers of a field.** v1's readers of one field (`read_frontmatter_field`
   and the four readers of a named field, `_read_field_lines`, `_scalar_fields`,
   `_is_unset_field`, `is_collection_field`, `quoted_controls` and
@@ -2686,6 +2699,7 @@ turns on something its arguments do not hold shows as a difference.
   `field_value` is given a line of a block and what v1's caller knows of the key
   it opens: none, the empty text, or most often what the line holds before its
   first colon, without node properties and quotes. `join_lines` is given a text.
+
 - **Writers.** v1's writers of a stamp (`restamp_updated`, `restamp` and
   `_fill_stamp`) take a block, and its writer of a new page's block
   (`build_frontmatter`) takes a name, two stamps and a description. Each stands
@@ -2715,6 +2729,7 @@ turns on something its arguments do not hold shows as a difference.
   on the last line of a block with no closing fence, v1 splits its empty key
   line past its end and raises `IndexError`, which an engine answers as v1
   raises it.
+
 - **Repairs.** v1's writers that repair a block (`strip_blank_lines`,
   `repair_frontmatter`, `order_frontmatter` and `seed_frontmatter_title`) take a
   block drawn as a block is, and each stands behind a second name with
@@ -2748,6 +2763,7 @@ turns on something its arguments do not hold shows as a difference.
   repair's check, put to a block whose body opens with two, and the restamp of
   the block repaired raise the same way. A drawn block of the repair can open
   its body with such a line.
+
 - **Index and page.** v1's rows of an index (`match_link_row` to `escape_desc`
   in the format map) and its split of a page (`extract_frontmatter`,
   `parse_page`, `body_words` and `render_page`) are put to the text of an index
@@ -2771,6 +2787,7 @@ turns on something its arguments do not hold shows as a difference.
   is read as the tool reads it. v1's flag `repair` is set in every case, as
   every caller of v1 sets it, and an engine may take the flag cleared as a
   request it does not take.
+
 - **Markdown.** v1's masks and first heading (the four functions of
   `wiki.util.markdown`), its `replace_heading` and the scans `lint` runs over
   the lines of a page (`parse_regions` to `control_characters` in the format
@@ -2799,6 +2816,7 @@ turns on something its arguments do not hold shows as a difference.
   answered in its marked form, its members in the order of their JSON text, and
   the regions as v1's mapping of each directive, in the order its first region
   closes, to the tuples of the first and the last line of its regions.
+
 - **Text.** Python's `str` stands behind fourteen names. `str_strip`,
   `str_lstrip` and `str_rstrip` take `text` and `chars`, the characters to strip
   or null for white space. `str_split`, `str_splitlines`, `str_lower`,
@@ -2807,6 +2825,7 @@ turns on something its arguments do not hold shows as a difference.
   `tabsize`; and `str_slice` takes `text`, `start` and `stop` and returns
   `text[start:stop]`. `textwrap_dedent` takes `text`, and `py_repr` returns the
   `repr` of its `text`.
+
 - **Bytes and the operating system.** A request gives bytes as a list of
   integers, one for each byte. `read_text` returns what a read of `data` in text
   mode returns, as v1 reads a file: decoded as UTF-8, with each line end written
@@ -2817,12 +2836,14 @@ turns on something its arguments do not hold shows as a difference.
   for a call that names `filename`. The message is the C library's of the host,
   so on each host the engine is held to the interpreter there, and a host of
   another C library has other messages.
+
 - **Floats.** A request gives a double as the text Python's `float.hex` writes
   (`0x1.8000000000000p+1`, `-0x0.0p+0`, `inf`, `nan`), so every double reaches
   both sides exactly, its NaN, infinities and negative zero among them.
   `float_repr` returns the `repr` of `value`, and `float_format_1f` the text
   `.1f` writes for it. v1's `format_words` takes `count`, a word count of 64
   bits.
+
 - **JSON.** v1's `strict_loads` takes `text` and returns the value it reads, an
   object as a marked mapping, or raises: a `ValueError` in v1's words for what
   it refuses, or the `JSONDecodeError` of `json.loads` for a syntax error. Two
@@ -2833,6 +2854,7 @@ turns on something its arguments do not hold shows as a difference.
   it. A text for `json.loads` is drawn so that it reads into no string with a
   lone surrogate, which Python holds and an engine's text does not; v1's strict
   reader refuses one, and its texts draw them.
+
 - **Timestamps.** Python's `datetime` stands behind three names, for the
   directives v1 takes in a timestamp format (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`,
   `%z` and `%%`). `strftime` takes `format`, `instant`, in seconds since the
@@ -2850,38 +2872,121 @@ turns on something its arguments do not hold shows as a difference.
   error, an `OSError` or `struct`'s error, and the reference side answers null
   for the `OSError` alone. An engine finds a zone on the folders `PYTHONTZPATH`
   names, or where it is not set on those the interpreter is built with, as
-  `zoneinfo` does, so on one host both sides read one file; a key no folder
-  holds a file of is a refusal, which the judge excuses where it finds no such
-  file either. An engine may also refuse a zone file that `zoneinfo` reads
-  otherwise than RFC 8536: one whose first header is of version 1 by the digit
-  `1`, where `zoneinfo` reads the first block, or whose second header is of a
-  version below 2 over a footer that holds a rule, which `zoneinfo` does not
-  read; one whose first local time type is daylight time while a later type that
-  is not has another offset, which `zoneinfo` reads in two ways at once before
-  its first transition; one with a transition that sets the clock back by more
-  than the time since the one before it, or with two in a row that set it back
-  where the local times the first repeats reach the smaller wall-clock time of
-  the second, where `zoneinfo` writes the offset of another type than the
-  instant's; one with a daylight type a day or more from standard time, by the
-  transitions around it, where `zoneinfo` fails; one with a transition at an
-  instant below the one before it, where `zoneinfo` bisects the instants and
-  finds another type; and one whose footer holds a rule of daylight time that
-  `zoneinfo` reads otherwise: with a zero-based day, which it reads a day early,
-  or `J59`, which it reads as 29 February in a leap year; with daylight time a
-  day or more from standard time, where it fails; or with dates that come within
-  three days of each other or of an end of the year in some year, where it takes
-  an instant's type from the dates of its year in UTC and the offset from those
-  of its local year; and one whose rule first changes the clock within four days
-  of the last transition, where `zoneinfo` writes the offset of a local time up
-  to that transition's wall-clock time by its table of transitions, not by the
-  rule. It may refuse one with a transition in the last 400 years its own
-  instants reach, where it reads an instant past them 400 years before, and one
-  with a transition more than `i64::MAX` seconds before the last second of 9999,
-  where `zoneinfo`'s 64-bit sums of a transition and an offset, and of an
-  instant less a transition, wrap. It may also refuse a file its own reader of
-  TZif data refuses, which `zoneinfo` may read, and a format whose pattern is
-  past its regex engine's size limit. The judge excuses none of them: no file of
-  the IANA database and no drawn format is such.
+  `zoneinfo` does. A run sets it for both sides, to its zone folder (Zone Files,
+  below) and then the folders the reference side's interpreter is built with, so
+  both sides read one file for a key; a key no folder holds a file of is a
+  refusal, which the judge excuses where it finds no such file either. The first
+  1,000 drawn cases of `strftime` that name no drawn zone file are asked again
+  of two probes where the variable is not set, as cases of the source `unset`,
+  so an engine's own search path is held to the folders the interpreter is built
+  with, as a user who does not set the variable meets it. An engine may also
+  refuse a zone file that `zoneinfo` reads otherwise than RFC 8536: one whose
+  first header is of version 1 by the digit `1`, where `zoneinfo` reads the
+  first block, or whose second header is of a version below 2 over a footer that
+  holds a rule, which `zoneinfo` does not read; one whose first local time type
+  is daylight time while a later type that is not has another offset, which
+  `zoneinfo` reads in two ways at once before its first transition; one with a
+  transition that sets the clock back by more than the time since the one before
+  it, or with two in a row that set it back where the local times the first
+  repeats reach the smaller wall-clock time of the second, where `zoneinfo`
+  writes the offset of another type than the instant's; one with a daylight type
+  a day or more from standard time, by the transitions around it, where
+  `zoneinfo` fails; one with a transition at an instant below the one before it,
+  where `zoneinfo` bisects the instants and finds another type; and one whose
+  footer holds a rule of daylight time that `zoneinfo` reads otherwise: with a
+  zero-based day, which it reads a day early, or `J59`, which it reads as 29
+  February in a leap year; with daylight time a day or more from standard time,
+  where it fails; or with dates that come within three days of each other or of
+  an end of the year in some year, where it takes an instant's type from the
+  dates of its year in UTC and the offset from those of its local year; and one
+  whose rule first changes the clock within four days of the last transition,
+  where `zoneinfo` writes the offset of a local time up to that transition's
+  wall-clock time by its table of transitions, not by the rule. It may refuse
+  one with a transition in the last 400 years its own instants reach, where it
+  reads an instant past them 400 years before, and one with a transition more
+  than `i64::MAX` seconds before the last second of 9999, where `zoneinfo`'s
+  64-bit sums of a transition and an offset, and of an instant less a
+  transition, wrap. It may also refuse a file its own reader of TZif data
+  refuses, which `zoneinfo` may read, and a format whose pattern is past its
+  regex engine's size limit. The judge excuses none of them: no file of the IANA
+  database and no drawn format is such.
+
+- **Zone files.** Four keys in ten of `strftime` name a drawn zone file
+  (`parity/tzif.py`): TZif data written from a number, of version 1 or later,
+  with both headers, transitions, local time types, leap second records,
+  indicators and a footer. The footer holds no rule; a rule of standard time
+  alone or of daylight time between two dates of mid-year, which the last
+  transition's type agrees with, or now and then does not; or a rule of the
+  whole grammar an engine reads, with offsets to 24 hours, every form of date, a
+  zero-based day and `J59` among them, and times to a week either way. Now and
+  then a part stands a second either side of a margin at which an engine may
+  refuse the file, as Timestamps lists them, or one at which v1 raises, a type a
+  day from UTC; and one file in twenty is cut short or has a byte changed. Where
+  `zoneinfo` misreads a file only some way past a margin, the far side is drawn
+  there: a last transition up to 26 hours past the 400-year bound, to another
+  offset than the type before it; a first transition at the least instants 64
+  bits hold, to a type an hour or two ahead of the next transition's; two
+  transitions out of order whose offsets keep the wall-clock times in order, so
+  the file is in `descending` alone; and dates of a rule four days apart from a
+  time past midnight. A file of no transition and no rule now and then has two
+  or three types of other offsets, of which `zoneinfo` reads the last and RFC
+  8536 the first; an engine follows `zoneinfo` there. The key
+  `Drawn/<classes>/<number>` names the file whole: the run writes it from the
+  number below its zone folder before the case is asked, and the classes are
+  those of the table below that the file is in, joined by `+`, or `clean`. A key
+  whose classes are not its file's names no drawn file. An instant drawn beside
+  a drawn file lies, four times in five, around one of its transitions or a
+  change of its rule, at the edges of `datetime`, or at the epoch; or where
+  `zoneinfo` misreads the file past a margin: past the last instant the engine
+  reaches, before the transition after a first one near the 64-bit bound, in the
+  hours of a year's start in which the local year and the year in UTC differ for
+  a rule whose dates come near an end of the year or each other, and the day
+  after a change of a leap year for a rule of `J58` to `J60`. A test puts a file
+  of each class `zoneinfo` reads otherwise to the reference interpreter's
+  `zoneinfo` at those instants, and holds it to misread one of them, so an
+  engine that reads a class as RFC 8536 does differs there; a clean file it
+  holds to misread none. A `descending` file has no reading by RFC 8536 to hold
+  it to; it is held by the seeded bugs of the engine's reader alone.
+
+  | Class              | The file                                                                                          |
+  | ------------------ | ------------------------------------------------------------------------------------------------- |
+  | `version-one`      | Its first header is of version 1 by the digit `1`.                                                |
+  | `version-below`    | Its second header is of a version below 2, over a footer that holds a rule.                       |
+  | `daylight-first`   | Its first type is daylight time, and a later one that is not has another offset.                  |
+  | `set-back`         | A transition sets the clock back by more than the time since the one before it.                   |
+  | `set-backs`        | Two transitions in a row set it back, and the local times the first repeats reach the second's.   |
+  | `daylight-day`     | A daylight type is a day or more from standard time, by the transitions around it.                |
+  | `descending`       | A transition is at an instant below the one before it.                                            |
+  | `late`             | A transition comes after 9599-12-30T22:00:00Z.                                                    |
+  | `early`            | Its first transition comes more than `i64::MAX` seconds before the last second of 9999.           |
+  | `rule-day`         | A date of its rule is a zero-based day.                                                           |
+  | `rule-j59`         | A date of its rule is `J59`.                                                                      |
+  | `rule-apart`       | Its rule has daylight time a day or more from standard time.                                      |
+  | `rule-margin`      | The dates of its rule come within three days of each other or of an end of the year.              |
+  | `rule-near`        | Its rule first changes the clock within four days of its last transition.                         |
+  | `rule-unread`      | Its rule spells an offset of 25 hours or more.                                                    |
+  | `offset-26h`       | A type is 26 hours or more from UTC.                                                              |
+  | `footer-disagrees` | Its rule gives another type than its last transition at that instant.                             |
+  | `offset-day`       | A type or its rule is a day or more from UTC, where v1 raises the error of `datetime` on a stamp. |
+  | `damaged`          | Bytes are cut from its end or changed.                                                            |
+
+- **Pending.** Two rulings on zone files are pending: on the files an engine
+  refuses where `zoneinfo` reads them, and every file its own reader of TZif
+  data refuses, whether `zoneinfo` reads it or not; and on the errors v1 raises
+  on a zone file. The first covers two cases where v1 answers null and does not
+  raise: a rule that spells an offset of 25 hours or more (`rule-unread`), which
+  `zoneinfo` refuses, and some `damaged` files. Until they land, a case of a
+  drawn file whose classes the rulings cover is no difference: a refusal, where
+  the file is in a class other than `offset-day`, and an error the reference
+  side raised where the engine answers otherwise, where the file is in
+  `offset-day` or `damaged`. Each such case is counted under the classes of its
+  file (`pending`), with the words of each refusal, its quoted texts left out,
+  and whether v1 answers a value, null or an error there, and the run prints how
+  many cases each class holds. A refusal of a drawn file in no such class is a
+  difference. Once the rulings land, each class becomes an excuse of the
+  registry, with a check of the file, or a difference; until then each holds a
+  release (Registry, Release).
+
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
   `difflib.unified_diff(a, b, lineterm='')` writes, the two header lines that v1
@@ -2889,6 +2994,7 @@ turns on something its arguments do not hold shows as a difference.
   leaves its popular lines out of the matcher's index, under each limit of a
   popular line its length gives from 200 to 400 lines, and the second sequence
   is most often a changed copy of the first.
+
 - **Paths.** Python's paths stand behind eight names. `os_path_normpath` takes
   `path` and returns what `os.path.normpath` writes. `os_path_relpath` takes
   `path` and `start`, two absolute paths, as every path v1 hands it is, and
@@ -2912,6 +3018,7 @@ turns on something its arguments do not hold shows as a difference.
   climbs out of its tree reaches the same folders on each side. What a path
   resolves to depends on the host's file system, which may fold case and normal
   forms, so on each host the engine is held to the interpreter there.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of
@@ -2921,6 +3028,7 @@ turns on something its arguments do not hold shows as a difference.
   (`library`). So a pin that moves the loader to another text fails every run
   until the map and the engine follow it, and each row is held to the engine as
   a pattern of v1 is.
+
 - **Listing.** What an engine lists is held to what v1 has. A function or a
   pattern of the format map must be at a path its row states (`home`). Something
   of v1 must stand behind every name: a function of the reference side, a
@@ -2940,12 +3048,14 @@ turns on something its arguments do not hold shows as a difference.
   its port is complete, so a name of it that waits is one the port left out,
   while the names of a crate still being ported wait. A list of every member of
   the workspace holds the engine to the whole map, as a release asks.
+
 - **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
   binds every call of a function the second side answers for by v1's own
   signature, so the case names each parameter, the defaults among them. A call
   the signature does not take is `unbound`, and one with no JSON form
   `unformed`. The run names a clock for the recording (Replay, Recorder), so two
   runs record the same calls, stamps and all.
+
 - **Drawn cases.** `parity/inputs.py` states what each parameter of a function
   takes, as a kind, and a kind draws a value from the run's seed: it writes one
   from its own grammar, or changes one the parameter is known to take, from the
@@ -2972,6 +3082,7 @@ turns on something its arguments do not hold shows as a difference.
   so one seed still gives one sequence of cases. Each parameter of a joint row
   still has a kind, which names its pool and the values it is known to take, and
   the case names its parameters in the order of the row.
+
 - **Corpus cases.** With `--corpora`, each corpus is read from a snapshot, which
   is then removed: every Markdown file below the wiki root, outside the folders
   whose names open with a dot, that is no link. A parameter whose kind names a
@@ -2993,6 +3104,7 @@ turns on something its arguments do not hold shows as a difference.
   a pool is a finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py`
   names it as one that takes no block and no index: a row that states a block as
   plain text fails the run and does not pass with no corpus case.
+
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
   an object of a `name` and its `args`, and puts each request to both sides as a
   case of its own source, `given`, besides the cases of the other sources. A
@@ -3001,21 +3113,26 @@ turns on something its arguments do not hold shows as a difference.
   answer for, or a character table), exit 2 before anything is asked. The file
   carries cases no generator draws, such as the inputs of an earlier study, and
   never enters the repository when its text is private.
+
 - **Tables.** A character table (Character Tables) is one case over every code
   point: the engine answers the ranges a set holds, or each code point a mapping
   holds with what it maps to, from a lookup of every code point, and the answer
   is held to what the reference side's interpreter answers. A difference names
   the first code point.
+
 - **Held text.** An engine's text holds no half of a surrogate pair. A case with
   such a text in an argument is not put to an engine and is counted as `unheld`;
   where a recorded call is one, that is a finding unless the routing table names
   every test that made the call. A kind writes no such text of its own.
-- **Refusal.** `refused` is a difference, unless a parameter of the case is an
-  input of registry entry D3 (its kind says which: a pattern or a zone) and the
-  judge of the reference side calls the argument outside the supported set
-  (Registry, Classifiers). Such a case is counted as `excused`. A pattern is
-  judged under the flags of the case, which a parameter whose kind is judged as
-  `flags` gives as letters.
+
+- **Refusal.** `refused` is a difference, unless the case waits on a ruling
+  (Pending, above), or a parameter of the case is an input of registry entry D3
+  (its kind says which: a pattern or a zone) and the judge of the reference side
+  calls the argument outside the supported set (Registry, Classifiers). A case
+  of the second kind is counted as `excused`. A pattern is judged under the
+  flags of the case, which a parameter whose kind is judged as `flags` gives as
+  letters.
+
 - **A pattern `re` does not take.** Where a parameter of the function takes a
   pattern and the reference side raised an error of `re`'s own (`re.error`,
   `OverflowError` or `RecursionError`; from Python 3.13 on an answer names the
@@ -3028,6 +3145,7 @@ turns on something its arguments do not hold shows as a difference.
   engine that returned a value is a difference, and so is one that raised where
   the reference side returned. The `ValueError` of `int` for a number longer
   than it reads is not one of `re`'s own, so it is compared whole.
+
 - **A JSON text `json` does not take.** Where a parameter of the function takes
   a JSON text and both sides raised a `JSONDecodeError`, they agree, whatever
   text each gives: the reference side's text is then the one plain `json.loads`
@@ -3035,17 +3153,20 @@ turns on something its arguments do not hold shows as a difference.
   a case is counted as `excused`. Any other error is compared whole: v1's strict
   reader words its refusals itself, so a refusal against a syntax error, or in
   other words, is a difference.
+
 - **Findings.** Besides those above: a name listed twice (`listing`), a request
   a probe does not take (`invalid`), a run of the engine's probe that leaves no
   identity record (`identity`), a probe that fails after its last answer
   (`exit`), and a format test of v1 that does not pass.
+
 - **Result.** `<out>/probe.json` holds the sides, the seed, and for each
-  function its two paths, its cases by source, and how many were unheld,
-  excused, not asked and different, and for a pattern also its operations and
-  how many cases held a match; what waits; the corpora read; the findings; and
-  up to twenty differences of each function, each with its case and both
-  answers. `--name NAME` (repeatable) compares those functions alone. The
-  command exits 0 when there is no difference and no finding and then removes
-  its work folder, 1 when there is one, and 2 on a function `--name` gives that
-  the second side does not answer for, on `--every` with no engine, and where
-  `replay` does.
+  function its two paths, its cases by source (`unset` among them, Timestamps),
+  and how many were unheld, excused, not asked and different, the cases pending
+  under each set of classes of a zone file, and for a pattern also its
+  operations and how many cases held a match; what waits; the corpora read; the
+  findings; and up to twenty differences of each function, each with its case
+  and both answers. `--name NAME` (repeatable) compares those functions alone.
+  The command exits 0 when there is no difference and no finding and then
+  removes its work folder, 1 when there is one, and 2 on a function `--name`
+  gives that the second side does not answer for, on `--every` with no engine,
+  and where `replay` does.

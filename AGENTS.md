@@ -1216,7 +1216,18 @@ cases back. `.python-version` names the interpreter, the line that prints the
 seed prints its version, and the result file records it as `host.python`. Give a
 kind whose values an engine may refuse under registry entry D3 its `judged`
 input, and the judge then decides each refusal; any other refusal is a
-difference. A pattern is judged under the flags of its case, which the parameter
+difference, unless it waits on a ruling. The zone of `strftime` names a drawn
+zone file four times in ten (`parity/tzif.py`): the run writes the file from its
+key below a zone folder both sides read through `PYTHONTZPATH`, and the key
+names the classes the file is in, the ways the spec lists in which an engine may
+refuse it or v1 raises on it. Until the user rules on those zone files, such an
+answer on a file of a class waits on the ruling, counted under the class, and is
+no difference, and each class that waits (`tzif.PENDING`) holds a release. A
+margin an engine starts to enforce gets its class in `tzif.CLASSES`, its rule in
+`tzif._classes`, its row in the spec's table, and draws on both sides of it at
+instants where `zoneinfo` reads a file past it otherwise, which
+`parity/tests/test_tzif.py` holds against the reference interpreter's
+`zoneinfo`. A pattern is judged under the flags of its case, which the parameter
 whose kind is judged as `flags` gives. Where the reference side raised an error
 of `re`'s own on a pattern (`re.error`, `OverflowError`, `RecursionError`), an
 engine that raised agrees whatever type and text it gives, since the words are
