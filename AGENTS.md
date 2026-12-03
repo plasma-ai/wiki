@@ -665,18 +665,19 @@ full-text table, so a binary whose C code does not work leaves none.
   (`nested_too_deep`) counts the collections the reader's events open, the root
   at level 0, as v1 counts them from the events of the loader's parser, and it
   ends where that parser's events end: at a text the reader rejects, and at a
-  tag or a prefix of a tag directive that is no UTF-8, which the loader fails to
-  decode as it makes the event. So the line of a refusal is where the collection
-  past the bound starts, at its anchor or its tag where it states one. libyaml
-  0.2.5, which the oracle's loader is built on and the reader reproduces, has no
-  limit on nesting of its own, so v1's second count, under the pure parser where
-  a later libyaml stops at 1,000 levels, has no counterpart. Nor is the
-  recursion limit ported: v1 reaches it only where the interpreter's stack runs
-  out, which no fixed depth names, and only behind a tag directive that does not
-  decode, which ends the count and not the composer's reading; the composer
-  reads such a block at any depth, a difference proposed as registry entry D11.
-  libyaml's memory error, which a text meets only past 2 GiB and which v1 does
-  not catch, is a finding on the block.
+  tag that is no UTF-8, which the loader fails to decode as it makes the event.
+  It goes on past a tag directive whose prefix is no UTF-8: the loader fails to
+  make the event that opens the document, the parser already past it, and the
+  composer never decodes a directive. So the line of a refusal is where the
+  collection past the bound starts, at its anchor or its tag where it states
+  one. libyaml 0.2.5, which the oracle's loader is built on and the reader
+  reproduces, has no limit on nesting of its own, so v1's second count, under
+  the pure parser where a later libyaml stops at 1,000 levels, has no
+  counterpart. Nor is the recursion limit ported: the count meets every
+  collection the composer would nest, so the bound refuses a block long before
+  v1's composer could run out of the interpreter's stack. libyaml's memory
+  error, which a text meets only past 2 GiB and which v1 does not catch, is a
+  finding on the block.
 - **A position is a byte offset, and a width is a count of code points.** A
   position that slices a text is a byte offset on a character boundary. A width
   that is compared or added, such as an indentation, a column or the length of a

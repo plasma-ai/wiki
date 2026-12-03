@@ -5,8 +5,9 @@
 //! blocks and on every block of the corpora. These tests pin the rest: that
 //! no text panics and every line a block names is a line of its text, both
 //! sides of the bound on nesting, what a line is counted from and which line
-//! a key names, that a text nests as deep as it likes where the count of the
-//! bound ends early, and that the clones of a value share what is composed.
+//! a key names, where the count of the bound goes on past a text that is no
+//! UTF-8 and where it ends, and that the clones of a value share what is
+//! composed.
 //! Two tables reach each form of a finding and each shape the bound counts
 //! or reads past, with v1's answers, so the suite meets every path the
 //! differential holds.
@@ -763,21 +764,99 @@ fn flow_mapping_opened_behind_a_key_on_each_line_is_refused_past_the_bound() {
     assert_eq!(issue.reason, "collections nested deeper than 100 levels");
 }
 
-/// Checks where the count of the bound ends before the composer's reading
-/// does, as v1's ends: a tag directive whose prefix is no UTF-8 fails the
-/// loader where it reads the events one by one, and not where it composes,
-/// so the block is composed however deep it nests. The composer holds the
-/// collections that are open in a list of its own, and a composed block
-/// drops no node inside another, so the depth costs no stack.
+/// A block behind a tag directive whose prefix is no UTF-8, with the line
+/// and the reason of the one finding v1 raises on it, or `None` where v1
+/// reads it.
+struct Directive {
+    name: &'static str,
+    text: String,
+    finding: Option<(usize, &'static str)>,
+}
+
+impl Directive {
+    fn new(name: &'static str, text: String, finding: Option<(usize, &'static str)>) -> Self {
+        Self {
+            name,
+            text,
+            finding,
+        }
+    }
+}
+
+/// Checks that a tag directive whose prefix is no UTF-8 hides no nesting from
+/// the bound, on both sides of it, with v1's answers. v1's loader fails to
+/// make the event that opens such a document, its parser already past it,
+/// and its composer never decodes a directive: so the count goes on, behind
+/// the stream's start and behind a document's end alike, and the block is
+/// read at the bound and refused on the line of the collection past it. A
+/// tag that is no UTF-8 on a node behind the directive still ends the count,
+/// the root's through the directive's own handle among them, and leaves the
+/// block to the composer, which reports the tag.
 #[test]
-fn block_behind_a_tag_directive_that_does_not_decode_composes_at_any_depth() {
-    let depth = 3_000;
-    let nest = format!("{}x{}", "[".repeat(depth), "]".repeat(depth));
-    let text = format!("---\n%TAG !e! tag:%C0%80\n--- {{k: {nest}}}\n---");
-    let block = Block::compose(&text);
-    assert_eq!(block.kind, BlockKind::Mapping);
-    assert!(block.issues.is_empty(), "{:?}", block.issues);
-    assert_eq!(block.fields.len(), 1);
+fn block_behind_a_tag_directive_that_does_not_decode_is_held_to_the_bound() {
+    let refused = "collections nested deeper than 100 levels";
+    let undecoded = "invalid start byte";
+    let bound = MAX_NESTING;
+    let deep = bound + 1;
+    let nest = |depth: usize| format!("{}x{}", "[".repeat(depth), "]".repeat(depth));
+    let overlong = "---\n%TAG !e! tag:%C0%80\n---";
+    let surrogate = "---\n%TAG !e! tag:%ED%A0%80\n---";
+    let second = "---\na: 1\n...\n%TAG !e! tag:%C0%80\n---";
+    let rows = [
+        Directive::new(
+            "overlong at the bound",
+            format!("{overlong} {{k: {}}}\n---", nest(bound)),
+            None,
+        ),
+        Directive::new(
+            "overlong past the bound",
+            format!("{overlong} {{k: {}}}\n---", nest(deep)),
+            Some((3, refused)),
+        ),
+        Directive::new(
+            "surrogate past the bound",
+            format!("{surrogate} {{k: {}}}\n---", nest(deep)),
+            Some((3, refused)),
+        ),
+        Directive::new(
+            "overlong far past the bound",
+            format!("{overlong} {{k: {}}}\n---", nest(30_000)),
+            Some((3, refused)),
+        ),
+        Directive::new(
+            "behind a document's end, past the bound",
+            format!("{second} {{k: {}}}\n---", nest(deep)),
+            Some((5, refused)),
+        ),
+        Directive::new(
+            "a root with a tag that decodes, past the bound",
+            format!("{overlong} !!map {{k: {}}}\n---", nest(deep)),
+            Some((3, refused)),
+        ),
+        Directive::new(
+            "a root tagged through the directive",
+            format!("{overlong} !e!x {{k: {}}}\n---", nest(deep + 1)),
+            Some((1, undecoded)),
+        ),
+        Directive::new(
+            "a verbatim tag on the nest",
+            format!("{overlong} {{k: !<%C0%80> {}}}\n---", nest(deep)),
+            Some((1, undecoded)),
+        ),
+    ];
+    let wrong: Vec<&str> = rows
+        .iter()
+        .filter(|row| {
+            let expected = row.finding.map(|(line, reason)| BlockIssue {
+                line,
+                reason: reason.to_owned(),
+                cause: IssueCause::Parse,
+            });
+            Block::compose(&row.text).issues != Vec::from_iter(expected)
+        })
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
 }
 
 /// Checks that a tag that is no UTF-8 ends the count before the collection

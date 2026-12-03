@@ -4,7 +4,7 @@
 # holds the file level with v1.
 
 # the oracle commit: the merge base of this branch and `base`
-commit = "74cdb1e25b8d1e3c3f9a47d71064582860ba8eb5"
+commit = "9e4b93ee768e6998d1be62dc5d745048ca3e1bdd"
 # what `wiki --version` prints at that commit
 version = "1.10.0"
 # the branch v1 lives on

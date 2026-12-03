@@ -1197,15 +1197,17 @@ def test_bodies_nest_either_side_of_the_deepest_v1_reads() -> None:
     under each kind of key and item, behind an anchor on the line above,
     in a second document and across a line break of the parser's own;
     inside a quoted scalar, a block scalar and a comment and behind a
-    no-break space, which v1 does not count; and behind a tag directive or
-    a tag that is no UTF-8, where v1's count ends, a tag on the collection
-    at the bound or next to it among them. A nest of two
+    no-break space, which v1 does not count; behind a tag directive that
+    is no UTF-8, at the stream's start and after a document's end, which
+    v1 counts past; and behind a tag that is no UTF-8, where v1's count
+    ends, a tag on the collection at the bound or next to it and the
+    root's through such a directive among them. A nest of two
     halves often splits at the bound, and some open every level at column
     0 behind a byte order mark or two. A body ends with a newline, as the
     one v1 hands its reader does, but for a few.
     """
     generator = random.Random('0/_nested_too_deep')
-    drawn = [inputs.body(generator, ()) for _ in range(20 * _DRAWS)]
+    drawn = [inputs.body(generator, ()) for _ in range(50 * _DRAWS)]
     for opened in ('[', '{a: ', '- ', '? '):
         runs = {
             len(run) // len(opened)
@@ -1253,6 +1255,8 @@ def test_bodies_nest_either_side_of_the_deepest_v1_reads() -> None:
         r'(?m)^k: a:\xa0\[{99,}$',
         r'(?m)^a\xa0#b: [\[{]',
         r'(?m)^%TAG !e! tag:%C0%80\n--- \{k: [\[{]',
+        r'(?m)^a: 1\n\.\.\.\n%TAG !e! tag:%ED%A0%80\n--- \{k: [\[{]',
+        r'(?m)^%TAG !e! tag:%C0%80\n--- !e!x \{k: [\[{]',
         r'(?m)^a: !<%C0%80> x\nk: [\[{]',
         r'(?m)^k: \[{100}!<%C0%80> \[',
         r'(?m)^k: (?:\{a: ){100}!<%C0%80> \{',
