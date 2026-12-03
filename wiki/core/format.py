@@ -1840,25 +1840,23 @@ def _nested_too_deep(body: str, loader: type) -> Optional[int]:
 
     depth = -1  # the root collection opens level 0
     previous = None
+    # the events after which a failed event opens a document
+    boundaries = (yaml.StreamStartEvent, yaml.DocumentEndEvent)
     try:
         parser = loader(body)
         try:
             while True:
-                # the C loader decodes an event's text as it hands the event
-                # over, and a text that is not UTF-8 fails only that event, the
-                # parser already past it. After the stream's or a document's
-                # end, that event opens a document, whose tag directives the
-                # composer never decodes, so the count goes on; any other,
-                # the document's root among them, is a node whose tag the
-                # composer decodes and fails on before it nests further
+                # the C loader fails only the event whose text is not UTF-8,
+                # the parser already past it; after a boundary that event opens
+                # a document, whose directives the composer never decodes, so
+                # the count goes on -- any other is a node whose tag the
+                # composer fails on before it nests further
                 try:
                     if not parser.check_event():
                         break
                     event = parser.get_event()
                 except UnicodeDecodeError:
-                    if isinstance(
-                        previous, (yaml.StreamStartEvent, yaml.DocumentEndEvent)
-                    ):
+                    if isinstance(previous, boundaries):
                         previous = None
                         continue
                     return None
