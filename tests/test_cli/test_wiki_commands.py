@@ -52,6 +52,7 @@ __all__ = [
     'test_lost_settings_file_that_git_holds_stops_every_sweep',
     'test_missing_settings_file_that_git_does_not_hold_is_recreated',
     'test_malformed_settings_block_stops_every_policy_command',
+    'test_zone_file_python_cannot_use_stops_every_policy_command',
     'test_settings_are_validated_before_the_scope',
     'test_timestamp_format_verdict_ignores_the_clock_and_the_local_zone',
     'test_malformed_block_spares_read_config_and_the_merge_driver',
