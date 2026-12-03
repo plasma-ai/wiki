@@ -287,6 +287,7 @@ def run(
                     origin = kept / stage.base / producer.name
                     entries = ended[(stage.base, producer.name)]
                 # run the stage and log how it ended
+                routed = None if runner is sides[0] else commands
                 started = time.monotonic()
                 done, last = _run_stage(
                     stage=stage,
@@ -297,7 +298,7 @@ def run(
                     plan=plan,
                     now=now,
                     reference=sides[0],
-                    commands=None if runner is sides[0] else commands,
+                    commands=routed,
                     declared=[item.caches for item in sides],
                 )
                 seconds = time.monotonic() - started

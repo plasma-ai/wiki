@@ -781,6 +781,7 @@ def _replay(
     reference, *others = sides
     passes = {}
     for item in others if entry is not None else sides:
+        routed = None if item is reference else commands
         passes[item.name], held = _pass(
             plan=plan,
             merge=merge,
@@ -789,7 +790,7 @@ def _replay(
             held=held,
             now=now,
             reference=reference,
-            commands=None if item is reference else commands,
+            commands=routed,
             declared=[taker.caches for taker in sides],
         )
     # stand the cached pass beside the others, on the trees they started from

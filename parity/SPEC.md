@@ -1058,12 +1058,12 @@ its kind compares less than the table says.
   stage. No other case shows a kind: a condensed `update` prints counts. A kind
   an operator named in a tree of the run that no such case of the run showed is
   a `kind` finding, `no compared case of the run shows it`, and the run exits
-  1. The rule holds a run to the trees it ran, so it stands for a run of one
-     corpus too; on every tree with a repository the named kinds are the kinds
-     whose home is the perturbation. An engine that holds neither `lint` nor a
-     dry run of `update` shows no kind, and such a run fails on each. The result
-     file of a tree lists the kinds its cases showed under `compared`, and
-     `perturb.json` those of the whole run.
+  with code 1. The rule holds a run to the trees it ran, so it stands for a run
+  of one corpus too; on every tree with a repository the named kinds are the
+  kinds whose home is the perturbation. An engine that holds neither `lint` nor
+  a dry run of `update` shows no kind, and such a run fails on each. The result
+  file of a tree lists the kinds its cases showed under `compared`, and
+  `perturb.json` those of the whole run.
 - **Limits.** A wiki whose settings make a stale link an issue shows
   `link_stale` as an issue, and the notice the operator names is then a finding.
   No corpus and no small tree has such settings. A kind that a tree shows before

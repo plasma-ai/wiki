@@ -255,12 +255,13 @@ def run(
             if any(run.records[index].side != record.side for run in others):
                 held.append((stage.name, case, record.outcome))
 
+    each = keep if second else None
     result = runner.run(
         plan=plan,
         sides=sides,
         now=now,
         commands=commands,
-        each=keep if second else None,
+        each=each,
     )
     reference, *engines = sides
     findings, shown = check(plan, done, reference, now=now)

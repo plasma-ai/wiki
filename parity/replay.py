@@ -766,9 +766,10 @@ def _pass(
 
     def read(name: str, entries: Mapping[str, Entry], previous: Optional[View]) -> View:
         """Return the caches of the wiki at ``name`` as the side keeps them."""
+        held = _below(entries, name) if entries else {}
         return cache.view(
             wiki=call.base / name,
-            entries=_below(entries, name) if entries else {},
+            entries=held,
             names=runner.caches,
             others=others,
             previous=previous,

@@ -265,6 +265,8 @@ def _run(
     """
     if view is None:
         view = _view()
+    if names is None:
+        names = cache.Names()
     outcome = side.Outcome(stdout=b'', stderr=b'', code=0)
     record = compare.Record(outcome=outcome, touched=touched, changes={}, view=view)
     return compare.Run(
@@ -273,5 +275,5 @@ def _run(
         view=view,
         records=(record,),
         final={_PATH: final},
-        names=names or cache.Names(),
+        names=names,
     )
