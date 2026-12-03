@@ -361,7 +361,9 @@ reason = "<why it waits>"
   `name==version` per line. `oracle.toml` names what a package pin cannot: the
   interpreter, its Unicode tables, and the libyaml inside PyYAML's C loader.
   Every side pins the PyYAML built on libyaml 0.2.5, so the loader is no
-  difference between the sides.
+  difference between the sides. The `oracle` side pins the `tzdata` package,
+  which v1's tests of zone files import: with it v1 also loads a zone no folder
+  of the search path holds a file of, the case D3 registers.
 - **Refusals.** `ensure`, and every run that names a v1 side, refuse a checkout
   whose `HEAD` is not the oracle commit, and one with a changed, added or
   deleted file under `wiki/` or `tests/`. They refuse a venv whose interpreter,
@@ -1415,7 +1417,9 @@ arguments, so one corpus proves them.
   without the last character.
 - **Zones.** Both sides run with `PYTHONTZPATH` set to an empty folder and with
   a `tzdata` package on `PYTHONPATH` that holds the one zone `Parity/Zone`. v1
-  then loads a zone that has no zone file, which is the case D3 registers.
+  then loads a zone that has no zone file, which is the case D3 registers. Each
+  folder of the package holds an `__init__.py`, so the interpreter imports it
+  ahead of the `tzdata` the oracle side's venv holds.
 - **Stand-in.** An edit whose expression matches nothing fails the stand-in: a
   stand-in that prints the real side's words would prove nothing.
 

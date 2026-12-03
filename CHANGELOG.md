@@ -313,6 +313,50 @@ may include breaking changes, each listed under a Breaking heading.
   thousands of levels a command failed with
   `collections nested too deep to read`, and on some Python versions the process
   crashed.
+- A `timestamp.timezone` whose zone file cannot write stamps is a settings error
+  that names the zone and the reason, such as
+  `timestamp.timezone 'Etc/Built' names a zone file that cannot be used (its transitions are out of order) in .wiki/settings.json.`
+  That is a file with no TZif data; one cut short, or malformed in its counts,
+  abbreviations or indicators; one whose footer is not a valid rule or disagrees
+  with its last transition; and one Python's `zoneinfo` reads otherwise than RFC
+  8536 specifies, writing another offset or failing on some stamps: transitions
+  out of order, after 9599-12-30T22:00:00Z or too early for 64-bit arithmetic; a
+  first local time type of daylight time at another offset than standard time; a
+  transition that sets the clock back past the one before it, or two in a row
+  that set it back over the same local times; a daylight time type a day or more
+  from standard time; a first header that gives version 1 as a digit, or a
+  footer rule after a second header below version 2; and a footer rule with a
+  zero-based day, `J59`, daylight time a day or more from standard time, two
+  changes within three days of each other or of a year's end, or a first change
+  within four days of the last transition. On Python before 3.13.13, and 3.14
+  before 3.14.4, it is also a file with two or more transitions whose last
+  transition is to a daylight time type that is not the last type and that no
+  earlier transition gave an offset, from a daylight time type or from a
+  standard time type at the same offset: `zoneinfo` there reads past the end of
+  the transitions for it, and could crash the process; Python 3.13.13, 3.14.4
+  and later read it. Before, wiki wrote stamps from such a file, some with the
+  wrong offset, and called a file with no TZif data an unknown zone. A file cut
+  short, or a footer that did not open with a line break, stopped a command with
+  Python's own error, and a footer with no closing line break hung the command
+  on Python 3.11 and 3.12 and was called an unknown zone on later versions. No
+  zone of the current IANA data is refused, as the `tzdata` package holds it or
+  as `zic` builds it in full. Two that `zic` builds otherwise are, since
+  `zoneinfo` writes some stamps from them with the wrong time: a zone whose
+  rules end in daylight time all year, and `America/Ojinaga` as `zic` 2022g
+  builds it slim.
+- A `timestamp.timezone` whose zone file cannot be read, or that gives an offset
+  of a day or more from UTC in a local time type or its footer rule, is a
+  settings error in the same form, such as
+  `timestamp.timezone 'Etc/Built' names a zone file that cannot be used (it cannot be read: Permission denied) in .wiki/settings.json.`
+  Before, a command stopped with Python's own error: the read's, such as
+  `[Errno 13] Permission denied: '<path>'`, or, whenever it wrote a stamp with
+  `%z` in such an offset, `offset must be a timedelta strictly between ...`; a
+  format without `%z` wrote stamps from such a file.
+- A `timestamp.timezone` that names a folder of the `tzdata` package, such as
+  `America`, or a name too long for a file is an unknown zone, as any other key
+  with no zone file is. Before, a command stopped with Python's own error:
+  `Is a directory` for a folder on Python 3.11 and 3.12, and
+  `File name too long` for a long name wherever `tzdata` is installed.
 
 ## [1.10.0] - 2026-11-27
 

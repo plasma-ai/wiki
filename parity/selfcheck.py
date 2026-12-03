@@ -565,6 +565,11 @@ def fixtures(
         zone.parent.mkdir(parents=True)
         zone.write_bytes(_TZIF)
         empty.mkdir()
+        # NOTE: each folder is a package of its own, so that the interpreter
+        #   imports this `tzdata` ahead of one a side's venv holds: a folder
+        #   with no `__init__.py` gives way to a package further down the path
+        for folder in zone.parents[:3]:
+            (folder / '__init__.py').touch()
     env = {'PYTHONPATH': f'{zones}', 'PYTHONTZPATH': f'{empty}'}
     one, two = (
         dataclasses.replace(seeded, env={**seeded.env, **env})
