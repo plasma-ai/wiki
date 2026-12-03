@@ -403,6 +403,11 @@ Module-level public data (constants, type aliases) carries `#:` doc-comments
 rather than plain `#` comments — Sphinx autodoc renders only doc-commented data
 members.
 
+A module's private helpers sit last, under `# ------ helper classes` and then
+`# ------ helper functions`. A module made almost wholly of private helpers in
+distinct stages, such as `core/_tzif.py`, splits its helper functions under one
+`# ------ <stage>` header per stage instead.
+
 No absolute paths in persisted data — everything should be relative or derivable
 from the git repo root.
 

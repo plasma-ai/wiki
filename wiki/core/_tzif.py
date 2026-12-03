@@ -1,4 +1,4 @@
-"""Functions that judge whether a zone file's TZif data can write stamps.
+"""Functions for judging whether a zone file's TZif data can write stamps.
 
 ``zoneinfo`` reads some TZif data otherwise than RFC 8536 specifies, and
 reads some malformed data at all, where the engine of wiki 2.0 refuses it or
@@ -15,8 +15,9 @@ for a zone whose rules end in daylight time, and from the slim file zic
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
-from typing import NamedTuple, Optional
+from typing import Optional
 
 __all__ = []
 
@@ -36,12 +37,17 @@ _LAST = 253_402_207_200
 # the seconds of 400 years: the strict reader reads an instant past its last
 # 400 years before, so a transition in those last 400 years misreads it
 _CYCLE = 146_097 * _DAY
-# a first transition at or below this is more than 2**63 seconds before the
-# last second of 9999, where zoneinfo's 64-bit sums of an instant and an
-# offset wrap
+# a first transition at or below this is over 2**63 seconds before the last
+# second of 9999, where zoneinfo's 64-bit sums of an instant and an offset wrap
 _EARLIEST = -(2**63) + 253_402_300_799
 # the longest abbreviation a footer rule may spell
 _ABBREVIATION_MAX = 255
+# the leading bytes of a block's abbreviations, within which the abbreviation
+# of each local time type ends on a NUL
+_ABBREVIATION_WINDOW = 256
+# the strict reader's limit on a footer: its closing line break comes within
+# this many bytes of its opening one
+_FOOTER_MAX = 1_024
 # how far the two dates of a rule of daylight time stay from each other and
 # from either end of the year, for zoneinfo to give each instant the type
 # RFC 8536 gives it: zoneinfo takes an instant's type from the dates of its
@@ -84,63 +90,6 @@ _RULE_MARGIN_REASON = (
 _RULE_NEAR = 'its footer rule changes the clock within four days of its last transition'
 
 
-class _Unusable(Exception):
-    """The TZif data cannot write stamps, for the reason the message gives."""
-
-
-class _Change(NamedTuple):
-    """A date of a footer rule and the local time it changes the clock at."""
-
-    #: ``'J'`` for a day of the year that skips 29 February, ``'n'`` for a
-    #: zero-based day of the year, ``'M'`` for a weekday of a month
-    kind: str
-    #: the day of the year, or the month
-    day: int
-    #: the week of the month, 5 for its last; 0 for a day of the year
-    week: int
-    #: the weekday, 0 for Sunday; 0 for a day of the year
-    weekday: int
-    #: the local time of the change, in seconds after midnight
-    time: int
-
-
-class _Daylight(NamedTuple):
-    """The daylight time of a footer rule, between two dates."""
-
-    #: the abbreviation, and the offset east of UTC in seconds
-    abbreviation: str
-    offset: int
-    #: the dates daylight time starts and ends
-    start: _Change
-    end: _Change
-
-
-class _Rule(NamedTuple):
-    """A footer rule: standard time, and daylight time between two dates."""
-
-    #: the abbreviation, and the offset east of UTC in seconds, of standard
-    #: time
-    abbreviation: str
-    offset: int
-    #: daylight time, ``None`` for a rule of standard time alone
-    daylight: Optional[_Daylight]
-
-
-class _Block(NamedTuple):
-    """The data block ``zoneinfo`` reads, and its footer."""
-
-    #: the instant of each transition, and the index of its local time type
-    times: list[int]
-    indices: list[int]
-    #: the offset east of UTC, the daylight byte and the abbreviation of each
-    #: local time type
-    offsets: list[int]
-    daylight: list[int]
-    abbreviations: list[str]
-    #: the footer rule, ``None`` for an empty footer or none
-    rule: Optional[_Rule]
-
-
 def refusal(data: bytes) -> Optional[str]:
     """Return why the TZif data ``data`` cannot write stamps, or ``None`` where it can.
 
@@ -155,6 +104,92 @@ def refusal(data: bytes) -> Optional[str]:
     except _Unusable as e:
         return str(e)
     return None
+
+
+# ------ helper classes
+
+
+class _Unusable(Exception):
+    """The TZif data cannot write stamps, for the reason the message gives."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Change:
+    """A date of a footer rule and the local time it changes the clock at."""
+
+    # 'J' for a day of the year that skips 29 February, 'n' for a zero-based
+    # day of the year, 'M' for a weekday of a month
+    kind: str
+    # the day of the year, or the month
+    day: int
+    # the week of the month, 5 for its last; 0 for a day of the year
+    week: int
+    # the weekday, 0 for Sunday; 0 for a day of the year
+    weekday: int
+    # the local time of the change, in seconds after midnight
+    time: int
+
+
+@dataclasses.dataclass(frozen=True)
+class _Daylight:
+    """The daylight time of a footer rule, between two dates."""
+
+    # the abbreviation, and the offset east of UTC in seconds
+    abbreviation: str
+    offset: int
+    # the dates daylight time starts and ends
+    start: _Change
+    end: _Change
+
+
+@dataclasses.dataclass(frozen=True)
+class _Rule:
+    """A footer rule: standard time, and daylight time between two dates."""
+
+    # the abbreviation, and the offset east of UTC in seconds, of standard time
+    abbreviation: str
+    offset: int
+    # daylight time, None for a rule of standard time alone
+    daylight: Optional[_Daylight]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Block:
+    """The data block ``zoneinfo`` reads, and its footer."""
+
+    # the instant of each transition, and the index of its local time type
+    times: list[int]
+    indices: list[int]
+    # the offset east of UTC, the daylight byte and the abbreviation of each
+    # local time type
+    offsets: list[int]
+    daylight: list[int]
+    abbreviations: list[str]
+    # the footer rule, None for an empty footer or none
+    rule: Optional[_Rule]
+
+
+class _Text:
+    """The text of a footer rule, read from the front."""
+
+    def __init__(self: _Text, text: bytes) -> None:
+        """Initialize a reader at the front of the rule ``text``."""
+        self.text = text
+        self.at = 0
+
+    def peek(self: _Text) -> Optional[str]:
+        """Return the next character, ``None`` at the end."""
+        return chr(self.text[self.at]) if self.at < len(self.text) else None
+
+    def bump(self: _Text) -> None:
+        """Step past the next character."""
+        self.at += 1
+
+    def expect(self: _Text, char: str) -> None:
+        """Step past the next character, refusing the rule where it is not ``char``."""
+        if self.peek() != char:
+            raise _Unusable(_FOOTER)
+        self.bump()
 
 
 # ------ the headers zoneinfo reads
@@ -224,14 +259,9 @@ def _counts(data: bytes, at: int) -> Optional[tuple[int, ...]]:
 def _size(counts: tuple[int, ...], time_size: int) -> int:
     """Return the bytes of the block ``counts`` count, with times of ``time_size`` bytes."""
     ut, standard, leaps, times, types, chars = counts
-    return (
-        times * (time_size + 1)
-        + types * 6
-        + chars
-        + leaps * (time_size + 4)
-        + standard
-        + ut
-    )
+    transition_bytes = times * (time_size + 1)
+    leap_bytes = leaps * (time_size + 4)
+    return transition_bytes + types * 6 + chars + leap_bytes + standard + ut
 
 
 # ------ the strict read of RFC 8536
@@ -260,7 +290,7 @@ def _read(data: bytes) -> _Block:
             raise _Unusable(_RULE_OFFSET)
         if block.times:
             _check_last_type(block, rule)
-    return block._replace(rule=rule)
+    return dataclasses.replace(block, rule=rule)
 
 
 def _header(data: bytes, at: int) -> tuple[int, ...]:
@@ -316,7 +346,7 @@ def _block(
         raise _Unusable(_OFFSET)
     daylight = list(raw[4::6])
     # each abbreviation runs from its start, on a character of UTF-8 text,
-    # to a NUL within the first 256 bytes
+    # to a NUL within the abbreviation window
     text = take(chars)
     try:
         text.decode('utf-8')
@@ -326,12 +356,12 @@ def _block(
     for start in raw[5::6]:
         end = text.find(b'\0', start)
         continuation = (start < len(text)) and (0x80 <= text[start] < 0xC0)
-        if (start > len(text)) or continuation or (end == -1) or (end > 255):
+        unended = (end == -1) or (end >= _ABBREVIATION_WINDOW)
+        if (start > len(text)) or continuation or unended:
             raise _Unusable(_MALFORMED)
         abbreviations.append(text[start:end].decode('utf-8'))
     # leap seconds, which neither reader applies, then the indicators: a
-    # standard indicator is 0 or 1, and a UT indicator 1 only beside a
-    # standard one
+    # standard indicator is 0 or 1, a UT indicator 1 only beside a standard one
     take(leaps * (time_size + 4))
     standards = take(standard)
     uts = take(ut)
@@ -348,13 +378,13 @@ def _block(
 def _footer(data: bytes, at: int) -> Optional[_Rule]:
     """Return the rule of the footer at ``at``, ``None`` where it is empty.
 
-    The footer is a line between two line breaks, the second within 1,024
-    bytes of the first.
+    The footer is a line between two line breaks, the second within
+    :data:`_FOOTER_MAX` bytes of the first.
     """
     rest = data[at:]
     if not rest:
         raise _Unusable(_SHORT)
-    end = rest.find(b'\n', 1, 1025)
+    end = rest.find(b'\n', 1, _FOOTER_MAX + 1)
     if (rest[:1] != b'\n') or (end == -1):
         raise _Unusable(_FOOTER)
     if end == 1:
@@ -382,28 +412,6 @@ def _check_last_type(block: _Block, rule: _Rule) -> None:
 # ------ the footer rule
 
 
-class _Text:
-    """The text of a footer rule, read from the front."""
-
-    def __init__(self, text: bytes) -> None:
-        self.text = text
-        self.at = 0
-
-    def peek(self) -> Optional[str]:
-        """Return the next character, ``None`` at the end."""
-        return chr(self.text[self.at]) if self.at < len(self.text) else None
-
-    def bump(self) -> None:
-        """Step past the next character."""
-        self.at += 1
-
-    def expect(self, char: str) -> None:
-        """Step past the next character, refusing the rule where it is not ``char``."""
-        if self.peek() != char:
-            raise _Unusable(_FOOTER)
-        self.bump()
-
-
 def _parse_rule(text: bytes) -> _Rule:
     """Parse the footer rule ``text``, as POSIX writes the ``TZ`` variable.
 
@@ -415,7 +423,8 @@ def _parse_rule(text: bytes) -> _Rule:
     abbreviation = _abbreviation(reader)
     offset = _offset(reader)
     daylight = None
-    if _abbreviates(reader.peek(), quoted=False) or (reader.peek() == '<'):
+    char = reader.peek()
+    if _is_abbreviation_character(char, quoted=False) or (char == '<'):
         name = _abbreviation(reader)
         shifted = offset + 3_600
         if reader.peek() != ',':
@@ -423,7 +432,8 @@ def _parse_rule(text: bytes) -> _Rule:
         reader.expect(',')
         start = _change(reader)
         reader.expect(',')
-        daylight = _Daylight(name, shifted, start, _change(reader))
+        end = _change(reader)
+        daylight = _Daylight(name, shifted, start, end)
     if reader.peek() is not None:
         raise _Unusable(_FOOTER)
     return _Rule(abbreviation, offset, daylight)
@@ -435,7 +445,7 @@ def _abbreviation(reader: _Text) -> str:
     if quoted:
         reader.bump()
     start = reader.at
-    while _abbreviates(reader.peek(), quoted=quoted):
+    while _is_abbreviation_character(reader.peek(), quoted=quoted):
         if reader.at - start >= _ABBREVIATION_MAX:
             raise _Unusable(_FOOTER)
         reader.bump()
@@ -447,17 +457,19 @@ def _abbreviation(reader: _Text) -> str:
     return reader.text[start:end].decode('ascii')
 
 
-def _abbreviates(char: Optional[str], *, quoted: bool) -> bool:
+def _is_abbreviation_character(char: Optional[str], *, quoted: bool) -> bool:
     """Return whether ``char`` is a character of an abbreviation."""
     if (char is None) or not char.isascii():
         return False
-    return char.isalpha() or (quoted and (char.isdigit() or char in '+-'))
+    return char.isalpha() or (quoted and (char.isdigit() or (char in '+-')))
 
 
 def _offset(reader: _Text) -> int:
     """Read an offset, ``[+-]h[h][:mm[:ss]]`` west of UTC, and return it in seconds east of UTC."""
     sign = _sign(reader)
-    return -sign * _clock(reader, _number(reader, 2, 24))
+    hours = _number(reader, 2, 24)
+    seconds = _clock(reader, hours)
+    return -sign * seconds
 
 
 def _change(reader: _Text) -> _Change:
@@ -480,7 +492,8 @@ def _change(reader: _Text) -> _Change:
     if reader.peek() == '/':
         reader.bump()
         sign = _sign(reader)
-        time = sign * _clock(reader, _number(reader, 3, 167))
+        hours = _number(reader, 3, 167)
+        time = sign * _clock(reader, hours)
     return _Change(kind, day, week, weekday, time)
 
 
@@ -606,7 +619,7 @@ def _change_date(change: _Change, year: int) -> Optional[int]:
     first = _days(year, 1, 1)
     leap = _days(year + 1, 1, 1) - first == 366
     if change.kind == 'J':
-        return first + change.day - 1 + (leap and change.day >= 60)
+        return first + change.day - 1 + (leap and (change.day >= 60))
     if change.kind == 'n':
         if (change.day == 365) and not leap:
             return None
@@ -614,7 +627,9 @@ def _change_date(change: _Change, year: int) -> Optional[int]:
     month = change.day
     start = _days(year, month, 1)
     if change.week == 5:
-        end = _days(year + (month == 12), month % 12 + 1, 1) - 1
+        next_year = year + (month == 12)
+        next_month = month % 12 + 1
+        end = _days(next_year, next_month, 1) - 1
         return end - (_weekday(end) - change.weekday) % 7
     return start + (change.weekday - _weekday(start)) % 7 + 7 * (change.week - 1)
 
@@ -634,10 +649,10 @@ def _days(year: int, month: int, day: int) -> int:
     year -= month <= 2
     era = year // 400
     of_era = year - era * 400
-    of_year = (153 * (month + (-3 if month > 2 else 9)) + 2) // 5 + day - 1
-    return (
-        era * 146_097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719_468
-    )
+    shift = -3 if month > 2 else 9
+    of_year = (153 * (month + shift) + 2) // 5 + day - 1
+    days = era * 146_097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year
+    return days - 719_468
 
 
 def _civil_year(day: int) -> int:
@@ -715,10 +730,9 @@ def _check_rule(rule: _Rule) -> None:
     if abs(daylight.offset - rule.offset) >= _DAY:
         raise _Unusable(_RULE_APART)
     start, end = _span(daylight.start), _span(daylight.end)
-    inside = all(
-        (earliest > _RULE_MARGIN) and (latest < _YEAR - _RULE_MARGIN)
-        for earliest, latest in (start, end)
-    )
+    start_inside = (start[0] > _RULE_MARGIN) and (start[1] < _YEAR - _RULE_MARGIN)
+    end_inside = (end[0] > _RULE_MARGIN) and (end[1] < _YEAR - _RULE_MARGIN)
+    inside = start_inside and end_inside
     apart = (start[1] + _RULE_MARGIN < end[0]) or (end[1] + _RULE_MARGIN < start[0])
     if not (inside and apart):
         raise _Unusable(_RULE_MARGIN_REASON)
@@ -727,13 +741,16 @@ def _check_rule(rule: _Rule) -> None:
 def _span(change: _Change) -> tuple[int, int]:
     """Return the earliest and the latest second of the year ``change`` falls on, over every year."""
     if change.kind == 'J':
-        days = (change.day - 1, change.day if change.day >= 60 else change.day - 1)
+        last_day = change.day if change.day >= 60 else change.day - 1
+        days = (change.day - 1, last_day)
     else:
         before = sum(_MONTH_DAYS[: change.day - 1])
         spans = []
         for leap in (0, 1):
-            length = _MONTH_DAYS[change.day - 1] + (leap if change.day == 2 else 0)
-            last = before + (leap if change.day > 2 else 0)
+            leap_in_month = leap if change.day == 2 else 0
+            leap_before_month = leap if change.day > 2 else 0
+            length = _MONTH_DAYS[change.day - 1] + leap_in_month
+            last = before + leap_before_month
             last += length if change.week == 5 else 7 * change.week
             spans.append((last - 7, last - 1))
         days = (min(span[0] for span in spans), max(span[1] for span in spans))
@@ -785,11 +802,9 @@ def _daylight_offsets(block: _Block) -> list[int]:
         offset = 0
         if not block.daylight[before]:
             offset = block.offsets[index] - block.offsets[before]
-        if (
-            (offset == 0)
-            and (index + 1 < len(block.offsets))
-            and (at + 1 < len(indices))
-        ):
+        has_next_type = index + 1 < len(block.offsets)
+        has_next_transition = at + 1 < len(indices)
+        if (offset == 0) and has_next_type and has_next_transition:
             after = indices[at + 1]
             if block.daylight[after]:
                 continue
