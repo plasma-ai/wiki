@@ -9,7 +9,6 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::ChildStdout;
-use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::thread;
@@ -18,6 +17,7 @@ use std::time::Instant;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::signal;
 
 /// The number of SIGINT.
 const SIGINT: i32 = 2;
@@ -41,7 +41,7 @@ const PATIENCE: Duration = Duration::from_millis(300);
 fn sigint_stops_the_run_at_its_next_check_and_exits_130() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    probe.signal("INT")?;
+    signal(&probe.child, "INT")?;
     probe.assert_running()?;
     probe.stdin.write_all(REQUEST.as_bytes())?;
     let (status, stdout, stderr) = probe.finish()?;
@@ -56,7 +56,7 @@ fn sigint_stops_the_run_at_its_next_check_and_exits_130() -> TestResult {
 fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    probe.signal("TERM")?;
+    signal(&probe.child, "TERM")?;
     probe.assert_running()?;
     let (status, stdout, stderr) = probe.finish()?;
     assert_eq!(status.signal(), Some(SIGTERM), "{stderr}");
@@ -70,9 +70,9 @@ fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
 fn a_second_signal_ends_the_run_at_once() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    probe.signal("INT")?;
+    signal(&probe.child, "INT")?;
     probe.assert_running()?;
-    probe.signal("INT")?;
+    signal(&probe.child, "INT")?;
     let deadline = Instant::now() + 10 * PATIENCE;
     let status = loop {
         if let Some(status) = probe.child.try_wait()? {
@@ -120,15 +120,6 @@ impl Probe {
             stdin,
             stdout,
         })
-    }
-
-    /// Sends the signal `name` to the probe.
-    fn signal(&self, name: &str) -> TestResult {
-        let status = Command::new("kill")
-            .args(["-s", name, &self.child.id().to_string()])
-            .status()?;
-        anyhow::ensure!(status.success(), "kill failed: {status}");
-        Ok(())
     }
 
     /// Checks that the probe still runs once a signal has had time to arrive.
