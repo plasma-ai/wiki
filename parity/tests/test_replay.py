@@ -24,6 +24,7 @@ from typing import Optional
 import pytest
 
 from parity import (
+    cache,
     compare,
     dispatch,
     homes,
@@ -56,8 +57,10 @@ __all__ = [
     'test_clock_a_test_fixes_is_the_clock_of_the_replay',
     'test_run_that_names_a_clock_records_every_stamp_at_it',
     'test_tree_its_owner_cannot_read_is_replayed_sealed',
+    'test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side',
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
+    'test_entry_with_a_flag_takes_the_calls_that_pass_it',
     'test_side_that_leaves_another_tree_is_a_difference',
     'test_registry_entry_excuses_nothing_between_two_builds_of_v1',
     'test_doctored_replay_is_reported',
@@ -339,6 +342,25 @@ def test_sealed(tmp_path):
             wiki.lint()
     finally:
         (tmp_path / 'notes').chmod(0o755)
+"""
+)
+
+# a test that fills the cache folder with a map, then takes write from the
+# folder for one more map
+_READONLY = (
+    _HEAD
+    + """
+
+def test_readonly(tmp_path):
+    wiki = _wiki(tmp_path)
+    assert wiki.update()
+    wiki.map()
+    folder = tmp_path / '.wiki' / 'cache'
+    folder.chmod(0o555)
+    try:
+        wiki.map()
+    finally:
+        folder.chmod(0o755)
 """
 )
 
@@ -1307,6 +1329,28 @@ def test_tree_its_owner_cannot_read_is_replayed_sealed(
     assert (result.findings, result.differences) == ((), ())
 
 
+def test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+) -> None:
+    """A side with cache names of its own is handed the caches of a closed folder.
+
+    The test takes write from the cache folder for one ``map``. A side
+    that keeps its caches under other names is handed v1's there all the
+    same: the harness opens the folder for the copies and closes it again,
+    so the command meets the folder the call met, and the side reads in
+    its own files what v1 reads in its.
+    """
+    recording = _record(tmp_path, engine, core=_READONLY)
+    assert recording.tests.report['counts']['outcomes'] == {'passed': 1}
+    own = cache.Names(counts='word_counts.own.json', search='search.own.db')
+    named = dataclasses.replace(engine, name='named', caches=own)
+    *_, closed = recording.calls
+    only = dataclasses.replace(recording, calls=(closed,))
+    result = replay.run(only, [engine, named])
+    assert (result.findings, result.differences) == ((), ())
+
+
 def test_entry_a_test_wrote_is_among_the_trees_of_its_calls(
     tmp_path: pathlib.Path,
     engine: side.Side,
@@ -1368,6 +1412,32 @@ def test_second_engine_takes_the_calls_of_the_ported_commands(
     assert {(found.run, found.aspect) for found in result.differences} == {
         ('marked on one thread', 'stdout')
     }
+
+
+def test_entry_with_a_flag_takes_the_calls_that_pass_it(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+) -> None:
+    """An entry with a flag takes the calls of its command that pass the flag.
+
+    With ``update --check`` listed, the dry run is replayed on the engine
+    and the update that writes is not, though both are calls of
+    ``update``. A call no command line states has no flag to read: it
+    counts for its command, so it stays a finding of the replay.
+    """
+    core = _REPO + _STAMP.removeprefix(_HEAD)
+    recording = _record(tmp_path, engine, core=core)
+    assert recording.tests.report['counts']['outcomes'] == {'passed': 2}
+    other = oracle.side(oracle.load(), 'alt')
+    sides = [engine, other, replay.threaded(other)]
+    result = replay.run(recording, sides, commands=['update --check'], second=True)
+    assert result.differences == ()
+    found = [(finding.kind, finding.subject) for finding in result.findings]
+    assert found == [('unformed', 'tests/test_core/test_calls.py::test_stamp')]
+    counts = {'calls': 2, 'replayed': 1, 'unformed': 1, 'unfaithful': 0}
+    assert result.report['counts']['commands'] == {'core update': counts}
+    (formed,) = [row['argv'] for row in result.report['calls'] if not row['unformed']]
+    assert '--check' in formed
 
 
 def test_side_that_leaves_another_tree_is_a_difference(

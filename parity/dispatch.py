@@ -17,7 +17,7 @@ import shlex
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
-from . import side
+from . import ported, side
 from .side import TRACE, Side
 
 __all__ = []
@@ -42,7 +42,8 @@ class Dispatcher:
             the ``PATH`` of a caller that runs ``wiki`` by its bare name.
         sides: The sides it sends calls to, by name: v1 first, then the
             second engine if the run has one.
-        commands: The ported commands, whose calls go to the second engine.
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them: the calls an entry takes go to the second engine.
         untraced: The file that takes the note of a call made with no
             ``WIKI_TRACE``.
 
@@ -88,8 +89,9 @@ def build(
             does not.
         engine: The second engine, which takes the calls of ``commands``;
             ``None`` sends every call to v1.
-        commands: The ported commands: the first arguments of the calls
-            the second engine takes.
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them. The executable sends a call where
+            :func:`parity.ported.takes` does.
 
     Returns:
         The dispatcher, for :func:`tally` to read its notes by.
@@ -111,12 +113,13 @@ def build(
     lines.append('fi')
     if (engine is not None) and commands:
         sides[engine.name] = engine
-        # one branch per ported command, so the note names the command
+        # one branch per ported command, so the note names its entry
         lines.append('case "${1-}" in')
-        for command in commands:
-            note = {_ROUTE: engine.name, _COMMAND: command}
-            lines.append(f'{shlex.quote(command)})')
-            lines.extend(f'    {line}' for line in _send(engine, note))
+        for entry in commands:
+            note = {_ROUTE: engine.name, _COMMAND: entry}
+            name, _, flag = entry.partition(ported._PART)
+            lines.append(f'{shlex.quote(name)})')
+            lines.extend(f'    {line}' for line in _flagged(engine, note, flag))
             lines.append('    ;;')
         lines.append('esac')
     lines.extend(_send(reference, {_ROUTE: reference.name}))
@@ -132,10 +135,10 @@ def build(
     )
 
 
-def route(dispatcher: Dispatcher, command: str) -> Side:
-    """Return the side that takes a call whose first argument is ``command``."""
+def route(dispatcher: Dispatcher, args: Sequence[str]) -> Side:
+    """Return the side that takes a call with the wiki arguments ``args``."""
     reference, *engines = dispatcher.sides.values()
-    if command in dispatcher.commands:
+    if ported.takes(dispatcher.commands, args) is not None:
         return engines[0]
     return reference
 
@@ -202,6 +205,24 @@ def tally(dispatcher: Dispatcher, trace: pathlib.Path) -> Tally:
 
 
 # ------ helper functions
+
+
+def _flagged(runner: Side, note: Mapping[str, str], flag: str) -> list[str]:
+    """Return the shell lines that hand ``runner`` a call which holds ``flag``.
+
+    They read the arguments as :func:`parity.ported.takes` does: the flag
+    counts up to an argument ``--``. A call without it falls through, to
+    the lines behind the ``case`` of the commands. An empty ``flag`` hands
+    on every call.
+    """
+    if not flag:
+        return _send(runner, note)
+    lines = ['for argument in "$@"; do', '    case "$argument" in']
+    lines.extend([f'    {ported._END})', '        break', '        ;;'])
+    lines.append(f'    {shlex.quote(flag)})')
+    lines.extend(f'        {line}' for line in _send(runner, note))
+    lines.extend(['        ;;', '    esac', 'done'])
+    return lines
 
 
 def _send(runner: Side, note: Mapping[str, str]) -> list[str]:

@@ -1,16 +1,24 @@
-"""Functions for comparing the two caches under ``.wiki/cache``."""
+"""Functions for comparing the two caches under ``.wiki/cache``.
+
+A side keeps its two caches in files of its own, whose names it declares.
+:func:`view` reads a side's files, :func:`seed` hands a side the caches a
+tree came with, and :func:`lent` hands them to a command of another side for
+the time it runs.
+"""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
 import os
 import pathlib
 import sqlite3
+import stat
 import tempfile
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any, Optional
 
 from . import snapshot
@@ -21,17 +29,38 @@ __all__ = []
 #: the cache folder, relative to a wiki root
 CACHE = '.wiki/cache'
 
+# the names v1 keeps the two caches under, by which a difference names each
+# cache whichever side holds it
 _COUNTS = 'word_counts.json'
 _SEARCH = 'search.db'
-# the database and the write-ahead files SQLite keeps beside it
-_SEARCH_FAMILY = (_SEARCH, f'{_SEARCH}-wal', f'{_SEARCH}-shm')
+# what SQLite adds to the name of a database for its write-ahead files
+_SUFFIXES = ('', '-wal', '-shm')
+# what the name of a file ends in while it stands aside for a lent one
+_ASIDE = '.parity-aside'
 # stands for a recorded mtime that equals the file's mtime on its own side
 _CURRENT = 'current'
 
 
 @dataclasses.dataclass(frozen=True)
+class Names:
+    """The names of the two cache files of a side, below the cache folder.
+
+    Attributes:
+        counts: The file of the word counts.
+        search: The database of the search index. SQLite keeps its
+            write-ahead files beside it, under its name and a suffix.
+
+    """
+
+    counts: str = _COUNTS
+    search: str = _SEARCH
+
+
+@dataclasses.dataclass(frozen=True)
 class View:
     """The caches of one wiki on one side, in the form two sides must share.
+
+    They are read from the side's own files, and named as v1 names them.
 
     A recorded mtime that equals the page's current mtime on its own side
     reads as ``current``, so two sides that wrote a page at different
@@ -74,31 +103,141 @@ class View:
     search_rows: Mapping[str, str]
 
 
+def labels(names: Names) -> dict[str, str]:
+    """Return the cache files of a side, each under the name v1 keeps it by.
+
+    A comparison names a cache as v1 does, so the files of two sides that
+    hold one cache answer to one name.
+    """
+    held = {names.counts: _COUNTS}
+    for suffix in _SUFFIXES:
+        held[f'{names.search}{suffix}'] = f'{_SEARCH}{suffix}'
+    return held
+
+
+def foreign(names: Names, declared: Iterable[Names]) -> frozenset[str]:
+    """Return the cache files a command of a side with ``names`` may not change.
+
+    They are the files of every other declaration of the run, and v1's
+    own, which no other engine opens.
+    """
+    others = {name for other in (Names(), *declared) for name in labels(other)}
+    return frozenset(others - set(labels(names)))
+
+
+def seed(wiki: pathlib.Path, names: Names, declared: Iterable[Names]) -> bool:
+    """Hand a side the caches the tree at ``wiki`` came with.
+
+    A tree holds the caches of whoever wrote it, under that side's names,
+    and a side opens no file but its own. So each cache is taken from the
+    first declaration that holds it, and a side that keeps it under other
+    names is given a copy there, in place of what they hold: the sides of
+    a run start from the same caches. A cache folder its owner cannot
+    write is opened for the copies, and its mode and times are put back.
+
+    Args:
+        wiki: Wiki root on disk.
+        names: The names of the side that is about to run.
+        declared: The names of every side of the run, the reference side's
+            first.
+
+    Returns:
+        Whether a file was copied.
+
+    """
+    folder = wiki / CACHE
+    mine = _by_label(names)
+    # each file of the side, mapped to the file it is copied from, or to None
+    # for a file the copied cache lacks
+    copies: dict[str, Optional[str]] = {}
+    # the counts are one file, and the index a database with its files
+    for group in ((_COUNTS,), tuple(f'{_SEARCH}{suffix}' for suffix in _SUFFIXES)):
+        lead, *_ = group
+        holders = [_by_label(other) for other in declared]
+        held = [theirs for theirs in holders if _is_plain(folder / theirs[lead])]
+        if (not held) or (held[0][lead] == mine[lead]):
+            continue
+        theirs = held[0]
+        for label in group:
+            source = theirs[label] if _is_plain(folder / theirs[label]) else None
+            copies[mine[label]] = source
+    if not copies:
+        return False
+    with _writable(folder):
+        for target, source in copies.items():
+            if os.path.lexists(folder / target):
+                os.unlink(folder / target)
+            if source is not None:
+                snapshot.clone(folder / source, folder / target)
+    return True
+
+
+@contextlib.contextmanager
+def lent(wiki: pathlib.Path, names: Names, to: Names) -> Iterator[None]:
+    """Hand the caches kept under ``names`` to a command that knows them as ``to``.
+
+    The reference side runs the cases a second engine does not hold on
+    that engine's clone, and the clone keeps one set of caches, under the
+    engine's names. For the command they stand under the names its side
+    opens, and whatever the tree holds under those names stands aside;
+    both are moved back when the command has ended, with what it wrote.
+
+    Args:
+        wiki: Wiki root on disk.
+        names: The names the clone keeps its caches under.
+        to: The names of the side that runs the command.
+
+    """
+    folder = wiki / CACHE
+    mine = _by_label(names)
+    theirs = _by_label(to)
+    renamed = [label for label in mine if mine[label] != theirs[label]]
+    aside = [(theirs[label], f'{theirs[label]}{_ASIDE}') for label in renamed]
+    handed = [(mine[label], theirs[label]) for label in renamed]
+    _move(folder, [*aside, *handed])
+    try:
+        yield
+    finally:
+        back = [(target, source) for source, target in (*handed, *aside)]
+        _move(folder, back)
+
+
 def view(
     wiki: pathlib.Path,
     entries: Mapping[str, Entry],
     *,
+    names: Optional[Names] = None,
+    others: Collection[str] = (),
     previous: Optional[View] = None,
 ) -> View:
-    """Read the caches of the wiki at ``wiki``.
+    """Read the caches of the wiki at ``wiki``, in the files of one side.
 
     Args:
         wiki: Wiki root on disk.
         entries: Manifest of the wiki root, keyed by path relative to it.
+        names: The names of the side's two cache files; v1's when
+            ``None``.
+        others: The cache files of the other sides, from :func:`foreign`:
+            the view lists none of them, since the side opens none.
         previous: The view read before the last command, whose dump of an
-            untouched ``search.db`` is kept.
+            untouched search index is kept.
 
     Returns:
-        The view of both caches.
+        The view of both caches, each file under the name v1 keeps it by.
 
     """
+    names = names or Names()
     cache = wiki / CACHE
     below = f'{CACHE}/'
+    own = labels(names)
     # the folder itself is listed, so an empty one differs from none
-    files = {
+    listed = {
         relpath[len(below) :]: (entry.kind, entry.mode)
         for relpath, entry in entries.items()
         if relpath.startswith(below) or (relpath == CACHE)
+    }
+    files = {
+        own.get(name, name): held for name, held in listed.items() if name not in others
     }
     regular = {name for name, (kind, _) in files.items() if kind == 'file'}
     # cache keys are NFC, so pages are looked up by their NFC path
@@ -115,22 +254,25 @@ def view(
     counts_form = None
     counts_raw = None
     if _COUNTS in regular:
-        raw = (cache / _COUNTS).read_bytes()
+        raw = (cache / names.counts).read_bytes()
         counts, counts_form = _read_counts(raw, pages)
         counts_raw = hashlib.sha256(raw).hexdigest()
     # read the search index, dumped again only when one of its files changed
-    signature = tuple(
+    family = [f'{names.search}{suffix}' for suffix in _SUFFIXES]
+    stats = [
         (name, entry.inode, entry.size, entry.mtime_ns, entry.ctime_ns)
-        for name in _SEARCH_FAMILY
+        for name in family
         if (entry := entries.get(f'{below}{name}')) is not None
-    )
+    ]
+    signature = tuple(stats)
     if (previous is not None) and (previous.search_signature == signature):
         search_meta = previous.search_meta
         search_schema = previous.search_schema
         search_files = previous.search_files
         search_rows = previous.search_rows
     elif _SEARCH in regular:
-        search_meta, search_schema, search_files, search_rows = _read_search(cache)
+        dump = _read_search(cache, family)
+        search_meta, search_schema, search_files, search_rows = dump
     else:
         search_meta, search_schema, search_files, search_rows = None, {}, {}, {}
     search_stamps = {}
@@ -224,15 +366,39 @@ def _read_counts(
     return result, form
 
 
+def _by_label(names: Names) -> dict[str, str]:
+    """Return the cache files of a side, by the name v1 keeps each under."""
+    return {label: name for name, label in labels(names).items()}
+
+
+def _is_plain(path: pathlib.Path) -> bool:
+    """Return whether ``path`` is a regular file and no symlink to one."""
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def _move(folder: pathlib.Path, pairs: Iterable[tuple[str, str]]) -> None:
+    """Rename each file of ``folder`` that exists, from the first name to the second."""
+    for source, target in pairs:
+        if os.path.lexists(folder / source):
+            os.replace(folder / source, folder / target)
+
+
 def _read_search(
     cache: pathlib.Path,
+    family: Iterable[str],
 ) -> tuple[Any, dict[str, tuple], dict[str, tuple], dict[str, str]]:
-    """Return the ``meta`` rows, schema, ``files`` rows and row digests of ``search.db``."""
+    """Return the ``meta`` rows, schema, ``files`` rows and row digests of an index.
+
+    Args:
+        cache: The cache folder.
+        family: The database and its write-ahead files, the database first.
+
+    """
     # read a copy: opening the database itself would write beside it
     with tempfile.TemporaryDirectory() as tmp:
-        for name in _SEARCH_FAMILY:
+        for name, suffix in zip(family, _SUFFIXES):
             if os.path.isfile(cache / name):
-                snapshot.clone(cache / name, pathlib.Path(tmp) / name)
+                snapshot.clone(cache / name, pathlib.Path(tmp) / f'{_SEARCH}{suffix}')
         connection = sqlite3.connect(os.path.join(tmp, _SEARCH))
         try:
             meta = connection.execute('SELECT key, value FROM meta').fetchall()
@@ -275,3 +441,23 @@ def _unequal(first: Mapping[str, Any], second: Mapping[str, Any]) -> list[str]:
     return sorted(
         key for key in keys if first.get(key, missing) != second.get(key, missing)
     )
+
+
+@contextlib.contextmanager
+def _writable(folder: pathlib.Path) -> Iterator[None]:
+    """Let the owner write in ``folder`` for the block, and put its mode and times back.
+
+    A test may leave a cache folder its owner cannot write, and the
+    harness's own copies must not change what the command meets there.
+    """
+    info = os.lstat(folder)
+    mode = stat.S_IMODE(info.st_mode)
+    if (not stat.S_ISDIR(info.st_mode)) or (mode & stat.S_IWUSR):
+        yield
+        return
+    os.chmod(folder, mode | stat.S_IWUSR)
+    try:
+        yield
+    finally:
+        os.utime(folder, ns=(info.st_atime_ns, info.st_mtime_ns))
+        os.chmod(folder, mode)

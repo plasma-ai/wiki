@@ -1109,13 +1109,17 @@ classifier changes the entry, the spec and the fixtures in the same commit, and
 its pull request names the question whose Decision line approves it. Two sides
 that fail the same way agree on everything, so each matrix case names the exit
 codes it allows (`_case` in `parity/matrix.py`), and a search or match draws its
-word from the text the command reads; a new case states both. The harness treats
-a side as a black box, so it imports nothing from `wiki` and nothing from
-`tests/`: its own tests run v1 as a side. Corpus paths come only from the TOML
-file a run names: nothing committed names a wiki the harness ran on, its paths,
-its sizes or its text, and result files stay outside the repository. The harness
-snapshots a checkout and runs only in clones, in a new work folder outside any
-wiki.
+word from the text the command reads; a new case states both. A side declares
+the names of its two cache files (`Side.caches`, v1's unless stated), and the
+cache rule reads each side in its own: the side that builds the Rust engine
+(`parity/binary.py`) takes the engine's names in the change that first writes a
+cache, and a command that writes a cache file of another side is a difference.
+The harness treats a side as a black box, so it imports nothing from `wiki` and
+nothing from `tests/`: its own tests run v1 as a side. Corpus paths come only
+from the TOML file a run names: nothing committed names a wiki the harness ran
+on, its paths, its sizes or its text, and result files stay outside the
+repository. The harness snapshots a checkout and runs only in clones, in a new
+work folder outside any wiki.
 
 The oracle is v1 at the commit `parity/oracle.toml` names, the merge base of
 this branch and `dev`. `python -m parity oracle ensure` builds its checkout, a
@@ -1252,16 +1256,21 @@ checkout, unedited) and a short table of commands on a pseudo-terminal
 (`parity/dispatch.py`), one executable that sends the calls of the ported
 commands to the side `--engine` names and every other call to v1.
 `parity/ported.toml` is the list of ported commands, and a change that ports a
-command adds it there. The side named `rust` is built in (`parity/binary.py`):
-the release build of this checkout, held on every command to the version in
-`Cargo.toml` and to the commit of `HEAD`, and refused when it is older than a
-file cargo built it from, so build again after each edit and each commit. A run
-against a binary built over uncommitted changes prints and records the paths
-that differ from `HEAD`, and a gate refuses it. The tests' own assertions are
-the verdict; a skipped test and an expected failure are findings, and so is a
-call that does not leave the identity record of the side it went to.
-`parity/plugins/` holds only what the oracle's interpreter loads, so nothing
-else may be added to that folder.
+command adds it there; an entry may name a command with the one flag a call must
+hold (`update --check`). The same list routes the cases of `matrix --engine`,
+`fixtures`, `perturb` and `merges`: the engine runs the cases an entry takes, v1
+runs every other case on the engine's own clone, and each run prints how many
+cases of each stage the engine took, with `not compared` for a stage in which it
+took none. The side named `rust` is built in (`parity/binary.py`): the release
+build of this checkout, held on every command to the version in `Cargo.toml` and
+to the commit of `HEAD`, and refused when it is older than a file cargo built it
+from, so build again after each edit and each commit. A run against a binary
+built over uncommitted changes prints and records the paths that differ from
+`HEAD`, and a gate refuses it. The tests' own assertions are the verdict; a
+skipped test and an expected failure are findings, and so is a call that does
+not leave the identity record of the side it went to. `parity/plugins/` holds
+only what the oracle's interpreter loads, so nothing else may be added to that
+folder.
 
 `python -m parity replay` runs v1's core and CLI tests under a recorder
 (`parity/plugins/parity_record.py`) and then runs each call they made again as a
@@ -1322,25 +1331,28 @@ operators leave, that tree with every index deleted, and that tree with conflict
 markers, which `update` refuses. An operator is one kind of change, and it names
 the notice and issue kinds its change puts into the tree. The tap
 (`parity/tap.py`) runs `lint` and `update` inside v1's interpreter on each tree,
-and a named kind that v1 does not meet there is a finding. So an operator names
-a kind only where its change shows it whatever else the perturbation did: draw a
-page, an index or a folder through the tree's own methods, which hand out what
-the engine left and keep the operators off each other's files. One seed gives
-one tree, byte for byte: draw only from the generator the operator is handed,
-and write only through the tree, which sets every file's time (one of two fixed
+and a named kind that v1 does not meet there is a finding. With an engine, a
+named kind that no case the engine ran shows (a `lint --json` document, or an
+`update` that prints every notice) is a finding too. So an operator names a kind
+only where its change shows it whatever else the perturbation did: draw a page,
+an index or a folder through the tree's own methods, which hand out what the
+engine left and keep the operators off each other's files. One seed gives one
+tree, byte for byte: draw only from the generator the operator is handed, and
+write only through the tree, which sets every file's time (one of two fixed
 times far from any stamp, or the time an operator gives the file, which the file
 then keeps) and refuses a path that leads out of the checkout through a symlink.
 The matrix of `perturb corpus` may draw any folder of the first two levels for
 its scoped commands, and it expects each command to work there. An operator that
 adds a folder with no index under a denied name lists it as denied, as
-`invalid-folder` does, and the matrix then expects `read` of it and `new` below
-it to exit 2. The list fits that shape alone: a folder on which v1 refuses a
-scoped command for another reason needs cases of its own. A new operator goes
-into `operators()`, with a row in the spec's table, and each kind it names takes
-the home `perturbation` in `parity/kinds.toml`; a run exits 2 while the list and
-the operators disagree. `parity/seeds.toml` holds the seeds every pull request
-runs. A change to an operator changes what every seed leaves, so run the loop
-again on the committed seeds.
+`invalid-folder` does. The matrix then runs its scoped cases on the first
+sampled folder that is not denied, and adds `read` of the first denied one and
+`new` below it, which must exit 2. The list fits that shape alone: a folder on
+which v1 refuses a scoped command for another reason needs cases of its own. A
+new operator goes into `operators()`, with a row in the spec's table, and each
+kind it names takes the home `perturbation` in `parity/kinds.toml`; a run exits
+2 while the list and the operators disagree. `parity/seeds.toml` holds the seeds
+every pull request runs. A change to an operator changes what every seed leaves,
+so run the loop again on the committed seeds.
 
 `python -m parity interpreters` compares the `alt` side with the oracle over the
 matrix on a snapshot of each corpus (`parity/interpreters.py`), with no

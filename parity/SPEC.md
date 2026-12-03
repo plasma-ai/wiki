@@ -19,9 +19,9 @@ python -m parity oracle ensure
 # hold the oracle file level with v1
 python -m parity oracle check
 
-# compare two sides over the matrix
-python -m parity matrix --a NAME --b NAME [--registered] [--sides SIDES] \
-    --corpora CORPORA --work DIR --out DIR
+# compare two sides over the matrix, or v1 with a second engine
+python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME} \
+    [--sides SIDES] --corpora CORPORA --work DIR --out DIR
 
 # check the harness itself with one side
 python -m parity selfcheck --side NAME [--sides SIDES] \
@@ -93,10 +93,15 @@ and `--keep`, which leaves the snapshot and every tree in the work folder.
 
 The three commands exit 0 when every result is the expected one and 1 otherwise.
 For `matrix` that is no difference, and no command the registry excuses unless
-`--registered` is given (Registry, Second engine). A run that would compare
-nothing exits 2 with a message, before it snapshots anything: a corpora file
-with no corpus, an unknown corpus label, stage name or side name, the same side
-named as `--a` and `--b`, a sides or corpora file whose values have the wrong
+`--registered` or `--engine` is given (Registry, Second engine). `--a` and `--b`
+name two whole sides, each of which runs every case. `--engine` names a second
+engine in their place: it is compared against v1 on the cases of the ported
+commands, and once more on one thread (Partial Engine, below). A run that would
+compare nothing exits 2 with a message, before it snapshots anything: a corpora
+file with no corpus, an unknown corpus label, stage name or side name, the same
+side named as `--a` and `--b`, `--engine` beside `--a`, `--b` or `--registered`,
+neither form, an `--engine` that is the v1 side itself or that no ported command
+of the matrix would reach, a sides or corpora file whose values have the wrong
 shape, a `--now` that is not an instant in the form `WIKI_FREEZE_TIME` takes, a
 checkout or a work folder the harness refuses (see Snapshots), a side or a
 `describe` command that cannot be started, a side whose `--version` fails or
@@ -124,6 +129,7 @@ notice = false
 env = { EXAMPLE = "1" }
 describe = ["/path/to/python", "-P", "/path/to/describe.py"]
 judge = ["/path/to/python", "-P", "/path/to/judge.py"]
+caches = { counts = "word_counts.own.json", search = "search.own.db" }
 ```
 
 `describe` is optional. It is a whole command, run once under the side's
@@ -135,7 +141,8 @@ ends the run with exit 2.
 
 `judge` is optional too. It is a whole command that answers what the side's
 interpreter makes of an input, as `parity/judge.py` does (Registry,
-Classifiers).
+Classifiers). `caches` is optional as well: the names of the side's two cache
+files, v1's unless stated (Sides, Caches).
 
 `CORPORA` is a TOML file with one table per corpus. The harness reads corpus
 paths from this file only. Labels are neutral (`corpus-a`), and the file that
@@ -155,10 +162,12 @@ argv, variables, identity, reported version and description, for the Rust side
 the paths that differ from its commit (`dirty`), the status of every registry
 entry, the sample, for every stage how many commands of each run ended with each
 exit code, which searches found nothing and which commands a registry entry
-excused, and for every case the exit code, the size and sha256 of both streams,
-and the touched count on every run. `matrix` saves the streams of a case under
-`<out>/<label>/<stage>/` when they differ, an excused case included, and
-`selfcheck` and `registry` save those of a failed check under
+excused, and for every case the side that ran it, the exit code, the size and
+sha256 of both streams, and the touched count on every run. A run with a second
+engine also records the ported commands, and for every stage how many cases the
+engine took and which it left to v1 (Partial Engine). `matrix` saves the streams
+of a case under `<out>/<label>/<stage>/` when they differ, an excused case
+included, and `selfcheck` and `registry` save those of a failed check under
 `<out>/<label>/<check>/<stage>/`. `selfcheck` and `registry` both write
 `<out>/<label>.json`, so each takes an `--out` folder of its own. Result files
 hold corpus paths and text, so they stay outside the repository too.
@@ -308,10 +317,11 @@ findings and its seconds. What each command of an installer printed is saved
 under `<out>/contracts/<check>/`.
 
 The sections below are the rules of the harness, one part each: the oracle,
-sides, snapshots, comparison, caches, the matrix, the fixture families, the
-perturbation, the merge history, the interpreters run, the registry, the
-self-check, the CLI suite, the replay, with the account a whole replay gives of
-v1's tests and kinds, the gates, the container, and the contracts.
+sides, snapshots, comparison, caches, the matrix, the partial engine, the
+fixture families, the perturbation, the merge history, the interpreters run, the
+registry, the self-check, the CLI suite, the replay, with the account a whole
+replay gives of v1's tests and kinds, the gates, the container, and the
+contracts.
 
 ## Oracle
 
@@ -410,8 +420,9 @@ so exit 1 always means that a check failed.
 
 A side has a name, an argv prefix, variables of its own, a `notice` flag, an
 optional `describe` command, an optional `judge` command, an optional `tap`
-command, an optional `points` command, and an optional identity. The harness
-appends the wiki arguments to the prefix. The environment is built from nothing:
+command, an optional `points` command, an optional identity, and the names of
+its two cache files. The harness appends the wiki arguments to the prefix. The
+environment is built from nothing:
 
 | Variable              | Value                                                                            |
 | --------------------- | -------------------------------------------------------------------------------- |
@@ -448,6 +459,14 @@ The side's own variables are applied last. stdin is the null device.
   that does shows a `notice` difference, and the line stays in its stderr.
 - **Hash seed.** Outside the self-check a side has no `PYTHONHASHSEED` unless
   its table sets one.
+- **Caches.** A side keeps the word counts and the search index in two files
+  below `<root>/.wiki/cache`, and declares their names: `word_counts.json` and
+  `search.db`, v1's own, unless it states others. A side of the sides file
+  states them in a `caches` table with the two keys `counts` and `search`. A
+  table of another shape is refused: a key too few or too many, a value that is
+  no plain file name, one name for both files, or a counts file under the name
+  SQLite gives a write-ahead file of the index. The cache rule reads each side
+  in its own files (Caches).
 - **v1 sides.** The argv prefix of a v1 side is its venv's interpreter, `-P` and
   `parity/launcher.py`. The launcher runs the command line of the `wiki` package
   the interpreter imports, with `argv[0]` set to `wiki`. Its `describe` command
@@ -562,11 +581,12 @@ home and the neutral folder) before the first command and after each one.
   also compared before the first command.
 - **Touched set.** A path is touched when it was created or deleted, or when it
   is not a folder and its inode or mtime changed. The touched sets of a command
-  must be equal. A file written again with the same bytes is touched and leaves
-  the manifest unchanged, so the two rules see different things. The rule reads
-  nothing but the inode number and the mtime. So a file that is removed and
-  copied again with its source's mtime reads as untouched wherever the file
-  system gives it the freed inode number back, as Linux file systems do.
+  must be equal, with each side's own cache files under v1's names (Caches). A
+  file written again with the same bytes is touched and leaves the manifest
+  unchanged, so the two rules see different things. The rule reads nothing but
+  the inode number and the mtime. So a file that is removed and copied again
+  with its source's mtime reads as untouched wherever the file system gives it
+  the freed inode number back, as Linux file systems do.
 - **Read-only commands.** `lint`, `update --check`, `read`, `match`, `map` and
   `search` may touch nothing outside `<root>/.wiki/cache`. This is checked on
   each side by itself. One path is allowed: where the wiki has no `.wiki` folder
@@ -596,7 +616,7 @@ case, an aspect and a detail:
 | `exit`       | the exit codes differ                                 | empty         |
 | `tree`       | the manifests differ at a path                        | the path      |
 | `touched`    | one side touched a path and the other did not         | the path      |
-| `cache`      | the caches differ                                     | cache and key |
+| `cache`      | the caches differ, or another side's file was changed | cache and key |
 | `unmerged`   | a merge left a path unmerged in another way           | the path      |
 | `wrote`      | a read-only command touched a path outside the caches | the path      |
 | `unexpected` | a command ended with an exit code its case forbids    | the exit code |
@@ -610,11 +630,48 @@ command and `(end)` for a tree that does not hold what its commands left.
 
 ## Caches
 
+An engine keeps two caches below `<root>/.wiki/cache`: the word counts and the
+search index. Each side keeps them in files of its own and declares their names.
+v1's are `word_counts.json` and `search.db`, which every side has unless it
+declares others (Sides, Caches). SQLite keeps its write-ahead files beside a
+database, under the database's name with `-wal` and `-shm`, and they go with it
+in every rule below. A difference names a cache by v1's name for it, whichever
+side's file it was read from. The streams are compared as printed: a line that
+names a side's own cache file differs from v1's line that names v1's.
+
 The caches are compared before the first command and after every command in
 which either side wrote anything.
 
+- **Own files.** The cache rule reads each side in the files that side names,
+  and holds both sides to one content: what v1's files hold.
+- **Start.** A tree comes with the caches of whoever wrote it, under that side's
+  names: a snapshot with those of the version in use on the wiki, a tree a stage
+  left with those of the side that ran there. A side opens no file but its own.
+  So before the first command of a stage, and before a replayed call, each cache
+  is taken from the first side of the run that holds it and copied with its mode
+  and time to the names of every other side, in place of what the tree holds
+  there. Both sides then start from the same caches: a snapshot that holds
+  caches is warm for both, a snapshot that holds a cache under both sides' names
+  starts both from the first side's, and in `cross` each side reads what the
+  other wrote, since `write` starts cold. A cache folder its owner cannot write,
+  as a test of v1's leaves one, is opened for the copies and closed again with
+  its time.
+- **Other sides' files.** A command may change no cache file of another side,
+  and never one of v1's unless v1 runs it. A file among them that a command
+  touched or changed is a `cache` difference, `<file>: a file of another side`,
+  on the run whose command did it; the rule is checked on each run by itself.
+  The file list and the touched set leave those files out, so the write shows
+  once.
+- **Lent caches.** Under a partial engine v1 runs the cases the engine does not
+  hold on the engine's clone (Partial Engine). That clone keeps one set of
+  caches, under the engine's names. For such a case the harness moves them to
+  v1's names, puts any file the tree holds under v1's names aside, and moves
+  both back when the command has ended, with what it wrote. A cache then has one
+  history on a clone, whichever side runs each command, and what v1 wrote there
+  is compared in the engine's files.
 - **File list.** The paths below `<root>/.wiki/cache`, their types and their
-  modes must be equal, and so must the bytes of its `.gitignore`.
+  modes must be equal, and so must the bytes of its `.gitignore`. A side's own
+  cache files are listed under v1's names.
 - **`word_counts.json`.** The two files must hold the same keys with the same
   entries. A recorded `mtime` that equals the page's current mtime on its own
   side reads as "current"; any other recorded `mtime` is compared as it is. Two
@@ -639,13 +696,13 @@ which either side wrote anything.
 A stage is a list of commands that every side runs on one fresh tree. The matrix
 has five stages:
 
-| Stage      | Tree                                         | Commands                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pristine` | the snapshot                                 | `lint` plain, `--json`, `--full` and `--count`; `update --check` plain, `--full` and `--count`; `lint` and `update --check` scoped to each sampled folder; then `lint` and `update --check` from the wiki root, and `lint` from a sampled folder, with no `--path`.                                                                                                                                                                    |
-| `query`    | the snapshot, with the caches it holds       | `map` with each view option and scoped; `search` in text and JSON, with two terms, `--limit`, `--prefix`, `--raw`, `--tag`, scoped, with a word no page holds and with an invalid query; `match` in each output mode, with `--ignore-case`, `--all` and `--field`, scoped, with no hit and with an invalid pattern; `read` of the root index, a folder, a missing page, each sampled page, and line, word and character slices of one. |
-| `write`    | the snapshot without `<root>/.wiki/cache`    | `search` and `map` (both caches built from nothing), `update`, `update --check`, `new` at the root and under a sampled folder, `update --check`, `lint`, `map`, `search`.                                                                                                                                                                                                                                                              |
-| `full`     | the snapshot                                 | `update --check --full`, `update --full`.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `cross`    | each tree that `write` left, caches included | `map`, `search`, `lint`, `update --check`, `update`.                                                                                                                                                                                                                                                                                                                                                                                   |
+| Stage      | Tree                                         | Commands                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pristine` | the snapshot                                 | `lint` plain, `--json`, `--full` and `--count`; `update --check` plain, `--full` and `--count`; `lint` and `update --check` scoped to each sampled folder; then `lint` and `update --check` from the wiki root, and `lint` from a sampled folder, with no `--path`.                                                                                                                                                                                                              |
+| `query`    | the snapshot, with the caches it holds       | `map` with each view option and scoped; `search` in text and JSON, with two terms, `--limit`, `--prefix`, `--raw`, `--tag`, scoped, with a word no page holds and with an invalid query; `match` in each output mode, with `--ignore-case`, `--all` and `--field`, scoped, with no hit and with an invalid pattern; `read` of the root index, a folder, a refused folder if the sample names one, a missing page, each sampled page, and line, word and character slices of one. |
+| `write`    | the snapshot without `<root>/.wiki/cache`    | `search` and `map` (both caches built from nothing), `update`, `update --check`, `new` at the root, under a sampled folder and under a refused folder if the sample names one, `update --check`, `lint`, `map`, `search`.                                                                                                                                                                                                                                                        |
+| `full`     | the snapshot                                 | `update --check --full`, `update --full`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `cross`    | each tree that `write` left, caches included | `map`, `search`, `lint`, `update --check`, `update`.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 - **Runs.** A stage that starts from the snapshot has one run per side. `cross`
   has one run per pair: each side on the tree each side left, so each engine
@@ -679,17 +736,64 @@ has five stages:
   invalid match pattern and a page that does not exist. A sampled folder or page
   the wiki refuses on both sides (a name its policy rejects, a folder its
   settings exclude) compares only the refusal, so it is an `unexpected`
-  difference and the run does not pass; another `--seed` draws another sample. A
-  sample may name folders as refused: such a folder holds no index, and its name
-  is one the wiki takes no folder below. Where the first sampled folder is one
-  of them, `read` of it and `new` below it are built to fail too, and that `new`
-  may write nothing. Only the first sampled folder counts: `read` and `new` name
-  no other, so a folder named as refused later in the sample changes no case.
-  Such a run compares less than the matrix names: it has no `read` of a folder
-  that holds an index and no `new` that writes below a sampled folder, and its
-  scoped `map`, `match` and `search` run on a folder with no index. The sample
-  in the result file names the folder under `refused`. The draw names none; a
-  perturbation names the folders it adds that way (Perturbation, Names).
+  difference and the run does not pass; another `--seed` draws another sample.
+- **Refused folders.** Whoever puts a folder into the tree that holds no index,
+  under a name the wiki takes no folder below, names it to the draw, and the
+  sample lists the ones it drew under `refused`. Five of the seven scoped
+  commands run on such a folder, and two are refused: `read` of it, which finds
+  no entry, and `new` below it. So the scoped cases (`lint` from inside, `map`,
+  `search`, `match`, `read`, `new`) run on the first sampled folder that is not
+  refused, and the scoped word is drawn below that folder. Where the sample
+  names a refused folder, `read` of the first of them and `new` below it run as
+  two more cases, built to fail, and that `new` may write nothing. A run then
+  compares the two refusals wherever the sample holds such a folder, first or
+  not, and loses no scoped case to it. A sample whose folders are all refused
+  has the two refusals and no other scoped case. The scoped `lint` and
+  `update --check` of `pristine` run on every sampled folder, refused or not.
+  The draw finds no refused folder by itself; a perturbation names the folders
+  it adds that way (Perturbation, Names).
+
+## Partial Engine
+
+A second engine arrives one command at a time. `--engine NAME` in `matrix`,
+`fixtures`, `perturb` and `merges` names a side that holds the ported commands
+alone (CLI Suite, Ported Commands), and the harness hands it no other.
+
+- **Routing.** A case goes to the engine when an entry of the ported commands
+  takes its wiki arguments, by the dispatcher's rule (CLI Suite, Dispatcher):
+  with `update --check` listed, `update --check --full` is the engine's and
+  `update --full` is not. v1, the run's first side, runs every other case on the
+  engine's own clone, under v1's own variables, notice rule and identity. So the
+  tree and the caches a later case of the engine reads are those v1 left there,
+  as on a wiki where the commands of both versions are in use.
+- **Compared.** Every case is compared as before: the engine's run against v1's,
+  by the rules of Comparison and Caches. A case v1 ran on both clones is v1
+  against itself; it shows a difference where an earlier case of the engine left
+  another tree or another cache than v1's.
+- **One thread.** The run of the engine on one thread is a partial run too.
+- **Counts.** The result file names, for every case of every run, the side that
+  ran it; for every stage, how many cases the engine took (`took`) and the cases
+  it left to v1 (`left`); and the ported commands the run read. The run prints
+  one line for each stage, `<stage>: <engine> took 5 of 14 cases`. A stage in
+  which the engine took no case is printed as
+  `<stage>: not compared: <engine> took none of 14 cases`: every side ran v1
+  there. A loop of the perturbation prints these lines once, summed over its
+  trees and seeds.
+- **Unused.** A corpus, a family or a perturbed tree on which the engine took no
+  case at all proved nothing about it. The run prints `unused` for it and exits
+  1, as the CLI suite does for a side no test called.
+- **Nothing ported.** A run exits 2, before it writes anything, when the list
+  names none of the commands its cases name: `lint`, `update`, `map`, `search`,
+  `match`, `read` and `new` for the matrix, the fixture families and the
+  perturbation; `_merge` and `update` for the merge history.
+- **Whole sides.** The list is read for `--engine` alone. `matrix --a --b`, the
+  self-check, the registry check and the interpreters run hand each side every
+  case. So does an `--engine` that is a v1 side of `parity/oracle.toml`, such as
+  `alt`: it holds every command of v1, the list states what the port holds, and
+  such a run records no list and prints no count.
+- **Cost.** An engine's run takes v1's time for every case the engine does not
+  hold, on each of its two runs, so a partial run costs more than a run of v1
+  against itself until most commands are ported.
 
 ## Fixture Families
 
@@ -733,7 +837,8 @@ writes the families and runs each as a corpus. The generator is
 - **Sides.** With no `--engine` both sides are v1, under `PYTHONHASHSEED=1` and
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run, as in
   the self-check. With one, the runs are v1, the engine, and the engine with
-  `WIKI_THREADS=1`, and what the registry excuses passes.
+  `WIKI_THREADS=1`, the engine takes the cases of the ported commands (Partial
+  Engine), and what the registry excuses passes.
 
 | Family           | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -838,12 +943,10 @@ edits is what the run compares.
   and runs the stages of the matrix (Matrix) on the edited tree, then the stages
   `unindexed` and `conflicted`. The matrix's search by tag names the
   perturbation's tag, where its own sample could have drawn a tag the wiki held
-  before. A folder under an invalid name that the sample draws is named as
-  refused (Matrix, Refusals); where it is the first sampled folder, the scoped
-  search takes the word every page of the perturbation's own holds, since the
-  sample draws no word from a page without a `name`. It runs once for each
-  corpus, under a fresh seed that the result file records, or under the seed
-  `--seed` names.
+  before. The folders under an invalid name are named to the draw as refused
+  (Matrix, Refused folders), so a run whose sample holds one compares the two
+  refusals. It runs once for each corpus, under a fresh seed that the result
+  file records, or under the seed `--seed` names.
 - **Loop mode.** `perturb loop` runs many seeds on small trees, each seed on
   each tree, several at once. In place of the matrix it runs the short stage
   `edited`, then `unindexed` and `conflicted`. With no `--corpora` the trees are
@@ -866,8 +969,10 @@ edits is what the run compares.
   an error can be run again.
 - **Sides.** With no `--engine` both sides are v1, under `PYTHONHASHSEED=1` and
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
-  one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, and
-  what the registry excuses passes.
+  one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, the
+  engine takes the cases of the ported commands (Partial Engine), and what the
+  registry excuses passes. A tree on which the engine took no case under a seed
+  has an `unused` finding.
 
 | Stage        | Tree                                         | Commands                                                                                                                                                                                                                                                                                    |
 | ------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -913,11 +1018,12 @@ its kind compares less than the table says.
 - **Tap.** A command line prints the text of a notice and not its kind. So the
   tap of the reference side (`parity/tap.py`) runs `lint` and then `update` on
   the wiki inside v1's interpreter, as the command line runs them, and prints
-  the kind of each issue and of each notice they met, the path of each file
-  `update` restamped as edited since its stamp, and the text of the error if
-  `update` refused. It runs once on each of the three trees: a fresh clone of
-  the snapshot at the path every side runs at, changed as the tree's stage
-  changes it. The tap writes to that clone, and no run is compared on it.
+  the kind of each issue and of each notice they met, each notice once more as
+  its kind and its text, the path of each file `update` restamped as edited
+  since its stamp, and the text of the error if `update` refused. It runs once
+  on each of the three trees: a fresh clone of the snapshot at the path every
+  side runs at, changed as the tree's stage changes it. The tap writes to that
+  clone, and no run is compared on it.
 - **Named kinds.** Each change names the kinds it put into its tree, where the
   table says it does. A named kind that the tap does not meet on that tree is a
   `kind` finding, and the run fails: the operator did not do what it names. A
@@ -939,6 +1045,25 @@ its kind compares less than the table says.
 - **Whole run.** A run that names no tree (no `--corpus`, no `--family`) also
   holds the kind list to what its trees showed: a kind whose home is the
   perturbation and that no tree of the run shows is a `kind` finding.
+- **Compared kinds.** The tap runs on a tree no side is compared on, so the
+  kinds it meets say what v1 makes of a tree and nothing of a second engine. A
+  run with an engine therefore also records which kinds the cases the engine ran
+  showed, by what v1 printed there, which an engine that shows no difference
+  printed too. A `lint --json` case shows the kind of every issue and of every
+  note its document names. An `update` case with `--full`, which prints every
+  notice, shows a notice by its text: the tap prints each notice it met on a
+  tree with its kind, and a line of the case's stderr that is that text shows
+  the kind, under `--check` the text that words the change as pending. The tree
+  is the one the case's stage is named for, or the edited tree for every other
+  stage. No other case shows a kind: a condensed `update` prints counts. A kind
+  an operator named in a tree of the run that no such case of the run showed is
+  a `kind` finding, `no compared case of the run shows it`, and the run exits
+  with code 1. The rule holds a run to the trees it ran, so it stands for a run
+  of one corpus too; on every tree with a repository the named kinds are the
+  kinds whose home is the perturbation. An engine that holds neither `lint` nor
+  a dry run of `update` shows no kind, and such a run fails on each. The result
+  file of a tree lists the kinds its cases showed under `compared`, and
+  `perturb.json` those of the whole run.
 - **Limits.** A wiki whose settings make a stale link an issue shows
   `link_stale` as an issue, and the notice the operator names is then a finding.
   No corpus and no small tree has such settings. A kind that a tree shows before
@@ -1025,6 +1150,17 @@ replay is `parity/merges.py`.
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
   one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, and
   what the registry excuses passes.
+- **Partial engine.** An engine holds the ported commands alone (Partial
+  Engine), and a pass of it is v1's wherever it holds none. The merge's one case
+  names the driver's command, `_merge`: until the list holds it, the driver git
+  calls in the engine's pass is v1's, registered under v1's command line and run
+  under v1's variables, and its identity records are v1's. Of a wiki's three
+  commands the engine runs those an entry takes. With `update --check` listed
+  and `update` not, v1's driver makes each merge, the engine's two dry runs are
+  compared with v1's on the merged tree and on the tree v1's `update` left, and
+  that `update` is v1's on every pass. A history's summary line says how many
+  cases the engine took of those its merges ran, and a run in which it took none
+  of any exits 1.
 - **Workers.** `--jobs N` replays that many merges at once, each worker a
   process with one repository. A worker takes up to eight merges at a time,
   neighbors in the history, since the tree of a merge is close to the tree of
@@ -1053,11 +1189,12 @@ result file.
   the path the merge ran at, and the wiki roots of the history. Of the harness:
   a digest of the files that make a pass and an entry, which `parity/merges.py`
   lists: the replay itself, the run and the launcher of a side, the git calls,
-  the manifest, the cache view, the folders of a slot, and the classes an entry
-  holds. So a merge commit on the branch v1 lives on, a change to its docs or a
-  release that only moves the version keeps every entry; a change to an engine
-  file, to a package pin or to one of those harness files leaves none, and the
-  next run replays every merge on v1.
+  the manifest, the cache view, the routing rule of the ported commands, the
+  folders of a slot, and the classes an entry holds. So a merge commit on the
+  branch v1 lives on, a change to its docs or a release that only moves the
+  version keeps every entry; a change to an engine file, to a package pin or to
+  one of those harness files leaves none, and the next run replays every merge
+  on v1.
 - **v1 alone.** A run with no `--engine` does not replay a merge the cache
   holds: its row comes from the entry and says `cached`. A merge it replays is
   stored when the two sides show no difference and no excused command. Only this
@@ -1207,8 +1344,8 @@ tests = []
   from v1. Two builds of v1 have nothing registered between them: the alt side
   against the oracle, or one release against the next. A `matrix` run therefore
   fails on a command the registry excuses, and lists it as `registered`, unless
-  `--registered` says that side `b` is a second engine. The self-check and its
-  doctored checks run one engine and fail the same way.
+  `--registered` says that side `b` is a second engine, or `--engine` names one.
+  The self-check and its doctored checks run one engine and fail the same way.
 - **Release.** `python -m parity registry --release` also exits 1 while an entry
   is proposed, or names no test where tests check it. Without `--release` the
   command prints the same lines and they do not fail it.
@@ -1380,20 +1517,28 @@ corpus. It runs one engine on both sides.
 | `schema`     | adds a table to `search.db`, old times put back                        | `write` | `cache` (`search.db`: `schema`)             |
 | `notice`     | drops the first line of stderr                                         | `full`  | `notice`                                    |
 | `identity`   | changes the build id in the identity record                            | `full`  | `identity`                                  |
+| `foreign`    | keeps its caches under other names, and writes v1's `word_counts.json` | `query` | `cache` (a file of another side)            |
 
 The first six are one stdout byte, one stderr byte, one exit code, one file
 byte, one mode and one extra written file. The others prove the rules those six
 do not reach: the touched set by itself, the read-only rule, four parts of the
 cache rule (a cache file's mode, one counts entry, an index row that one side
-lacks and the index schema), the notice and the identity. The `exit` check also
-proves the rule of allowed exit codes. The `notice` check is left out for a side
-that prints no notice, and the `identity` check for a side that has no identity.
-The other parts of the cache rule (the bytes of `.gitignore`, the form and the
-bytes of `word_counts.json`, a recorded mtime that is not current, a recorded
-size, the text of an index row, and `meta`), each half of the touched rule, a
-deleted path, a symlink's target, an unreadable file, the `(baseline)` and
-`(end)` cases, the runs after the second, and an identity record left twice or
-not at all have no doctored check; the unit tests in `parity/tests` pin them.
+lacks and the index schema), the notice, the identity and a cache file of
+another side. The `exit` check also proves the rule of allowed exit codes. The
+doctored side of `foreign` is a second engine that declares cache names of its
+own and holds the command of the stage's last case, a `read`, alone: v1 runs
+every other case of `query` on its clone, lent the clone's caches, and must show
+no difference there; in its own last case the side writes a cache file of v1's,
+which is the one difference. The `notice` check is left out for a side that
+prints no notice, and the `identity` check for a side that has no identity. The
+other parts of the cache rule (the bytes of `.gitignore`, the form and the bytes
+of `word_counts.json`, a recorded mtime that is not current, a recorded size,
+the text of an index row, and `meta`), a side read in files of its own, the
+caches a side starts with, the caches lent to a command, each half of the
+touched rule, a deleted path, a symlink's target, an unreadable file, the
+`(baseline)` and `(end)` cases, the runs after the second, and an identity
+record left twice or not at all have no doctored check; the unit tests in
+`parity/tests` pin them.
 
 ### Registry Check
 
@@ -1471,9 +1616,13 @@ else. It sends each call to a side and becomes that side's command, so the
 caller's streams, signals and exit code are the side's own.
 
 - **Routing.** A call belongs to its first argument: the name of a command, or a
-  root option such as `--version`. A call whose first argument is a ported
-  command goes to the second engine. Every other call goes to v1, a call with no
-  argument included. With no second engine every call goes to v1.
+  root option such as `--version`. A call that an entry of the ported commands
+  takes (Ported Commands, Entries) goes to the second engine. Every other call
+  goes to v1, a call with no argument included. With no second engine every call
+  goes to v1. The rule is one function, `takes` of `parity/ported.py`, which the
+  replay's selection, the matrix and the merge replay call too (Partial Engine);
+  the executable states the same rule in shell, and a test holds the two to one
+  table of calls.
 - **Sides.** A call runs under the caller's environment with the side's own
   variables set over it. A side with no identity gets no `WIKI_TRACE`.
 - **Notes.** Before it hands a call on, the dispatcher appends one line of JSON
@@ -1492,21 +1641,36 @@ caller's streams, signals and exit code are the side's own.
 
 ### Ported Commands
 
-`parity/ported.toml` lists the ported commands: the first arguments of the calls
-a second engine takes. Each porting change adds its commands to the list. The
-file also lists the crates whose port is complete, which the function
-differential reads (Function Differential, Listing).
+`parity/ported.toml` lists the ported commands: the calls a second engine takes.
+Each porting change adds its commands to the list. The file also lists the
+crates whose port is complete, which the function differential reads (Function
+Differential, Listing).
 
 ```toml
-commands = ["read", "--version"]
+commands = ["read", "--version", "update --check"]
 crates = ["wiki_yaml", "wiki_pytext", "wiki_format"]
 ```
 
+- **Entries.** An entry is a command, which takes every call whose first
+  argument it is, or a command ported in part: the command, one space, and the
+  one flag a call of it must hold. `update --check` takes a call of `update`
+  that holds `--check` among the arguments behind the command and before an
+  argument `--`, behind which a parser reads every argument as a value. A call
+  of `update` without the flag goes to v1. The rule reads the arguments as text:
+  it does not know which options take a value, so a call that spells the flag
+  where its parser reads the value of another option goes to the second engine
+  too, and no run of the harness makes such a call.
+- **Counts.** A count of the CLI suite and a note of the dispatcher name the
+  entry as the file spells it, flag included.
 - **Refusals.** A list is refused when it holds a key other than `commands` and
   `crates`, a value that is not a list of strings, an empty string, or one
-  command or crate twice. A crate is named as a Rust path names it, and a crate
-  the workspace does not hold as a member of its own, under `crates/`, is
-  refused.
+  command or crate twice. An entry of `commands` is refused when it is not a
+  command or a command and one flag: more than one space or more than two parts,
+  a second part that is no long option (`--` and lowercase letters, digits and
+  dashes), or a flag behind a root option. Two entries that name one command are
+  refused, with or without a flag: a call would belong to both. A crate is named
+  as a Rust path names it, and a crate the workspace does not hold as a member
+  of its own, under `crates/`, is refused.
 - **Nothing ported.** With an empty list no call would reach a second engine, so
   a run that names one is refused.
 
@@ -1962,8 +2126,9 @@ it.
 - **The table.** The account holds the routing table to the tests in turn. A row
   that names a test v1 does not have is an `absent` finding. A dropped row that
   cites a test must cite one the CLI suite holds, or it is a `cite` finding. A
-  `replay` row whose command is a ported command is a `waiting` finding: the
-  recorder was to have a command line for the tests' method by then.
+  `replay` row whose command the list of ported commands names, whole or in
+  part, is a `waiting` finding: the recorder was to have a command line for the
+  tests' method by then.
 - **Counts.** The run prints, and the result file records, how many tests have
   each home, how many the table sends to each place and how many the host
   skipped.
@@ -2085,25 +2250,25 @@ an output folder and a log below the gate's.
   that passed removes its work folder; one that did not leaves the trees its
   steps kept.
 
-| Layer                   | Part         | Gate                  | Command                                                             |
-| ----------------------- | ------------ | --------------------- | ------------------------------------------------------------------- |
-| `oracle`                | `oracle`     | both                  | `oracle check`                                                      |
-| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus                   |
-| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                              |
-| `replay`                | `self-check` | full                  | `replay`                                                            |
-| `probe`                 | `self-check` | full                  | `probe --corpora`                                                   |
-| `fixtures`              | `self-check` | full                  | `fixtures`                                                          |
-| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                            |
-| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh`      |
-| `merges-sample`         | `self-check` | full                  | `merges --sample`, with no cache                                    |
-| `matrix`                | `corpora`    | both, with an engine  | `matrix --a oracle --b ENGINE --registered`, a step for each corpus |
-| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                                 |
-| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus                   |
-| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora             |
-| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                          |
-| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`                    |
-| `merges`                | `history`    | both                  | `merges --cache`                                                    |
-| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                           |
+| Layer                   | Part         | Gate                  | Command                                                        |
+| ----------------------- | ------------ | --------------------- | -------------------------------------------------------------- |
+| `oracle`                | `oracle`     | both                  | `oracle check`                                                 |
+| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus              |
+| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                         |
+| `replay`                | `self-check` | full                  | `replay`                                                       |
+| `probe`                 | `self-check` | full                  | `probe --corpora`                                              |
+| `fixtures`              | `self-check` | full                  | `fixtures`                                                     |
+| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                       |
+| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh` |
+| `merges-sample`         | `self-check` | full                  | `merges --sample`, with no cache                               |
+| `matrix`                | `corpora`    | both, with an engine  | `matrix --engine ENGINE`, a step for each corpus               |
+| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                            |
+| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus              |
+| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora        |
+| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                     |
+| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`               |
+| `merges`                | `history`    | both                  | `merges --cache`                                               |
+| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                      |
 
 The cache of the merge history is keyed on the path a merge ran at. Every step
 of a gate that replays merges is therefore handed one folder, `--at <work>/at`,

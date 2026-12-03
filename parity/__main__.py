@@ -1,6 +1,6 @@
 """Command-line interface for ``parity``.
 
-usage: python -m parity matrix --a NAME --b NAME [--registered] [--sides FILE] --corpora FILE --work DIR --out DIR
+usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME} [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity selfcheck --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity registry --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity suite [--engine NAME] [--sides FILE] --work DIR --out DIR
@@ -134,7 +134,16 @@ holds a ``cargo``.
 The registry lists what a second engine may do differently from v1, and two
 builds of v1 have nothing registered between them. ``matrix`` therefore
 counts a command the registry excuses as a result that is not the expected
-one, unless ``--registered`` says side ``b`` is a second engine.
+one, unless ``--registered`` says side ``b`` is a second engine or
+``--engine`` names one.
+
+A side ``--engine`` names in ``matrix``, ``fixtures``, ``perturb`` and
+``merges`` holds the ported commands alone, as ``parity/ported.toml`` lists
+them: it runs the cases an entry of the list takes, and v1 runs every other
+case on that side's own clone. Each prints how many cases of each stage the
+engine took, and a stage in which it took none as not compared. They exit 1
+on a tree where the engine took no case, and 2, before they write anything,
+when the list names no command their cases name.
 
 ``oracle ensure`` builds the oracle checkout and the venvs of its sides, and
 exits 2 when it refuses a checkout or a venv. ``oracle check`` holds
@@ -238,7 +247,7 @@ from . import (
 )
 from .classify import Excused
 from .compare import Difference
-from .matrix import STAGES
+from .matrix import COMMANDS, STAGES
 from .oracle import CHECKS
 from .runner import Corpus
 from .side import Side
@@ -365,10 +374,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if name == 'matrix':
             # reference side option
             a_help = 'Name of the side the other is compared against.'
-            command.add_argument('--a', required=True, help=a_help)
+            command.add_argument('--a', help=a_help)
             # compared side option
             b_help = 'Name of the side compared against the first.'
-            command.add_argument('--b', required=True, help=b_help)
+            command.add_argument('--b', help=b_help)
+            # engine name option
+            engine_help = (
+                'Name of a second engine, in place of --a and --b: it is compared'
+                ' against v1 on the cases of the ported commands, and on one thread.'
+            )
+            command.add_argument('--engine', help=engine_help)
             # second engine flag
             registered_help = 'Pass what the registry excuses: b is a second engine.'
             command.add_argument(
@@ -874,15 +889,28 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         parser.error(f'{options.corpora} declares no corpus named {unknown!r}.')
     if not labels:
         parser.error(f'{options.corpora} declares no corpus.')
-    # resolve the sides to run
+    # resolve the sides to run: two whole sides, or v1 and a second engine
+    engine = None
     if options.command == 'matrix':
-        if options.a == options.b:
+        engine = options.engine
+        pair = [options.a, options.b]
+        if (engine is not None) and (any(pair) or options.registered):
+            parser.error(
+                '--engine names v1 and a second engine, in place of --a, --b and'
+                ' --registered.'
+            )
+        if (engine is None) and (None in pair):
+            parser.error('matrix takes --a and --b, or --engine in their place.')
+        if engine == suite.REFERENCE:
+            parser.error(f'--engine names {engine!r}, the side v1 runs as.')
+        if (engine is None) and (options.a == options.b):
             parser.error(f'--a and --b both name {options.a!r}.')
-        names = [options.a, options.b]
+        names = pair if engine is None else [suite.REFERENCE, engine]
     else:
         names = [options.side]
     try:
         chosen = _sides(names, declared, path=options.sides)
+        commands = _ported(engine)
     except ValueError as e:
         parser.error(f'{e}')
     # refuse every corpus the harness cannot snapshot before the first one runs
@@ -910,7 +938,16 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         corpus = corpora[label]
         work = options.work / label
         if options.command == 'matrix':
-            document, passed = _matrix(corpus, chosen, work=work, options=options)
+            sides = chosen
+            if engine is not None:
+                sides = [*chosen, replay.threaded(chosen[-1])]
+            document, passed = _matrix(
+                corpus=corpus,
+                sides=sides,
+                work=work,
+                options=options,
+                commands=commands,
+            )
         else:
             base, *_ = chosen
             document, passed = _selfcheck(corpus, base, work=work, options=options)
@@ -1149,13 +1186,13 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     if not (engines or options.test):
         collected = homes.collect(named, dispatcher, work=work / 'collect')
         found, document['homes'] = homes.check(
-            collected,
-            recording,
-            result.report,
-            document['formats'],
-            routes,
+            collected=collected,
+            recording=recording,
+            report=result.report,
+            formats=document['formats'],
+            routes=routes,
             folder=named.folder,
-            ported=commands,
+            ported=[ported.command(entry) for entry in commands],
         )
         findings.extend(found)
         found, document['kind_list'] = kinds.check(
@@ -1244,6 +1281,7 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
         names.append(options.engine)
     try:
         chosen = _sides(names, declared, path=options.sides)
+        commands = _ported(options.engine)
     except ValueError as e:
         parser.error(f'{e}')
     # refuse the work folder and the families, and probe every side, before
@@ -1298,7 +1336,7 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
     for corpus in corpora:
         folder = work / _RUNS / corpus.label
         plan = runner.prepare(corpus, work=folder, seed=options.seed)
-        result = runner.run(plan, sides, now=options.now)
+        result = runner.run(plan, sides, now=options.now, commands=commands)
         runner.discard(plan)
         document = {**header, **result.report}
         text = json.dumps(document, indent=2)
@@ -1319,6 +1357,12 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
         # two builds of v1 have nothing registered between them
         if result.differences or (result.excused and not engines):
             failed = True
+        # print how much of each stage the engine took
+        if commands is not None:
+            lines, took = _taken(result.report, engines[0].name)
+            for line in lines:
+                print(f'  {line}')
+            failed = failed or not took
     if failed:
         return 1
     shutil.rmtree(work)
@@ -1370,6 +1414,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         names.append(options.engine)
     try:
         chosen = _sides(names, declared, path=options.sides)
+        commands = _ported(options.engine)
     except ValueError as e:
         parser.error(f'{e}')
     # refuse the work folder and the corpora, and probe every side, before a
@@ -1432,6 +1477,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         now=options.now,
         loop=loop,
         second=bool(engines),
+        commands=commands,
     )
 
     def attempt(tree: Corpus, seed: int) -> Union[perturb.Trial, Exception]:
@@ -1448,6 +1494,9 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     started = time.monotonic()
     rows: dict[str, list[dict[str, Any]]] = {tree.label: [] for tree in trees}
     shown = []
+    named: dict[str, set[str]] = {family: set() for family in kinds.FAMILIES}
+    met: dict[str, set[str]] = {family: set() for family in kinds.FAMILIES}
+    taken: dict[str, list[int]] = {}
     failed = 0
     errors = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -1463,6 +1512,18 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
                 rows[label].append(_tried(done, header, out=options.out, loop=loop))
                 shown.extend(done.shown.values())
                 failed += done.failed
+                # add up the kinds the operators named and the cases showed
+                for family, found in done.compared.items():
+                    met[family].update(found)
+                    for given in done.perturbation.expected.values():
+                        named[family].update(given[family])
+                # add up how much of each stage the engine took
+                stages = done.result.report['stages'] if commands is not None else ()
+                for stage in stages:
+                    held = stage['engine']
+                    count = taken.setdefault(stage['name'], [0, 0])
+                    count[0] += held['took']
+                    count[1] += held['took'] + len(held['left'])
             # a tree of a loop has one result file, with a row for each seed
             # that has ended
             if loop:
@@ -1474,6 +1535,9 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     findings = []
     if not (options.corpus or (loop and options.family) or errors):
         findings = perturb.unshown(listed, shown)
+    # a run with an engine holds the engine to every kind its trees were given
+    if engines and not errors:
+        findings.extend(perturb.uncompared(named, met))
     for finding in findings:
         line = _line(finding)
         print(f'  {line}')
@@ -1489,11 +1553,25 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         'findings': [dataclasses.asdict(finding) for finding in findings],
         'seconds': seconds,
     }
+    if engines:
+        document['compared'] = {family: sorted(met[family]) for family in met}
+    if commands is not None:
+        document['ported'] = list(commands)
+        document['engine'] = {
+            name: {'took': took, 'cases': cases}
+            for name, (took, cases) in taken.items()
+        }
     path = options.out / f'{_PERTURB}.json'
     path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
     s = 's' if len(seeds) != 1 else ''
     on = 'trees' if len(trees) != 1 else 'tree'
     ended = f', {errors} ended in an error' if errors else ''
+    # a stage in which the engine took no case compared v1 with itself
+    for name, (took, cases) in taken.items():
+        line = f'{name}: {engines[0].name} took {took} of {cases} cases'
+        if not took:
+            line = f'{name}: not compared: {engines[0].name} took none of {cases} cases'
+        print(f'{_PERTURB}: {line}')
     print(
         f'{_PERTURB}: {len(seeds)} seed{s} on {len(trees)} {on}: {failed} of'
         f' {len(pairs)} failed{ended}, {seconds:.0f} s'
@@ -1541,6 +1619,9 @@ def _tried(
             **result.report,
             'perturbation': dataclasses.asdict(done.perturbation),
             'kinds': done.shown,
+            'compared': {
+                family: list(found) for family, found in done.compared.items()
+            },
             'findings': [dataclasses.asdict(finding) for finding in done.findings],
             'seconds': done.seconds,
         }
@@ -1734,6 +1815,7 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
         names.append(options.engine)
     try:
         chosen = _sides(names, declared, path=options.sides)
+        commands = _ported(options.engine, merges.COMMANDS)
     except ValueError as e:
         parser.error(f'{e}')
     # refuse the work folder and the histories, and probe every side, before
@@ -1811,14 +1893,15 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
         print(f'{label}: {count} merge{s} of {len(plan.merges)} to replay', flush=True)
         replayed = {}
         tried = merges.run(
-            plan,
-            picked,
-            sides,
+            plan=plan,
+            merges=picked,
+            sides=sides,
             now=options.now,
             second=bool(engines),
             store=options.cache,
             stamped=stamped,
             jobs=options.jobs or os.cpu_count() or 1,
+            commands=commands,
         )
         for done in tried:
             replayed[done.commit] = done
@@ -1851,6 +1934,14 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             f' {counts["unconverged"]} hold a wiki one update did not converge;'
             f' {seconds:.0f} s'
         )
+        # a run in which the engine took no case compared v1 with itself
+        if commands is not None:
+            taken, cases = counts['taken'], counts['cases']
+            took = f'took {taken} of {cases} cases'
+            if not taken:
+                took = f'took none of {cases} cases: nothing is compared'
+                failed = failed or bool(cases)
+            print(f'{label}: {engines[0].name} {took}')
         print(
             f'{label}: {counts["differing"]} of {counts["merges"]} merges differ,'
             f' {counts["errors"]} ended in an error'
@@ -2379,11 +2470,14 @@ def _matrix(
     *,
     work: pathlib.Path,
     options: argparse.Namespace,
+    commands: Optional[Sequence[str]] = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run the matrix on one corpus and save the streams that differ.
 
     The run passes with no difference, and with no excused command unless
-    ``--registered`` lets the registry's differences pass.
+    ``--registered`` or ``--engine`` says the second side is an engine. An
+    engine takes the cases of ``commands``, and a run in which it took no
+    case does not pass.
     """
     plan = runner.prepare(corpus, work=work, seed=options.seed)
     result = runner.run(
@@ -2392,6 +2486,7 @@ def _matrix(
         now=options.now,
         only=options.stage,
         keep=options.keep,
+        commands=commands,
     )
     if not options.keep:
         runner.discard(plan)
@@ -2408,7 +2503,14 @@ def _matrix(
         print(f'  registered: {line}')
     for name in _no_hits(result.report):
         print(f'  found nothing: {name}')
-    passed = (not result.differences) and (options.registered or not result.excused)
+    second = options.registered or (options.engine is not None)
+    passed = (not result.differences) and (second or not result.excused)
+    # print how much of each stage the engine took
+    if commands is not None:
+        lines, took = _taken(result.report, sides[1].name)
+        for line in lines:
+            print(f'  {line}')
+        passed = passed and bool(took)
     return dict(result.report), passed
 
 
@@ -2488,6 +2590,63 @@ def _line(
     fields = dataclasses.astuple(difference)
     line = ': '.join(field for field in fields if field)
     return line.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _ported(
+    engine: Optional[str],
+    named: Sequence[str] = COMMANDS,
+) -> Optional[tuple[str, ...]]:
+    """Return the ported commands a run with the second engine ``engine`` routes by.
+
+    ``None`` for a run with no second engine, whose sides each take every
+    case, and for an engine that is a v1 side of the oracle file: it holds
+    every command of v1, and the list states what the port holds.
+
+    Args:
+        engine: Name of the second engine, or ``None``.
+        named: The commands the cases of the run name: those of the
+            matrix unless the caller says.
+
+    Raises:
+        ValueError: If the list breaks a rule of
+            :func:`parity.ported.load`, or if it lists none of ``named``:
+            no case would reach the engine.
+
+    """
+    if (engine is None) or (engine in oracle.load().builds):
+        return None
+    commands = ported.load()
+    if not any(ported.command(entry) in named for entry in commands):
+        listed = ', '.join(named)
+        raise ValueError(
+            f'{ported.PATH.name} lists none of the commands {listed}, so no case'
+            f' would reach {engine!r}.'
+        )
+    return commands
+
+
+def _taken(report: Mapping[str, Any], engine: str) -> tuple[list[str], int]:
+    """Return a line for each stage of a run with a second engine, and its count.
+
+    A line says how many cases of the stage the engine took. A stage in
+    which it took none ran v1 on every side, and its line says that
+    nothing was compared there. The count is the cases the engine took
+    in the whole run: a run of none proved nothing about it, and its
+    last line says so.
+    """
+    lines = []
+    took = 0
+    for stage in report['stages']:
+        name, held = stage['name'], stage['engine']['took']
+        cases = held + len(stage['engine']['left'])
+        took += held
+        line = f'{name}: {engine} took {held} of {cases} cases'
+        if not held:
+            line = f'{name}: not compared: {engine} took none of {cases} cases'
+        lines.append(line)
+    if not took:
+        lines.append(f'unused: side {engine} took no case')
+    return lines, took
 
 
 def _no_hits(report: Mapping[str, Any]) -> list[str]:

@@ -136,7 +136,9 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
     v1 is held to itself with the rest of the harness's own check, and an
     engine is held to v1 function by function in one step that reads every
     corpus of the gate, every page among it. A daily gate compares commands
-    alone, so it reads no page as a case.
+    alone, so it reads no page as a case. Either gate hands the matrix its
+    engine as ``--engine``, so the engine takes the cases of the ported
+    commands and no other.
     """
 
     def planned(kind: str) -> dict[str, tuple[str, ...]]:
@@ -154,7 +156,7 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
         return {
             layer.name: (layer.part, *layer.steps[0].argv[:-4])
             for layer in layers
-            if layer.name.startswith('probe')
+            if layer.name.startswith(('probe', 'matrix'))
         }
 
     read = (
@@ -166,11 +168,14 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
         '--corpus',
         'two',
     )
-    assert planned(gate.FULL) == {
+    compared = ('corpora', 'matrix', '--engine', 'rust', *read[:2], '--corpus', 'one')
+    full = {
         'probe': ('self-check', 'probe', *read),
+        'matrix': compared,
         'probe-engine': ('corpora', 'probe', '--engine', 'rust', *read),
     }
-    assert planned(gate.DAILY) == {}
+    assert planned(gate.FULL) == full
+    assert planned(gate.DAILY) == {'matrix': compared}
 
 
 def test_layer_runs_every_step_and_times_each(tmp_path: pathlib.Path) -> None:

@@ -14,8 +14,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, manifest, matrix, side, snapshot
-from .cache import CACHE
+from . import cache, classify, compare, manifest, matrix, ported, side, snapshot
+from .cache import CACHE, Names
 from .classify import Excused, Judge
 from .compare import Difference, Record, Run
 from .manifest import Entry
@@ -120,7 +120,7 @@ def prepare(
     *,
     work: pathlib.Path,
     seed: int = 0,
-    change: Optional[Callable[[pathlib.Path], None]] = None,
+    change: Optional[Callable[[pathlib.Path], Sequence[str]]] = None,
 ) -> Plan:
     """Snapshot ``corpus`` into the new folder ``work`` and plan its matrix.
 
@@ -130,7 +130,9 @@ def prepare(
         seed: Seed of the matrix sample.
         change: A change the snapshot takes before the sample is drawn: a
             function that is handed the snapshot. The matrix then runs on
-            the changed tree, and the checkout stays as it is.
+            the changed tree, and the checkout stays as it is. It returns
+            the folders it put into the wiki that the wiki refuses, as
+            :func:`parity.matrix.sample` takes them.
 
     Returns:
         The plan to hand to :func:`run`, and to :func:`discard` at the end.
@@ -143,9 +145,10 @@ def prepare(
     work.mkdir(parents=True)
     source = work / _SNAPSHOT
     snapshot.snapshot(corpus.checkout, source)
+    refused: Sequence[str] = ()
     if change is not None:
-        change(source)
-    drawn = matrix.sample(source / corpus.root, seed=seed)
+        refused = change(source)
+    drawn = matrix.sample(source / corpus.root, seed=seed, refused=refused)
     # hash the snapshot once: every clone of it starts from these digests
     entries = manifest.scan(source, skip=frozenset({'.git'}))
     stages = corpus.stages
@@ -195,6 +198,7 @@ def run(
     only: Optional[Sequence[str]] = None,
     keep: bool = False,
     each: Optional[Callable[[Stage, Sequence[Run]], None]] = None,
+    commands: Optional[Sequence[str]] = None,
 ) -> Result:
     """Run stages of the plan on every side and compare the sides.
 
@@ -202,6 +206,12 @@ def run(
     at a time at the same absolute path, so absolute paths in output match.
     A difference that an entry of the registry explains is excused, by the
     word of the first side's judge where the entry needs it.
+
+    With ``commands`` the later sides are a second engine that holds those
+    commands alone. Such a side runs the cases an entry takes, and the
+    first side runs every other case on that side's clone: the tree and
+    the caches a later case of the engine reads are then the ones v1 left
+    there, as on a wiki where both versions are in use.
 
     Args:
         plan: The snapshot and its stages, from :func:`prepare`.
@@ -215,6 +225,9 @@ def run(
         each: A function that is handed each stage with its runs, once the
             stage is compared. A run holds the manifest of a whole slot, so
             the result carries none.
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them, for a run whose later sides hold only those. ``None``
+            hands every side every case.
 
     Returns:
         The differences and the report.
@@ -274,6 +287,7 @@ def run(
                     origin = kept / stage.base / producer.name
                     entries = ended[(stage.base, producer.name)]
                 # run the stage and log how it ended
+                routed = None if runner is sides[0] else commands
                 started = time.monotonic()
                 done, last = _run_stage(
                     stage=stage,
@@ -283,6 +297,9 @@ def run(
                     entries=entries,
                     plan=plan,
                     now=now,
+                    reference=sides[0],
+                    commands=routed,
+                    declared=[item.caches for item in sides],
                 )
                 seconds = time.monotonic() - started
                 label = plan.corpus.label
@@ -307,18 +324,20 @@ def run(
         differences.extend(found)
         excused.extend(explained)
         streams.update(_differing_streams(stage, runs))
-        report.append(_stage_report(stage, runs, found, explained))
+        report.append(_stage_report(stage, runs, found, explained, commands=commands))
         if each is not None:
             each(stage, runs)
     # remove the kept trees and build the report
     if kept.exists() and not keep:
         shutil.rmtree(kept)
-    document = {
+    document: dict[str, Any] = {
         'corpus': plan.corpus.label,
         'seed': plan.seed,
         'sample': dataclasses.asdict(plan.sample),
         'stages': report,
     }
+    if commands is not None:
+        document['ported'] = list(commands)
     return Result(
         differences=tuple(differences),
         report=document,
@@ -413,8 +432,17 @@ def _run_stage(
     entries: Mapping[str, Entry],
     plan: Plan,
     now: str,
+    reference: Side,
+    commands: Optional[Sequence[str]] = None,
+    declared: Sequence[Names] = (),
 ) -> tuple[Run, dict[str, Entry]]:
     """Run every case of ``stage`` on a fresh clone of ``origin``.
+
+    With ``commands`` the runner takes the cases an entry of them takes,
+    and ``reference`` runs every other case on the clone. The clone keeps
+    its caches under the runner's names, of ``declared``, the names of
+    every side: it starts with the caches its tree came with, and a case
+    of ``reference`` is lent them.
 
     Returns:
         The run, and the manifest the clone ended with.
@@ -439,17 +467,28 @@ def _run_stage(
         (plan.root / WIKI_SETTINGS).write_text(stage.settings, encoding='utf-8')
     if stage.change is not None:
         stage.change(slot / _TREE)
-    env = {**side.environment(runner, slot / _HOME, now=now), **stage.env}
+    envs = {
+        item.name: {**side.environment(item, slot / _HOME, now=now), **stage.env}
+        for item in (reference, runner)
+    }
+    env = envs[runner.name]
     snapshot.refresh(slot / _TREE, env=env)
     if stage.cold and (plan.root / CACHE).exists():
         shutil.rmtree(plan.root / CACHE)
+    cache.seed(plan.root, runner.caches, declared)
+    others = cache.foreign(runner.caches, declared)
     # scan everything a command could write, the clone's own repository aside;
     # a tree the stage changed holds files no manifest answers for
     skip = frozenset({f'{_TREE}/.git'})
     known = entries if stage.change is None else None
     before = manifest.scan(slot, skip=skip, origin=known)
     baseline = {relpath: entry.content for relpath, entry in before.items()}
-    view = cache.view(plan.root, _below(before, plan.corpus))
+    view = cache.view(
+        wiki=plan.root,
+        entries=_below(before, plan.corpus),
+        names=runner.caches,
+        others=others,
+    )
     first = view
     records = []
     for case in stage.cases:
@@ -460,19 +499,37 @@ def _run_stage(
         if (plan.root / WIKI_SETTINGS).is_file():
             settings = (plan.root / WIKI_SETTINGS).read_bytes()
         args = command(case, plan.root)
-        outcome = side.run(runner, args, cwd=cwd, env=env, notice=case.notice)
+        # the reference side runs a case the runner does not hold
+        taker = runner
+        if (commands is not None) and (ported.takes(commands, case.args) is None):
+            taker = reference
+        with cache.lent(plan.root, runner.caches, taker.caches):
+            outcome = side.run(
+                side=taker,
+                args=args,
+                cwd=cwd,
+                env=envs[taker.name],
+                notice=case.notice,
+            )
         after = manifest.scan(slot, skip=skip, previous=before)
         touched = manifest.touched(before, after)
         changes = manifest.changes(before, after)
         # a write that kept a file's times still changed its content
         if touched or changes:
-            view = cache.view(plan.root, _below(after, plan.corpus), previous=view)
+            view = cache.view(
+                wiki=plan.root,
+                entries=_below(after, plan.corpus),
+                names=runner.caches,
+                others=others,
+                previous=view,
+            )
         record = Record(
             outcome=outcome,
             touched=tuple(touched),
             changes=changes,
             view=view,
             settings=settings,
+            side=taker.name,
         )
         records.append(record)
         before = after
@@ -487,6 +544,7 @@ def _run_stage(
         view=first,
         records=tuple(records),
         final=final,
+        names=runner.caches,
     )
     return done, before
 
@@ -530,8 +588,15 @@ def _stage_report(
     runs: Sequence[Run],
     found: Sequence[Difference],
     explained: Sequence[Excused],
+    *,
+    commands: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
-    """Return one stage as JSON data."""
+    """Return one stage as JSON data.
+
+    With ``commands``, the ported commands of a run whose later sides
+    hold only those, the stage names how many of its cases such a side
+    took and which it left to the reference side.
+    """
     # record what every run did on each case
     cases = []
     for index, case in enumerate(stage.cases):
@@ -539,14 +604,24 @@ def _stage_report(
         for run in runs:
             record = run.records[index]
             row['runs'][run.name] = {
+                'side': record.side,
                 'exit': record.outcome.code,
                 'stdout': _stream_report(record.outcome.stdout),
                 'stderr': _stream_report(record.outcome.stderr),
                 'touched': len(record.touched),
             }
         cases.append(row)
+    held = {}
+    if commands is not None:
+        left = [
+            case.name
+            for case in stage.cases
+            if ported.takes(commands, case.args) is None
+        ]
+        held = {'engine': {'took': len(stage.cases) - len(left), 'left': left}}
     return {
         'name': stage.name,
+        **held,
         'runs': [run.name for run in runs],
         'exits': {
             run.name: {f'{code}': count for code, count in _exits(run).items()}

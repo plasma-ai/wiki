@@ -40,8 +40,8 @@ import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, manifest, runner, side, snapshot
-from .cache import CACHE
+from . import cache, classify, compare, manifest, ported, runner, side, snapshot
+from .cache import CACHE, Names
 from .classify import Excused, Judge
 from .compare import BASELINE, END, Difference, Record, Run
 from .manifest import Entry
@@ -56,6 +56,10 @@ logger = logging.getLogger('parity')
 
 #: the stage of the merge itself, and its one case
 MERGE = 'merge'
+#: the command of the merge driver, which that case names
+DRIVER = '_merge'
+#: the commands the cases of a merge name: the driver's, and a wiki's own
+COMMANDS = (DRIVER, 'update')
 
 # the files of the harness that make a pass and a cache entry: the steps of a
 # pass, the environment and the launcher of a side, the git calls, the scans,
@@ -69,6 +73,7 @@ _SOURCES = (
     'manifest.py',
     'matrix.py',
     'merges.py',
+    'ported.py',
     'runner.py',
     'side.py',
     'snapshot.py',
@@ -87,7 +92,7 @@ _NEIGHBORS = 8
 _PATIENCE = 5
 # the name and the driver git holds for the attribute `merge=wiki`
 _DRIVER_NAME = 'wiki merge (auto-resolve generated sections)'
-_DRIVER_ARGS = '_merge %O %A %B %L %P'
+_DRIVER_ARGS = f'{DRIVER} %O %A %B %L %P'
 # who commits a merge that ends clean
 _IDENTITY = {
     'GIT_AUTHOR_NAME': 'parity',
@@ -425,6 +430,7 @@ def run(
     store: Optional[pathlib.Path] = None,
     stamped: Optional[Stamp] = None,
     jobs: int = 1,
+    commands: Optional[Sequence[str]] = None,
 ) -> Iterator[Replayed]:
     """Replay ``merges`` on every side and compare the sides on each.
 
@@ -449,6 +455,12 @@ def run(
         stamped: What the cache is keyed on, from :func:`stamp`; needed
             with ``store``.
         jobs: How many merges are replayed at once.
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them, where the later sides are an engine that holds only
+            those. Such a side makes the merge if it holds the driver's
+            command and runs the commands of a wiki that an entry takes;
+            the first side does the rest of its pass, on its
+            repository. ``None`` hands every side its whole pass.
 
     Yields:
         Each merge as the run found it: the ones the cache answers alone
@@ -489,7 +501,13 @@ def run(
         context.Process(
             target=_work,
             args=(plan, index, tasks, results, sides),
-            kwargs={'now': now, 'second': second, 'store': store, 'stamped': stamped},
+            kwargs={
+                'now': now,
+                'second': second,
+                'store': store,
+                'stamped': stamped,
+                'commands': commands,
+            },
         )
         for index in range(count)
     ]
@@ -520,23 +538,25 @@ def summary(replayed: Sequence[Replayed]) -> dict[str, int]:
         an error, differ or hold an excused command, and of those with a
         report: how many reached the merge driver, were left with
         conflicts, held a wiki that ``update`` refused, and held one that
-        one ``update`` did not converge.
+        one ``update`` did not converge; then how many cases they ran, and
+        how many of those a second engine that holds only the ported
+        commands took.
 
     """
-    counts: dict[str, int] = dict.fromkeys(
-        (
-            'merges',
-            'cached',
-            'errors',
-            'differing',
-            'excused',
-            'driven',
-            'conflicted',
-            'refused',
-            'unconverged',
-        ),
-        0,
+    names = (
+        'merges',
+        'cached',
+        'errors',
+        'differing',
+        'excused',
+        'driven',
+        'conflicted',
+        'refused',
+        'unconverged',
+        'cases',
+        'taken',
     )
+    counts: dict[str, int] = dict.fromkeys(names, 0)
     for item in replayed:
         counts['merges'] += 1
         counts['cached'] += item.cached
@@ -550,6 +570,10 @@ def summary(replayed: Sequence[Replayed]) -> dict[str, int]:
         counts['conflicted'] += bool(report['unmerged'])
         counts['refused'] += bool(report['refused'])
         counts['unconverged'] += bool(report['unconverged'])
+        for stage in report['stages']:
+            held = stage.get('engine', {'took': 0, 'left': ()})
+            counts['cases'] += len(stage['cases'])
+            counts['taken'] += held['took']
     return counts
 
 
@@ -621,6 +645,7 @@ def _work(
     second: bool,
     store: Optional[pathlib.Path],
     stamped: Optional[Stamp],
+    commands: Optional[Sequence[str]],
 ) -> None:
     """Replay runs of merges in one repository, as one worker, until none is left.
 
@@ -634,6 +659,8 @@ def _work(
         second: Whether a side is a second engine.
         store: Folder of the cache, or ``None``.
         stamped: What the cache is keyed on, or ``None``.
+        commands: The ported commands of a run whose later sides hold only
+            those, or ``None``.
 
     """
     logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -658,9 +685,9 @@ def _work(
             failed = False
             try:
                 done, held = _replay(
-                    plan,
-                    merge,
-                    sides,
+                    plan=plan,
+                    merge=merge,
+                    sides=sides,
                     slot=slot,
                     held=held,
                     judge=judge,
@@ -668,6 +695,7 @@ def _work(
                     second=second,
                     store=store,
                     stamped=stamped,
+                    commands=commands,
                 )
             except Exception as e:
                 traceback.print_exc()
@@ -734,6 +762,7 @@ def _replay(
     second: bool,
     store: Optional[pathlib.Path],
     stamped: Optional[Stamp],
+    commands: Optional[Sequence[str]],
 ) -> tuple[Replayed, dict[str, Entry]]:
     """Replay one merge on every side, compare the sides, and use the cache.
 
@@ -752,7 +781,18 @@ def _replay(
     reference, *others = sides
     passes = {}
     for item in others if entry is not None else sides:
-        passes[item.name], held = _pass(plan, merge, item, slot, held, now=now)
+        routed = None if item is reference else commands
+        passes[item.name], held = _pass(
+            plan=plan,
+            merge=merge,
+            item=item,
+            slot=slot,
+            held=held,
+            now=now,
+            reference=reference,
+            commands=routed,
+            declared=[taker.caches for taker in sides],
+        )
     # stand the cached pass beside the others, on the trees they started from
     names = [item.name for item in sides]
     if entry is not None:
@@ -765,7 +805,7 @@ def _replay(
     streams = {}
     for stage, runs in stages:
         streams.update(runner._differing_streams(stage, runs))
-    report = _report(merge, done, stages, differences, excused)
+    report = _report(merge, done, stages, differences, excused, commands=commands)
     # store what the reference side did, once nothing stands against it
     clean = not (second or differences or excused)
     if clean and (store is not None) and (key is not None):
@@ -789,6 +829,9 @@ def _pass(
     held: dict[str, Entry],
     *,
     now: str,
+    reference: Side,
+    commands: Optional[Sequence[str]] = None,
+    declared: Sequence[Names] = (),
 ) -> tuple[_Pass, dict[str, Entry]]:
     """Replay one merge on one side.
 
@@ -799,6 +842,14 @@ def _pass(
         slot: The folder the merge runs in; its tree is the repository.
         held: The manifest the slot ended the last pass with.
         now: RFC 3339 instant for ``WIKI_FREEZE_TIME``.
+        reference: The side that does what ``item`` does not hold.
+        commands: The ported commands, where ``item`` holds only those:
+            its driver makes the merge if an entry takes the driver's
+            command, and it runs the commands of a wiki that an entry
+            takes. ``None`` hands it the whole pass.
+        declared: The names of the cache files of every side. A wiki of
+            the pass keeps its caches under the names of ``item``, and a
+            command of ``reference`` is lent them.
 
     Returns:
         The pass, and the manifest the slot ended with.
@@ -819,9 +870,14 @@ def _pass(
             shutil.rmtree(slot / folder)
         (slot / folder).mkdir()
     (slot / _HOME / '.gitconfig').write_bytes(b'')
-    env = side.environment(item, slot / _HOME, now=now)
-    # register the side's merge driver, as an engine registers its own
-    driver = ' '.join(shlex.quote(part) for part in item.argv)
+    envs = {
+        taker.name: side.environment(taker, slot / _HOME, now=now)
+        for taker in (reference, item)
+    }
+    # register the merge driver of the side that holds it, as an engine
+    # registers its own
+    merger = _taker(item, reference, commands, [DRIVER])
+    driver = ' '.join(shlex.quote(part) for part in merger.argv)
     snapshot._git(['config', 'merge.wiki.name', _DRIVER_NAME], cwd=tree, env=plain)
     snapshot._git(
         ['config', 'merge.wiki.driver', f'{driver} {_DRIVER_ARGS}'],
@@ -835,7 +891,7 @@ def _pass(
     }
     # merge the other parents: git commits a merge that ends clean
     spent = _spent()
-    outcome, calls = _merge(item, rest, tree=tree, env=env, now=now)
+    outcome, calls = _merge(merger, rest, tree=tree, env=envs[merger.name], now=now)
     cpu = _spent() - spent
     listing = snapshot._git(['ls-files', '-u', '-z'], cwd=tree, env=plain)
     unmerged = tuple(row for row in listing.split('\0') if row)
@@ -846,37 +902,47 @@ def _pass(
         touched=tuple(manifest.touched(before, after)),
         changes=manifest.changes(before, after),
         view=none,
+        side=merger.name,
     )
-    case = Case(name=MERGE, args=(MERGE,), codes=_MERGED, writes=True)
+    case = Case(name=MERGE, args=(DRIVER,), codes=_MERGED, writes=True)
     stages = [Stage(name=MERGE, cases=(case,))]
     digest = _digest(state)
     baseline = _live(state)
     state.update(record.changes)
-    declared = [
+    roots = [
         root for root in plan.history.roots if (tree / root / WIKI_SETTINGS).is_file()
     ]
-    runs = [
-        Run(
-            name=item.name,
-            baseline=baseline,
-            view=none,
-            records=(record,),
-            final=_live(state),
-        )
-    ]
-    # run the commands on each wiki the merged tree declares
-    for root in declared:
+    merged = Run(
+        name=item.name,
+        baseline=baseline,
+        view=none,
+        records=(record,),
+        final=_live(state),
+        names=item.caches,
+    )
+    runs = [merged]
+    # run the commands on each wiki the merged tree declares: git checked the
+    # tree out with no cache, so a side has none to be handed
+    others = cache.foreign(item.caches, declared)
+    for root in roots:
         stage = _stage(root)
-        baseline = _held(state, declared, root)
+        baseline = _held(state, roots, root)
         prefix = f'{_TREE}/{root}/'
-        view = cache.view(tree / root, _below(after, prefix))
+        view = cache.view(
+            wiki=tree / root,
+            entries=_below(after, prefix),
+            names=item.caches,
+            others=others,
+        )
         first_view = view
         records = []
         for case in stage.cases:
             settings = (tree / root / WIKI_SETTINGS).read_bytes()
             args = [*case.args, '--path', f'{tree / root}']
+            taker = _taker(item, reference, commands, case.args)
             spent = _spent()
-            outcome = side.run(item, args, cwd=slot / _CWD, env=env)
+            with cache.lent(tree / root, item.caches, taker.caches):
+                outcome = side.run(taker, args, cwd=slot / _CWD, env=envs[taker.name])
             cpu += _spent() - spent
             # scan where the command may write: its wiki, the home and the
             # neutral folder
@@ -885,27 +951,33 @@ def _pass(
             touched = manifest.touched(old, new)
             changes = manifest.changes(old, new)
             if touched or changes:
-                view = cache.view(tree / root, _below(after, prefix), previous=view)
-            records.append(
-                Record(
-                    outcome=outcome,
-                    touched=tuple(touched),
-                    changes=changes,
-                    view=view,
-                    settings=settings,
+                view = cache.view(
+                    wiki=tree / root,
+                    entries=_below(after, prefix),
+                    names=item.caches,
+                    others=others,
+                    previous=view,
                 )
+            ran = Record(
+                outcome=outcome,
+                touched=tuple(touched),
+                changes=changes,
+                view=view,
+                settings=settings,
+                side=taker.name,
             )
+            records.append(ran)
             state.update(changes)
         stages.append(stage)
-        runs.append(
-            Run(
-                name=item.name,
-                baseline=baseline,
-                view=first_view,
-                records=tuple(records),
-                final=_held(state, declared, root),
-            )
+        checked = Run(
+            name=item.name,
+            baseline=baseline,
+            view=first_view,
+            records=tuple(records),
+            final=_held(state, roots, root),
+            names=item.caches,
         )
+        runs.append(checked)
     # scan the whole slot once more: a command writes in its own wiki only
     final = manifest.scan(slot, skip=skip, previous=after)
     stray = sorted({*manifest.touched(after, final), *manifest.changes(after, final)})
@@ -920,6 +992,22 @@ def _pass(
         cpu=round(cpu, 1),
     )
     return done, final
+
+
+def _taker(
+    item: Side,
+    reference: Side,
+    commands: Optional[Sequence[str]],
+    args: Sequence[str],
+) -> Side:
+    """Return the side that runs a command of the pass of ``item``.
+
+    It is the reference side for a command no entry of ``commands`` takes,
+    where ``item`` holds only those.
+    """
+    if (commands is not None) and (ported.takes(commands, args) is None):
+        return reference
+    return item
 
 
 def _merge(
@@ -1232,6 +1320,8 @@ def _report(
     stages: Sequence[tuple[Stage, list[Run]]],
     differences: Sequence[Difference],
     excused: Sequence[Excused],
+    *,
+    commands: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
     """Return one merge as JSON data."""
     first, *_ = passes
@@ -1239,7 +1329,8 @@ def _report(
     for stage, runs in stages:
         found = [item for item in differences if item.stage == stage.name]
         explained = [item for item in excused if item.stage == stage.name]
-        rows.append(runner._stage_report(stage, runs, found, explained))
+        row = runner._stage_report(stage, runs, found, explained, commands=commands)
+        rows.append(row)
     # the wikis whose update refused the merged tree, and those one update
     # left with something to do, on the reference side
     refused = []

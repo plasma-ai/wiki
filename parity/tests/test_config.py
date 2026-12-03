@@ -12,12 +12,13 @@ from collections.abc import Callable
 
 import pytest
 
-from parity import config, runner
+from parity import cache, config, runner
 
 __all__ = [
     'test_relative_checkout_is_read_against_the_file',
     'test_root_outside_the_checkout_is_refused',
     'test_file_of_the_wrong_shape_is_refused',
+    'test_side_declares_the_names_of_its_cache_files',
     'test_key_outside_a_table_is_refused',
 ]
 
@@ -100,6 +101,43 @@ def test_file_of_the_wrong_shape_is_refused(
     path.write_text(f'[example]\n{table}\n', encoding='utf-8')
     with pytest.raises(ValueError, match=f"'example': {message}"):
         load(path)
+
+
+@pytest.mark.parametrize(
+    argnames='caches',
+    argvalues=[
+        '"search.own.db"',
+        '{ counts = "counts.json" }',
+        '{ counts = "counts.json", search = "own.db", other = "x" }',
+        '{ counts = 1, search = "own.db" }',
+        '{ counts = "", search = "own.db" }',
+        '{ counts = "below/counts.json", search = "own.db" }',
+        '{ counts = "own.db", search = "own.db" }',
+        '{ counts = "own.db-wal", search = "own.db" }',
+    ],
+    ids=['string', 'one', 'three', 'number', 'empty', 'path', 'same', 'write-ahead'],
+)
+def test_side_declares_the_names_of_its_cache_files(
+    tmp_path: pathlib.Path,
+    caches: str,
+) -> None:
+    """A side keeps v1's cache files unless its table names two of its own.
+
+    The names are those of two files in the cache folder. A table that
+    names one, a third key, a path, or one name for both would have the
+    cache rule read a file the side does not keep, and so would a counts
+    file under the name SQLite gives a write-ahead file of the index.
+    """
+    path = tmp_path / 'sides.toml'
+    path.write_text(f'[example]\n{_ARGV}\ncaches = {caches}\n', encoding='utf-8')
+    with pytest.raises(ValueError, match="'example': caches must be a table"):
+        config.load_sides(path)
+    named = '{ counts = "counts.json", search = "own.db" }'
+    text = f'[example]\n{_ARGV}\ncaches = {named}\n[plain]\n{_ARGV}\n'
+    path.write_text(text, encoding='utf-8')
+    sides = config.load_sides(path)
+    own = cache.Names(counts='counts.json', search='own.db')
+    assert (sides['example'].caches, sides['plain'].caches) == (own, cache.Names())
 
 
 @pytest.mark.parametrize(

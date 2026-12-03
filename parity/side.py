@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 
+from .cache import Names
+
 __all__ = []
 
 #: the stderr line an engine prints first when ``WIKI_FREEZE_TIME`` is set
@@ -56,6 +58,8 @@ class Side:
         points: A whole command that prints what the side's interpreter
             makes of every code point, for the interpreters run. Empty for a
             side that has none.
+        caches: The names of the two cache files the side keeps: v1's
+            unless the side declares its own.
 
     """
 
@@ -68,6 +72,7 @@ class Side:
     judge: tuple[str, ...] = ()
     tap: tuple[str, ...] = ()
     points: tuple[str, ...] = ()
+    caches: Names = dataclasses.field(default_factory=Names)
 
 
 @dataclasses.dataclass(frozen=True)
