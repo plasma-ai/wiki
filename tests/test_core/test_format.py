@@ -1151,6 +1151,11 @@ _BOUND = format._MAX_NESTING
 _DEEP = _BOUND + 1
 # a flow sequence nested exactly to the bound
 _AT_BOUND = '[' * _BOUND + 'x' + ']' * _BOUND
+# gates the tests that drive libyaml's C loader
+_needs_c_loader = pytest.mark.skipif(
+    not hasattr(yaml, 'CSafeLoader'),
+    reason='requires the C loader',
+)
 
 
 @pytest.mark.parametrize(
@@ -1340,7 +1345,7 @@ def test_compose_refuses_nesting_past_the_bound(body: str, line: Optional[int]) 
         assert issues == [(line, reason, 'parse')]
 
 
-@pytest.mark.skipif(not hasattr(yaml, 'CSafeLoader'), reason='requires the C loader')
+@_needs_c_loader
 @pytest.mark.parametrize(
     argnames='above',
     argvalues=['desc: b\t#c', 'desc: [x,\ty]'],
@@ -1407,7 +1412,7 @@ def test_compose_counts_nesting_behind_a_tag_directive_that_is_not_utf8(
     ],
     ids=['a-verbatim-tag', 'the-root-tagged-through-the-directive'],
 )
-@pytest.mark.skipif(not hasattr(yaml, 'CSafeLoader'), reason='requires the C loader')
+@_needs_c_loader
 def test_c_loader_refuses_a_node_tag_that_is_not_utf8_before_its_nesting(
     block: str,
 ) -> None:
@@ -1419,9 +1424,8 @@ def test_c_loader_refuses_a_node_tag_that_is_not_utf8_before_its_nesting(
     """
     nest = '[' * (_DEEP + 1) + 'x' + ']' * (_DEEP + 1)
     issues = format.frontmatter_issues(block.format(name=NAME, nest=nest))
-    assert [(reason, cause) for _, reason, cause in issues] == [
-        ('invalid start byte', 'parse')
-    ]
+    expected = [('invalid start byte', 'parse')]
+    assert [(reason, cause) for _, reason, cause in issues] == expected
 
 
 @pytest.mark.usefixtures('_vary_loader')
