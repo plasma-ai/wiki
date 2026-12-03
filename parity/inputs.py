@@ -783,6 +783,21 @@ _WALKED = (
 _WORD_PIECES = 6
 _MARGIN_LINES = 6
 _BYTE_PIECES = 12
+# bytes that are no TZif data, or the start of a header and no more; where the
+# six counts of a TZif header start; and counts a header is given: small ones,
+# and those either side of what a signed 32-bit number holds
+_NO_ZONE_DATA = (
+    b'',
+    b'T',
+    b'TZ',
+    b'TZi',
+    b'TZif',
+    b'TZif2',
+    b'TZif\0',
+    b'Not a zone.\n',
+)
+_ZONE_COUNTS = 20
+_ZONE_COUNT_VALUES = (0, 1, 2, 3, 6, 255, 256, 2**31 - 1, 2**31, 2**32 - 1)
 _POSITION = 16
 # doubles whose text is a boundary of a form: zeros, the smallest and largest
 # subnormal and normal, the infinities and a NaN, where `repr` turns to an
@@ -1868,6 +1883,47 @@ def utf8(generator: random.Random, known: Sequence[Any]) -> list[int]:
         return list(data)
     count = generator.randint(0, _BYTE_PIECES)
     return list(b''.join(generator.choice(_UTF8) for _ in range(count)))
+
+
+def zone_data(generator: random.Random, known: Sequence[Any]) -> list[int]:
+    """Draw the bytes of a zone file, for v1's judge of one.
+
+    Two in five are a drawn zone file whole (``parity/tzif.py``), in a class
+    of fault or in none, and three in twenty one past the margins of two
+    checks in a row of the judge. Most of the others are a drawn file with
+    one to three faults more: a byte changed, cut out or put in, a count of
+    a header set to another number, or the data cut short at any byte. So
+    data with several faults meets the order the judge's checks come in. A
+    few are no TZif data: the start of a header's magic, or text. Bytes are
+    a list of integers, which JSON holds.
+    """
+    drawn = generator.random()
+    if drawn < 0.05:
+        return list(generator.choice(_NO_ZONE_DATA))
+    if drawn < 0.2:
+        return list(tzif.paired(generator))
+    data = bytearray(tzif.data(generator))
+    if drawn < 0.6:
+        return list(data)
+    for _ in range(generator.randint(1, _CHANGES)):
+        at = generator.randrange(len(data) + 1)
+        change = generator.randrange(5)
+        if (change == 0) and (at < len(data)):
+            data[at] = generator.randrange(256)
+        elif (change == 1) and (at < len(data)):
+            del data[at]
+        elif change == 2:
+            data[at:at] = bytes([generator.randrange(256)])
+        elif change == 3:
+            del data[at:]
+        else:
+            # set a count of the first header, or of the second if there is one
+            header = generator.choice((0, data.find(b'TZif', 4)))
+            field = header + _ZONE_COUNTS + 4 * generator.randrange(6)
+            if (header >= 0) and (field + 4 <= len(data)):
+                count = generator.choice(_ZONE_COUNT_VALUES)
+                data[field : field + 4] = count.to_bytes(4, 'big')
+    return list(data)
 
 
 def errno(generator: random.Random, known: Sequence[Any]) -> int:
@@ -3077,6 +3133,8 @@ STAMP_FORMAT = Kind(name='stamp format', draw=stamp_format)
 INSTANT = Kind(name='instant', draw=instant, beside='zone')
 ZONE = Kind(name='zone', draw=zone, judged='zone', zone_file=tzif.read)
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
+#: the bytes of a zone file, whole or with faults
+ZONE_DATA = Kind(name='zone data', draw=zone_data)
 #: the two sequences of lines a diff compares: the first, and the second
 #: drawn beside it, most often a changed copy of it
 LINES = Kind(name='lines', draw=lines)
@@ -3098,8 +3156,9 @@ SCALAR = Kind(name='scalar', draw=scalar)
 #: of a row with the lines that go on with it, and the rows an index is
 #: written with, each also taken from every index of a corpus, cut from it;
 #: the delimiter of an index, v1's own in a corpus case, and v1's flag that
-#: repairs a row, which every caller of v1 sets; and the text of a page and the lines of a file, an index
-#: of a corpus each
+#: repairs a row, which every caller of v1 sets; and the text of a page and
+#: the lines of a file, an index of a corpus each, or a page where the
+#: run reads them
 INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
 INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
 DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
@@ -3107,7 +3166,13 @@ LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
 DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
 REPAIR = Kind(name='repair', draw=always, fixed=True)
 PAGE = Kind(name='page', draw=page, pool=INDEXES, wider=PAGES)
-FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
+FILE_LINES = Kind(
+    name='file lines',
+    draw=file_lines,
+    pool=INDEXES,
+    wider=PAGES,
+    cut=cut_file,
+)
 #: the text of a page as the masks, the first heading and the scans of lint
 #: read it, an index of a corpus each, or a page where the run reads them,
 #: which a scan and the masks after the first take as v1's masks make it,
@@ -3273,6 +3338,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'strftime': {'format': STAMP_FORMAT, 'instant': INSTANT, 'zone': ZONE},
     'strptime': {'data_string': STAMP, 'format': STAMP_FORMAT},
     'strptime_pattern': {'format': STAMP_FORMAT},
+    'refusal': {'data': ZONE_DATA},
     'unified_diff': {'a': LINES, 'b': CHANGED_LINES},
     'os_path_normpath': {'path': PATH},
     'os_path_relpath': {'path': ABSOLUTE, 'start': PATH_START},
@@ -3376,6 +3442,7 @@ UNPOOLED = frozenset({
     'strftime',
     'strptime',
     'strptime_pattern',
+    'refusal',
     'unified_diff',
     'os_path_normpath',
     'os_path_relpath',
@@ -3520,11 +3587,14 @@ def _block_nest(generator: random.Random) -> str:
     line above, after a second document starts, and across each character
     the parser breaks a line at. Or it is where v1 counts none: inside a
     quoted scalar, a block scalar, a continued plain value or a comment,
-    and behind a no-break space, which separates nothing. Or the parser's
-    events end before the nest or at it: at a tag directive or a tag that is
-    no UTF-8, which v1's loader fails to make an event of, a tag on the
-    collection at the bound or next to it among them, and at a part the
-    reader rejects there.
+    and behind a no-break space, which separates nothing. Or it stands
+    behind a tag directive whose prefix is no UTF-8, at the stream's start
+    or after a document's end: v1's loader fails to make the event that
+    opens the document and v1 counts on past it. Or the parser's events
+    end before the nest or at it: at a tag that is no UTF-8, which v1's
+    loader fails to make an event of, a tag on the collection at the bound
+    or next to it and the root's through such a directive's handle among
+    them, and at a part the reader rejects there.
     Now and then every level opens at column 0 of a line of its own, in a
     body a byte order mark may open, where v1 reads each place a character
     early and so names the line above.
@@ -3613,11 +3683,14 @@ def _block_nest(generator: random.Random) -> str:
         f'k: -\xa0{opened * depth}',
         f'k:\n- -\xa0{items}x',
         f'k:\n-\n \xa0{opened * depth}x',
-        # a tag directive or a tag that is no UTF-8, which ends the parser's
-        # events before the nest, at it or past it, and a tag the reader
-        # rejects there
+        # a tag directive that is no UTF-8, which v1 counts past at the stream's
+        # start and after a document's end
         f'%TAG !e! tag:%C0%80\n--- {{k: {whole}}}',
+        f'a: 1\n...\n%TAG !e! tag:%ED%A0%80\n--- {{k: {whole}}}',
         f'%TAG !e! tag:x\n--- {{k: {whole}}}',
+        # a tag that is no UTF-8, which ends the parser's events before the
+        # nest, at it or past it, and a tag the reader rejects there
+        f'%TAG !e! tag:%C0%80\n--- !e!x {{k: {whole}}}',
         f'a: !<%C0%80> x\nk: {whole}',
         f'k: {opened * half}!<%C0%80> {opened * (depth - half)}x{closed * depth}',
         f'k: {opened * half}!<%FF> {opened * (depth - half)}x',

@@ -1,16 +1,14 @@
 //! Python's `datetime` and `zoneinfo`, as v1 writes a stamp and reads one
-//! back: `strftime`, `strptime`, and the pattern `strptime` reads by.
+//! back: `strftime`, `strptime`, the pattern `strptime` reads by, and v1's
+//! judge of a zone file.
 //!
 //! A failure is answered as `None`, as the reference side answers it, since
-//! v1 reads these errors alike: a zone of no key or of a file that holds no
-//! TZif data, an instant outside the years Python holds, a text that does
-//! not read. A zone file that does not read is answered so too, though there
-//! v1 prints Python's own error and not the line of a zone it does not know.
-//! A zone whose file no folder of the search path holds is a refusal, and so
-//! are a zone file `zoneinfo` reads otherwise than RFC 8536, one jiff
-//! refuses, such as one shorter than its headers count, one the engine's own
-//! second read of it does not take, and a format whose pattern the regex gateway does
-//! not compile.
+//! v1 reads these errors alike: a key `zoneinfo` takes for none, an instant
+//! outside the years Python holds, a text that does not read. A zone file
+//! that cannot be used is answered as v1's `ValueError`, with the reason v1
+//! gives between the parentheses of its settings error as the text. A zone
+//! whose file no folder of the search path holds is a refusal, and so is a
+//! format whose pattern the regex gateway does not compile.
 
 use std::any;
 
@@ -21,10 +19,12 @@ use wiki_pytext::time::Format;
 use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
+use wiki_pytext::time::tzif;
 
 use crate::command::probe;
 use crate::command::probe::ProbeEntry;
 use crate::command::probe::ProbeOutcome;
+use crate::command::probe::PythonException;
 use crate::command::probe::request::Arguments;
 use crate::command::probe::request::InvalidRequestError;
 
@@ -45,6 +45,11 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Format::pattern),
         answer: strptime_pattern,
     },
+    ProbeEntry {
+        name: "refusal",
+        home: || any::type_name_of_val(&tzif::refusal),
+        answer: refusal,
+    },
 ];
 
 /// Answers the instant `instant`, in seconds since the epoch, written in
@@ -56,15 +61,18 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     let tz = match zone.map(|key| TzInfo::zoneinfo(key, arguments.tzpath())) {
         None => TzInfo::UTC,
         Some(Ok(tz)) => tz,
-        Some(Err(
-            error @ (ZoneInfoError::NotFound { .. }
-            | ZoneInfoError::Unsupported { .. }
-            | ZoneInfoError::Unparsed { .. }
-            | ZoneInfoError::Damaged { .. }),
-        )) => {
+        Some(Err(error @ ZoneInfoError::NotFound { .. })) => {
             return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }
-        Some(Err(_)) => return Ok(ProbeOutcome::Returned(Value::Null)),
+        Some(Err(error)) => {
+            return Ok(match error.reason() {
+                Some(text) => ProbeOutcome::Raised {
+                    exception: PythonException::ValueError,
+                    text,
+                },
+                None => ProbeOutcome::Returned(Value::Null),
+            });
+        }
     };
     let stamp = DateTime::fromtimestamp(instant, &tz)
         .ok()
@@ -104,6 +112,14 @@ fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
 fn strptime_pattern(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let format = format(arguments)?;
     Ok(ProbeOutcome::Returned(Value::from(format.pattern())))
+}
+
+/// Answers why the TZif data `data` cannot write stamps, in v1's words, or
+/// `None` where it can.
+fn refusal(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let data = arguments.bytes("data")?;
+    let reason = tzif::refusal(&data).map(|reason| reason.to_string());
+    Ok(ProbeOutcome::Returned(Value::from(reason)))
 }
 
 /// Reads the argument of the parameter `format`, a timestamp format of the

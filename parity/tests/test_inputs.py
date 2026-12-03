@@ -48,6 +48,7 @@ __all__ = [
     'test_instants_meet_the_edges_of_datetime',
     'test_zones_meet_keys_that_hold_no_zone',
     'test_drawn_zone_files_meet_every_class_and_name_themselves',
+    'test_zone_data_is_a_drawn_file_whole_or_with_faults',
     'test_stamps_read_and_fail_for_each_reason',
     'test_held_names_the_text_an_engine_cannot_hold',
     'test_doubles_meet_every_form_of_their_text',
@@ -91,6 +92,11 @@ __all__ = [
 # thousand patterns
 _DRAWS = 2_000
 _PATTERNS = 10_000
+# the last instant a transition comes at for v1's judge, 400 years before
+# the last instant a strict reader holds; and the last instant a first
+# transition is too early at for 64-bit arithmetic
+_LATE = 240_779_426_400
+_EARLY = -(2**63) + 253_402_300_799
 # the parser of `re` and the node names of its parse tree
 _constants: Any = importlib.import_module('re._constants')
 _parser: Any = importlib.import_module('re._parser')
@@ -640,6 +646,35 @@ def test_drawn_zone_files_meet_every_class_and_name_themselves() -> None:
     assert any(tzif.read(key) is not None for key in drawn)
 
 
+def test_zone_data_is_a_drawn_file_whole_or_with_faults() -> None:
+    """The bytes drawn for the judge of a zone file are a drawn file's, whole or with faults, or no TZif data.
+
+    Most open with the magic of TZif data. The faults among them reach
+    data cut inside its first header, and a count of either header past
+    what a signed 32-bit number holds; and some files stand past the
+    margins of two checks at once: a first transition at the 64-bit bound
+    with a last one past 9599-12-30T22:00:00Z, transitions out of order
+    past that instant, and a rule of a zero-based day and of ``J59``. The
+    others are the start of the magic and no more, or nothing.
+    """
+    generator = random.Random('0/refusal')
+    drawn = [bytes(inputs.zone_data(generator, ())) for _ in range(_DRAWS)]
+    magic = [data for data in drawn if data.startswith(b'TZif')]
+    later = [(data, data.find(b'TZif', 4)) for data in magic]
+    first = [_zone_counts(data, 0) for data in magic]
+    second = [_zone_counts(data, header) for data, header in later if header > 0]
+    assert _DRAWS * 0.85 < len(magic) < _DRAWS
+    assert {b'', b'TZ', b'TZif'} <= set(drawn)
+    assert any(4 < len(data) < 44 for data in magic)
+    assert any(max(counts, default=0) >= 2**31 for counts in first)
+    assert any(max(counts, default=0) >= 2**31 for counts in second)
+    parts = [_zone_parts(data) for data in magic]
+    spans = [(times[0], times[-1]) for times, _ in parts if times]
+    assert any((first <= _EARLY) and (last > _LATE) for first, last in spans)
+    assert any((times != sorted(times)) and (times[-1] > _LATE) for times, _ in parts)
+    assert any(re.search(rb',(J59,[0-9]|[0-9]+,J59)', footer) for _, footer in parts)
+
+
 def test_stamps_read_and_fail_for_each_reason() -> None:
     """A stamp drawn beside its format reads, and fails for each reason ``strptime`` has.
 
@@ -741,6 +776,30 @@ def _repeats_a_repeat(parsed: Any) -> bool:
             ):
                 return True
     return False
+
+
+def _zone_counts(data: bytes, header: int) -> list[int]:
+    """Return the counts the header at ``header`` of TZif data ends in, as far as the data holds them."""
+    fields = data[header + 20 : header + 44]
+    places = range(0, len(fields), 4)
+    return [int.from_bytes(fields[at : at + 4], 'big') for at in places]
+
+
+def _zone_parts(data: bytes) -> tuple[list[int], bytes]:
+    """Return the transitions of the second block of TZif data, and the data after the block."""
+    header = data.find(b'TZif', 4)
+    if header < 0:
+        return [], b''
+    counts = _zone_counts(data, header)
+    if len(counts) < 6:
+        return [], b''
+    ut, standard, leaps, times, types, chars = counts
+    start = header + 44
+    instants = data[start : start + 8 * times]
+    places = range(0, len(instants) - 7, 8)
+    found = [int.from_bytes(instants[at : at + 8], 'big', signed=True) for at in places]
+    size = 9 * times + 6 * types + chars + 12 * leaps + standard + ut
+    return found, data[start + size :]
 
 
 def test_doubles_meet_every_form_of_their_text() -> None:
@@ -1197,15 +1256,17 @@ def test_bodies_nest_either_side_of_the_deepest_v1_reads() -> None:
     under each kind of key and item, behind an anchor on the line above,
     in a second document and across a line break of the parser's own;
     inside a quoted scalar, a block scalar and a comment and behind a
-    no-break space, which v1 does not count; and behind a tag directive or
-    a tag that is no UTF-8, where v1's count ends, a tag on the collection
-    at the bound or next to it among them. A nest of two
+    no-break space, which v1 does not count; behind a tag directive that
+    is no UTF-8, at the stream's start and after a document's end, which
+    v1 counts past; and behind a tag that is no UTF-8, where v1's count
+    ends, a tag on the collection at the bound or next to it and the
+    root's through such a directive among them. A nest of two
     halves often splits at the bound, and some open every level at column
     0 behind a byte order mark or two. A body ends with a newline, as the
     one v1 hands its reader does, but for a few.
     """
     generator = random.Random('0/_nested_too_deep')
-    drawn = [inputs.body(generator, ()) for _ in range(20 * _DRAWS)]
+    drawn = [inputs.body(generator, ()) for _ in range(50 * _DRAWS)]
     for opened in ('[', '{a: ', '- ', '? '):
         runs = {
             len(run) // len(opened)
@@ -1253,6 +1314,8 @@ def test_bodies_nest_either_side_of_the_deepest_v1_reads() -> None:
         r'(?m)^k: a:\xa0\[{99,}$',
         r'(?m)^a\xa0#b: [\[{]',
         r'(?m)^%TAG !e! tag:%C0%80\n--- \{k: [\[{]',
+        r'(?m)^a: 1\n\.\.\.\n%TAG !e! tag:%ED%A0%80\n--- \{k: [\[{]',
+        r'(?m)^%TAG !e! tag:%C0%80\n--- !e!x \{k: [\[{]',
         r'(?m)^a: !<%C0%80> x\nk: [\[{]',
         r'(?m)^k: \[{100}!<%C0%80> \[',
         r'(?m)^k: (?:\{a: ){100}!<%C0%80> \{',

@@ -48,6 +48,40 @@ tests = [
 to = "rust"
 reason = "The first update of the test runs under a clock that returns a date with no time, before the test gives the wiki a format with no time. WIKI_FREEZE_TIME renders an instant in the wiki's own format, so no value of it gives that stamp."
 
+# a test puts its zone file on a search path of its own interpreter
+[[route]]
+tests = [
+    "tests/test_core/test__tzif.py::test_zone_file_that_cannot_write_stamps_is_a_settings_error",
+]
+to = "rust"
+target = "wiki-pytext::it tzif::a_zone_file_v1_refuses_is_refused_for_v1s_reason"
+reason = "The test puts its zone file on the search path of zoneinfo inside its own interpreter, which a command, a process of its own, does not search. The engine's test holds each file of the test to the reason v1 gives it."
+
+[[route]]
+tests = [
+    "tests/test_core/test__tzif.py::test_footer_rule_outside_the_grammar_is_a_settings_error",
+]
+to = "rust"
+target = "wiki-pytext::it tzif::a_footer_rule_outside_the_grammar_is_refused"
+reason = "The test puts its zone file on the search path of zoneinfo inside its own interpreter, which a command, a process of its own, does not search. The engine's test holds each rule of the test to the reason v1 gives it."
+
+[[route]]
+tests = [
+    "tests/test_core/test__tzif.py::test_zone_file_that_does_not_read_is_a_settings_error",
+]
+to = "rust"
+target = "wiki-pytext::it time::a_zone_zoneinfo_finds_no_file_for_is_refused"
+reason = "The test puts its zone file on the search path of zoneinfo inside its own interpreter, which a command, a process of its own, does not search. The engine's test holds a file that does not read to the reason v1 gives it."
+
+# a test asks the engine's private lookup for the zone of every key
+[[route]]
+tests = [
+    "tests/test_core/test__tzif.py::test_every_zone_of_the_iana_database_writes_stamps",
+]
+to = "probe"
+target = "strftime"
+reason = "The test asks the engine's private lookup for the zone of every key of the host's database and of the tzdata package. No command answers that by itself. The probe writes stamps in the zone of each key of the host's database, where an engine that refused its file would differ. It reads no file of the tzdata package, so the slim files that package holds are no case of it."
+
 # a test leaves the clock running for a command
 [[route]]
 tests = [
@@ -104,6 +138,10 @@ tests = [
     "tests/test_core/test_format.py::test_colon_error_names_the_line_the_scalar_started_on[pure-typo-line-after-comment]",
     "tests/test_core/test_format.py::test_colon_error_names_the_line_the_scalar_started_on[pure-typo-line-blank-between]",
     "tests/test_core/test_format.py::test_colon_error_names_the_line_the_scalar_started_on[pure-typo-line]",
+    "tests/test_core/test_format.py::test_compose_counts_nesting_behind_a_tag_directive_that_is_not_utf8[pure-overlong-at-the-bound]",
+    "tests/test_core/test_format.py::test_compose_counts_nesting_behind_a_tag_directive_that_is_not_utf8[pure-overlong-far-past-the-bound]",
+    "tests/test_core/test_format.py::test_compose_counts_nesting_behind_a_tag_directive_that_is_not_utf8[pure-overlong-past-the-bound]",
+    "tests/test_core/test_format.py::test_compose_counts_nesting_behind_a_tag_directive_that_is_not_utf8[pure-surrogate-past-the-bound]",
     "tests/test_core/test_format.py::test_tab_on_the_last_block_line_is_named[pure]",
     "tests/test_core/test_lint.py::test_lint_flags_frontmatter_a_strict_yaml_reader_rejects[pure-colon-space-desc]",
     "tests/test_core/test_lint.py::test_lint_flags_frontmatter_a_strict_yaml_reader_rejects[pure-colon-space-title]",

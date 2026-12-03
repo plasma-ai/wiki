@@ -1,14 +1,17 @@
 """Functions for the zone files the function differential draws.
 
 ``zoneinfo`` builds a zone from the TZif data (RFC 8536) of a file on its
-search path, and an engine that reads the same file may read it otherwise
-or refuse it (``SPEC.md``, Function Differential). A drawn zone file is TZif
+search path, and v1 judges the file first: it refuses one ``zoneinfo`` reads
+otherwise than the RFC, and one a strict reader of the RFC refuses
+(``SPEC.md``, Function Differential). A drawn zone file is TZif
 data written from a number: its two headers and their versions, its
 transitions, its local time types, leap second records, indicators and a
 footer, which holds a rule of the grammar of POSIX's ``TZ`` variable or
 none. The draw puts a part now and then on either side of a margin at which
-an engine refuses a file, and names each class of those refusals the file
-is in (:data:`CLASSES`), by the rules the specification states for them.
+a file is refused, and names each class of fault the file is in
+(:data:`CLASSES`), by the rules the specification states for them. A class
+says what the draw aimed at; whether a file can be used, and why not, is
+v1's to say, and an engine is held to that.
 
 A key names a drawn file whole, as ``Drawn/<classes>/<number>``: the file is
 written from the number again wherever the key is read, so a case that names
@@ -26,19 +29,19 @@ import itertools
 import random
 import re
 import struct
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Optional
 
 __all__ = [
     'CLASSES',
     'CLEAN',
     'FOLDER',
-    'PENDING',
-    'RAISING',
     'File',
+    'data',
     'draw',
     'instants',
     'near',
+    'paired',
     'read',
 ]
 
@@ -47,10 +50,9 @@ __all__ = [
 FOLDER = 'Drawn'
 #: the classes of a file in none of :data:`CLASSES`
 CLEAN = 'clean'
-#: the classes of zone file an engine may refuse where ``zoneinfo`` reads
-#: it, each with what puts a file in it: the ways ``zoneinfo`` reads a file
-#: otherwise than RFC 8536, and what the engine's own reader of TZif data
-#: refuses
+#: the classes of fault a drawn zone file is in, each with what puts a file in
+#: it: the ways ``zoneinfo`` reads a file otherwise than RFC 8536, and what a
+#: strict reader of TZif data refuses
 CLASSES = {
     'version-one': 'its first header is of version 1 by the digit 1',
     'version-below': (
@@ -91,20 +93,11 @@ CLASSES = {
     ),
     'rule-unread': 'its rule has an offset of 25 hours or more',
     'offset-day': (
-        'a local time type or its rule is a day or more from UTC, where v1 raises'
-        ' the error of datetime as it writes a stamp in it'
+        'a local time type or its rule is a day or more from UTC, which datetime'
+        ' does not hold'
     ),
     'damaged': 'bytes are cut from its end or changed',
 }
-#: the classes of a file v1 may raise an error of the interpreter's own on,
-#: where an engine answers otherwise: every other class is one of a file an
-#: engine may refuse
-RAISING = frozenset({'offset-day', 'damaged'})
-#: the classes whose answers wait on the user's rulings on zone files: those
-#: an engine refuses where `zoneinfo` reads them or where its own reader of
-#: TZif data refuses them, and the errors v1 raises on a zone file; each
-#: holds a release until it is ruled an excuse or a difference
-PENDING = frozenset(CLASSES)
 
 # the seconds of a day and of a year of 365 days, the days of each month of
 # such a year, and the margins of a rule's dates and of its first change
@@ -179,6 +172,15 @@ _RULE_TIMES = (7_200, 7_200, 0, 3_600, -3_600, 90_000, 1_800, -7_200)
 # the years a rule's changes are put to, and the moments around a change
 _YEARS = (1970, 2000, 2023, 2024, 2038, 2100)
 _AROUND = (-3_601, -3_600, -1, 0, 1, 1_799, 3_599, 3_600, 86_400)
+# rules a day from UTC, and dates of a rule within three days of a year's end
+# or start or of each other, for a file past the margins of two checks
+_DAY_RULES = (
+    'XXX-24',
+    'XXX24',
+    'XXX0YYY24,M3.2.0,M11.1.0',
+    'XXX-23YYY,M3.2.0,M11.1.0',
+)
+_MARGINED = ('M1.1.0,M11.1.0', 'M3.2.0,M3.3.0', 'J100/0,J104/0')
 # how far past a rule's first change after the last transition its instants
 # reach, and in how many parts they cut that time and the time before it
 _SPREAD = 7_200
@@ -192,27 +194,12 @@ class File:
     Attributes:
         data: The bytes of the file.
         classes: The classes of :data:`CLASSES` it is in, sorted; empty for
-            a file every engine reads.
+            a file in none.
 
     """
 
     data: bytes
     classes: tuple[str, ...]
-
-    def pends(self: File, expected: Mapping[str, Any], got: Mapping[str, Any]) -> bool:
-        """Return whether an engine's answer ``got`` waits on the ruling on a class of the file.
-
-        A refusal does where the file is in a pending class an engine may
-        refuse, any of :data:`PENDING` but ``offset-day``; and an error v1
-        raises, ``expected``, does where the file is in a pending class of
-        :data:`RAISING`.
-        """
-        pending = set(self.classes) & PENDING
-        if 'refused' in got:
-            return bool(pending - {'offset-day'})
-        if 'raised' in expected:
-            return bool(pending & RAISING)
-        return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -290,6 +277,109 @@ def draw(generator: random.Random) -> str:
     file = _file(number)
     classes = '+'.join(file.classes) or CLEAN
     return f'{FOLDER}/{classes}/{number:016x}'
+
+
+def data(generator: random.Random) -> bytes:
+    """Draw a zone file and return its bytes."""
+    return _file(generator.getrandbits(64)).data
+
+
+def paired(generator: random.Random) -> bytes:
+    """Draw a zone file past the margins of two checks in a row, and return its bytes.
+
+    v1's judge refuses data with several faults for the check it runs first,
+    so a file with the faults of two checks it runs one after the other holds
+    an engine to their order. Its data is of version 2 or later, and each part
+    past a margin is one of a few.
+    """
+    version = generator.choice((b'2', b'3', b'4'))
+    pair = generator.randrange(13)
+    year = generator.choice(_YEARS)
+    start = _start(year)
+    gap = generator.choice((1, 600, 1_800, 3_599))
+    first = generator.choice((_EARLY, _EARLY - 1, _LEAST))
+    last = _LATE + generator.choice((1, 3_600, _LAST - _REACHED))
+    day = generator.randint(0, 365)
+    margined = generator.choice(_MARGINED)
+    transitions = []
+    types = [(-18_000, 0, 'EST')]
+    footer = ''
+    if pair == 0:
+        # a rule a day from UTC that disagrees with the last transition
+        transitions = [(start + 60 * _DAY, 0)]
+        footer = generator.choice(_DAY_RULES)
+    elif pair == 1:
+        # a rule that disagrees with the last transition, and that names
+        # a zero-based day
+        transitions = [(start + 60 * _DAY, 0)]
+        forms = (f'CET-1CEST,{day},M10.5.0', f'CET-1CEST,M3.5.0,{day}')
+        footer = generator.choice(forms)
+    elif pair == 2:
+        # a rule of a zero-based day and of J59, either first
+        footer = generator.choice((f'AAA0BBB,J59,{day}', f'AAA0BBB,{day},J59'))
+    elif pair == 3:
+        # a rule of daylight time a day from standard time, and of a
+        # zero-based day or of J59
+        date = generator.choice((f'{day}', 'J59'))
+        forms = (f'AAA12BBB-12,{date},M11.1.0', f'AAA-12BBB12,M3.2.0,{date}')
+        footer = generator.choice(forms)
+    elif pair == 4:
+        # a rule of daylight time a day from standard time, and dates of
+        # it at a margin
+        footer = generator.choice(('AAA12BBB-12', 'AAA-12BBB12')) + f',{margined}'
+    elif pair == 5:
+        # a rule at a margin of its dates, and transitions out of order in
+        # December, which the rule's standard time agrees with
+        transitions = [(start + 340 * _DAY + gap, 0), (start + 340 * _DAY, 0)]
+        footer = f'EST5EDT,{margined}'
+    elif pair == 6:
+        # transitions out of order past the last the engine reads
+        transitions = [(last + gap, 0), (last, 0)]
+    elif pair == 7:
+        # a first transition at the 64-bit bound or below, and a last one
+        # past the last the engine reads
+        transitions = [(first, 0), (last, 0)]
+    elif pair == 8:
+        # a first transition at the 64-bit bound or below, from a first type
+        # of daylight time
+        offset = generator.choice((3_600, -3_600, 7_200))
+        transitions = [(first, 1)]
+        types = [(offset, 1, 'XDT'), (0, 0, 'XST')]
+    elif pair == 9:
+        # a first type of daylight time, and a transition that sets the
+        # clock back past the one before it
+        transitions = [(start, 1), (start + gap, 2)]
+        types = [(3_600, 1, 'XDT'), (0, 0, 'XST'), (-7_200, 0, 'YST')]
+    elif pair == 10:
+        # two transitions in a row that set the clock back, the second
+        # past the first
+        transitions = [(start, 1), (start + gap, 2)]
+        types = [(7_200, 0, 'AAA'), (3_600, 0, 'BBB'), (0, 0, 'CCC')]
+    elif pair == 11:
+        # a daylight type a day from standard time, and a transition after
+        # it that sets the clock back past the one before
+        transitions = [
+            (start, 0),
+            (start + 30 * _DAY, 1),
+            (start + 60 * _DAY, 0),
+            (start + 60 * _DAY + gap, 2),
+        ]
+        types = [(-7_200, 0, 'AAA'), (79_200, 1, 'BBB'), (-36_000, 0, 'CCC')]
+    else:
+        # a daylight type a day from standard time, and a last transition one
+        # to four days before the rule first changes the clock
+        change = start + (99 + calendar.isleap(year)) * _DAY + 7_200
+        later = change - generator.randint(1, 4) * _DAY
+        transitions = [(later - 60 * _DAY, 0), (later - 30 * _DAY, 1), (later, 0)]
+        types = [(-7_200, 0, 'AAA'), (79_200, 1, 'BBB')]
+        footer = 'AAA2BBB,J100/0,J200/0'
+    zone = _Zone(
+        versions=(version, version),
+        transitions=tuple(transitions),
+        types=tuple(types),
+        footer=footer,
+    )
+    return _data(zone)
 
 
 def read(key: Any) -> Optional[File]:
