@@ -765,6 +765,15 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
             '2020-07-01 13:00+0100',
         ),
         (
+            _tzif(
+                transitions=[(_MARCH_6, 2), (_MARCH_6 + 30 * _DAY, 1)],
+                types=[(0, 0, 0), (3_600, 1, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            '2020-07-01T12:00:00Z',
+            '2020-07-01 13:00+0100',
+        ),
+        (
             _tzif(footer=b'\nABC0XYZ,J4/0:00:01,J200\n'),
             '2020-01-05T00:00:00Z',
             '2020-01-05 01:00+0100',
@@ -831,6 +840,7 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
         'last-transition-to-daylight-time-from-standard-time',
         'last-transition-to-daylight-time-from-daylight-time',
         'last-transition-to-the-last-type-of-daylight-time',
+        'last-transition-to-daylight-time-from-standard-time-at-another-offset',
         'rule-a-second-past-a-year-start-margin',
         'rule-at-the-default-hour-past-a-year-start-margin',
         'rule-a-second-before-a-year-end-margin',
