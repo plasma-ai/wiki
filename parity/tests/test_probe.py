@@ -44,7 +44,7 @@ __all__ = [
     'test_engine_that_dies_often_is_not_asked_the_rest',
     'test_refusal_is_excused_only_outside_the_supported_set',
     'test_zone_files_show_an_engine_that_reads_them_otherwise',
-    'test_refusal_of_a_drawn_zone_file_waits_only_in_a_class',
+    'test_refusal_of_a_drawn_zone_file_is_a_difference',
     'test_syntax_error_of_json_is_held_without_its_words',
     'test_request_an_engine_does_not_take_is_a_finding',
     'test_recorded_call_that_cannot_be_asked_is_a_finding',
@@ -92,16 +92,16 @@ __all__ = [
 
 # a second engine that answers as v1 does, but for what its settings name:
 # `listed` is what it lists and `twice` the names it lists a second time,
-# `edits` the answer it gives to a request in v1's place (`die` ends it
-# there), `tables` the character tables it answers for, each with the code
-# points it leaves out, `patterns` the patterns it answers for, each with
-# what it lists for the pattern, the text it runs or builds and the
-# operations it answers, `log` a file it writes every request to, `tmpdir` a
-# file it writes the `TMPDIR` it answers under to, `zones` how it reads a
-# zone file otherwise (`footless`, a drawn one with the rule of its footer
-# cut; `refused`, a drawn one not at all; `pathless`, any where
-# `PYTHONTZPATH` is not set, on a search path that holds none), and `exit`
-# the code it ends with once it has answered every request
+# `edits` the answer it gives to a request in v1's place (`die` ends it there),
+# `tables` the character tables it answers for, each with the code points it
+# leaves out, `patterns` the patterns it answers for, each with what it lists
+# for the pattern, the text it runs or builds and the operations it answers,
+# `log` a file it writes every request to, `tmpdir` a file it writes the
+# `TMPDIR` it answers under to, `zones` how it reads a zone file otherwise
+# (`footless`, a drawn one v1 reads with the rule of its footer cut; `refused`,
+# a drawn one not at all; `pathless`, any where `PYTHONTZPATH` is not set, on a
+# search path that holds none), and `exit` the code it ends with once it has
+# answered every request
 _STANDIN = """
 import datetime, io, json, os, pathlib, sys, unicodedata, zoneinfo
 sys.path.insert(0, {plugins!r})
@@ -146,11 +146,12 @@ for line in sys.stdin.buffer:
     if edit is not None:
         answer = edit
     elif (settings['zones'] in ('footless', 'refused')) and isinstance(zone, str) and zone.startswith('Drawn/'):
+        answer = parity_probe._answer(functions, request)
         folder = os.environ['PYTHONTZPATH'].split(os.pathsep)[0]
         data = pathlib.Path(folder, zone).read_bytes()
         if settings['zones'] == 'refused':
             answer = {{'refused': f'the file {{zone!r}} is no zone the engine reads'}}
-        else:
+        elif 'returned' in answer:
             if (data[4:5] != b'\\x00') and data.endswith(b'\\n'):
                 data = data[: data.rindex(b'\\n', 0, len(data) - 1)] + b'\\n\\n'
             try:
@@ -158,7 +159,7 @@ for line in sys.stdin.buffer:
                 moment = datetime.datetime.fromtimestamp(request['args']['instant'], tz)
                 answer = {{'returned': moment.strftime(request['args']['format'])}}
             except Exception:
-                answer = parity_probe._answer(functions, request)
+                pass
     elif request['name'] in held:
         left = settings['tables'][request['name']]
         entries = []
@@ -300,8 +301,8 @@ def _engine(
         log: File the stand-in writes every request it reads to.
         tmpdir: File the stand-in writes the ``TMPDIR`` it answers under to.
         zones: How the stand-in reads a zone file otherwise than v1:
-            ``footless``, a drawn one with the rule of its footer cut, as a
-            reader of zone files with a seeded bug would; ``refused``, a
+            ``footless``, a drawn one v1 reads with the rule of its footer
+            cut, as a reader of zone files with a seeded bug would; ``refused``, a
             drawn one not at all; ``pathless``, any where ``PYTHONTZPATH``
             is not set, on a search path that holds none, as an engine whose
             own search path is wrong would; empty for as v1 reads it.
@@ -776,11 +777,13 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     """An engine that reads a zone file otherwise than v1 shows on the cases that meet it.
 
     The doctored checks of the zone files: both sides read each drawn file
-    from one folder, so an engine that reads them as v1 does shows nothing;
+    from one folder, so an engine that reads them as v1 does, and refuses
+    the ones v1 refuses for v1's reason, shows nothing;
     one that misses the rule after the last transition shows the drawn
     cases of the files whose rule it misses; and one whose own search path
     holds no zone shows the cases asked again where ``PYTHONTZPATH`` is not
-    set, and no other.
+    set, and no other. Each case that names a drawn file is counted under
+    the classes of the file, with whether v1 refuses it.
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones=zones)
     result = probe.run(
@@ -793,7 +796,11 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     )
     assert result.findings == ()
     tally = result.report['functions']['strftime']
-    assert tally['pending'] == {}
+    files = tally['zone_files'].values()
+    refused = sum(counts['refused'] for counts in files)
+    assert refused > 0
+    assert refused < sum(counts['cases'] for counts in files)
+    assert tally['zone_files'][tzif.CLEAN]['refused'] == 0
     assert tally['cases'][probe.UNSET]
     assert {item.case.source for item in result.differences} == ({shown} - {''})
     for item in result.differences:
@@ -804,17 +811,18 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
 
 
 @_needs_git
-def test_refusal_of_a_drawn_zone_file_waits_only_in_a_class(
+def test_refusal_of_a_drawn_zone_file_is_a_difference(
     tmp_path: pathlib.Path,
     engine: side.Side,
     named: formatmap.Map,
 ) -> None:
-    """A refusal of a drawn zone file in a class an engine may refuse waits; any other shows.
+    """An engine that refuses a drawn zone file in words of its own differs on every case that names one.
 
-    The engine refuses every drawn file. A refusal of one in a class it may
-    refuse is counted under the file's classes, with its words and what v1
-    answers there, and is no difference. A refusal of a clean file, or of
-    one whose only class is one v1 raises on, is a difference.
+    The engine refuses every drawn file as an input it does not run. v1
+    reads such a file or refuses it with a reason, which an engine answers
+    as v1's error with that reason, and the judge finds the file on the
+    search path: so no refusal is excused, whatever the classes of the
+    file, a file v1 refuses among them.
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones='refused')
     result = probe.run(
@@ -827,16 +835,13 @@ def test_refusal_of_a_drawn_zone_file_waits_only_in_a_class(
     )
     assert result.findings == ()
     tally = result.report['functions']['strftime']
-    assert tally['pending']
-    for classes, counts in tally['pending'].items():
-        assert set(classes.split('+')) - {'offset-day'}
-        assert counts['cases'] == sum(counts['v1'].values())
-        assert counts['cases'] == sum(counts['refusals'].values())
-    assert result.differences
+    files = tally['zone_files'].values()
+    assert sum(counts['refused'] for counts in files) > 0
+    assert tally['differences'] == sum(counts['cases'] for counts in files)
+    assert tally['excused'] == 0
     for item in result.differences:
-        file = tzif.read(item.case.args['zone'])
-        assert file is not None
-        assert set(file.classes) <= {'offset-day'}
+        assert tzif.read(item.case.args['zone']) is not None
+        assert 'refused' in item.got
 
 
 @_needs_git

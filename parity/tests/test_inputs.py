@@ -48,6 +48,7 @@ __all__ = [
     'test_instants_meet_the_edges_of_datetime',
     'test_zones_meet_keys_that_hold_no_zone',
     'test_drawn_zone_files_meet_every_class_and_name_themselves',
+    'test_zone_data_is_a_drawn_file_whole_or_with_faults',
     'test_stamps_read_and_fail_for_each_reason',
     'test_held_names_the_text_an_engine_cannot_hold',
     'test_doubles_meet_every_form_of_their_text',
@@ -640,6 +641,27 @@ def test_drawn_zone_files_meet_every_class_and_name_themselves() -> None:
     assert any(tzif.read(key) is not None for key in drawn)
 
 
+def test_zone_data_is_a_drawn_file_whole_or_with_faults() -> None:
+    """The bytes drawn for the judge of a zone file are a drawn file's, whole or with faults, or no TZif data.
+
+    Most open with the magic of TZif data. The faults among them reach
+    data cut inside its first header, and a count of either header past
+    what a signed 32-bit number holds; the others are the start of the
+    magic and no more, or nothing.
+    """
+    generator = random.Random('0/refusal')
+    drawn = [bytes(inputs.zone_data(generator, ())) for _ in range(_DRAWS)]
+    magic = [data for data in drawn if data.startswith(b'TZif')]
+    later = [(data, data.find(b'TZif', 4)) for data in magic]
+    first = [_zone_counts(data, 0) for data in magic]
+    second = [_zone_counts(data, header) for data, header in later if header > 0]
+    assert _DRAWS * 0.85 < len(magic) < _DRAWS
+    assert {b'', b'TZ', b'TZif'} <= set(drawn)
+    assert any(4 < len(data) < 44 for data in magic)
+    assert any(max(counts, default=0) >= 2**31 for counts in first)
+    assert any(max(counts, default=0) >= 2**31 for counts in second)
+
+
 def test_stamps_read_and_fail_for_each_reason() -> None:
     """A stamp drawn beside its format reads, and fails for each reason ``strptime`` has.
 
@@ -741,6 +763,13 @@ def _repeats_a_repeat(parsed: Any) -> bool:
             ):
                 return True
     return False
+
+
+def _zone_counts(data: bytes, header: int) -> list[int]:
+    """Return the counts the header at ``header`` of TZif data ends in, as far as the data holds them."""
+    fields = data[header + 20 : header + 44]
+    places = range(0, len(fields), 4)
+    return [int.from_bytes(fields[at : at + 4], 'big') for at in places]
 
 
 def test_doubles_meet_every_form_of_their_text() -> None:

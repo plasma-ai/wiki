@@ -235,7 +235,6 @@ from . import (
     suite,
     tables,
     terminal,
-    tzif,
 )
 from .classify import Excused
 from .compare import Difference
@@ -901,15 +900,9 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     # run each corpus and write its result file
     options.out.mkdir(parents=True, exist_ok=True)
     failed = False
-    # list the entries that are not ready for a release, and the classes of
-    # drawn zone file that wait on a ruling, which hold one as well
+    # list the entries that are not ready for a release
     if options.command == 'registry':
         waits = registry.unready(entries)
-        if tzif.PENDING:
-            names = ', '.join(sorted(tzif.PENDING))
-            waits.append(
-                f'zone files of {len(tzif.PENDING)} classes wait on a ruling: {names}'
-            )
         for line in waits:
             print(f'registry: {line}')
         failed = options.release and bool(waits)
@@ -2197,21 +2190,23 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         count = sum(tally[key] for tally in functions.values())
         if count:
             print(f'{_PROBE}: {count:,} cases {key}')
-    # the cases of drawn zone files that wait on a ruling, under each class
-    pending: dict[str, int] = {}
+    # the cases that name a drawn zone file, under each class of the file
+    zoned: dict[str, int] = {}
+    count = 0
+    refused = 0
     for tally in functions.values():
-        for classes, counts in tally['pending'].items():
+        for classes, counts in tally['zone_files'].items():
+            count += counts['cases']
+            refused += counts['refused']
             for name in classes.split('+'):
-                pending[name] = pending.get(name, 0) + counts['cases']
-    if pending:
-        count = sum(
-            counts['cases']
-            for tally in functions.values()
-            for counts in tally['pending'].values()
+                zoned[name] = zoned.get(name, 0) + counts['cases']
+    if zoned:
+        print(
+            f'{_PROBE}: {count:,} cases name a drawn zone file, {refused:,} of them'
+            ' one v1 refuses, by class of the file:'
         )
-        print(f'{_PROBE}: {count:,} cases pending a ruling, by class of zone file:')
-        for name in sorted(pending, key=lambda name: (-pending[name], name)):
-            print(f'  {name}: {pending[name]:,}')
+        for name in sorted(zoned, key=lambda name: (-zoned[name], name)):
+            print(f'  {name}: {zoned[name]:,}')
     # each function that differs, with the first of its differences
     shown: dict[str, list[probe.Difference]] = {}
     for item in result.differences:

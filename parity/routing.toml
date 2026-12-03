@@ -54,7 +54,7 @@ tests = [
     "tests/test_core/test__tzif.py::test_zone_file_that_cannot_write_stamps_is_a_settings_error",
 ]
 to = "rust"
-target = ""
+target = "wiki-pytext::it tzif::a_zone_file_v1_refuses_is_refused_for_v1s_reason"
 reason = "The test puts its zone file on the search path of zoneinfo inside its own interpreter, which a command, a process of its own, does not search. The engine's test holds each file of the test to the reason v1 gives it."
 
 [[route]]
@@ -62,7 +62,7 @@ tests = [
     "tests/test_core/test__tzif.py::test_footer_rule_outside_the_grammar_is_a_settings_error",
 ]
 to = "rust"
-target = ""
+target = "wiki-pytext::it tzif::a_footer_rule_outside_the_grammar_is_refused"
 reason = "The test puts its zone file on the search path of zoneinfo inside its own interpreter, which a command, a process of its own, does not search. The engine's test holds each rule of the test to the reason v1 gives it."
 
 [[route]]
@@ -70,7 +70,7 @@ tests = [
     "tests/test_core/test__tzif.py::test_zone_file_that_does_not_read_is_a_settings_error",
 ]
 to = "rust"
-target = ""
+target = "wiki-pytext::it time::a_zone_zoneinfo_finds_no_file_for_is_refused"
 reason = "The test puts its zone file on the search path of zoneinfo inside its own interpreter, which a command, a process of its own, does not search. The engine's test holds a file that does not read to the reason v1 gives it."
 
 # a test asks the engine's private lookup for the zone of every key

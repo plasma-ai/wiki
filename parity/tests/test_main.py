@@ -33,7 +33,6 @@ from parity import (
     side,
     suite,
     terminal,
-    tzif,
 )
 
 from .conftest import (
@@ -635,8 +634,7 @@ def test_registry_command_proves_the_classifiers(
     Every fixture of a classifier is excused under its entry or reported,
     as its tree's check expects, and the result file holds both lists with
     the status of every entry. An entry that is proposed or names no test
-    yet is printed, and so are the classes of drawn zone file that wait on
-    a ruling; each fails the command only under ``--release``.
+    yet is printed, and fails the command only under ``--release``.
     """
     corpora = _corpora_file(tmp_path, corpus)
     out = tmp_path / 'out'
@@ -656,11 +654,6 @@ def test_registry_command_proves_the_classifiers(
     entries = registry.load()
     assert document['registry'] == {id: entry.status for id, entry in entries.items()}
     held = [f'registry: {line}' for line in registry.unready(entries)]
-    if tzif.PENDING:
-        held.append(
-            f'registry: zone files of {len(tzif.PENDING)} classes wait on a ruling:'
-            f' {", ".join(sorted(tzif.PENDING))}'
-        )
     assert waits == held
     checks = {check['name']: check for check in document['checks']}
     assert all(check['passed'] for check in checks.values())

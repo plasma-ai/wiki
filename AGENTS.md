@@ -882,7 +882,7 @@ full-text table, so a binary whose C code does not work leaves none.
   the cargo-fuzz that installs in CI is a musl build, whose own target links
   libc statically, which AddressSanitizer refuses.
 - **`wiki-pytext` has no fuzz crate.** It reads bytes from outside the
-  repository by hand: its JSON scanner reads a settings file, `time::zone` reads
+  repository by hand: its JSON scanner reads a settings file, `time::tzif` reads
   a zone file, and the regex gateway parses a user's pattern. Each is held to
   CPython by the differential on every case it draws, and a property test of the
   crate's own drives each with drawn and changed inputs and holds that none
@@ -1044,63 +1044,45 @@ full-text table, so a binary whose C code does not work leaves none.
   `strptime` refuses it. A named zone is the TZif file of its key on the folders
   `PYTHONTZPATH` names, or on the interpreter's own folders where it is not set,
   as `zoneinfo` finds it; the configuration module reads the variable, and a key
-  no folder holds a file of is a refusal under registry entry D3. `jiff` builds
-  the zone from the file's bytes and gives its offsets, which are `zoneinfo`'s
-  on every file of the IANA database. A file outside it can differ in twelve
-  ways. `zoneinfo` reads the version of each header with `int`: a version byte
-  that is neither NUL nor a digit gives no zone, and the engine reads the
-  versions first and finds none either. `zoneinfo` reads the first block where
-  the first header's byte is NUL or `1`, and the footer only where the second
-  header's version is 2 or more, so the engine refuses a file where that is
-  another block or footer than jiff reads. `zoneinfo` gives the last local time
-  type, not the first, to a zone with no transition and no rule, and the engine
-  follows it. Where the first type is daylight time and a later one that is not
-  has another offset, `zoneinfo` reads the time before the first transition in
-  two ways at once, and the engine refuses the file. Where a transition sets the
-  clock back by more than the time since the one before it, the table of local
-  times `zoneinfo` writes an offset by is out of order, and the engine refuses
-  the file. Where two transitions in a row set the clock back and the local
-  times the first repeats reach the smaller wall-clock time of the second, that
-  table finds the second's type for a local time the first repeats, and the
-  engine refuses the file. Where a daylight type is a day or more from standard
-  time, by the transitions around it, `zoneinfo` fails at each instant of that
-  type, and the engine refuses the file. Where the instant of a transition is
-  below the one before it, `zoneinfo` bisects the instants and finds another
-  type than jiff, and the engine refuses the file; equal instants read alike.
-  `zoneinfo`'s C module reads a rule of daylight time in the footer otherwise in
-  four ways: a zero-based day one day early, `J59` as 29 February in a leap
-  year, daylight time a day or more from standard time as a failure at each
-  instant of it, and an instant's type by the dates of its year in UTC but the
-  offset it writes by those of its local year. So the engine reads a rule of
-  standard time alone, or one whose dates are `Mm.w.d` or `Jn` other than `J59`,
-  whose daylight time is less than a day from standard time, and whose dates
-  stay more than three days from each other and from either end of the year in
-  every year (`RULE_MARGIN`), and refuses any other, with transitions or
-  without. Past the last transition `zoneinfo` takes an instant's type from the
-  rule but writes the offset of a local time up to that transition's wall-clock
-  time by its table of transitions, so the engine also refuses a file whose rule
-  first changes the clock within four days of its last transition
-  (`TRANSITION_MARGIN`). jiff's instants end about a day before the last second
-  of 9999, and the engine reads an instant past them 400 years before, so it
-  refuses a file with a transition after 9599-12-30T22:00:00Z, where the instant
-  read would find the type before that transition and `zoneinfo` finds the type
-  after it. `zoneinfo` adds an offset to each transition and subtracts the
-  transition before an instant from the instant in 64 bits, which wrap for a
-  transition more than `i64::MAX` seconds before the last second of 9999, so the
-  engine refuses a file with such a transition. And jiff refuses some files
-  `zoneinfo` reads: a rule in the footer that disagrees with the last
-  transition, a name of fewer than three letters in that rule, an offset of 26
-  hours or more, no abbreviation, or data shorter than its headers count; the
-  engine refuses each as `Unparsed`. `Damaged` guards only the engine's own
-  second read of data jiff has read. For a short file v1 prints `struct`'s
-  error, which it does not catch. A file that does not read gives the engine no
-  zone, where v1 prints Python's own error (an `OSError`, which it does not
-  catch) and not the line of a zone it does not know. `strftime` fails where
-  `%z` meets an offset of a day or more, as `utcoffset()` does. jiff is taken
-  without its default features, so neither its own lookup of a zone nor a
-  database of zones is compiled; `clippy.toml` disallows the calls that look a
-  zone up by name or read the host's zone, and the engine parses no text into
-  jiff's zoned datetime, whose parsers look a name up too.
+  no folder holds a file of is a refusal under registry entry D3. v1 judges the
+  file before `zoneinfo` reads it, and `wiki_pytext::time::tzif` is that judge:
+  `wiki.core._tzif` ported function for function, each under v1's name.
+  `refusal` runs v1's checks in v1's order, so data with several faults is
+  refused for the reason v1 names, and `UnusableError` holds v1's reasons as its
+  texts. Change a check only with v1, in `dev` first: a file one side reads and
+  the other refuses is a difference, and so is another reason. The judge refuses
+  what `zoneinfo` reads otherwise than RFC 8536: a header whose version has it
+  read another block or footer, a first type of daylight time at another offset
+  than standard time, transitions out of order or whose wall-clock times its
+  tables misread, a daylight type a day or more from standard time, a footer
+  rule with a zero-based day or `J59`, with daylight time a day or more from
+  standard time, with dates within three days of each other or of a year's end
+  or that first changes the clock within four days of the last transition, and a
+  first transition where its 64-bit sums wrap. It also refuses what a strict
+  reader of the RFC refuses and what Python's `datetime` does not hold: data cut
+  short, counts, indices, abbreviations or indicators that are not valid, an
+  offset of a day or more, a footer that is no rule or disagrees with the last
+  transition, and a transition in the last 400 years the strict reader holds,
+  where the engine reads an instant past them 400 years before. v1 has one
+  reason more: a last transition to a daylight type that `zoneinfo` looks past
+  the transitions for, under the Python releases without the bound check (before
+  3.13.13, and 3.14.0 to 3.14.3). The oracle's interpreter has the check and
+  reads such a file by the RFC, so the engine reads it too and has no such
+  reason. `jiff` builds the zone from data the judge takes and gives its
+  offsets. `zoneinfo` gives the last local time type, not the first, to a zone
+  with no transition and no rule, and the engine follows it there with one fixed
+  offset. `ZoneInfoError::reason` gives the words v1's settings error holds
+  between its parentheses: the judge's reason, or `it cannot be read: ` and the
+  platform's text for a file that does not read. A folder, or a name too long
+  for a file, is a key no file is found for, which v1 calls a zone it does not
+  know. jiff's own words for data it refuses are never printed: the judge
+  refuses first, and `Unparsed` stands for data the judge takes and jiff
+  refuses, of which none is known. `strftime` fails where `%z` meets an offset
+  of a day or more, as `utcoffset()` does. jiff is taken without its default
+  features, so neither its own lookup of a zone nor a database of zones is
+  compiled; `clippy.toml` disallows the calls that look a zone up by name or
+  read the host's zone, and the engine parses no text into jiff's zoned
+  datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
@@ -1222,14 +1204,15 @@ cases back. `.python-version` names the interpreter, the line that prints the
 seed prints its version, and the result file records it as `host.python`. Give a
 kind whose values an engine may refuse under registry entry D3 its `judged`
 input, and the judge then decides each refusal; any other refusal is a
-difference, unless it waits on a ruling. The zone of `strftime` names a drawn
-zone file four times in ten (`parity/tzif.py`): the run writes the file from its
-key below a zone folder both sides read through `PYTHONTZPATH`, and the key
-names the classes the file is in, the ways the spec lists in which an engine may
-refuse it or v1 raises on it. Until the user rules on those zone files, such an
-answer on a file of a class waits on the ruling, counted under the class, and is
-no difference, and each class that waits (`tzif.PENDING`) holds a release. A
-margin an engine starts to enforce gets its class in `tzif.CLASSES`, its rule in
+difference. The zone of `strftime` names a drawn zone file four times in ten
+(`parity/tzif.py`): the run writes the file from its key below a zone folder
+both sides read through `PYTHONTZPATH`, and the key names the classes of fault
+the file is in, as the spec lists them. The reference side gives a key the zone
+v1's settings give it (`_timestamp_zone`), which judges the file first, and
+answers v1's error with the reason alone where v1 refuses the file: an engine
+answers that error with that reason, or it differs. `refusal` puts the bytes of
+a zone file, whole or with faults, to v1's judge and to the engine's. A margin
+v1 starts to enforce gets its class in `tzif.CLASSES`, its rule in
 `tzif._classes`, its row in the spec's table, and draws on both sides of it at
 instants where `zoneinfo` reads a file past it otherwise, which
 `parity/tests/test_tzif.py` holds against the reference interpreter's

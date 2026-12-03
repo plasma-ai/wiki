@@ -1,14 +1,17 @@
 """Functions for the zone files the function differential draws.
 
 ``zoneinfo`` builds a zone from the TZif data (RFC 8536) of a file on its
-search path, and an engine that reads the same file may read it otherwise
-or refuse it (``SPEC.md``, Function Differential). A drawn zone file is TZif
+search path, and v1 judges the file first: it refuses one ``zoneinfo`` reads
+otherwise than the RFC, and one a strict reader of the RFC refuses
+(``SPEC.md``, Function Differential). A drawn zone file is TZif
 data written from a number: its two headers and their versions, its
 transitions, its local time types, leap second records, indicators and a
 footer, which holds a rule of the grammar of POSIX's ``TZ`` variable or
 none. The draw puts a part now and then on either side of a margin at which
-an engine refuses a file, and names each class of those refusals the file
-is in (:data:`CLASSES`), by the rules the specification states for them.
+a file is refused, and names each class of fault the file is in
+(:data:`CLASSES`), by the rules the specification states for them. A class
+says what the draw aimed at; whether a file can be used, and why not, is
+v1's to say, and an engine is held to that.
 
 A key names a drawn file whole, as ``Drawn/<classes>/<number>``: the file is
 written from the number again wherever the key is read, so a case that names
@@ -26,16 +29,15 @@ import itertools
 import random
 import re
 import struct
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Optional
 
 __all__ = [
     'CLASSES',
     'CLEAN',
     'FOLDER',
-    'PENDING',
-    'RAISING',
     'File',
+    'data',
     'draw',
     'instants',
     'near',
@@ -47,10 +49,9 @@ __all__ = [
 FOLDER = 'Drawn'
 #: the classes of a file in none of :data:`CLASSES`
 CLEAN = 'clean'
-#: the classes of zone file an engine may refuse where ``zoneinfo`` reads
-#: it, each with what puts a file in it: the ways ``zoneinfo`` reads a file
-#: otherwise than RFC 8536, and what the engine's own reader of TZif data
-#: refuses
+#: the classes of fault a drawn zone file is in, each with what puts a file in
+#: it: the ways ``zoneinfo`` reads a file otherwise than RFC 8536, and what a
+#: strict reader of TZif data refuses
 CLASSES = {
     'version-one': 'its first header is of version 1 by the digit 1',
     'version-below': (
@@ -91,20 +92,11 @@ CLASSES = {
     ),
     'rule-unread': 'its rule has an offset of 25 hours or more',
     'offset-day': (
-        'a local time type or its rule is a day or more from UTC, where v1 raises'
-        ' the error of datetime as it writes a stamp in it'
+        'a local time type or its rule is a day or more from UTC, which datetime'
+        ' does not hold'
     ),
     'damaged': 'bytes are cut from its end or changed',
 }
-#: the classes of a file v1 may raise an error of the interpreter's own on,
-#: where an engine answers otherwise: every other class is one of a file an
-#: engine may refuse
-RAISING = frozenset({'offset-day', 'damaged'})
-#: the classes whose answers wait on the user's rulings on zone files: those
-#: an engine refuses where `zoneinfo` reads them or where its own reader of
-#: TZif data refuses them, and the errors v1 raises on a zone file; each
-#: holds a release until it is ruled an excuse or a difference
-PENDING = frozenset(CLASSES)
 
 # the seconds of a day and of a year of 365 days, the days of each month of
 # such a year, and the margins of a rule's dates and of its first change
@@ -192,27 +184,12 @@ class File:
     Attributes:
         data: The bytes of the file.
         classes: The classes of :data:`CLASSES` it is in, sorted; empty for
-            a file every engine reads.
+            a file in none.
 
     """
 
     data: bytes
     classes: tuple[str, ...]
-
-    def pends(self: File, expected: Mapping[str, Any], got: Mapping[str, Any]) -> bool:
-        """Return whether an engine's answer ``got`` waits on the ruling on a class of the file.
-
-        A refusal does where the file is in a pending class an engine may
-        refuse, any of :data:`PENDING` but ``offset-day``; and an error v1
-        raises, ``expected``, does where the file is in a pending class of
-        :data:`RAISING`.
-        """
-        pending = set(self.classes) & PENDING
-        if 'refused' in got:
-            return bool(pending - {'offset-day'})
-        if 'raised' in expected:
-            return bool(pending & RAISING)
-        return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -290,6 +267,11 @@ def draw(generator: random.Random) -> str:
     file = _file(number)
     classes = '+'.join(file.classes) or CLEAN
     return f'{FOLDER}/{classes}/{number:016x}'
+
+
+def data(generator: random.Random) -> bytes:
+    """Draw a zone file and return its bytes."""
+    return _file(generator.getrandbits(64)).data
 
 
 def read(key: Any) -> Optional[File]:

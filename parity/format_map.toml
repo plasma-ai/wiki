@@ -1,6 +1,6 @@
-# The format map: where every function of v1's format modules and of its helper
-# modules of text, and every pattern text v1 hands to `re`, lives in the second
-# engine. The rules are in SPEC.md, under Format Map, and
+# The format map: where every function of v1's format modules, of its judge of
+# a zone file and of its helper modules of text, and every pattern text v1 hands
+# to `re`, lives in the second engine. The rules are in SPEC.md, under Format Map, and
 # `python -m parity formatmap` holds the file to v1 at the oracle commit.
 
 # the functions of wiki.core.format, in its order
@@ -333,6 +333,130 @@ rust = "wiki_format::frontmatter::scalar::escape"
 
 [function."wiki.core.format._unescape"]
 rust = "wiki_format::frontmatter::scalar::unescape"
+
+# the functions of wiki.core._tzif, in its order
+[function."wiki.core._tzif.refusal"]
+rust = "wiki_pytext::time::tzif::refusal"
+probe = "refusal"
+
+[function."wiki.core._tzif._Unusable"]
+rust = "wiki_pytext::time::tzif::UnusableError"
+note = "An error type is named as one. Each reason is a variant, with v1's words as its text; the reason of a Python release that reads past the transitions is left out, since the oracle's interpreter is none."
+
+[function."wiki.core._tzif._Change"]
+rust = [
+    "wiki_pytext::time::tzif::Change",
+    "wiki_pytext::time::tzif::ChangeDate",
+]
+note = "Split in two at the date, an enum of the three forms POSIX writes one in, each with the numbers its form has."
+
+[function."wiki.core._tzif._Daylight"]
+rust = "wiki_pytext::time::tzif::Daylight"
+
+[function."wiki.core._tzif._Rule"]
+rust = "wiki_pytext::time::tzif::Rule"
+
+[function."wiki.core._tzif._Block"]
+rust = "wiki_pytext::time::tzif::Block"
+
+[function."wiki.core._tzif._Text"]
+rust = "wiki_pytext::time::tzif::Text"
+
+[function."wiki.core._tzif._check_headers"]
+rust = "wiki_pytext::time::tzif::check_headers"
+
+[function."wiki.core._tzif._version"]
+rust = "wiki_pytext::time::tzif::version"
+
+[function."wiki.core._tzif._counts"]
+rust = "wiki_pytext::time::tzif::counts"
+
+[function."wiki.core._tzif._size"]
+rust = "wiki_pytext::time::tzif::size"
+
+[function."wiki.core._tzif._read"]
+rust = "wiki_pytext::time::tzif::read"
+
+[function."wiki.core._tzif._header"]
+rust = "wiki_pytext::time::tzif::header"
+
+[function."wiki.core._tzif._block"]
+rust = "wiki_pytext::time::tzif::block"
+
+[function."wiki.core._tzif._footer"]
+rust = "wiki_pytext::time::tzif::footer"
+
+[function."wiki.core._tzif._check_last_type"]
+rust = "wiki_pytext::time::tzif::check_last_type"
+
+[function."wiki.core._tzif._parse_rule"]
+rust = "wiki_pytext::time::tzif::parse_rule"
+
+[function."wiki.core._tzif._abbreviation"]
+rust = "wiki_pytext::time::tzif::abbreviation"
+
+[function."wiki.core._tzif._is_abbreviation_character"]
+rust = "wiki_pytext::time::tzif::is_abbreviation_character"
+
+[function."wiki.core._tzif._offset"]
+rust = "wiki_pytext::time::tzif::offset"
+
+[function."wiki.core._tzif._change"]
+rust = "wiki_pytext::time::tzif::change"
+
+[function."wiki.core._tzif._sign"]
+rust = "wiki_pytext::time::tzif::sign"
+
+[function."wiki.core._tzif._clock"]
+rust = "wiki_pytext::time::tzif::clock"
+
+[function."wiki.core._tzif._number"]
+rust = "wiki_pytext::time::tzif::number"
+
+[function."wiki.core._tzif._digit"]
+rust = "wiki_pytext::time::tzif::digit"
+
+[function."wiki.core._tzif._rule_type"]
+rust = "wiki_pytext::time::tzif::rule_type"
+
+[function."wiki.core._tzif._next_change"]
+rust = "wiki_pytext::time::tzif::next_change"
+
+[function."wiki.core._tzif._daylight_span"]
+rust = "wiki_pytext::time::tzif::daylight_span"
+
+[function."wiki.core._tzif._change_moment"]
+rust = "wiki_pytext::time::tzif::change_moment"
+
+[function."wiki.core._tzif._change_date"]
+rust = "wiki_pytext::time::tzif::change_date"
+
+[function."wiki.core._tzif._weekday"]
+rust = "wiki_pytext::time::tzif::weekday"
+
+[function."wiki.core._tzif._year"]
+rust = "wiki_pytext::time::tzif::year"
+
+[function."wiki.core._tzif._days"]
+rust = "wiki_pytext::time::tzif::days"
+
+[function."wiki.core._tzif._civil_year"]
+rust = "wiki_pytext::time::tzif::civil_year"
+
+[function."wiki.core._tzif._check_reading"]
+rust = "wiki_pytext::time::tzif::check_reading"
+
+[function."wiki.core._tzif._check_rule"]
+rust = "wiki_pytext::time::tzif::check_rule"
+
+[function."wiki.core._tzif._span"]
+rust = "wiki_pytext::time::tzif::span"
+
+[function."wiki.core._tzif._check_walls"]
+rust = "wiki_pytext::time::tzif::check_walls"
+
+[function."wiki.core._tzif._daylight_offsets"]
+rust = "wiki_pytext::time::tzif::daylight_offsets"
 
 # the functions of wiki.util.markdown, in its order
 [function."wiki.util.markdown.mask_code"]

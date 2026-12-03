@@ -27,9 +27,11 @@ __all__ = []
 #: the committed file that holds the format map
 PATH = pathlib.Path(__file__).parent / 'format_map.toml'
 #: the modules of v1 whose functions the map lists: the two the format crate
-#: ports, and the helpers of ``wiki.util`` that the other crates port
+#: ports, and the judge of a zone file and the helpers of ``wiki.util`` that the
+#: other crates port
 MODULES = (
     'wiki.core.format',
+    'wiki.core._tzif',
     'wiki.util.markdown',
     'wiki.util.str',
     'wiki.util.json',

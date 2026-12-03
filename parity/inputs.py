@@ -783,6 +783,21 @@ _WALKED = (
 _WORD_PIECES = 6
 _MARGIN_LINES = 6
 _BYTE_PIECES = 12
+# bytes that are no TZif data, or the start of a header and no more; where the
+# six counts of a TZif header start; and counts a header is given: small ones,
+# and those either side of what a signed 32-bit number holds
+_NO_ZONE_DATA = (
+    b'',
+    b'T',
+    b'TZ',
+    b'TZi',
+    b'TZif',
+    b'TZif2',
+    b'TZif\0',
+    b'Not a zone.\n',
+)
+_ZONE_COUNTS = 20
+_ZONE_COUNT_VALUES = (0, 1, 2, 3, 6, 255, 256, 2**31 - 1, 2**31, 2**32 - 1)
 _POSITION = 16
 # doubles whose text is a boundary of a form: zeros, the smallest and largest
 # subnormal and normal, the infinities and a NaN, where `repr` turns to an
@@ -1868,6 +1883,44 @@ def utf8(generator: random.Random, known: Sequence[Any]) -> list[int]:
         return list(data)
     count = generator.randint(0, _BYTE_PIECES)
     return list(b''.join(generator.choice(_UTF8) for _ in range(count)))
+
+
+def zone_data(generator: random.Random, known: Sequence[Any]) -> list[int]:
+    """Draw the bytes of a zone file, for v1's judge of one.
+
+    Half are a drawn zone file whole (``parity/tzif.py``), in a class of
+    fault or in none. Most of the others are one with one to three faults
+    more: a byte changed, cut out or put in, a count of a header set to
+    another number, or the data cut short at any byte, so that data with
+    several faults meets the order the judge's checks come in. A few are no
+    TZif data: the start of a header's magic, or text. Bytes are a list of
+    integers, which JSON holds.
+    """
+    drawn = generator.random()
+    if drawn < 0.05:
+        return list(generator.choice(_NO_ZONE_DATA))
+    data = bytearray(tzif.data(generator))
+    if drawn < 0.55:
+        return list(data)
+    for _ in range(generator.randint(1, _CHANGES)):
+        at = generator.randrange(len(data) + 1)
+        change = generator.randrange(5)
+        if (change == 0) and (at < len(data)):
+            data[at] = generator.randrange(256)
+        elif (change == 1) and (at < len(data)):
+            del data[at]
+        elif change == 2:
+            data[at:at] = bytes([generator.randrange(256)])
+        elif change == 3:
+            del data[at:]
+        else:
+            # set a count of the first header, or of the second if there is one
+            header = generator.choice((0, data.find(b'TZif', 4)))
+            field = header + _ZONE_COUNTS + 4 * generator.randrange(6)
+            if (header >= 0) and (field + 4 <= len(data)):
+                count = generator.choice(_ZONE_COUNT_VALUES)
+                data[field : field + 4] = count.to_bytes(4, 'big')
+    return list(data)
 
 
 def errno(generator: random.Random, known: Sequence[Any]) -> int:
@@ -3077,6 +3130,8 @@ STAMP_FORMAT = Kind(name='stamp format', draw=stamp_format)
 INSTANT = Kind(name='instant', draw=instant, beside='zone')
 ZONE = Kind(name='zone', draw=zone, judged='zone', zone_file=tzif.read)
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
+#: the bytes of a zone file, whole or with faults
+ZONE_DATA = Kind(name='zone data', draw=zone_data)
 #: the two sequences of lines a diff compares: the first, and the second
 #: drawn beside it, most often a changed copy of it
 LINES = Kind(name='lines', draw=lines)
@@ -3273,6 +3328,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'strftime': {'format': STAMP_FORMAT, 'instant': INSTANT, 'zone': ZONE},
     'strptime': {'data_string': STAMP, 'format': STAMP_FORMAT},
     'strptime_pattern': {'format': STAMP_FORMAT},
+    'refusal': {'data': ZONE_DATA},
     'unified_diff': {'a': LINES, 'b': CHANGED_LINES},
     'os_path_normpath': {'path': PATH},
     'os_path_relpath': {'path': ABSOLUTE, 'start': PATH_START},
@@ -3376,6 +3432,7 @@ UNPOOLED = frozenset({
     'strftime',
     'strptime',
     'strptime_pattern',
+    'refusal',
     'unified_diff',
     'os_path_normpath',
     'os_path_relpath',
@@ -3616,8 +3673,8 @@ def _block_nest(generator: random.Random) -> str:
         f'k: -\xa0{opened * depth}',
         f'k:\n- -\xa0{items}x',
         f'k:\n-\n \xa0{opened * depth}x',
-        # a tag directive that is no UTF-8, which v1 counts past at the
-        # stream's start and after a document's end
+        # a tag directive that is no UTF-8, which v1 counts past at the stream's
+        # start and after a document's end
         f'%TAG !e! tag:%C0%80\n--- {{k: {whole}}}',
         f'a: 1\n...\n%TAG !e! tag:%ED%A0%80\n--- {{k: {whole}}}',
         f'%TAG !e! tag:x\n--- {{k: {whole}}}',

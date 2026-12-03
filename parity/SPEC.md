@@ -1210,9 +1210,8 @@ tests = []
   `--registered` says that side `b` is a second engine. The self-check and its
   doctored checks run one engine and fail the same way.
 - **Release.** `python -m parity registry --release` also exits 1 while an entry
-  is proposed, or names no test where tests check it, or while a class of drawn
-  zone file waits on a ruling (Function Differential, Pending). Without
-  `--release` the command prints the same lines and they do not fail it.
+  is proposed, or names no test where tests check it. Without `--release` the
+  command prints the same lines and they do not fail it.
 
 ### Classifiers
 
@@ -2258,11 +2257,11 @@ piece = true
   objects at the oracle commit, so no file of a checkout answers for v1.
 - **Functions.** The map lists the functions and classes that `wiki.core.format`
   and `wiki.util.markdown` define outside every function and class, the two
-  modules the format crate ports, and those of `wiki.util.str`,
-  `wiki.util.json`, `wiki.util.re` and `wiki.util.glob`, the helpers of text
-  that the other crates port, each by its qualified name. One that a module
-  defines under a condition is listed like any other. A function inside another
-  and a method belong to what holds them.
+  modules the format crate ports, and those of `wiki.core._tzif`, the judge of a
+  zone file, and of `wiki.util.str`, `wiki.util.json`, `wiki.util.re` and
+  `wiki.util.glob`, the helpers of text, which the other crates port, each by
+  its qualified name. One that a module defines under a condition is listed like
+  any other. A function inside another and a method belong to what holds them.
 - **Pattern texts.** A pattern text is a string that reaches the pattern
   argument of a function of the standard `re` module: `compile`, `search`,
   `match`, `fullmatch`, `findall`, `finditer`, `split`, `sub` or `subn`. The map
@@ -2498,7 +2497,9 @@ turns on something its arguments do not hold shows as a difference.
   block is composed with (`_nested_too_deep`) stands behind its name with that
   parameter given: the loader v1's reader of a block chooses, PyYAML's C loader,
   so the function is listed without the parameter and a request states the other
-  arguments alone. The script lists each name with its function and that
+  arguments alone. A function of v1 that takes bytes (`refusal`) stands behind
+  its name given the bytes of the list of integers a request states them as,
+  which JSON holds. The script lists each name with its function and that
   function's parameters, binds a recorded call to the request that makes it, and
   cuts the frontmatter block from a file as v1 reads and splits it.
 
@@ -2865,58 +2866,55 @@ turns on something its arguments do not hold shows as a difference.
 - **Timestamps.** Python's `datetime` stands behind three names, for the
   directives v1 takes in a timestamp format (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`,
   `%z` and `%%`). `strftime` takes `format`, `instant`, in seconds since the
-  epoch, and `zone`, a key of `zoneinfo` or null for UTC, and returns what
-  `datetime.fromtimestamp(instant, zone).strftime(format)` writes. `strptime`
-  takes `data_string` and `format` and returns what `datetime.strptime` reads:
-  the year, the month, the day, the hour, the minute and the second, the offset
-  from UTC in microseconds or null, and the text `strftime` writes it in again.
-  `strptime_pattern` takes `format` and returns the pattern `strptime` reads a
-  text of it by. v1 reads these failures alike, so each answers null where
-  Python raises: a key `zoneinfo` refuses or finds no zone for, an instant
-  outside the years `datetime` holds, a text that does not read and a format
-  that names a directive twice. A zone file that does not read, or that is
-  shorter than its headers count, is where v1 does not: it prints Python's own
-  error, an `OSError` or `struct`'s error, and the reference side answers null
-  for the `OSError` alone. An engine finds a zone on the folders `PYTHONTZPATH`
-  names, or where it is not set on those the interpreter is built with, as
-  `zoneinfo` does. A run sets it for both sides, to its zone folder (Zone Files,
-  below) and then the folders the reference side's interpreter is built with, so
-  both sides read one file for a key; a key no folder holds a file of is a
-  refusal, which the judge excuses where it finds no such file either. The first
-  1,000 drawn cases of `strftime` that name no drawn zone file are asked again
-  of two probes where the variable is not set, as cases of the source `unset`,
-  so an engine's own search path is held to the folders the interpreter is built
-  with, as a user who does not set the variable meets it. An engine may also
-  refuse a zone file that `zoneinfo` reads otherwise than RFC 8536: one whose
-  first header is of version 1 by the digit `1`, where `zoneinfo` reads the
-  first block, or whose second header is of a version below 2 over a footer that
-  holds a rule, which `zoneinfo` does not read; one whose first local time type
-  is daylight time while a later type that is not has another offset, which
-  `zoneinfo` reads in two ways at once before its first transition; one with a
-  transition that sets the clock back by more than the time since the one before
-  it, or with two in a row that set it back where the local times the first
-  repeats reach the smaller wall-clock time of the second, where `zoneinfo`
-  writes the offset of another type than the instant's; one with a daylight type
-  a day or more from standard time, by the transitions around it, where
-  `zoneinfo` fails; one with a transition at an instant below the one before it,
-  where `zoneinfo` bisects the instants and finds another type; and one whose
-  footer holds a rule of daylight time that `zoneinfo` reads otherwise: with a
-  zero-based day, which it reads a day early, or `J59`, which it reads as 29
-  February in a leap year; with daylight time a day or more from standard time,
-  where it fails; or with dates that come within three days of each other or of
-  an end of the year in some year, where it takes an instant's type from the
-  dates of its year in UTC and the offset from those of its local year; and one
-  whose rule first changes the clock within four days of the last transition,
-  where `zoneinfo` writes the offset of a local time up to that transition's
-  wall-clock time by its table of transitions, not by the rule. It may refuse
-  one with a transition in the last 400 years its own instants reach, where it
-  reads an instant past them 400 years before, and one with a transition more
-  than `i64::MAX` seconds before the last second of 9999, where `zoneinfo`'s
-  64-bit sums of a transition and an offset, and of an instant less a
-  transition, wrap. It may also refuse a file its own reader of TZif data
-  refuses, which `zoneinfo` may read, and a format whose pattern is past its
-  regex engine's size limit. The judge excuses none of them: no file of the IANA
-  database and no drawn format is such.
+  epoch, and `zone`, the key of a `timestamp.timezone` or null for UTC, and
+  returns what `datetime.fromtimestamp(instant, zone).strftime(format)` writes
+  in the zone v1's settings give the key (`_timestamp_zone`), which judges the
+  zone file before `zoneinfo` reads it. `strptime` takes `data_string` and
+  `format` and returns what `datetime.strptime` reads: the year, the month, the
+  day, the hour, the minute and the second, the offset from UTC in microseconds
+  or null, and the text `strftime` writes it in again. `strptime_pattern` takes
+  `format` and returns the pattern `strptime` reads a text of it by. v1 reads
+  these failures alike, so each answers null where Python raises: a key v1 knows
+  no zone of, which is one `zoneinfo` refuses or finds no file for, a folder and
+  a name too long for a file among them; an instant outside the years `datetime`
+  holds; a text that does not read; and a format that names a directive twice. A
+  zone file v1 finds it cannot use is another failure: v1 raises a settings
+  error that names the key and the reason, and `strftime` answers it as that
+  `ValueError` with the reason alone as its text, the words between the
+  parentheses of v1's line (`it is cut short`, or
+  `it cannot be read: Permission denied` for a file that does not read). An
+  engine answers the same error with the same reason, or it differs. An engine
+  finds a zone on the folders `PYTHONTZPATH` names, or where it is not set on
+  those the interpreter is built with, as `zoneinfo` does. A run sets it for
+  both sides, to its zone folder (Zone Files, below) and then the folders the
+  reference side's interpreter is built with, so both sides read one file for a
+  key; a key no folder holds a file of is a refusal, which the judge excuses
+  where it finds no such file either. The first 1,000 drawn cases of `strftime`
+  that name no drawn zone file are asked again of two probes where the variable
+  is not set, as cases of the source `unset`, so an engine's own search path is
+  held to the folders the interpreter is built with, as a user who does not set
+  the variable meets it. An engine may also refuse a format whose pattern is
+  past its regex engine's size limit. The judge excuses no such refusal: no
+  drawn format is such.
+
+- **Zone judge.** v1's judge of a zone file stands behind `refusal`, which takes
+  `data`, the bytes of a file, and returns the reason the file cannot write
+  stamps, or null where it can (`wiki.core._tzif.refusal`). The judge refuses
+  data `zoneinfo` finds no TZif data in, data a strict reader of RFC 8536
+  refuses, an offset Python's `datetime` does not hold, and data `zoneinfo`
+  reads otherwise than the RFC, each with a reason of its own, and where data
+  has several faults the reason is that of the check v1 runs first. So an engine
+  is held to v1's checks in v1's order. Half the drawn data is a drawn zone file
+  whole (Zone Files, below), in a class of fault or in none. Most of the rest is
+  one with one to three faults more: a byte changed, cut out or put in, a count
+  of either header set to a small number or to one either side of what a signed
+  32-bit number holds, or the data cut short at any byte. A few are no TZif
+  data: the start of a header's magic, or text. v1 has one reason that turns on
+  its interpreter: a last transition to a daylight type that `zoneinfo` looks
+  past the transitions for, which it refuses under the Python releases without
+  the bound check and reads under the others. The oracle side's interpreter
+  reads such a file, so `refusal` answers null for it there and the drawn files
+  that hold one are compared as files v1 reads.
 
 - **Zone files.** Four keys in ten of `strftime` name a drawn zone file
   (`parity/tzif.py`): TZif data written from a number, of version 1 or later,
@@ -2926,73 +2924,61 @@ turns on something its arguments do not hold shows as a difference.
   transition's type agrees with, or now and then does not; or a rule of the
   whole grammar an engine reads, with offsets to 24 hours, every form of date, a
   zero-based day and `J59` among them, and times to a week either way. Now and
-  then a part stands a second either side of a margin at which an engine may
-  refuse the file, as Timestamps lists them, or one at which v1 raises, a type a
-  day from UTC; and one file in twenty is cut short or has a byte changed. Where
-  `zoneinfo` misreads a file only some way past a margin, the far side is drawn
-  there: a last transition up to 26 hours past the 400-year bound, to another
-  offset than the type before it; a first transition at the least instants 64
-  bits hold, to a type an hour or two ahead of the next transition's; two
-  transitions out of order whose offsets keep the wall-clock times in order, so
-  the file is in `descending` alone; and dates of a rule four days apart from a
-  time past midnight. A file of no transition and no rule now and then has two
-  or three types of other offsets, of which `zoneinfo` reads the last and RFC
-  8536 the first; an engine follows `zoneinfo` there. The key
+  then a part stands a second either side of a margin at which v1 refuses the
+  file, or at which a reader of TZif data with wider limits would, such as a
+  type 26 hours from UTC; and one file in twenty is cut short or has a byte
+  changed. Where `zoneinfo` misreads a file only some way past a margin, the far
+  side is drawn there: a last transition up to 26 hours past the 400-year bound,
+  to another offset than the type before it; a first transition at the least
+  instants 64 bits hold, to a type an hour or two ahead of the next
+  transition's; two transitions out of order whose offsets keep the wall-clock
+  times in order, so the file is in `descending` alone; and dates of a rule four
+  days apart from a time past midnight. A file of no transition and no rule now
+  and then has two or three types of other offsets, of which `zoneinfo` reads
+  the last and RFC 8536 the first; an engine follows `zoneinfo` there. The key
   `Drawn/<classes>/<number>` names the file whole: the run writes it from the
   number below its zone folder before the case is asked, and the classes are
   those of the table below that the file is in, joined by `+`, or `clean`. A key
-  whose classes are not its file's names no drawn file. An instant drawn beside
-  a drawn file lies, four times in five, around one of its transitions or a
-  change of its rule, at the edges of `datetime`, or at the epoch; or where
-  `zoneinfo` misreads the file past a margin: past the last instant the engine
-  reaches, before the transition after a first one near the 64-bit bound, in the
-  hours of a year's start in which the local year and the year in UTC differ for
-  a rule whose dates come near an end of the year or each other, and the day
-  after a change of a leap year for a rule of `J58` to `J60`. A test puts a file
-  of each class `zoneinfo` reads otherwise to the reference interpreter's
-  `zoneinfo` at those instants, and holds it to misread one of them, so an
-  engine that reads a class as RFC 8536 does differs there; a clean file it
-  holds to misread none. A `descending` file has no reading by RFC 8536 to hold
-  it to; it is held by the seeded bugs of the engine's reader alone.
+  whose classes are not its file's names no drawn file. A class says what the
+  draw aimed at, by the rules of the table; whether v1 refuses the file, and for
+  which reason, is v1's to say, and no class excuses an answer. Each case that
+  names a drawn file is counted under the classes of the file, with whether v1
+  refuses it, and the run prints how many cases each class holds. An instant
+  drawn beside a drawn file lies, four times in five, around one of its
+  transitions or a change of its rule, at the edges of `datetime`, or at the
+  epoch; or where `zoneinfo` misreads the file past a margin: past the last
+  instant the engine reaches, before the transition after a first one near the
+  64-bit bound, in the hours of a year's start in which the local year and the
+  year in UTC differ for a rule whose dates come near an end of the year or each
+  other, and the day after a change of a leap year for a rule of `J58` to `J60`.
+  A test puts a file of each class `zoneinfo` reads otherwise to the reference
+  interpreter's `zoneinfo` at those instants, and holds it to misread one of
+  them, so a reader that takes a class as RFC 8536 does differs from `zoneinfo`
+  there; a clean file it holds to misread none. A `descending` file has no
+  reading by RFC 8536 to hold it to; it is held by the seeded bugs of the
+  engine's reader alone.
 
-  | Class              | The file                                                                                          |
-  | ------------------ | ------------------------------------------------------------------------------------------------- |
-  | `version-one`      | Its first header is of version 1 by the digit `1`.                                                |
-  | `version-below`    | Its second header is of a version below 2, over a footer that holds a rule.                       |
-  | `daylight-first`   | Its first type is daylight time, and a later one that is not has another offset.                  |
-  | `set-back`         | A transition sets the clock back by more than the time since the one before it.                   |
-  | `set-backs`        | Two transitions in a row set it back, and the local times the first repeats reach the second's.   |
-  | `daylight-day`     | A daylight type is a day or more from standard time, by the transitions around it.                |
-  | `descending`       | A transition is at an instant below the one before it.                                            |
-  | `late`             | A transition comes after 9599-12-30T22:00:00Z.                                                    |
-  | `early`            | Its first transition comes more than `i64::MAX` seconds before the last second of 9999.           |
-  | `rule-day`         | A date of its rule is a zero-based day.                                                           |
-  | `rule-j59`         | A date of its rule is `J59`.                                                                      |
-  | `rule-apart`       | Its rule has daylight time a day or more from standard time.                                      |
-  | `rule-margin`      | The dates of its rule come within three days of each other or of an end of the year.              |
-  | `rule-near`        | Its rule first changes the clock within four days of its last transition.                         |
-  | `rule-unread`      | Its rule spells an offset of 25 hours or more.                                                    |
-  | `offset-26h`       | A type is 26 hours or more from UTC.                                                              |
-  | `footer-disagrees` | Its rule gives another type than its last transition at that instant.                             |
-  | `offset-day`       | A type or its rule is a day or more from UTC, where v1 raises the error of `datetime` on a stamp. |
-  | `damaged`          | Bytes are cut from its end or changed.                                                            |
-
-- **Pending.** Two rulings on zone files are pending: on the files an engine
-  refuses where `zoneinfo` reads them, and every file its own reader of TZif
-  data refuses, whether `zoneinfo` reads it or not; and on the errors v1 raises
-  on a zone file. The first covers two cases where v1 answers null and does not
-  raise: a rule that spells an offset of 25 hours or more (`rule-unread`), which
-  `zoneinfo` refuses, and some `damaged` files. Until they land, a case of a
-  drawn file whose classes the rulings cover is no difference: a refusal, where
-  the file is in a class other than `offset-day`, and an error the reference
-  side raised where the engine answers otherwise, where the file is in
-  `offset-day` or `damaged`. Each such case is counted under the classes of its
-  file (`pending`), with the words of each refusal, its quoted texts left out,
-  and whether v1 answers a value, null or an error there, and the run prints how
-  many cases each class holds. A refusal of a drawn file in no such class is a
-  difference. Once the rulings land, each class becomes an excuse of the
-  registry, with a check of the file, or a difference; until then each holds a
-  release (Registry, Release).
+  | Class              | The file                                                                                        |
+  | ------------------ | ----------------------------------------------------------------------------------------------- |
+  | `version-one`      | Its first header is of version 1 by the digit `1`.                                              |
+  | `version-below`    | Its second header is of a version below 2, over a footer that holds a rule.                     |
+  | `daylight-first`   | Its first type is daylight time, and a later one that is not has another offset.                |
+  | `set-back`         | A transition sets the clock back by more than the time since the one before it.                 |
+  | `set-backs`        | Two transitions in a row set it back, and the local times the first repeats reach the second's. |
+  | `daylight-day`     | A daylight type is a day or more from standard time, by the transitions around it.              |
+  | `descending`       | A transition is at an instant below the one before it.                                          |
+  | `late`             | A transition comes after 9599-12-30T22:00:00Z.                                                  |
+  | `early`            | Its first transition comes more than `i64::MAX` seconds before the last second of 9999.         |
+  | `rule-day`         | A date of its rule is a zero-based day.                                                         |
+  | `rule-j59`         | A date of its rule is `J59`.                                                                    |
+  | `rule-apart`       | Its rule has daylight time a day or more from standard time.                                    |
+  | `rule-margin`      | The dates of its rule come within three days of each other or of an end of the year.            |
+  | `rule-near`        | Its rule first changes the clock within four days of its last transition.                       |
+  | `rule-unread`      | Its rule spells an offset of 25 hours or more.                                                  |
+  | `offset-26h`       | A type is 26 hours or more from UTC.                                                            |
+  | `footer-disagrees` | Its rule gives another type than its last transition at that instant.                           |
+  | `offset-day`       | A type or its rule is a day or more from UTC, which `datetime` does not hold.                   |
+  | `damaged`          | Bytes are cut from its end or changed.                                                          |
 
 - **Diffs.** Python's `difflib` stands behind `unified_diff`, which takes `a`
   and `b`, two lists of lines, and returns the lines
@@ -3132,13 +3118,13 @@ turns on something its arguments do not hold shows as a difference.
   where a recorded call is one, that is a finding unless the routing table names
   every test that made the call. A kind writes no such text of its own.
 
-- **Refusal.** `refused` is a difference, unless the case waits on a ruling
-  (Pending, above), or a parameter of the case is an input of registry entry D3
-  (its kind says which: a pattern or a zone) and the judge of the reference side
-  calls the argument outside the supported set (Registry, Classifiers). A case
-  of the second kind is counted as `excused`. A pattern is judged under the
-  flags of the case, which a parameter whose kind is judged as `flags` gives as
-  letters.
+- **Refusal.** `refused` is a difference, unless a parameter of the case is an
+  input of registry entry D3 (its kind says which: a pattern or a zone) and the
+  judge of the reference side calls the argument outside the supported set
+  (Registry, Classifiers). Such a case is counted as `excused`. A pattern is
+  judged under the flags of the case, which a parameter whose kind is judged as
+  `flags` gives as letters. A zone file v1 refuses is no such refusal: an engine
+  answers v1's error with v1's reason (Timestamps, above).
 
 - **A pattern `re` does not take.** Where a parameter of the function takes a
   pattern and the reference side raised an error of `re`'s own (`re.error`,
@@ -3168,12 +3154,13 @@ turns on something its arguments do not hold shows as a difference.
 
 - **Result.** `<out>/probe.json` holds the sides, the seed, and for each
   function its two paths, its cases by source (`unset` among them, Timestamps),
-  and how many were unheld, excused, not asked and different, the cases pending
-  under each set of classes of a zone file, and for a pattern also its
-  operations and how many cases held a match; what waits; the corpora read; the
-  findings; and up to twenty differences of each function, each with its case
-  and both answers. `--name NAME` (repeatable) compares those functions alone.
-  The command exits 0 when there is no difference and no finding and then
-  removes its work folder, 1 when there is one, and 2 on a function `--name`
-  gives that the second side does not answer for, on `--every` with no engine,
-  and where `replay` does.
+  and how many were unheld, excused, not asked and different, the cases that
+  name a drawn zone file under each set of its classes (`zone_files`), with how
+  many of them v1 refuses the file in, and for a pattern also its operations and
+  how many cases held a match; what waits; the corpora read; the findings; and
+  up to twenty differences of each function, each with its case and both
+  answers. `--name NAME` (repeatable) compares those functions alone. The
+  command exits 0 when there is no difference and no finding and then removes
+  its work folder, 1 when there is one, and 2 on a function `--name` gives that
+  the second side does not answer for, on `--every` with no engine, and where
+  `replay` does.

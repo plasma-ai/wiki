@@ -34,7 +34,7 @@ import subprocess
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import formatmap, inputs, replay, side, snapshot, tables
+from . import formatmap, inputs, replay, side, snapshot, tables, tzif
 from .classify import Judge
 from .formatmap import Map
 from .inputs import Kind
@@ -136,11 +136,9 @@ _SYNTAX = 'JSONDecodeError'
 # options of the repair, each of which a planner sets
 _REPAIRED = 'repaired'
 _OPTIONS = ('title', 'category', 'order')
-# the folder of a run that holds the zone files its cases draw, the first
-# of the search path both sides read zone files on; and a quoted text of a
-# refusal, such as a path, which a count of refusals leaves out
+# the folder of a run that holds the zone files its cases draw, the first of the
+# search path both sides read zone files on
 _ZONES = 'zones'
-_QUOTED = re.compile(r'"[^"]*"')
 # how many of the first drawn cases of a function that takes a zone are
 # asked again where `PYTHONTZPATH` is not set
 _UNSET = 1_000
@@ -871,8 +869,9 @@ def run(
     key and whatever else the engine builds the pattern from.
 
     Both sides look for a zone file first in the run's zone folder, where a
-    drawn zone file a case names is written before the case is asked; an
-    answer on such a file that waits on a ruling is counted as pending. The
+    drawn zone file a case names is written before the case is asked; each
+    such case is counted under the classes of its file, with whether v1
+    refuses the file. The
     first drawn cases of a function that takes a zone and name no drawn
     file are asked again of two probes where ``PYTHONTZPATH`` is not set,
     as cases of :data:`UNSET`, which hold an engine's own search path to
@@ -1038,7 +1037,7 @@ def run(
             'unheld': 0,
             'excused': 0,
             'unasked': 0,
-            'pending': {},
+            'zone_files': {},
             'differences': 0,
         }
         functions[name] = tally
@@ -1304,6 +1303,7 @@ def _compare(
                     found.setdefault(kind, Finding(kind, case.name, detail))
             if unanswered:
                 continue
+            _zoned(case, kinds, expected, tally)
             same = _same(got, expected)
             if stated is not None:
                 same, kind, detail, expected = _spans(
@@ -1323,8 +1323,6 @@ def _compare(
                 continue
             if _unparsed(got, expected, kinds):
                 tally['excused'] += 1
-                continue
-            if _pending(case, kinds, expected, got, tally):
                 continue
             if ('refused' in got) and _outside(case, kinds, judge):
                 tally['excused'] += 1
@@ -1962,45 +1960,29 @@ def _written(
         yield case
 
 
-def _pending(
+def _zoned(
     case: Case,
     kinds: Mapping[str, Kind],
     expected: Mapping[str, Any],
-    got: Mapping[str, Any],
     tally: dict[str, Any],
-) -> bool:
-    """Return whether an answer on a drawn zone file waits on a ruling, and count it.
+) -> None:
+    """Count a case that names a drawn zone file under the classes of the file.
 
-    The rulings on the zone files an engine refuses where ``zoneinfo`` reads
-    them, and on the errors v1 raises on a zone file, are pending: an
-    engine's refusal of a file in a class it may refuse, and an error v1
-    raises on a file in a class v1 raises on, are no difference until then.
-    Each is counted under the classes of the file, with the words of the
-    refusal, its quoted texts left out, and with what v1 answers there. A
-    refusal of a drawn file in no such class is a difference.
+    The count holds how many cases name a file of those classes, and in how
+    many of them v1 refuses the file: the reference side raised. A run
+    therefore shows which classes of drawn file its cases reached, and
+    which of them v1 refuses.
     """
     for parameter, kind in kinds.items():
         if kind.zone_file is None:
             continue
         file = kind.zone_file(case.args[parameter])
-        if (file is None) or not file.pends(expected, got):
+        if file is None:
             continue
-        counts = tally['pending'].setdefault(
-            '+'.join(file.classes),
-            {'cases': 0, 'v1': {'value': 0, 'null': 0, 'raised': 0}, 'refusals': {}},
-        )
+        classes = '+'.join(file.classes) or tzif.CLEAN
+        counts = tally['zone_files'].setdefault(classes, {'cases': 0, 'refused': 0})
         counts['cases'] += 1
-        if 'raised' in expected:
-            counts['v1']['raised'] += 1
-        elif expected.get('returned') is None:
-            counts['v1']['null'] += 1
-        else:
-            counts['v1']['value'] += 1
-        if 'refused' in got:
-            words = _QUOTED.sub('""', f'{got["refused"]}')
-            counts['refusals'][words] = counts['refusals'].get(words, 0) + 1
-        return True
-    return False
+        counts['refused'] += 'raised' in expected
 
 
 def _outside(case: Case, kinds: Mapping[str, Kind], judge: Optional[Judge]) -> bool:
