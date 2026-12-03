@@ -254,10 +254,7 @@ def layers(
         result.append(layer('merges-sample', _SELF, sampled))
     # v1 against the engine, on the corpora and on what the harness makes of them
     if engine is not None:
-        between = ['--a', suite.REFERENCE, '--b', engine, '--registered']
-        if sides is not None:
-            between += ['--sides', f'{sides}']
-        matrix = ['matrix', *between, *shared, *clock]
+        matrix = ['matrix', *second, *shared, *clock]
         result.append(layer('matrix', _CORPUS, matrix, each=True))
         result.append(layer('fixtures-engine', _CORPUS, ['fixtures', *second, *clock]))
         perturbed = ['perturb', 'corpus', *second, *shared, *clock]

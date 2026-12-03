@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, manifest, matrix, side, snapshot
+from . import cache, classify, compare, manifest, matrix, ported, side, snapshot
 from .cache import CACHE
 from .classify import Excused, Judge
 from .compare import Difference, Record, Run
@@ -198,6 +198,7 @@ def run(
     only: Optional[Sequence[str]] = None,
     keep: bool = False,
     each: Optional[Callable[[Stage, Sequence[Run]], None]] = None,
+    commands: Optional[Sequence[str]] = None,
 ) -> Result:
     """Run stages of the plan on every side and compare the sides.
 
@@ -205,6 +206,12 @@ def run(
     at a time at the same absolute path, so absolute paths in output match.
     A difference that an entry of the registry explains is excused, by the
     word of the first side's judge where the entry needs it.
+
+    With ``commands`` the later sides are a second engine that holds those
+    commands alone. Such a side runs the cases an entry takes, and the
+    first side runs every other case on that side's clone: the tree and
+    the caches a later case of the engine reads are then the ones v1 left
+    there, as on a wiki where both versions are in use.
 
     Args:
         plan: The snapshot and its stages, from :func:`prepare`.
@@ -218,6 +225,9 @@ def run(
         each: A function that is handed each stage with its runs, once the
             stage is compared. A run holds the manifest of a whole slot, so
             the result carries none.
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them, for a run whose later sides hold only those. ``None``
+            hands every side every case.
 
     Returns:
         The differences and the report.
@@ -286,6 +296,8 @@ def run(
                     entries=entries,
                     plan=plan,
                     now=now,
+                    reference=sides[0],
+                    commands=None if runner is sides[0] else commands,
                 )
                 seconds = time.monotonic() - started
                 label = plan.corpus.label
@@ -310,18 +322,20 @@ def run(
         differences.extend(found)
         excused.extend(explained)
         streams.update(_differing_streams(stage, runs))
-        report.append(_stage_report(stage, runs, found, explained))
+        report.append(_stage_report(stage, runs, found, explained, commands=commands))
         if each is not None:
             each(stage, runs)
     # remove the kept trees and build the report
     if kept.exists() and not keep:
         shutil.rmtree(kept)
-    document = {
+    document: dict[str, Any] = {
         'corpus': plan.corpus.label,
         'seed': plan.seed,
         'sample': dataclasses.asdict(plan.sample),
         'stages': report,
     }
+    if commands is not None:
+        document['ported'] = list(commands)
     return Result(
         differences=tuple(differences),
         report=document,
@@ -416,8 +430,13 @@ def _run_stage(
     entries: Mapping[str, Entry],
     plan: Plan,
     now: str,
+    reference: Side,
+    commands: Optional[Sequence[str]] = None,
 ) -> tuple[Run, dict[str, Entry]]:
     """Run every case of ``stage`` on a fresh clone of ``origin``.
+
+    With ``commands`` the runner takes the cases an entry of them takes,
+    and ``reference`` runs every other case on the clone.
 
     Returns:
         The run, and the manifest the clone ended with.
@@ -442,7 +461,11 @@ def _run_stage(
         (plan.root / WIKI_SETTINGS).write_text(stage.settings, encoding='utf-8')
     if stage.change is not None:
         stage.change(slot / _TREE)
-    env = {**side.environment(runner, slot / _HOME, now=now), **stage.env}
+    envs = {
+        item.name: {**side.environment(item, slot / _HOME, now=now), **stage.env}
+        for item in (reference, runner)
+    }
+    env = envs[runner.name]
     snapshot.refresh(slot / _TREE, env=env)
     if stage.cold and (plan.root / CACHE).exists():
         shutil.rmtree(plan.root / CACHE)
@@ -463,7 +486,17 @@ def _run_stage(
         if (plan.root / WIKI_SETTINGS).is_file():
             settings = (plan.root / WIKI_SETTINGS).read_bytes()
         args = command(case, plan.root)
-        outcome = side.run(runner, args, cwd=cwd, env=env, notice=case.notice)
+        # the reference side runs a case the runner does not hold
+        taker = runner
+        if (commands is not None) and (ported.takes(commands, case.args) is None):
+            taker = reference
+        outcome = side.run(
+            side=taker,
+            args=args,
+            cwd=cwd,
+            env=envs[taker.name],
+            notice=case.notice,
+        )
         after = manifest.scan(slot, skip=skip, previous=before)
         touched = manifest.touched(before, after)
         changes = manifest.changes(before, after)
@@ -476,6 +509,7 @@ def _run_stage(
             changes=changes,
             view=view,
             settings=settings,
+            side=taker.name,
         )
         records.append(record)
         before = after
@@ -533,8 +567,15 @@ def _stage_report(
     runs: Sequence[Run],
     found: Sequence[Difference],
     explained: Sequence[Excused],
+    *,
+    commands: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
-    """Return one stage as JSON data."""
+    """Return one stage as JSON data.
+
+    With ``commands``, the ported commands of a run whose later sides
+    hold only those, the stage names how many of its cases such a side
+    took and which it left to the reference side.
+    """
     # record what every run did on each case
     cases = []
     for index, case in enumerate(stage.cases):
@@ -542,14 +583,24 @@ def _stage_report(
         for run in runs:
             record = run.records[index]
             row['runs'][run.name] = {
+                'side': record.side,
                 'exit': record.outcome.code,
                 'stdout': _stream_report(record.outcome.stdout),
                 'stderr': _stream_report(record.outcome.stderr),
                 'touched': len(record.touched),
             }
         cases.append(row)
+    held = {}
+    if commands is not None:
+        left = [
+            case.name
+            for case in stage.cases
+            if ported.takes(commands, case.args) is None
+        ]
+        held = {'engine': {'took': len(stage.cases) - len(left), 'left': left}}
     return {
         'name': stage.name,
+        **held,
         'runs': [run.name for run in runs],
         'exits': {
             run.name: {f'{code}': count for code, count in _exits(run).items()}

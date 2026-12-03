@@ -26,6 +26,7 @@ __all__ = [
     'test_sides_that_fail_alike_are_reported',
     'test_cold_stage_starts_without_the_cache_folder',
     'test_continued_stage_runs_each_side_on_each_tree',
+    'test_engine_takes_the_cases_of_the_ported_commands',
     'test_write_outside_the_tree_is_reported',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
 ]
@@ -33,6 +34,14 @@ __all__ = [
 # a side that runs no wiki command and succeeds, for the tests that read
 # what the runner does around a command
 _IDLE = (sys.executable, '-c', 'pass')
+# a side that runs the command it is given and prints one line more
+_WORDY = """
+import subprocess, sys
+result = subprocess.run(sys.argv[1:], capture_output=True)
+sys.stdout.buffer.write(result.stdout + b'more\\n')
+sys.stderr.buffer.write(result.stderr)
+sys.exit(result.returncode)
+"""
 # a side that writes one file into its home on every command
 _STRAY = 'stray'
 _STRAYING = (
@@ -143,6 +152,66 @@ def test_continued_stage_runs_each_side_on_each_tree(
         'write': ['one', 'two'],
         'cross': ['one on one', 'one on two', 'two on one', 'two on two'],
     }
+
+
+@_needs_git
+def test_engine_takes_the_cases_of_the_ported_commands(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+) -> None:
+    """An engine that holds some commands runs their cases, and v1 the rest.
+
+    The second side here prints one line more than v1 on every command it
+    is given, so the cases it took are the cases that differ. With
+    ``read`` and ``update --check`` ported it takes every ``read`` of
+    ``query`` and the dry run of ``full``, and nothing else: v1 runs
+    ``update --full`` on the engine's clone, where it leaves the tree it
+    leaves on its own, so no tree differs. The report names the side that
+    ran each case, how many cases of a stage the engine took and which it
+    did not. With no list every case is the engine's.
+    """
+    wordy = dataclasses.replace(
+        engine,
+        name='wordy',
+        argv=(sys.executable, '-c', _WORDY, *engine.argv),
+    )
+    plan = runner.prepare(corpus, work=tmp_path / 'work')
+    commands = ['read', 'update --check']
+    result = runner.run(
+        plan=plan,
+        sides=[engine, wordy],
+        now=NOW,
+        only=['query', 'full'],
+        commands=commands,
+    )
+    assert result.report['ported'] == commands
+    assert {difference.aspect for difference in result.differences} == {'stdout'}
+    differing = {
+        (difference.stage, difference.case) for difference in result.differences
+    }
+    taken = set()
+    for stage in result.report['stages']:
+        left = stage['engine']['left']
+        assert stage['engine']['took'] == len(stage['cases']) - len(left)
+        for case in stage['cases']:
+            dry = case['args'][:2] == ['update', '--check']
+            ported = dry or (case['args'][0] == 'read')
+            ran = 'wordy' if ported else engine.name
+            assert case['runs']['wordy']['side'] == ran
+            assert case['runs'][engine.name]['side'] == engine.name
+            assert (case['name'] in left) == (not ported)
+            if ported:
+                taken.add((stage['name'], case['name']))
+    assert differing == taken
+    assert ('full', 'update --check --full') in taken
+    assert ('full', 'update --full') not in taken
+    whole = runner.run(plan, [engine, wordy], now=NOW, only=['full'])
+    assert 'ported' not in whole.report
+    (stage,) = whole.report['stages']
+    assert 'engine' not in stage
+    cases = {difference.case for difference in whole.differences}
+    assert cases == {'update --check --full', 'update --full'}
 
 
 @_needs_git

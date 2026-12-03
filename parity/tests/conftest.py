@@ -22,7 +22,7 @@ from typing import Optional
 
 import pytest
 
-from parity import oracle, runner, side
+from parity import matrix, merges, oracle, ported, runner, side
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: the instant every side's clock is fixed at
@@ -233,6 +233,21 @@ def _wheel(
 def engine() -> side.Side:
     """Return the oracle side: v1 at the oracle commit, under its own venv."""
     return oracle.side(oracle.load(), 'oracle')
+
+
+@pytest.fixture
+def whole(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
+    """Return a list of ported commands that leaves v1 no case, and make runs read it.
+
+    The second side of a run then takes every case, as a whole engine
+    does, where the committed list would hand it the commands ported so
+    far.
+    """
+    commands = (*matrix.COMMANDS, merges.DRIVER)
+    listed = tmp_path / 'whole.toml'
+    listed.write_text(f'commands = {json.dumps(commands)}\n', encoding='utf-8')
+    monkeypatch.setattr(ported, 'PATH', listed)
+    return commands
 
 
 @pytest.fixture(scope='session')

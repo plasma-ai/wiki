@@ -65,7 +65,7 @@ def test_sample_draws_plain_pages_and_the_words_their_commands_read(
 
 
 def test_scoped_cases_run_on_a_folder_the_wiki_takes(tmp_path: pathlib.Path) -> None:
-    """The scoped cases run on a folder the wiki takes, and the refusals on one it refuses.
+    """The scoped cases run on a folder the wiki takes, the refusals on another.
 
     A folder with no index under a name the wiki takes no folder below
     runs five of the seven scoped commands and refuses two. Were the
@@ -91,7 +91,7 @@ def test_scoped_cases_run_on_a_folder_the_wiki_takes(tmp_path: pathlib.Path) -> 
     assert plain.scopes == ('alpha[', 'topic')
     assert (plain.refused, plain.scoped) == ((), None)
     assert matrix.sample(root, seed=0, refused=['absent[']) == plain
-    # the sample lists the refused folder, and draws the scoped word below the other
+    # the sample lists the refused folder, and draws its word below the other
     drawn = matrix.sample(root, seed=0, refused=['alpha[', 'absent['])
     assert drawn.refused == ('alpha[',)
     assert drawn.scoped in {'Heading', 'wrote', 'paragraphs'}

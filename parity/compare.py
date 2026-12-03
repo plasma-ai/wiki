@@ -35,6 +35,9 @@ class Record:
         view: The caches after the command.
         settings: The bytes of the wiki's settings file as the command
             found it; ``None`` for a tree that holds none.
+        side: Name of the side that ran the command: the run's own, or
+            the reference side where the run's side does not hold the
+            command.
 
     """
 
@@ -43,6 +46,7 @@ class Record:
     changes: Mapping[str, Optional[tuple]]
     view: View
     settings: Optional[bytes] = None
+    side: str = ''
 
 
 @dataclasses.dataclass(frozen=True)

@@ -90,11 +90,8 @@ def test_list_that_breaks_a_rule_is_refused(
     listed = ', '.join(f'"{entry}"' for entry in ENTRIES)
     path.write_text(f'commands = [{listed}]\n', encoding='utf-8')
     assert ported.load(path) == ENTRIES
-    assert [ported.command(entry) for entry in ENTRIES] == [
-        'read',
-        '--version',
-        'update',
-    ]
+    named = [ported.command(entry) for entry in ENTRIES]
+    assert named == ['read', '--version', 'update']
 
 
 @pytest.mark.parametrize(

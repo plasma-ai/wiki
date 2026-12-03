@@ -17,6 +17,8 @@ __all__ = []
 
 #: the names of the stages, in the order they run
 STAGES = ('pristine', 'query', 'write', 'full', 'cross')
+#: the commands the cases of a stage name
+COMMANDS = ('lint', 'update', 'map', 'search', 'match', 'read', 'new')
 
 # the exit codes a case allows: a command that must succeed; one that may
 # also report (issues, pending changes, no match); a search built to find

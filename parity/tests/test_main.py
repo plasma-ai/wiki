@@ -51,6 +51,8 @@ __all__ = [
     'test_keep_leaves_the_snapshot_and_every_tree',
     'test_matrix_command_passes_an_excused_command_only_when_told',
     'test_run_that_would_compare_nothing_is_refused',
+    'test_run_with_an_engine_says_how_much_the_engine_took',
+    'test_matrix_command_compares_v1_with_an_engine',
     'test_harness_error_exits_2',
     'test_oracle_check_tells_a_failed_check_from_a_run_that_cannot_start',
     'test_failed_selfcheck_keeps_its_streams_and_trees',
@@ -1199,7 +1201,9 @@ def test_fixtures_command_runs_the_families_on_v1_and_on_an_engine(
     matrix and then the family's own stages, or those alone for a family
     whose wiki ``update`` refuses. With no engine both sides are v1 under
     two hash seeds; with one, v1 is compared with it and with it on one
-    thread. Each family gets a result file, and the work folder is gone.
+    thread. The other build is a v1 side, which holds every command: it
+    takes every case, whatever the list of ported commands holds. Each
+    family gets a result file, and the work folder is gone.
     """
     out = tmp_path / 'out'
     work = tmp_path / 'work'
@@ -1226,6 +1230,9 @@ def test_fixtures_command_runs_the_families_on_v1_and_on_an_engine(
         assert stage['runs'] == runs
         assert stage['differences'] == []
         assert all(len(case['runs']) == len(runs) for case in stage['cases'])
+        assert 'engine' not in stage
+        for case in stage['cases']:
+            assert [run['side'] for run in case['runs'].values()] == runs
     assert stages['nested'] == ['fixture']
     if 'control' in stages:
         assert stages['control'][:5] == list(matrix.STAGES)
@@ -1234,10 +1241,111 @@ def test_fixtures_command_runs_the_families_on_v1_and_on_an_engine(
 
 
 @_needs_git
+@pytest.mark.parametrize(
+    argnames=('commands', 'code'),
+    argvalues=[(['read', 'update --check'], 0), (['new'], 1), (['--version'], 2)],
+    ids=['some cases', 'no case', 'no command'],
+)
+def test_run_with_an_engine_says_how_much_the_engine_took(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    commands: list[str],
+    code: int,
+) -> None:
+    """A run with an engine prints how many cases of each stage the engine took.
+
+    An engine holds the ported commands alone, and v1 runs every other
+    case on its clone, so a run can pass while it compares little. Each
+    stage therefore says how many of its cases went to the engine, and the
+    result file names the ones that did not. A stage in which the engine
+    took none says that nothing was compared, and a family on which it
+    took no case at all fails the run: with ``new`` alone ported, the
+    family's stage holds no case of the engine's. A list that names no
+    command of the matrix would reach the engine with no case of any
+    family, and the run is refused before it writes one.
+    """
+    listed = tmp_path / 'ported.toml'
+    listed.write_text(f'commands = {json.dumps(commands)}\n', encoding='utf-8')
+    monkeypatch.setattr(ported, 'PATH', listed)
+    out = tmp_path / 'out'
+    argv = ['fixtures', '--family', 'nested', '--engine', 'engine']
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}']
+    argv += ['--work', f'{tmp_path / "work"}', '--out', f'{out}', '--now', NOW]
+    if code == 2:
+        with pytest.raises(SystemExit) as raised:
+            cli.main(argv)
+        assert raised.value.code == 2
+        assert 'lists none of the commands lint, update' in capsys.readouterr().err
+        assert not out.exists()
+        return
+    assert cli.main(argv) == code
+    lines = capsys.readouterr().out.splitlines()
+    document = json.loads((out / 'nested.json').read_text(encoding='utf-8'))
+    (stage,) = document['stages']
+    cases = len(stage['cases'])
+    ran = [case['runs']['engine']['side'] for case in stage['cases']]
+    took = ran.count('engine')
+    assert document['ported'] == commands
+    assert stage['engine']['took'] == took
+    assert len(stage['engine']['left']) == cases - took
+    assert 'nested: 0 differences' in lines
+    if code == 0:
+        assert took
+        assert lines[-1] == f'  fixture: engine took {took} of {cases} cases'
+    else:
+        idle = f'  fixture: not compared: engine took none of {cases} cases'
+        assert lines[-2:] == [idle, '  unused: side engine took no case']
+
+
+@_needs_git
+def test_matrix_command_compares_v1_with_an_engine(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``matrix --engine`` compares v1 with an engine that holds the ported commands.
+
+    ``--a`` and ``--b`` name two whole sides. ``--engine`` names a second
+    engine in their place: the runs are v1, the engine and the engine on
+    one thread, the engine takes the cases of the ported commands, and the
+    command prints how many. Both forms at once, and neither, are refused
+    before anything is snapshotted.
+    """
+    listed = tmp_path / 'ported.toml'
+    listed.write_text('commands = ["update --check"]\n', encoding='utf-8')
+    monkeypatch.setattr(ported, 'PATH', listed)
+    corpora = _corpora_file(tmp_path, corpus)
+    out = tmp_path / 'out'
+    argv = ['matrix', '--corpora', f'{corpora}', '--stage', 'full']
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}']
+    argv += ['--work', f'{tmp_path / "work"}', '--out', f'{out}', '--now', NOW]
+    assert cli.main([*argv, '--engine', 'engine']) == 0
+    lines = capsys.readouterr().out.splitlines()
+    ended = ['example: 0 differences', '  full: engine took 1 of 2 cases']
+    assert lines[-2:] == ended
+    document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
+    (stage,) = document['stages']
+    assert stage['runs'] == ['oracle', 'engine', 'engine on one thread']
+    assert stage['engine'] == {'took': 1, 'left': ['update --full']}
+    for extra in (['--engine', 'engine', '--a', 'oracle'], ['--a', 'oracle'], []):
+        with pytest.raises(SystemExit) as raised:
+            cli.main([*argv, *extra])
+        assert raised.value.code == 2
+    errors = capsys.readouterr().err
+    assert 'in place of --a, --b and --registered' in errors
+    assert errors.count('matrix takes --a and --b, or --engine in their place') == 2
+
+
+@_needs_git
 def test_failed_family_keeps_its_streams_and_its_checkouts(
     tmp_path: pathlib.Path,
     engine: side.Side,
     capsys: pytest.CaptureFixture[str],
+    whole: tuple[str, ...],
 ) -> None:
     """A family that shows a difference fails the run and leaves it to be read.
 
@@ -1280,6 +1388,7 @@ def test_difference_at_a_path_that_is_not_utf8_is_listed(
     tmp_path: pathlib.Path,
     engine: side.Side,
     capsys: pytest.CaptureFixture[str],
+    whole: tuple[str, ...],
 ) -> None:
     """A difference at a path no stream can print is listed, byte by escape.
 
@@ -1470,6 +1579,7 @@ def test_failed_perturbation_keeps_its_result_and_its_streams(
     tmp_path: pathlib.Path,
     engine: side.Side,
     capsys: pytest.CaptureFixture[str],
+    whole: tuple[str, ...],
 ) -> None:
     """A tree that differs under a seed fails the loop and leaves it to be read.
 

@@ -205,6 +205,7 @@ def run(
     now: str,
     loop: bool,
     second: bool,
+    commands: Optional[Sequence[str]] = None,
 ) -> Trial:
     """Perturb ``corpus`` under ``seed``, run its stages and hold it to its kinds.
 
@@ -221,6 +222,10 @@ def run(
             checkout it was taken from may move on.
         second: Whether a side is a second engine, so that what the
             registry excuses passes.
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them, where the later sides are an engine that holds only
+            those (see :func:`parity.runner.run`). A trial in which the
+            engine took no case has a finding.
 
     Returns:
         What the trial found.
@@ -234,10 +239,15 @@ def run(
     started = time.monotonic()
     folder = work / corpus.label / f'{seed}'
     plan, done = prepare(corpus, work=folder, seed=seed, loop=loop)
-    result = runner.run(plan, sides, now=now)
-    reference, *_ = sides
+    result = runner.run(plan, sides, now=now, commands=commands)
+    reference, *engines = sides
     findings, shown = check(plan, done, reference, now=now)
     findings.extend(unfound(done, result.report))
+    # a trial in which the engine ran nothing compared v1 with itself
+    stages = result.report['stages'] if commands is not None else ()
+    if stages and not any(stage['engine']['took'] for stage in stages):
+        subject = f'{corpus.label} seed {seed}: side {engines[0].name}'
+        findings.append(Finding('unused', subject, 'it took no case'))
     failed = bool(result.differences or findings or (result.excused and not second))
     if loop or not failed:
         runner.discard(plan)

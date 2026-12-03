@@ -19,9 +19,9 @@ python -m parity oracle ensure
 # hold the oracle file level with v1
 python -m parity oracle check
 
-# compare two sides over the matrix
-python -m parity matrix --a NAME --b NAME [--registered] [--sides SIDES] \
-    --corpora CORPORA --work DIR --out DIR
+# compare two sides over the matrix, or v1 with a second engine
+python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME} \
+    [--sides SIDES] --corpora CORPORA --work DIR --out DIR
 
 # check the harness itself with one side
 python -m parity selfcheck --side NAME [--sides SIDES] \
@@ -93,10 +93,15 @@ and `--keep`, which leaves the snapshot and every tree in the work folder.
 
 The three commands exit 0 when every result is the expected one and 1 otherwise.
 For `matrix` that is no difference, and no command the registry excuses unless
-`--registered` is given (Registry, Second engine). A run that would compare
-nothing exits 2 with a message, before it snapshots anything: a corpora file
-with no corpus, an unknown corpus label, stage name or side name, the same side
-named as `--a` and `--b`, a sides or corpora file whose values have the wrong
+`--registered` or `--engine` is given (Registry, Second engine). `--a` and `--b`
+name two whole sides, each of which runs every case. `--engine` names a second
+engine in their place: it is compared against v1 on the cases of the ported
+commands, and once more on one thread (Partial Engine, below). A run that would
+compare nothing exits 2 with a message, before it snapshots anything: a corpora
+file with no corpus, an unknown corpus label, stage name or side name, the same
+side named as `--a` and `--b`, `--engine` beside `--a`, `--b` or `--registered`,
+neither form, an `--engine` that is the v1 side itself or that no ported command
+of the matrix would reach, a sides or corpora file whose values have the wrong
 shape, a `--now` that is not an instant in the form `WIKI_FREEZE_TIME` takes, a
 checkout or a work folder the harness refuses (see Snapshots), a side or a
 `describe` command that cannot be started, a side whose `--version` fails or
@@ -155,10 +160,12 @@ argv, variables, identity, reported version and description, for the Rust side
 the paths that differ from its commit (`dirty`), the status of every registry
 entry, the sample, for every stage how many commands of each run ended with each
 exit code, which searches found nothing and which commands a registry entry
-excused, and for every case the exit code, the size and sha256 of both streams,
-and the touched count on every run. `matrix` saves the streams of a case under
-`<out>/<label>/<stage>/` when they differ, an excused case included, and
-`selfcheck` and `registry` save those of a failed check under
+excused, and for every case the side that ran it, the exit code, the size and
+sha256 of both streams, and the touched count on every run. A run with a second
+engine also records the ported commands, and for every stage how many cases the
+engine took and which it left to v1 (Partial Engine). `matrix` saves the streams
+of a case under `<out>/<label>/<stage>/` when they differ, an excused case
+included, and `selfcheck` and `registry` save those of a failed check under
 `<out>/<label>/<check>/<stage>/`. `selfcheck` and `registry` both write
 `<out>/<label>.json`, so each takes an `--out` folder of its own. Result files
 hold corpus paths and text, so they stay outside the repository too.
@@ -308,10 +315,11 @@ findings and its seconds. What each command of an installer printed is saved
 under `<out>/contracts/<check>/`.
 
 The sections below are the rules of the harness, one part each: the oracle,
-sides, snapshots, comparison, caches, the matrix, the fixture families, the
-perturbation, the merge history, the interpreters run, the registry, the
-self-check, the CLI suite, the replay, with the account a whole replay gives of
-v1's tests and kinds, the gates, the container, and the contracts.
+sides, snapshots, comparison, caches, the matrix, the partial engine, the
+fixture families, the perturbation, the merge history, the interpreters run, the
+registry, the self-check, the CLI suite, the replay, with the account a whole
+replay gives of v1's tests and kinds, the gates, the container, and the
+contracts.
 
 ## Oracle
 
@@ -696,6 +704,48 @@ has five stages:
   The draw finds no refused folder by itself; a perturbation names the folders
   it adds that way (Perturbation, Names).
 
+## Partial Engine
+
+A second engine arrives one command at a time. `--engine NAME` in `matrix`,
+`fixtures`, `perturb` and `merges` names a side that holds the ported commands
+alone (CLI Suite, Ported Commands), and the harness hands it no other.
+
+- **Routing.** A case goes to the engine when an entry of the ported commands
+  takes its wiki arguments, by the dispatcher's rule (CLI Suite, Dispatcher):
+  with `update --check` listed, `update --check --full` is the engine's and
+  `update --full` is not. v1, the run's first side, runs every other case on the
+  engine's own clone, under v1's own variables, notice rule and identity. So the
+  tree and the caches a later case of the engine reads are those v1 left there,
+  as on a wiki where the commands of both versions are in use.
+- **Compared.** Every case is compared as before: the engine's run against v1's,
+  by the rules of Comparison and Caches. A case v1 ran on both clones is v1
+  against itself; it shows a difference where an earlier case of the engine left
+  another tree or another cache than v1's.
+- **One thread.** The run of the engine on one thread is a partial run too.
+- **Counts.** The result file names, for every case of every run, the side that
+  ran it; for every stage, how many cases the engine took (`took`) and the cases
+  it left to v1 (`left`); and the ported commands the run read. The run prints
+  one line for each stage, `<stage>: <engine> took 5 of 14 cases`. A stage in
+  which the engine took no case is printed as
+  `<stage>: not compared: <engine> took none of 14 cases`: every side ran v1
+  there. A loop of the perturbation prints these lines once, summed over its
+  trees and seeds.
+- **Unused.** A corpus, a family or a perturbed tree on which the engine took no
+  case at all proved nothing about it. The run prints `unused` for it and exits
+  1, as the CLI suite does for a side no test called.
+- **Nothing ported.** A run exits 2, before it writes anything, when the list
+  names none of the commands its cases name: `lint`, `update`, `map`, `search`,
+  `match`, `read` and `new` for the matrix, the fixture families and the
+  perturbation; `_merge` and `update` for the merge history.
+- **Whole sides.** The list is read for `--engine` alone. `matrix --a --b`, the
+  self-check, the registry check and the interpreters run hand each side every
+  case. So does an `--engine` that is a v1 side of `parity/oracle.toml`, such as
+  `alt`: it holds every command of v1, the list states what the port holds, and
+  such a run records no list and prints no count.
+- **Cost.** An engine's run takes v1's time for every case the engine does not
+  hold, on each of its two runs, so a partial run costs more than a run of v1
+  against itself until most commands are ported.
+
 ## Fixture Families
 
 A fixture family is a checkout the harness writes from nothing: a small wiki
@@ -738,7 +788,8 @@ writes the families and runs each as a corpus. The generator is
 - **Sides.** With no `--engine` both sides are v1, under `PYTHONHASHSEED=1` and
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run, as in
   the self-check. With one, the runs are v1, the engine, and the engine with
-  `WIKI_THREADS=1`, and what the registry excuses passes.
+  `WIKI_THREADS=1`, the engine takes the cases of the ported commands (Partial
+  Engine), and what the registry excuses passes.
 
 | Family           | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -869,8 +920,10 @@ edits is what the run compares.
   an error can be run again.
 - **Sides.** With no `--engine` both sides are v1, under `PYTHONHASHSEED=1` and
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
-  one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, and
-  what the registry excuses passes.
+  one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, the
+  engine takes the cases of the ported commands (Partial Engine), and what the
+  registry excuses passes. A tree on which the engine took no case under a seed
+  has an `unused` finding.
 
 | Stage        | Tree                                         | Commands                                                                                                                                                                                                                                                                                    |
 | ------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1028,6 +1081,17 @@ replay is `parity/merges.py`.
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
   one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, and
   what the registry excuses passes.
+- **Partial engine.** An engine holds the ported commands alone (Partial
+  Engine), and a pass of it is v1's wherever it holds none. The merge's one case
+  names the driver's command, `_merge`: until the list holds it, the driver git
+  calls in the engine's pass is v1's, registered under v1's command line and run
+  under v1's variables, and its identity records are v1's. Of a wiki's three
+  commands the engine runs those an entry takes. With `update --check` listed
+  and `update` not, v1's driver makes each merge, the engine's two dry runs are
+  compared with v1's on the merged tree and on the tree v1's `update` left, and
+  that `update` is v1's on every pass. A history's summary line says how many
+  cases the engine took of those its merges ran, and a run in which it took none
+  of any exits 1.
 - **Workers.** `--jobs N` replays that many merges at once, each worker a
   process with one repository. A worker takes up to eight merges at a time,
   neighbors in the history, since the tree of a merge is close to the tree of
@@ -1056,11 +1120,12 @@ result file.
   the path the merge ran at, and the wiki roots of the history. Of the harness:
   a digest of the files that make a pass and an entry, which `parity/merges.py`
   lists: the replay itself, the run and the launcher of a side, the git calls,
-  the manifest, the cache view, the folders of a slot, and the classes an entry
-  holds. So a merge commit on the branch v1 lives on, a change to its docs or a
-  release that only moves the version keeps every entry; a change to an engine
-  file, to a package pin or to one of those harness files leaves none, and the
-  next run replays every merge on v1.
+  the manifest, the cache view, the routing rule of the ported commands, the
+  folders of a slot, and the classes an entry holds. So a merge commit on the
+  branch v1 lives on, a change to its docs or a release that only moves the
+  version keeps every entry; a change to an engine file, to a package pin or to
+  one of those harness files leaves none, and the next run replays every merge
+  on v1.
 - **v1 alone.** A run with no `--engine` does not replay a merge the cache
   holds: its row comes from the entry and says `cached`. A merge it replays is
   stored when the two sides show no difference and no excused command. Only this
@@ -1210,8 +1275,8 @@ tests = []
   from v1. Two builds of v1 have nothing registered between them: the alt side
   against the oracle, or one release against the next. A `matrix` run therefore
   fails on a command the registry excuses, and lists it as `registered`, unless
-  `--registered` says that side `b` is a second engine. The self-check and its
-  doctored checks run one engine and fail the same way.
+  `--registered` says that side `b` is a second engine, or `--engine` names one.
+  The self-check and its doctored checks run one engine and fail the same way.
 - **Release.** `python -m parity registry --release` also exits 1 while an entry
   is proposed, or names no test where tests check it. Without `--release` the
   command prints the same lines and they do not fail it.
@@ -1478,8 +1543,9 @@ caller's streams, signals and exit code are the side's own.
   takes (Ported Commands, Entries) goes to the second engine. Every other call
   goes to v1, a call with no argument included. With no second engine every call
   goes to v1. The rule is one function, `takes` of `parity/ported.py`, which the
-  replay's selection calls too; the executable states the same rule in shell,
-  and a test holds the two to one table of calls.
+  replay's selection, the matrix and the merge replay call too (Partial Engine);
+  the executable states the same rule in shell, and a test holds the two to one
+  table of calls.
 - **Sides.** A call runs under the caller's environment with the side's own
   variables set over it. A side with no identity gets no `WIKI_TRACE`.
 - **Notes.** Before it hands a call on, the dispatcher appends one line of JSON
@@ -2107,25 +2173,25 @@ an output folder and a log below the gate's.
   that passed removes its work folder; one that did not leaves the trees its
   steps kept.
 
-| Layer                   | Part         | Gate                  | Command                                                             |
-| ----------------------- | ------------ | --------------------- | ------------------------------------------------------------------- |
-| `oracle`                | `oracle`     | both                  | `oracle check`                                                      |
-| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus                   |
-| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                              |
-| `replay`                | `self-check` | full                  | `replay`                                                            |
-| `probe`                 | `self-check` | full                  | `probe --corpora`                                                   |
-| `fixtures`              | `self-check` | full                  | `fixtures`                                                          |
-| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                            |
-| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh`      |
-| `merges-sample`         | `self-check` | full                  | `merges --sample`, with no cache                                    |
-| `matrix`                | `corpora`    | both, with an engine  | `matrix --a oracle --b ENGINE --registered`, a step for each corpus |
-| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                                 |
-| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus                   |
-| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora             |
-| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                          |
-| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`                    |
-| `merges`                | `history`    | both                  | `merges --cache`                                                    |
-| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                           |
+| Layer                   | Part         | Gate                  | Command                                                        |
+| ----------------------- | ------------ | --------------------- | -------------------------------------------------------------- |
+| `oracle`                | `oracle`     | both                  | `oracle check`                                                 |
+| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus              |
+| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                         |
+| `replay`                | `self-check` | full                  | `replay`                                                       |
+| `probe`                 | `self-check` | full                  | `probe --corpora`                                              |
+| `fixtures`              | `self-check` | full                  | `fixtures`                                                     |
+| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                       |
+| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh` |
+| `merges-sample`         | `self-check` | full                  | `merges --sample`, with no cache                               |
+| `matrix`                | `corpora`    | both, with an engine  | `matrix --engine ENGINE`, a step for each corpus               |
+| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                            |
+| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus              |
+| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora        |
+| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                     |
+| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`               |
+| `merges`                | `history`    | both                  | `merges --cache`                                               |
+| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                      |
 
 The cache of the merge history is keyed on the path a merge ran at. Every step
 of a gate that replays merges is therefore handed one folder, `--at <work>/at`,
