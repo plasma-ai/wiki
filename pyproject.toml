@@ -57,6 +57,7 @@ test = [
     "pytest-cov",
     "pytest-xdist",
     "packaging",
+    "tzdata",
 ]
 type = [
     "pyright",

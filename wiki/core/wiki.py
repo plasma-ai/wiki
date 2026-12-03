@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import difflib
+import errno
 import functools
 import hashlib
 import http.client
@@ -19,6 +20,8 @@ import tempfile
 import unicodedata
 import urllib.request
 import zoneinfo
+import zoneinfo._common
+import zoneinfo._tzpath
 from collections.abc import Iterable, Iterator
 from typing import Any, Optional
 
@@ -36,7 +39,7 @@ from wiki.constants import (
 from wiki.exceptions import PageDecodeError, _PluginChecksumError
 from wiki.typing import Link, PathLike
 
-from . import _obsidian, _search, format
+from . import _obsidian, _search, _tzif, format
 from ._obsidian import (
     _APP_DEFAULTS,
     _BUNDLED_PLUGIN_ASSETS,
@@ -489,12 +492,7 @@ class Wiki:
                 f' {_as_json(timezone)} in {WIKI_SETTINGS}.'
             )
         if timezone:
-            try:
-                timezone = zoneinfo.ZoneInfo(timezone)
-            except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
-                raise ValueError(
-                    f'Unknown timestamp.timezone {timezone!r} in {WIKI_SETTINGS}.'
-                ) from e
+            timezone = _timestamp_zone(timezone)
         else:
             timezone = dt.UTC
         # an authored format reads back the stamp it writes, or lint fails
@@ -7702,6 +7700,49 @@ def _now(zone: dt.tzinfo) -> dt.datetime:
     if pinned is None:
         return dt.datetime.now(zone)
     return pinned.astimezone(zone)
+
+
+def _timestamp_zone(key: str) -> zoneinfo.ZoneInfo:
+    """Return the zone ``timestamp.timezone`` names, if its zone file can write stamps.
+
+    The file is the one ``zoneinfo.ZoneInfo(key)`` reads, judged by
+    :func:`_tzif.refusal` before ``zoneinfo`` reads it.
+
+    Raises:
+        ValueError: If ``zoneinfo`` finds no zone file for ``key``, or the
+            file does not read or cannot write stamps.
+
+    """
+    unknown = f'Unknown timestamp.timezone {key!r} in {WIKI_SETTINGS}.'
+    # NOTE: zoneinfo finds a key's file on its search path and then in the
+    #   tzdata package, through these two functions alone, and exposes no
+    #   public way to find it, so the file judged is the one ZoneInfo reads
+    try:
+        path = zoneinfo._tzpath.find_tzfile(key)
+        if path is None:
+            with zoneinfo._common.load_tzdata(key) as stream:
+                data = stream.read()
+        else:
+            data = pathlib.Path(path).read_bytes()
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
+        raise ValueError(unknown) from e
+    except OSError as e:
+        # a folder, or a name too long for a file, holds no zone, though
+        # zoneinfo's lookup in the tzdata package raises an OSError for it
+        if isinstance(e, IsADirectoryError) or (e.errno == errno.ENAMETOOLONG):
+            raise ValueError(unknown) from e
+        reason = f'it cannot be read: {e.strerror}'
+    else:
+        reason = _tzif.refusal(data)
+    if reason is not None:
+        raise ValueError(
+            f'timestamp.timezone {key!r} names a zone file that cannot be used'
+            f' ({reason}) in {WIKI_SETTINGS}.'
+        )
+    try:
+        return zoneinfo.ZoneInfo(key)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
+        raise ValueError(unknown) from e
 
 
 def _encloses_wiki_error(nested: pathlib.Path) -> ValueError:
