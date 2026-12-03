@@ -138,6 +138,7 @@ def _cut_in_second_header(data: bytes) -> bytes:
     argvalues=[
         # zoneinfo finds no TZif data
         (b'Not a zone file.\n', 'it holds no TZif data'),
+        (b'', 'it holds no TZif data'),
         (_tzif(version=b'x'), 'it holds no TZif data'),
         (_tzif(later=b'x'), 'it holds no TZif data'),
         # zoneinfo reads another block or footer than RFC 8536
@@ -147,6 +148,8 @@ def _cut_in_second_header(data: bytes) -> bytes:
             'it holds a footer rule after a header of a version below 2',
         ),
         # the strict reader refuses the data
+        (b'TZif', 'it is cut short'),
+        (b'TZ', 'it is cut short'),
         (_CLEAN[:30], 'it is cut short'),
         (_cut_in_first_block(_CLEAN), 'it is cut short'),
         (_cut_before_second_version(_CLEAN), 'it is cut short'),
@@ -415,10 +418,13 @@ def _cut_in_second_header(data: bytes) -> bytes:
     ],
     ids=[
         'no-tzif-data',
+        'empty',
         'version-not-a-digit',
         'second-version-not-a-digit',
         'version-one',
         'version-below',
+        'cut-before-the-version-byte',
+        'cut-in-the-magic',
         'cut-in-its-header',
         'cut-in-its-first-block',
         'cut-before-the-second-version-byte',

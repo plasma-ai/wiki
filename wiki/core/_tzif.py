@@ -216,9 +216,11 @@ def _check_headers(data: bytes) -> None:
     second block, and the footer after it where the second header is of
     version 2 or later. RFC 8536 reads the first block for a NUL byte
     alone, and the footer after the second block whatever its version.
-    Data that ends before the version byte of the second header is cut
-    short.
+    Data that begins as a TZif header begins, and ends before the version
+    byte of either header, is cut short.
     """
+    if data and b'TZif'.startswith(data):
+        raise _Unusable(_SHORT)
     first = _version(data, 0)
     if first is None:
         raise _Unusable(_NO_DATA)
