@@ -21,8 +21,6 @@ pub(crate) struct Interrupt {
     received: Arc<AtomicBool>,
     /// The number of the signal that arrived, or zero.
     signal: Arc<AtomicUsize>,
-    /// Whether the signals are watched already.
-    watching: AtomicBool,
 }
 
 impl Interrupt {
@@ -31,18 +29,14 @@ impl Interrupt {
         Self {
             received: Arc::new(AtomicBool::new(false)),
             signal: Arc::new(AtomicUsize::new(0)),
-            watching: AtomicBool::new(false),
         }
     }
 
     /// Makes SIGINT and SIGTERM set this record instead of ending the process.
     ///
-    /// A second signal ends the process at once. A second call does nothing:
+    /// A second signal ends the process at once. It is called once a run:
     /// registered twice, the actions would end the process on the first signal.
     pub(crate) fn watch(&self) -> io::Result<()> {
-        if self.watching.swap(true, Ordering::Relaxed) {
-            return Ok(());
-        }
         for signal in [SIGINT, SIGTERM] {
             // NOTE: the conditional action goes first. Registered after the
             // flag, it would end the process on the first signal.

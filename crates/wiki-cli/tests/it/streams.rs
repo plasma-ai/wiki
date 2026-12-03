@@ -73,6 +73,53 @@ fn a_closed_stderr_ends_the_run_silently() -> TestResult {
     Ok(())
 }
 
+/// Checks that what the parser answers itself, or the line of a failure,
+/// that meets a closed pipe ends the run with exit 1 and nothing else, as
+/// v1's parser ends it.
+#[test]
+fn a_closed_pipe_outside_a_command_exits_1() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for (args, freeze_time) in [
+        (&["--version"][..], ""),
+        (&["--help"], ""),
+        (&["install"], "now"),
+    ] {
+        let (reader, writer) = io::pipe()?;
+        drop(reader);
+        let mut command = sandbox.command(args);
+        command.env("WIKI_FREEZE_TIME", freeze_time);
+        if freeze_time.is_empty() {
+            command.stdout(writer);
+        } else {
+            command.stderr(writer);
+        }
+        let output = command.output()?;
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{args:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a write to stdout that fails for another reason than a closed
+/// pipe is the run's failure, with the text of v1's `OSError`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_to_stdout_is_an_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["install", "--project"]);
+    command.stdout(fs::File::create("/dev/full")?);
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "Error: [Errno 28] No space left on device\n"
+    );
+    Ok(())
+}
+
 /// Checks that the bytes a command prints reach a pipe as they are, escape
 /// sequences and control characters included, whatever the environment says
 /// of color and of the terminal.
