@@ -3153,8 +3153,9 @@ SCALAR = Kind(name='scalar', draw=scalar)
 #: of a row with the lines that go on with it, and the rows an index is
 #: written with, each also taken from every index of a corpus, cut from it;
 #: the delimiter of an index, v1's own in a corpus case, and v1's flag that
-#: repairs a row, which every caller of v1 sets; and the text of a page and the lines of a file, an index
-#: of a corpus each
+#: repairs a row, which every caller of v1 sets; and the text of a page and
+#: the lines of a file, an index of a corpus each, or a page where the run
+#: reads them
 INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
 INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
 DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)
@@ -3162,7 +3163,13 @@ LINKS = Kind(name='links', draw=links, pool=INDEXES, cut=cut_links)
 DELIMITER = Kind(name='delimiter', draw=delimiter, fixed=_INDEX_DELIMITER)
 REPAIR = Kind(name='repair', draw=always, fixed=True)
 PAGE = Kind(name='page', draw=page, pool=INDEXES, wider=PAGES)
-FILE_LINES = Kind(name='file lines', draw=file_lines, pool=INDEXES, cut=cut_file)
+FILE_LINES = Kind(
+    name='file lines',
+    draw=file_lines,
+    pool=INDEXES,
+    wider=PAGES,
+    cut=cut_file,
+)
 #: the text of a page as the masks, the first heading and the scans of lint
 #: read it, an index of a corpus each, or a page where the run reads them,
 #: which a scan and the masks after the first take as v1's masks make it,

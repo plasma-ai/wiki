@@ -59,6 +59,7 @@ __all__ = [
     'test_pattern_is_held_to_what_re_finds_with_its_text',
     'test_pattern_that_finds_otherwise_shows_the_case',
     'test_pattern_answer_is_held_to_its_listing_and_its_template',
+    'test_pattern_built_in_another_form_is_held_to_v1s_text',
     'test_pattern_is_put_to_the_operations_v1_calls_alone',
     'test_pattern_no_drawn_case_reaches_is_a_finding',
     'test_template_is_built_from_the_pieces_of_the_format_map',
@@ -1928,12 +1929,13 @@ def test_text_of_a_page_is_every_page_where_the_run_reads_them(
 ) -> None:
     """A parameter that takes a page's text is given every page where the run reads them, and the indexes otherwise.
 
-    The text of an index is no page's text for its other readers, which
-    take the indexes either way.
+    So is one that takes the lines of a file. The text of an index is no
+    page's text for its other readers, which take the indexes either way.
     """
     parameters = {
         'parse_page': {'text': inputs.PAGE},
         'mask_code': {'text': inputs.MARKDOWN},
+        'extract_frontmatter': {'lines': inputs.FILE_LINES},
         'parse_index': {'text': inputs.INDEX, 'delimiter': inputs.LINE},
     }
     second = _engine(tmp_path, engine, named, listed=list(parameters))
@@ -1950,7 +1952,8 @@ def test_text_of_a_page_is_every_page_where_the_run_reads_them(
     assert (result.findings, result.differences) == ((), ())
     functions = result.report['functions']
     corpus = {name: tally['cases'][probe.CORPUS] for name, tally in functions.items()}
-    assert corpus == {'parse_page': paged, 'mask_code': paged, 'parse_index': 2}
+    read = dict.fromkeys(('parse_page', 'mask_code', 'extract_frontmatter'), paged)
+    assert corpus == {**read, 'parse_index': 2}
     assert result.report['corpora']['small']['pages'] == (paged if pages else 0)
 
 

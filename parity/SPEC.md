@@ -3085,8 +3085,9 @@ turns on something its arguments do not hold shows as a difference.
   the block the reference side cuts from each file, and `indexes` the text of
   each `_index.md`. With `--pages`, `pages` holds the text of every file, and a
   kind that takes the text of a page (`wider`), as `parse_page`, `body_words`,
-  the masks and the scans of `lint` do, takes it in place of `indexes`; the full
-  gate passes it (Gates), and any other run reads the indexes alone, a pool a
+  the masks and the scans of `lint` do, or the lines of a file, as
+  `extract_frontmatter` does, takes it in place of `indexes`; the full gate
+  passes it (Gates), and any other run reads the indexes alone, a pool a
   fraction the size. `--pages` with no `--corpora` exits 2. A kind may cut each
   value of its pool into the parts its parameter takes, such as the lines of a
   block or its fields: the parameter is then given every distinct part of the
