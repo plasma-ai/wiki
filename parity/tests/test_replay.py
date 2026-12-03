@@ -60,6 +60,7 @@ __all__ = [
     'test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side',
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
+    'test_entry_with_a_flag_takes_the_calls_that_pass_it',
     'test_side_that_leaves_another_tree_is_a_difference',
     'test_registry_entry_excuses_nothing_between_two_builds_of_v1',
     'test_doctored_replay_is_reported',
@@ -1411,6 +1412,32 @@ def test_second_engine_takes_the_calls_of_the_ported_commands(
     assert {(found.run, found.aspect) for found in result.differences} == {
         ('marked on one thread', 'stdout')
     }
+
+
+def test_entry_with_a_flag_takes_the_calls_that_pass_it(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+) -> None:
+    """An entry with a flag takes the calls of its command that pass the flag.
+
+    With ``update --check`` listed, the dry run is replayed on the engine
+    and the update that writes is not, though both are calls of
+    ``update``. A call no command line states has no flag to read: it
+    counts for its command, so it stays a finding of the replay.
+    """
+    core = _REPO + _STAMP.removeprefix(_HEAD)
+    recording = _record(tmp_path, engine, core=core)
+    assert recording.tests.report['counts']['outcomes'] == {'passed': 2}
+    other = oracle.side(oracle.load(), 'alt')
+    sides = [engine, other, replay.threaded(other)]
+    result = replay.run(recording, sides, commands=['update --check'], second=True)
+    assert result.differences == ()
+    found = [(finding.kind, finding.subject) for finding in result.findings]
+    assert found == [('unformed', 'tests/test_core/test_calls.py::test_stamp')]
+    counts = {'calls': 2, 'replayed': 1, 'unformed': 1, 'unfaithful': 0}
+    assert result.report['counts']['commands'] == {'core update': counts}
+    (formed,) = [row['argv'] for row in result.report['calls'] if not row['unformed']]
+    assert '--check' in formed
 
 
 def test_side_that_leaves_another_tree_is_a_difference(
