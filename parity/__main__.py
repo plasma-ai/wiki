@@ -2475,9 +2475,9 @@ def _matrix(
     """Run the matrix on one corpus and save the streams that differ.
 
     The run passes with no difference, and with no excused command unless
-    ``--registered`` lets the registry's differences pass or the second
-    side is an engine, which takes the cases of ``commands``. A run in
-    which the engine took no case does not pass.
+    ``--registered`` or ``--engine`` says the second side is an engine. An
+    engine takes the cases of ``commands``, and a run in which it took no
+    case does not pass.
     """
     plan = runner.prepare(corpus, work=work, seed=options.seed)
     result = runner.run(
@@ -2503,7 +2503,7 @@ def _matrix(
         print(f'  registered: {line}')
     for name in _no_hits(result.report):
         print(f'  found nothing: {name}')
-    second = options.registered or (commands is not None)
+    second = options.registered or (options.engine is not None)
     passed = (not result.differences) and (second or not result.excused)
     # print how much of each stage the engine took
     if commands is not None:

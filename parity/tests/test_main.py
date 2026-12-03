@@ -331,16 +331,22 @@ def test_keep_leaves_the_snapshot_and_every_tree(
 
 @_needs_git
 @pytest.mark.parametrize(
-    argnames=('options', 'code'),
-    argvalues=[([], 1), (['--registered'], 0)],
-    ids=['two builds of v1', 'second engine'],
+    argnames=('options', 'second', 'code'),
+    argvalues=[
+        (['--a', 'oracle', '--b', 'worded'], 'worded', 1),
+        (['--a', 'oracle', '--b', 'worded', '--registered'], 'worded', 0),
+        (['--engine', 'alt'], 'alt', 0),
+    ],
+    ids=['two builds of v1', 'second engine', 'v1 side as the engine'],
 )
 def test_matrix_command_passes_an_excused_command_only_when_told(
     tmp_path: pathlib.Path,
     corpus: runner.Corpus,
     engine: side.Side,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     options: list[str],
+    second: str,
     code: int,
 ) -> None:
     """A difference the registry lists passes only against a second engine.
@@ -348,25 +354,35 @@ def test_matrix_command_passes_an_excused_command_only_when_told(
     The second side words the text of an invalid pattern its own way, which
     the registry excuses in a second engine. Between two builds of v1
     nothing is registered, so the command lists the excused command and
-    exits 1, and exits 0 only where ``--registered`` says what the second
-    side is.
+    exits 1, and exits 0 only where ``--registered`` or ``--engine`` says
+    what the second side is. A v1 side of the oracle file named as the
+    engine takes every case, and is held as any other engine is.
     """
     sides = tmp_path / 'sides.toml'
     worded = [sys.executable, '-c', WORDED, *engine.argv]
     sides.write_text(f'[worded]\nargv = {json.dumps(worded)}\n', encoding='utf-8')
+    # the alt side words the pattern as the second side does
+    alt = dataclasses.replace(engine, name='alt', argv=tuple(worded))
+    built = oracle.side
+
+    def named_side(named: oracle.Oracle, name: str) -> side.Side:
+        """Return the v1 side ``name`` of the oracle file, the alt side worded."""
+        return alt if name == 'alt' else built(named, name)
+
+    monkeypatch.setattr(oracle, 'side', named_side)
     corpora = _corpora_file(tmp_path, corpus)
     out = tmp_path / 'out'
     work = tmp_path / 'work'
     argv = [
         'matrix',
-        *('--sides', f'{sides}', '--a', 'oracle', '--b', 'worded'),
+        *('--sides', f'{sides}'),
         *('--corpora', f'{corpora}', '--stage', 'query'),
         *('--work', f'{work}', '--out', f'{out}', '--now', NOW),
     ]
     assert cli.main([*argv, *options]) == code
     lines = capsys.readouterr().out.splitlines()
     assert 'example: 0 differences' in lines
-    assert '  registered: query: worded: match (: D1' in lines
+    assert f'  registered: query: {second}: match (: D1' in lines
 
 
 @_needs_git
