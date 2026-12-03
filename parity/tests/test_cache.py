@@ -143,26 +143,42 @@ def test_side_is_read_in_the_files_it_names(tmp_path: pathlib.Path) -> None:
 
 
 def test_side_starts_with_the_caches_its_tree_came_with(tmp_path: pathlib.Path) -> None:
-    """A side with names of its own is handed the caches a tree holds under another's.
+    """Every side starts from the caches of the first declaration that holds them.
 
     A snapshot holds the caches of the version in use on the wiki, and a
     side opens its own files alone: left as it is, one side would start
-    warm and the other cold, and they would differ in which cache files
-    their first commands write. Each cache the side lacks is copied to its
-    name, with its mode and time, and the other side's files stay. A cache
-    the side holds is left as it is, and so is a tree with no cache.
+    warm and the other cold, or each from caches of another age. Each
+    cache is copied, with its mode and time, to the names of every other
+    side, in place of what the tree holds there, a write-ahead file the
+    copied cache lacks among them; the files it was copied from stay. A
+    cache folder its owner cannot write is opened for the copies and
+    closed again, with its time. A tree with no cache is left as it is.
     """
     root = _side(tmp_path / 'wiki', stamp=_STAMPS[0])
     folder = root / cache.CACHE
-    held = folder / _OWN.counts
-    held.write_bytes(b'held\n')
     declared = [cache.Names(), _OWN]
-    cache.seed(root, _OWN, declared)
-    assert held.read_bytes() == b'held\n'
-    copied = folder / _OWN.search
-    assert copied.read_bytes() == (folder / 'search.db').read_bytes()
-    assert copied.stat().st_mtime_ns == (folder / 'search.db').stat().st_mtime_ns
+    # the tree holds older caches under the second side's names too
+    (folder / _OWN.counts).write_bytes(b'older\n')
+    (folder / f'{_OWN.search}-wal').write_bytes(b'older\n')
+    folder.chmod(0o555)
+    before = folder.stat()
+    try:
+        assert not cache.seed(root, cache.Names(), declared)
+        assert cache.seed(root, _OWN, declared)
+        after = folder.stat()
+    finally:
+        folder.chmod(0o755)
+    assert (after.st_mode, after.st_mtime_ns) == (before.st_mode, before.st_mtime_ns)
+    for label, name in (('word_counts.json', _OWN.counts), ('search.db', _OWN.search)):
+        assert (folder / name).read_bytes() == (folder / label).read_bytes()
+        assert (folder / name).stat().st_mtime_ns == (folder / label).stat().st_mtime_ns
     held = ['.gitignore', 'search.db', 'search.own.db', 'word_counts.json']
+    assert sorted(os.listdir(folder)) == [*held, 'word_counts.own.json']
+    # a tree that holds the caches under the second side's names alone
+    for label in ('word_counts.json', 'search.db'):
+        (folder / label).unlink()
+    assert not cache.seed(root, _OWN, declared)
+    assert cache.seed(root, cache.Names(), declared)
     assert sorted(os.listdir(folder)) == [*held, 'word_counts.own.json']
     bare = tmp_path / 'bare'
     bare.mkdir()

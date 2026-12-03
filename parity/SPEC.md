@@ -636,7 +636,8 @@ v1's are `word_counts.json` and `search.db`, which every side has unless it
 declares others (Sides, Caches). SQLite keeps its write-ahead files beside a
 database, under the database's name with `-wal` and `-shm`, and they go with it
 in every rule below. A difference names a cache by v1's name for it, whichever
-side's file it was read from.
+side's file it was read from. The streams are compared as printed: a line that
+names a side's own cache file differs from v1's line that names v1's.
 
 The caches are compared before the first command and after every command in
 which either side wrote anything.
@@ -647,11 +648,14 @@ which either side wrote anything.
   names: a snapshot with those of the version in use on the wiki, a tree a stage
   left with those of the side that ran there. A side opens no file but its own.
   So before the first command of a stage, and before a replayed call, each cache
-  a side lacks under its own names is copied to them from another side's names,
-  with its mode and time. Both sides then start from the same caches: a snapshot
-  that holds caches is warm for both, and in `cross` each side reads what the
-  other wrote. A cache the side holds stays as it is, so on a snapshot that
-  holds a cache under both sides' names each side starts from its own.
+  is taken from the first side of the run that holds it and copied with its mode
+  and time to the names of every other side, in place of what the tree holds
+  there. Both sides then start from the same caches: a snapshot that holds
+  caches is warm for both, a snapshot that holds a cache under both sides' names
+  starts both from the first side's, and in `cross` each side reads what the
+  other wrote, since `write` starts cold. A cache folder its owner cannot write,
+  as a test of v1's leaves one, is opened for the copies and closed again with
+  its time.
 - **Other sides' files.** A command may change no cache file of another side,
   and never one of v1's unless v1 runs it. A file among them that a command
   touched or changed is a `cache` difference, `<file>: a file of another side`,

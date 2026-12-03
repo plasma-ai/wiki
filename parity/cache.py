@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import sqlite3
+import stat
 import tempfile
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Mapping
@@ -128,15 +129,17 @@ def seed(wiki: pathlib.Path, names: Names, declared: Iterable[Names]) -> bool:
     """Hand a side the caches the tree at ``wiki`` came with.
 
     A tree holds the caches of whoever wrote it, under that side's names,
-    and a side opens no file but its own. So each cache the side lacks is
-    copied to its name from the first other declaration that holds one,
-    and the sides of a run start from the same caches. A cache the side
-    holds stays as it is.
+    and a side opens no file but its own. So each cache is taken from the
+    first declaration that holds it, and a side that keeps it under other
+    names is given a copy there, in place of what they hold: the sides of
+    a run start from the same caches. A cache folder its owner cannot
+    write is opened for the copies, and its mode and times are put back.
 
     Args:
         wiki: Wiki root on disk.
         names: The names of the side that is about to run.
-        declared: The names of every side of the run.
+        declared: The names of every side of the run, the reference side's
+            first.
 
     Returns:
         Whether a file was copied.
@@ -144,20 +147,29 @@ def seed(wiki: pathlib.Path, names: Names, declared: Iterable[Names]) -> bool:
     """
     folder = wiki / CACHE
     mine = _by_label(names)
-    copied = False
-    for other in declared:
-        theirs = _by_label(other)
-        # the counts are one file, and the index a database with its files
-        for group in ((_COUNTS,), tuple(f'{_SEARCH}{suffix}' for suffix in _SUFFIXES)):
-            lead, *_ = group
-            source = folder / theirs[lead]
-            if os.path.lexists(folder / mine[lead]) or not _is_plain(source):
-                continue
-            for label in group:
-                if _is_plain(folder / theirs[label]):
-                    snapshot.clone(folder / theirs[label], folder / mine[label])
-                    copied = True
-    return copied
+    # each file of the side, mapped to the file it is copied from, or to None
+    # for a file the copied cache lacks
+    copies: dict[str, Optional[str]] = {}
+    # the counts are one file, and the index a database with its files
+    for group in ((_COUNTS,), tuple(f'{_SEARCH}{suffix}' for suffix in _SUFFIXES)):
+        lead, *_ = group
+        holders = [_by_label(other) for other in declared]
+        held = [theirs for theirs in holders if _is_plain(folder / theirs[lead])]
+        if (not held) or (held[0][lead] == mine[lead]):
+            continue
+        theirs = held[0]
+        for label in group:
+            source = theirs[label] if _is_plain(folder / theirs[label]) else None
+            copies[mine[label]] = source
+    if not copies:
+        return False
+    with _writable(folder):
+        for target, source in copies.items():
+            if os.path.lexists(folder / target):
+                os.unlink(folder / target)
+            if source is not None:
+                snapshot.clone(folder / source, folder / target)
+    return True
 
 
 @contextlib.contextmanager
@@ -429,3 +441,23 @@ def _unequal(first: Mapping[str, Any], second: Mapping[str, Any]) -> list[str]:
     return sorted(
         key for key in keys if first.get(key, missing) != second.get(key, missing)
     )
+
+
+@contextlib.contextmanager
+def _writable(folder: pathlib.Path) -> Iterator[None]:
+    """Let the owner write in ``folder`` for the block, and put its mode and times back.
+
+    A test may leave a cache folder its owner cannot write, and the
+    harness's own copies must not change what the command meets there.
+    """
+    info = os.lstat(folder)
+    mode = stat.S_IMODE(info.st_mode)
+    if (not stat.S_ISDIR(info.st_mode)) or (mode & stat.S_IWUSR):
+        yield
+        return
+    os.chmod(folder, mode | stat.S_IWUSR)
+    try:
+        yield
+    finally:
+        os.utime(folder, ns=(info.st_atime_ns, info.st_mtime_ns))
+        os.chmod(folder, mode)

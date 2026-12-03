@@ -24,6 +24,7 @@ from typing import Optional
 import pytest
 
 from parity import (
+    cache,
     compare,
     dispatch,
     homes,
@@ -56,6 +57,7 @@ __all__ = [
     'test_clock_a_test_fixes_is_the_clock_of_the_replay',
     'test_run_that_names_a_clock_records_every_stamp_at_it',
     'test_tree_its_owner_cannot_read_is_replayed_sealed',
+    'test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side',
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
     'test_side_that_leaves_another_tree_is_a_difference',
@@ -339,6 +341,25 @@ def test_sealed(tmp_path):
             wiki.lint()
     finally:
         (tmp_path / 'notes').chmod(0o755)
+"""
+)
+
+# a test that fills the cache folder with a map, then takes write from the
+# folder for one more map
+_READONLY = (
+    _HEAD
+    + """
+
+def test_readonly(tmp_path):
+    wiki = _wiki(tmp_path)
+    assert wiki.update()
+    wiki.map()
+    folder = tmp_path / '.wiki' / 'cache'
+    folder.chmod(0o555)
+    try:
+        wiki.map()
+    finally:
+        folder.chmod(0o755)
 """
 )
 
@@ -1304,6 +1325,28 @@ def test_tree_its_owner_cannot_read_is_replayed_sealed(
         ('notes', 0)
     ]
     result = replay.run(recording, selfcheck._seeded(engine))
+    assert (result.findings, result.differences) == ((), ())
+
+
+def test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+) -> None:
+    """A side with cache names of its own is handed the caches of a closed folder.
+
+    The test takes write from the cache folder for one ``map``. A side
+    that keeps its caches under other names is handed v1's there all the
+    same: the harness opens the folder for the copies and closes it again,
+    so the command meets the folder the call met, and the side reads in
+    its own files what v1 reads in its.
+    """
+    recording = _record(tmp_path, engine, core=_READONLY)
+    assert recording.tests.report['counts']['outcomes'] == {'passed': 1}
+    own = cache.Names(counts='word_counts.own.json', search='search.own.db')
+    named = dataclasses.replace(engine, name='named', caches=own)
+    *_, closed = recording.calls
+    only = dataclasses.replace(recording, calls=(closed,))
+    result = replay.run(only, [engine, named])
     assert (result.findings, result.differences) == ((), ())
 
 
