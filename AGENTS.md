@@ -1109,13 +1109,17 @@ classifier changes the entry, the spec and the fixtures in the same commit, and
 its pull request names the question whose Decision line approves it. Two sides
 that fail the same way agree on everything, so each matrix case names the exit
 codes it allows (`_case` in `parity/matrix.py`), and a search or match draws its
-word from the text the command reads; a new case states both. The harness treats
-a side as a black box, so it imports nothing from `wiki` and nothing from
-`tests/`: its own tests run v1 as a side. Corpus paths come only from the TOML
-file a run names: nothing committed names a wiki the harness ran on, its paths,
-its sizes or its text, and result files stay outside the repository. The harness
-snapshots a checkout and runs only in clones, in a new work folder outside any
-wiki.
+word from the text the command reads; a new case states both. A side declares
+the names of its two cache files (`Side.caches`, v1's unless stated), and the
+cache rule reads each side in its own: the side that builds the Rust engine
+(`parity/binary.py`) takes the engine's names in the change that first writes a
+cache, and a command that writes a cache file of another side is a difference.
+The harness treats a side as a black box, so it imports nothing from `wiki` and
+nothing from `tests/`: its own tests run v1 as a side. Corpus paths come only
+from the TOML file a run names: nothing committed names a wiki the harness ran
+on, its paths, its sizes or its text, and result files stay outside the
+repository. The harness snapshots a checkout and runs only in clones, in a new
+work folder outside any wiki.
 
 The oracle is v1 at the commit `parity/oracle.toml` names, the merge base of
 this branch and `dev`. `python -m parity oracle ensure` builds its checkout, a

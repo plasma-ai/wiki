@@ -41,7 +41,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
 from . import cache, classify, compare, manifest, ported, runner, side, snapshot
-from .cache import CACHE
+from .cache import CACHE, Names
 from .classify import Excused, Judge
 from .compare import BASELINE, END, Difference, Record, Run
 from .manifest import Entry
@@ -790,6 +790,7 @@ def _replay(
             now=now,
             reference=reference,
             commands=None if item is reference else commands,
+            declared=[taker.caches for taker in sides],
         )
     # stand the cached pass beside the others, on the trees they started from
     names = [item.name for item in sides]
@@ -829,6 +830,7 @@ def _pass(
     now: str,
     reference: Side,
     commands: Optional[Sequence[str]] = None,
+    declared: Sequence[Names] = (),
 ) -> tuple[_Pass, dict[str, Entry]]:
     """Replay one merge on one side.
 
@@ -844,6 +846,9 @@ def _pass(
             its driver makes the merge if an entry takes the driver's
             command, and it runs the commands of a wiki that an entry
             takes. ``None`` hands it the whole pass.
+        declared: The names of the cache files of every side. A wiki of
+            the pass keeps its caches under the names of ``item``, and a
+            command of ``reference`` is lent them.
 
     Returns:
         The pass, and the manifest the slot ended with.
@@ -903,24 +908,31 @@ def _pass(
     digest = _digest(state)
     baseline = _live(state)
     state.update(record.changes)
-    declared = [
+    roots = [
         root for root in plan.history.roots if (tree / root / WIKI_SETTINGS).is_file()
     ]
-    runs = [
-        Run(
-            name=item.name,
-            baseline=baseline,
-            view=none,
-            records=(record,),
-            final=_live(state),
-        )
-    ]
-    # run the commands on each wiki the merged tree declares
-    for root in declared:
+    merged = Run(
+        name=item.name,
+        baseline=baseline,
+        view=none,
+        records=(record,),
+        final=_live(state),
+        names=item.caches,
+    )
+    runs = [merged]
+    # run the commands on each wiki the merged tree declares: git checked the
+    # tree out with no cache, so a side has none to be handed
+    others = cache.foreign(item.caches, declared)
+    for root in roots:
         stage = _stage(root)
-        baseline = _held(state, declared, root)
+        baseline = _held(state, roots, root)
         prefix = f'{_TREE}/{root}/'
-        view = cache.view(tree / root, _below(after, prefix))
+        view = cache.view(
+            wiki=tree / root,
+            entries=_below(after, prefix),
+            names=item.caches,
+            others=others,
+        )
         first_view = view
         records = []
         for case in stage.cases:
@@ -928,7 +940,8 @@ def _pass(
             args = [*case.args, '--path', f'{tree / root}']
             taker = _taker(item, reference, commands, case.args)
             spent = _spent()
-            outcome = side.run(taker, args, cwd=slot / _CWD, env=envs[taker.name])
+            with cache.lent(tree / root, item.caches, taker.caches):
+                outcome = side.run(taker, args, cwd=slot / _CWD, env=envs[taker.name])
             cpu += _spent() - spent
             # scan where the command may write: its wiki, the home and the
             # neutral folder
@@ -937,7 +950,13 @@ def _pass(
             touched = manifest.touched(old, new)
             changes = manifest.changes(old, new)
             if touched or changes:
-                view = cache.view(tree / root, _below(after, prefix), previous=view)
+                view = cache.view(
+                    wiki=tree / root,
+                    entries=_below(after, prefix),
+                    names=item.caches,
+                    others=others,
+                    previous=view,
+                )
             ran = Record(
                 outcome=outcome,
                 touched=tuple(touched),
@@ -949,15 +968,15 @@ def _pass(
             records.append(ran)
             state.update(changes)
         stages.append(stage)
-        runs.append(
-            Run(
-                name=item.name,
-                baseline=baseline,
-                view=first_view,
-                records=tuple(records),
-                final=_held(state, declared, root),
-            )
+        checked = Run(
+            name=item.name,
+            baseline=baseline,
+            view=first_view,
+            records=tuple(records),
+            final=_held(state, roots, root),
+            names=item.caches,
         )
+        runs.append(checked)
     # scan the whole slot once more: a command writes in its own wiki only
     final = manifest.scan(slot, skip=skip, previous=after)
     stray = sorted({*manifest.touched(after, final), *manifest.changes(after, final)})

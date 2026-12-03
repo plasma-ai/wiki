@@ -21,6 +21,7 @@ __all__ = [
     'test_counts_bytes_are_compared_until_a_side_writes_a_page',
     'test_every_later_run_is_compared_with_the_first',
     'test_read_only_command_may_make_the_folder_of_its_cache_folder',
+    'test_command_that_changes_a_cache_file_of_another_side_is_reported',
 ]
 
 # the cache folder of the wiki, as a manifest path
@@ -34,6 +35,9 @@ _FOLDER_MADE = ('dir', 0o755, 0, None, None)
 # the manifest content two trees may hold the page with
 _HELD = ('file', 0o644, 4, 'a' * 64, None)
 _OTHER = ('file', 0o644, 4, 'b' * 64, None)
+# the names a second side keeps its two caches under, and its counts cache
+_OWN = cache.Names(counts='word_counts.own.json', search='search.own.db')
+_OWN_COUNTS = f'{_FOLDER}/{_OWN.counts}'
 # the digests of two counts files that hold the same entries in the same form
 _DIGEST = 'c' * 64
 _OTHER_DIGEST = 'd' * 64
@@ -185,6 +189,41 @@ def test_read_only_command_may_make_the_folder_of_its_cache_folder(
     ]
 
 
+@pytest.mark.parametrize(
+    argnames=('touched', 'expected'),
+    argvalues=[
+        ((_OWN_COUNTS,), []),
+        (
+            (_OWN_COUNTS, _COUNTS),
+            [('cache', 'word_counts.json: a file of another side')],
+        ),
+        ((), [('touched', _COUNTS)]),
+    ],
+    ids=['own file', 'file of v1', 'no file'],
+)
+def test_command_that_changes_a_cache_file_of_another_side_is_reported(
+    touched: tuple[str, ...],
+    expected: list[tuple[str, str]],
+) -> None:
+    """A side opens its own cache files, and each is compared under v1's name.
+
+    v1 writes its counts, and a second side keeps the counts under a name
+    of its own. A command that writes that file touched what v1's command
+    touched: the touched sets hold each side's file under one name. A
+    command that also writes v1's file changed a file of another version,
+    which no command may, and it is reported once, on the run that wrote
+    it. A command that writes neither left its cache untouched where v1
+    wrote its own.
+    """
+    command = matrix.Case(name='map', args=('map',))
+    stage = matrix.Stage(name='query', cases=(command,))
+    first = _run('one', touched=(_COUNTS,))
+    second = _run('two', touched=touched, names=_OWN)
+    found = compare.stage(stage, [first, second], folder=_FOLDER)
+    reported = [(item.run, item.case, item.aspect, item.detail) for item in found]
+    assert reported == [('two', 'map', *item) for item in expected]
+
+
 # ------ helpers
 
 
@@ -216,11 +255,13 @@ def _run(
     final: tuple = _HELD,
     view: Optional[cache.View] = None,
     touched: tuple[str, ...] = (),
+    names: Optional[cache.Names] = None,
 ) -> compare.Run:
     """Build the run of one command that printed nothing and changed no content.
 
     The caches hold ``view`` before and after the command, which touched
-    the paths of ``touched`` and left their content as it was.
+    the paths of ``touched`` and left their content as it was. The run's
+    side keeps its caches under ``names``, v1's when ``None``.
     """
     if view is None:
         view = _view()
@@ -232,4 +273,5 @@ def _run(
         view=view,
         records=(record,),
         final={_PATH: final},
+        names=names or cache.Names(),
     )

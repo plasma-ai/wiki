@@ -10,6 +10,7 @@ that stay inside its tree.
 from __future__ import annotations
 
 import dataclasses
+import os
 import pathlib
 import shutil
 import sys
@@ -27,6 +28,7 @@ __all__ = [
     'test_cold_stage_starts_without_the_cache_folder',
     'test_continued_stage_runs_each_side_on_each_tree',
     'test_engine_takes_the_cases_of_the_ported_commands',
+    'test_engine_with_cache_files_of_its_own_is_compared_in_them',
     'test_write_outside_the_tree_is_reported',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
 ]
@@ -212,6 +214,39 @@ def test_engine_takes_the_cases_of_the_ported_commands(
     assert 'engine' not in stage
     cases = {difference.case for difference in whole.differences}
     assert cases == {'update --check --full', 'update --full'}
+
+
+@_needs_git
+def test_engine_with_cache_files_of_its_own_is_compared_in_them(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+) -> None:
+    """An engine that keeps what v1 keeps, in files of its own, shows no difference.
+
+    The second side declares names of its own for the two caches and
+    holds no command, so v1 runs every case on its clone, lent the
+    clone's caches. The whole matrix then agrees: a stage on the snapshot
+    starts both sides from the caches the snapshot holds, a cold stage
+    builds each side's caches under its own names, and ``cross`` hands
+    each side the caches the other left. The tree the second side ends
+    the cold stage with holds no cache file of v1's.
+    """
+    own = cache.Names(counts='word_counts.own.json', search='search.own.db')
+    second = dataclasses.replace(engine, name='second', caches=own)
+    work = tmp_path / 'work'
+    plan = runner.prepare(corpus, work=work)
+    result = runner.run(plan, [engine, second], now=NOW, keep=True, commands=[])
+    assert result.differences == ()
+    assert [stage['engine']['took'] for stage in result.report['stages']] == [0] * 5
+    folder = pathlib.PurePath('tree', corpus.root, cache.CACHE)
+    cold = plan.kept / 'write'
+    held = sorted(os.listdir(cold / engine.name / folder))
+    assert held == ['.gitignore', 'search.db', 'word_counts.json']
+    held = sorted(os.listdir(cold / 'second' / folder))
+    assert held == ['.gitignore', 'search.own.db', 'word_counts.own.json']
+    warm = set(os.listdir(plan.kept / 'query' / 'second' / folder))
+    assert {'word_counts.json', 'word_counts.own.json'} <= warm
 
 
 @_needs_git

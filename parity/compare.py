@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from typing import Optional
 
 from . import cache
-from .cache import View
+from .cache import Names, View
 from .matrix import Stage
 from .side import Outcome
 
@@ -61,6 +61,8 @@ class Run:
         records: One record per case of the stage.
         final: Manifest content after the last command, from a scan that
             hashed every file again.
+        names: The names of the cache files the run's side keeps, under
+            which its tree holds the caches.
 
     """
 
@@ -69,6 +71,7 @@ class Run:
     view: View
     records: tuple[Record, ...]
     final: Mapping[str, tuple]
+    names: Names = dataclasses.field(default_factory=Names)
 
 
 @dataclasses.dataclass(frozen=True, order=True)
@@ -82,7 +85,8 @@ class Difference:
         case: Name of the case, or :data:`BASELINE` or :data:`END`.
         aspect: ``stdout``, ``stderr``, ``exit``, ``tree`` (manifest
             content), ``touched`` (the touched set), ``wrote`` (a read-only
-            command touched a path outside the cache folder), ``cache``,
+            command touched a path outside the cache folder), ``cache`` (the
+            caches differ, or a command changed a cache file of another side),
             ``unexpected`` (an exit code the case does not allow),
             ``notice`` (a side that prints the notice printed none, or
             printed one on a command that reads no clock) or ``identity``
@@ -114,18 +118,37 @@ def stage(stage: Stage, runs: Sequence[Run], *, folder: str) -> list[Difference]
 
     """
     result = []
+    declared = [run.names for run in runs]
     for other in runs[1:]:
-        result.extend(_pair(stage, runs[0], other, folder=folder))
+        found = _pair(stage, runs[0], other, folder=folder, declared=declared)
+        result.extend(found)
     for run in runs:
-        result.extend(_alone(stage, run, folder=folder))
+        others = cache.foreign(run.names, declared)
+        result.extend(_alone(stage, run, folder=folder, others=others))
     return result
 
 
 # ------ helper functions
 
 
-def _pair(stage: Stage, first: Run, second: Run, *, folder: str) -> list[Difference]:
-    """Compare two runs of one stage, command by command."""
+def _pair(
+    stage: Stage,
+    first: Run,
+    second: Run,
+    *,
+    folder: str,
+    declared: Sequence[Names],
+) -> list[Difference]:
+    """Compare two runs of one stage, command by command.
+
+    Args:
+        stage: The stage the runs covered.
+        first: The run the other is compared against.
+        second: The other run.
+        folder: The wiki's cache folder, as a manifest path.
+        declared: The names of the cache files of every run of the stage.
+
+    """
     found: list[tuple[str, str, str]] = []
     # compare the trees and caches both sides start from
     states: tuple[_State, _State] = (dict(first.baseline), dict(second.baseline))
@@ -151,8 +174,12 @@ def _pair(stage: Stage, first: Run, second: Run, *, folder: str) -> list[Differe
         for relpath in sorted(set(one.changes) | set(two.changes)):
             if _differs(states, relpath, folder=folder):
                 found.append((case.name, 'tree', relpath))
-        # compare the touched sets
-        for relpath in sorted(set(one.touched) ^ set(two.touched)):
+        # compare the touched sets, each side's cache files under one name
+        touched = [
+            _named(record.touched, run.names, folder=folder, declared=declared)
+            for record, run in ((one, first), (two, second))
+        ]
+        for relpath in sorted(touched[0] ^ touched[1]):
             found.append((case.name, 'touched', relpath))
         # compare the caches, whenever either side wrote anything at all
         for record in (one, two):
@@ -164,8 +191,24 @@ def _pair(stage: Stage, first: Run, second: Run, *, folder: str) -> list[Differe
     return [Difference(stage.name, second.name, *item) for item in found]
 
 
-def _alone(stage: Stage, run: Run, *, folder: str) -> list[Difference]:
-    """Check one run against the rules that need no second side."""
+def _alone(
+    stage: Stage,
+    run: Run,
+    *,
+    folder: str,
+    others: frozenset[str] = frozenset(),
+) -> list[Difference]:
+    """Check one run against the rules that need no second side.
+
+    Args:
+        stage: The stage the run covered.
+        run: The run.
+        folder: The wiki's cache folder, as a manifest path.
+        others: The cache files of the other sides, from
+            :func:`parity.cache.foreign`, which no command of the run may
+            change.
+
+    """
     found: list[tuple[str, str, str]] = []
     state: _State = dict(run.baseline)
     # the folder the cache folder goes in
@@ -181,6 +224,11 @@ def _alone(stage: Stage, run: Run, *, folder: str) -> list[Difference]:
             found.append((case.name, 'notice', ''))
         if not record.outcome.identity:
             found.append((case.name, 'identity', ''))
+        # a side opens no cache file but its own
+        for relpath in sorted({*record.touched, *record.changes}):
+            name = posixpath.basename(relpath)
+            if (posixpath.dirname(relpath) == folder) and (name in others):
+                found.append((case.name, 'cache', f'{name}: a file of another side'))
         # a read-only command writes nothing outside the caches; where the
         # folder its cache folder goes in is missing, it may make that folder
         if case.writes:
@@ -201,6 +249,32 @@ def _alone(stage: Stage, run: Run, *, folder: str) -> list[Difference]:
         if live.get(relpath) != run.final.get(relpath):
             found.append((END, 'tree', relpath))
     return [Difference(stage.name, run.name, *item) for item in found]
+
+
+def _named(
+    touched: Sequence[str],
+    names: Names,
+    *,
+    folder: str,
+    declared: Sequence[Names],
+) -> set[str]:
+    """Return the touched paths with a side's cache files under v1's names.
+
+    A cache file of another side is left out: the side may not change
+    it, and :func:`_alone` reports the command that did.
+    """
+    own = cache.labels(names)
+    others = cache.foreign(names, declared)
+    result = set()
+    for relpath in touched:
+        name = posixpath.basename(relpath)
+        if posixpath.dirname(relpath) != folder:
+            result.add(relpath)
+        elif name in own:
+            result.add(f'{folder}/{own[name]}')
+        elif name not in others:
+            result.add(relpath)
+    return result
 
 
 def _within(relpath: str, folder: str) -> bool:

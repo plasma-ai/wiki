@@ -37,7 +37,7 @@ from . import (
     snapshot,
     suite,
 )
-from .cache import CACHE, View
+from .cache import CACHE, Names, View
 from .classify import Excused, Judge
 from .compare import Difference, Record, Run
 from .manifest import Entry
@@ -199,6 +199,7 @@ class _Pass:
             the command found it.
         files: The bytes of every settings file the command found in the
             trees, whether or not a wiki's caches lie beside it.
+        names: The names of the cache files the side keeps.
 
     """
 
@@ -210,6 +211,7 @@ class _Pass:
     views: Mapping[str, tuple[View, View]]
     settings: Mapping[str, Optional[bytes]]
     files: tuple[bytes, ...]
+    names: Names = dataclasses.field(default_factory=Names)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -674,7 +676,8 @@ def _play_one(
     notice = None
     try:
         for runner in sides:
-            done = _pass(call, runner, notice=notice)
+            declared = [item.caches for item in sides]
+            done = _pass(call, runner, notice=notice, declared=declared)
             # the reference's command says whether the clock was read
             if notice is None:
                 notice = done.outcome.notice
@@ -729,7 +732,13 @@ def _play_one(
     )
 
 
-def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
+def _pass(
+    call: Call,
+    runner: Side,
+    *,
+    notice: Optional[bool],
+    declared: Sequence[Names] = (),
+) -> _Pass:
     """Run the command line of ``call`` on ``runner``, on the call's own trees.
 
     Args:
@@ -737,6 +746,9 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
         runner: The side.
         notice: Whether the command reads the clock; ``None`` for the
             reference, whose stderr says so.
+        declared: The names of the cache files of every side. The trees
+            hold the caches v1 left in the test, and a side with names of
+            its own is handed them under those.
 
     """
     _place(call.before, call.base)
@@ -745,7 +757,24 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
     known = set(_roots(before))
     if (call.root is not None) and pathlib.Path(call.root).is_relative_to(call.base):
         known.add(pathlib.Path(call.root).relative_to(call.base).as_posix())
-    first = {name: cache.view(call.base / name, _below(before, name)) for name in known}
+    # hand the side the caches the trees came with, and read the trees again
+    # where that added a file
+    others = cache.foreign(runner.caches, declared)
+    seeded = [cache.seed(call.base / name, runner.caches, declared) for name in known]
+    if any(seeded):
+        before = manifest.scan(call.base)
+
+    def read(name: str, entries: Mapping[str, Entry], previous: Optional[View]) -> View:
+        """Return the caches of the wiki at ``name`` as the side keeps them."""
+        return cache.view(
+            wiki=call.base / name,
+            entries=_below(entries, name) if entries else {},
+            names=runner.caches,
+            others=others,
+            previous=previous,
+        )
+
+    first = {name: read(name, before, None) for name in known}
     settings = {name: _settings(call.base / name) for name in known}
     files = _declared(call.base, before)
     # run the command under the call's own environment
@@ -761,8 +790,8 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
     after = manifest.scan(call.base, previous=before)
     views = {}
     for name in sorted({*known, *_roots(after)}):
-        start = first.get(name) or cache.view(call.base / name, {})
-        end = cache.view(call.base / name, _below(after, name), previous=start)
+        start = first.get(name) or read(name, {}, None)
+        end = read(name, after, start)
         views[name] = (start, end)
     # hash every file again: the scan above trusts a file's stat
     final = {
@@ -777,6 +806,7 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
         views=views,
         settings=settings,
         files=files,
+        names=runner.caches,
     )
 
 
@@ -817,6 +847,7 @@ def _as_run(done: _Pass, root: Optional[str], others: Sequence[str]) -> Run:
         final={
             relpath: content for relpath, content in done.final.items() if kept(relpath)
         },
+        names=done.names,
     )
 
 

@@ -129,6 +129,7 @@ notice = false
 env = { EXAMPLE = "1" }
 describe = ["/path/to/python", "-P", "/path/to/describe.py"]
 judge = ["/path/to/python", "-P", "/path/to/judge.py"]
+caches = { counts = "word_counts.own.json", search = "search.own.db" }
 ```
 
 `describe` is optional. It is a whole command, run once under the side's
@@ -140,7 +141,8 @@ ends the run with exit 2.
 
 `judge` is optional too. It is a whole command that answers what the side's
 interpreter makes of an input, as `parity/judge.py` does (Registry,
-Classifiers).
+Classifiers). `caches` is optional as well: the names of the side's two cache
+files, v1's unless stated (Sides, Caches).
 
 `CORPORA` is a TOML file with one table per corpus. The harness reads corpus
 paths from this file only. Labels are neutral (`corpus-a`), and the file that
@@ -418,8 +420,9 @@ so exit 1 always means that a check failed.
 
 A side has a name, an argv prefix, variables of its own, a `notice` flag, an
 optional `describe` command, an optional `judge` command, an optional `tap`
-command, an optional `points` command, and an optional identity. The harness
-appends the wiki arguments to the prefix. The environment is built from nothing:
+command, an optional `points` command, an optional identity, and the names of
+its two cache files. The harness appends the wiki arguments to the prefix. The
+environment is built from nothing:
 
 | Variable              | Value                                                                            |
 | --------------------- | -------------------------------------------------------------------------------- |
@@ -456,6 +459,14 @@ The side's own variables are applied last. stdin is the null device.
   that does shows a `notice` difference, and the line stays in its stderr.
 - **Hash seed.** Outside the self-check a side has no `PYTHONHASHSEED` unless
   its table sets one.
+- **Caches.** A side keeps the word counts and the search index in two files
+  below `<root>/.wiki/cache`, and declares their names: `word_counts.json` and
+  `search.db`, v1's own, unless it states others. A side of the sides file
+  states them in a `caches` table with the two keys `counts` and `search`. A
+  table of another shape is refused: a key too few or too many, a value that is
+  no plain file name, one name for both files, or a counts file under the name
+  SQLite gives a write-ahead file of the index. The cache rule reads each side
+  in its own files (Caches).
 - **v1 sides.** The argv prefix of a v1 side is its venv's interpreter, `-P` and
   `parity/launcher.py`. The launcher runs the command line of the `wiki` package
   the interpreter imports, with `argv[0]` set to `wiki`. Its `describe` command
@@ -570,11 +581,12 @@ home and the neutral folder) before the first command and after each one.
   also compared before the first command.
 - **Touched set.** A path is touched when it was created or deleted, or when it
   is not a folder and its inode or mtime changed. The touched sets of a command
-  must be equal. A file written again with the same bytes is touched and leaves
-  the manifest unchanged, so the two rules see different things. The rule reads
-  nothing but the inode number and the mtime. So a file that is removed and
-  copied again with its source's mtime reads as untouched wherever the file
-  system gives it the freed inode number back, as Linux file systems do.
+  must be equal, with each side's own cache files under v1's names (Caches). A
+  file written again with the same bytes is touched and leaves the manifest
+  unchanged, so the two rules see different things. The rule reads nothing but
+  the inode number and the mtime. So a file that is removed and copied again
+  with its source's mtime reads as untouched wherever the file system gives it
+  the freed inode number back, as Linux file systems do.
 - **Read-only commands.** `lint`, `update --check`, `read`, `match`, `map` and
   `search` may touch nothing outside `<root>/.wiki/cache`. This is checked on
   each side by itself. One path is allowed: where the wiki has no `.wiki` folder
@@ -604,7 +616,7 @@ case, an aspect and a detail:
 | `exit`       | the exit codes differ                                 | empty         |
 | `tree`       | the manifests differ at a path                        | the path      |
 | `touched`    | one side touched a path and the other did not         | the path      |
-| `cache`      | the caches differ                                     | cache and key |
+| `cache`      | the caches differ, or another side's file was changed | cache and key |
 | `unmerged`   | a merge left a path unmerged in another way           | the path      |
 | `wrote`      | a read-only command touched a path outside the caches | the path      |
 | `unexpected` | a command ended with an exit code its case forbids    | the exit code |
@@ -618,11 +630,44 @@ command and `(end)` for a tree that does not hold what its commands left.
 
 ## Caches
 
+An engine keeps two caches below `<root>/.wiki/cache`: the word counts and the
+search index. Each side keeps them in files of its own and declares their names.
+v1's are `word_counts.json` and `search.db`, which every side has unless it
+declares others (Sides, Caches). SQLite keeps its write-ahead files beside a
+database, under the database's name with `-wal` and `-shm`, and they go with it
+in every rule below. A difference names a cache by v1's name for it, whichever
+side's file it was read from.
+
 The caches are compared before the first command and after every command in
 which either side wrote anything.
 
+- **Own files.** The cache rule reads each side in the files that side names,
+  and holds both sides to one content: what v1's files hold.
+- **Start.** A tree comes with the caches of whoever wrote it, under that side's
+  names: a snapshot with those of the version in use on the wiki, a tree a stage
+  left with those of the side that ran there. A side opens no file but its own.
+  So before the first command of a stage, and before a replayed call, each cache
+  a side lacks under its own names is copied to them from another side's names,
+  with its mode and time. Both sides then start from the same caches: a snapshot
+  that holds caches is warm for both, and in `cross` each side reads what the
+  other wrote. A cache the side holds stays as it is, so on a snapshot that
+  holds a cache under both sides' names each side starts from its own.
+- **Other sides' files.** A command may change no cache file of another side,
+  and never one of v1's unless v1 runs it. A file among them that a command
+  touched or changed is a `cache` difference, `<file>: a file of another side`,
+  on the run whose command did it; the rule is checked on each run by itself.
+  The file list and the touched set leave those files out, so the write shows
+  once.
+- **Lent caches.** Under a partial engine v1 runs the cases the engine does not
+  hold on the engine's clone (Partial Engine). That clone keeps one set of
+  caches, under the engine's names. For such a case the harness moves them to
+  v1's names, puts any file the tree holds under v1's names aside, and moves
+  both back when the command has ended, with what it wrote. A cache then has one
+  history on a clone, whichever side runs each command, and what v1 wrote there
+  is compared in the engine's files.
 - **File list.** The paths below `<root>/.wiki/cache`, their types and their
-  modes must be equal, and so must the bytes of its `.gitignore`.
+  modes must be equal, and so must the bytes of its `.gitignore`. A side's own
+  cache files are listed under v1's names.
 - **`word_counts.json`.** The two files must hold the same keys with the same
   entries. A recorded `mtime` that equals the page's current mtime on its own
   side reads as "current"; any other recorded `mtime` is compared as it is. Two
@@ -1448,20 +1493,28 @@ corpus. It runs one engine on both sides.
 | `schema`     | adds a table to `search.db`, old times put back                        | `write` | `cache` (`search.db`: `schema`)             |
 | `notice`     | drops the first line of stderr                                         | `full`  | `notice`                                    |
 | `identity`   | changes the build id in the identity record                            | `full`  | `identity`                                  |
+| `foreign`    | keeps its caches under other names, and writes v1's `word_counts.json` | `query` | `cache` (a file of another side)            |
 
 The first six are one stdout byte, one stderr byte, one exit code, one file
 byte, one mode and one extra written file. The others prove the rules those six
 do not reach: the touched set by itself, the read-only rule, four parts of the
 cache rule (a cache file's mode, one counts entry, an index row that one side
-lacks and the index schema), the notice and the identity. The `exit` check also
-proves the rule of allowed exit codes. The `notice` check is left out for a side
-that prints no notice, and the `identity` check for a side that has no identity.
-The other parts of the cache rule (the bytes of `.gitignore`, the form and the
-bytes of `word_counts.json`, a recorded mtime that is not current, a recorded
-size, the text of an index row, and `meta`), each half of the touched rule, a
-deleted path, a symlink's target, an unreadable file, the `(baseline)` and
-`(end)` cases, the runs after the second, and an identity record left twice or
-not at all have no doctored check; the unit tests in `parity/tests` pin them.
+lacks and the index schema), the notice, the identity and a cache file of
+another side. The `exit` check also proves the rule of allowed exit codes. The
+doctored side of `foreign` is a second engine that declares cache names of its
+own and holds the command of the stage's last case, a `read`, alone: v1 runs
+every other case of `query` on its clone, lent the clone's caches, and must show
+no difference there; in its own last case the side writes a cache file of v1's,
+which is the one difference. The `notice` check is left out for a side that
+prints no notice, and the `identity` check for a side that has no identity. The
+other parts of the cache rule (the bytes of `.gitignore`, the form and the bytes
+of `word_counts.json`, a recorded mtime that is not current, a recorded size,
+the text of an index row, and `meta`), a side read in files of its own, the
+caches a side starts with, the caches lent to a command, each half of the
+touched rule, a deleted path, a symlink's target, an unreadable file, the
+`(baseline)` and `(end)` cases, the runs after the second, and an identity
+record left twice or not at all have no doctored check; the unit tests in
+`parity/tests` pin them.
 
 ### Registry Check
 

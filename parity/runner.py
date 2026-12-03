@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
 from . import cache, classify, compare, manifest, matrix, ported, side, snapshot
-from .cache import CACHE
+from .cache import CACHE, Names
 from .classify import Excused, Judge
 from .compare import Difference, Record, Run
 from .manifest import Entry
@@ -298,6 +298,7 @@ def run(
                     now=now,
                     reference=sides[0],
                     commands=None if runner is sides[0] else commands,
+                    declared=[item.caches for item in sides],
                 )
                 seconds = time.monotonic() - started
                 label = plan.corpus.label
@@ -432,11 +433,15 @@ def _run_stage(
     now: str,
     reference: Side,
     commands: Optional[Sequence[str]] = None,
+    declared: Sequence[Names] = (),
 ) -> tuple[Run, dict[str, Entry]]:
     """Run every case of ``stage`` on a fresh clone of ``origin``.
 
     With ``commands`` the runner takes the cases an entry of them takes,
-    and ``reference`` runs every other case on the clone.
+    and ``reference`` runs every other case on the clone. The clone keeps
+    its caches under the runner's names, of ``declared``, the names of
+    every side: it starts with the caches its tree came with, and a case
+    of ``reference`` is lent them.
 
     Returns:
         The run, and the manifest the clone ended with.
@@ -469,13 +474,20 @@ def _run_stage(
     snapshot.refresh(slot / _TREE, env=env)
     if stage.cold and (plan.root / CACHE).exists():
         shutil.rmtree(plan.root / CACHE)
+    cache.seed(plan.root, runner.caches, declared)
+    others = cache.foreign(runner.caches, declared)
     # scan everything a command could write, the clone's own repository aside;
     # a tree the stage changed holds files no manifest answers for
     skip = frozenset({f'{_TREE}/.git'})
     known = entries if stage.change is None else None
     before = manifest.scan(slot, skip=skip, origin=known)
     baseline = {relpath: entry.content for relpath, entry in before.items()}
-    view = cache.view(plan.root, _below(before, plan.corpus))
+    view = cache.view(
+        wiki=plan.root,
+        entries=_below(before, plan.corpus),
+        names=runner.caches,
+        others=others,
+    )
     first = view
     records = []
     for case in stage.cases:
@@ -490,19 +502,26 @@ def _run_stage(
         taker = runner
         if (commands is not None) and (ported.takes(commands, case.args) is None):
             taker = reference
-        outcome = side.run(
-            side=taker,
-            args=args,
-            cwd=cwd,
-            env=envs[taker.name],
-            notice=case.notice,
-        )
+        with cache.lent(plan.root, runner.caches, taker.caches):
+            outcome = side.run(
+                side=taker,
+                args=args,
+                cwd=cwd,
+                env=envs[taker.name],
+                notice=case.notice,
+            )
         after = manifest.scan(slot, skip=skip, previous=before)
         touched = manifest.touched(before, after)
         changes = manifest.changes(before, after)
         # a write that kept a file's times still changed its content
         if touched or changes:
-            view = cache.view(plan.root, _below(after, plan.corpus), previous=view)
+            view = cache.view(
+                wiki=plan.root,
+                entries=_below(after, plan.corpus),
+                names=runner.caches,
+                others=others,
+                previous=view,
+            )
         record = Record(
             outcome=outcome,
             touched=tuple(touched),
@@ -524,6 +543,7 @@ def _run_stage(
         view=first,
         records=tuple(records),
         final=final,
+        names=runner.caches,
     )
     return done, before
 
