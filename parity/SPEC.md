@@ -639,13 +639,13 @@ which either side wrote anything.
 A stage is a list of commands that every side runs on one fresh tree. The matrix
 has five stages:
 
-| Stage      | Tree                                         | Commands                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pristine` | the snapshot                                 | `lint` plain, `--json`, `--full` and `--count`; `update --check` plain, `--full` and `--count`; `lint` and `update --check` scoped to each sampled folder; then `lint` and `update --check` from the wiki root, and `lint` from a sampled folder, with no `--path`.                                                                                                                                                                    |
-| `query`    | the snapshot, with the caches it holds       | `map` with each view option and scoped; `search` in text and JSON, with two terms, `--limit`, `--prefix`, `--raw`, `--tag`, scoped, with a word no page holds and with an invalid query; `match` in each output mode, with `--ignore-case`, `--all` and `--field`, scoped, with no hit and with an invalid pattern; `read` of the root index, a folder, a missing page, each sampled page, and line, word and character slices of one. |
-| `write`    | the snapshot without `<root>/.wiki/cache`    | `search` and `map` (both caches built from nothing), `update`, `update --check`, `new` at the root and under a sampled folder, `update --check`, `lint`, `map`, `search`.                                                                                                                                                                                                                                                              |
-| `full`     | the snapshot                                 | `update --check --full`, `update --full`.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `cross`    | each tree that `write` left, caches included | `map`, `search`, `lint`, `update --check`, `update`.                                                                                                                                                                                                                                                                                                                                                                                   |
+| Stage      | Tree                                         | Commands                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pristine` | the snapshot                                 | `lint` plain, `--json`, `--full` and `--count`; `update --check` plain, `--full` and `--count`; `lint` and `update --check` scoped to each sampled folder; then `lint` and `update --check` from the wiki root, and `lint` from a sampled folder, with no `--path`.                                                                                                                                                                                                              |
+| `query`    | the snapshot, with the caches it holds       | `map` with each view option and scoped; `search` in text and JSON, with two terms, `--limit`, `--prefix`, `--raw`, `--tag`, scoped, with a word no page holds and with an invalid query; `match` in each output mode, with `--ignore-case`, `--all` and `--field`, scoped, with no hit and with an invalid pattern; `read` of the root index, a folder, a refused folder if the sample names one, a missing page, each sampled page, and line, word and character slices of one. |
+| `write`    | the snapshot without `<root>/.wiki/cache`    | `search` and `map` (both caches built from nothing), `update`, `update --check`, `new` at the root, under a sampled folder and under a refused folder if the sample names one, `update --check`, `lint`, `map`, `search`.                                                                                                                                                                                                                                                        |
+| `full`     | the snapshot                                 | `update --check --full`, `update --full`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `cross`    | each tree that `write` left, caches included | `map`, `search`, `lint`, `update --check`, `update`.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 - **Runs.** A stage that starts from the snapshot has one run per side. `cross`
   has one run per pair: each side on the tree each side left, so each engine
@@ -679,17 +679,22 @@ has five stages:
   invalid match pattern and a page that does not exist. A sampled folder or page
   the wiki refuses on both sides (a name its policy rejects, a folder its
   settings exclude) compares only the refusal, so it is an `unexpected`
-  difference and the run does not pass; another `--seed` draws another sample. A
-  sample may name folders as refused: such a folder holds no index, and its name
-  is one the wiki takes no folder below. Where the first sampled folder is one
-  of them, `read` of it and `new` below it are built to fail too, and that `new`
-  may write nothing. Only the first sampled folder counts: `read` and `new` name
-  no other, so a folder named as refused later in the sample changes no case.
-  Such a run compares less than the matrix names: it has no `read` of a folder
-  that holds an index and no `new` that writes below a sampled folder, and its
-  scoped `map`, `match` and `search` run on a folder with no index. The sample
-  in the result file names the folder under `refused`. The draw names none; a
-  perturbation names the folders it adds that way (Perturbation, Names).
+  difference and the run does not pass; another `--seed` draws another sample.
+- **Refused folders.** Whoever puts a folder into the tree that holds no index,
+  under a name the wiki takes no folder below, names it to the draw, and the
+  sample lists the ones it drew under `refused`. Five of the seven scoped
+  commands run on such a folder, and two are refused: `read` of it, which finds
+  no entry, and `new` below it. So the scoped cases (`lint` from inside, `map`,
+  `search`, `match`, `read`, `new`) run on the first sampled folder that is not
+  refused, and the scoped word is drawn below that folder. Where the sample
+  names a refused folder, `read` of the first of them and `new` below it run as
+  two more cases, built to fail, and that `new` may write nothing. A run then
+  compares the two refusals wherever the sample holds such a folder, first or
+  not, and loses no scoped case to it. A sample whose folders are all refused
+  has the two refusals and no other scoped case. The scoped `lint` and
+  `update --check` of `pristine` run on every sampled folder, refused or not.
+  The draw finds no refused folder by itself; a perturbation names the folders
+  it adds that way (Perturbation, Names).
 
 ## Fixture Families
 
@@ -838,12 +843,10 @@ edits is what the run compares.
   and runs the stages of the matrix (Matrix) on the edited tree, then the stages
   `unindexed` and `conflicted`. The matrix's search by tag names the
   perturbation's tag, where its own sample could have drawn a tag the wiki held
-  before. A folder under an invalid name that the sample draws is named as
-  refused (Matrix, Refusals); where it is the first sampled folder, the scoped
-  search takes the word every page of the perturbation's own holds, since the
-  sample draws no word from a page without a `name`. It runs once for each
-  corpus, under a fresh seed that the result file records, or under the seed
-  `--seed` names.
+  before. The folders under an invalid name are named to the draw as refused
+  (Matrix, Refused folders), so a run whose sample holds one compares the two
+  refusals. It runs once for each corpus, under a fresh seed that the result
+  file records, or under the seed `--seed` names.
 - **Loop mode.** `perturb loop` runs many seeds on small trees, each seed on
   each tree, several at once. In place of the matrix it runs the short stage
   `edited`, then `unindexed` and `conflicted`. With no `--corpora` the trees are

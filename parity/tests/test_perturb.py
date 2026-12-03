@@ -38,6 +38,7 @@ __all__ = [
     'test_page_stamped_since_its_commit_names_no_restamp',
     'test_search_by_the_tag_that_finds_nothing_is_a_finding',
     'test_matrix_expects_what_v1_does_with_a_denied_name',
+    'test_refusals_are_compared_beside_the_scoped_cases',
     'test_stages_of_a_perturbation_run_on_its_three_trees',
     'test_kind_list_that_disagrees_with_the_operators_is_refused',
     'test_kind_that_no_tree_shows_is_a_finding',
@@ -468,10 +469,10 @@ def test_matrix_expects_what_v1_does_with_a_denied_name(
     folder below such a name at any time. Both exit 2, and the ``new``
     writes nothing, while every other scoped command runs. Here the two
     operators that make such names apply to the example wiki, which has no
-    folder of its own, so the sample draws the folder first and every page
-    for ``read``. The matrix names the folder as refused, and its search
-    below the folder names the word the folder's page holds. v1 ends every
-    case as the case is built to end, and that search finds the page.
+    folder of its own, so the sample draws no other folder and every page
+    for ``read``. The matrix names each folder as refused, builds the two
+    refusals on the first and has no other scoped case. v1 ends every case
+    as the case is built to end.
     """
     denied = ('invalid-page', 'invalid-folder')
     alone = tuple(
@@ -486,8 +487,8 @@ def test_matrix_expects_what_v1_does_with_a_denied_name(
     assert done.denied
     assert set(plan.sample.refused) == set(plan.sample.scopes) == set(done.denied)
     (query,) = [stage for stage in plan.stages if stage.name == 'query']
-    searches = [case.args for case in query.cases]
-    assert ('search', perturb.WORD, scope, '--json') in searches
+    scoped = [case.args for case in query.cases if scope in case.args]
+    assert scoped == [('read', scope)]
     pages = done.applied['invalid-page']
     assert set(pages) <= set(plan.sample.pages)
     result = runner.run(plan, [engine], now=NOW, only=['query', 'write'])
@@ -502,6 +503,53 @@ def test_matrix_expects_what_v1_does_with_a_denied_name(
     (new,) = [name for name in exits if name.startswith(f'new {scope}/')]
     assert (exits[f'read {scope}'], exits[new]) == (2, 2)
     assert [exits[f'read {page}'] for page in pages] == [0] * len(pages)
+
+
+@_needs_git
+def test_refusals_are_compared_beside_the_scoped_cases(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+) -> None:
+    """A run that draws a refused folder compares the refusals and loses no scoped case.
+
+    The folder a perturbation adds under a denied name is one of several
+    the sample draws, and seldom the first. Here such a folder sorts
+    before the wiki's own, so the sample draws it first. The matrix still
+    runs every scoped case on a folder the wiki takes, with a word drawn
+    below that folder, and adds ``read`` of the refused folder and ``new``
+    below it, both built to fail. v1 ends each as it is built to: the
+    scoped ``read`` and ``new`` exit 0, the two refusals exit 2 and write
+    nothing, and the scoped search finds a page.
+    """
+    denied = 'aaa['
+
+    def change(checkout: pathlib.Path) -> list[str]:
+        """Add a folder with a page and no index, as the perturbation does."""
+        folder = checkout / corpus.root / denied
+        folder.mkdir()
+        (folder / 'page.md').write_text('# A page\n\nText.\n', encoding='utf-8')
+        return [denied]
+
+    plan = runner.prepare(corpus, work=tmp_path / 'work', seed=0, change=change)
+    first, scope, *_ = plan.sample.scopes
+    assert (first, plan.sample.refused) == (denied, (denied,))
+    assert plan.sample.scoped is not None
+    result = runner.run(plan, [engine], now=NOW, only=['query', 'write'])
+    assert result.differences == ()
+    assert [stage['no_hit'] for stage in result.report['stages']] == [[], []]
+    exits = {
+        case['name']: case['runs'][engine.name]['exit']
+        for stage in result.report['stages']
+        for case in stage['cases']
+    }
+    assert f'search {plan.sample.scoped} {scope} --json' in exits
+    made = [code for name, code in exits.items() if name.startswith(f'new {scope}/')]
+    refused = [
+        code for name, code in exits.items() if name.startswith(f'new {denied}/')
+    ]
+    assert (exits[f'read {scope}'], made) == (0, [0])
+    assert (exits[f'read {denied}'], refused) == (2, [2])
 
 
 @_needs_git

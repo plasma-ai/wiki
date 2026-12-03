@@ -331,13 +331,13 @@ def prepare(
     The stages of the plan are those of the matrix, on the tree the
     perturbation leaves, and then the perturbation's own (:func:`stages`).
     The matrix searches by the perturbation's tag: a wiki may hold tags of
-    its own, and the sample would draw one of those. Where the sample drew
-    a folder the perturbation added under a name no naming policy takes,
-    the matrix expects ``read`` of it and ``new`` below it to fail, as the
-    Python engine has them, and searches below it for the word its page
-    holds. In a loop the short stage of the perturbation stands in for the
-    matrix. A stage of the corpus's own names pages the perturbation may
-    have moved, so none runs.
+    its own, and the sample would draw one of those. The sample is told
+    the folders the perturbation added under a name no naming policy
+    takes: where it drew one, the matrix expects ``read`` of it and
+    ``new`` below it to fail, as the Python engine has them, and runs its
+    other scoped cases on a folder the wiki takes. In a loop the short
+    stage of the perturbation stands in for the matrix. A stage of the
+    corpus's own names pages the perturbation may have moved, so none runs.
 
     Args:
         corpus: The wiki to perturb.
@@ -357,30 +357,20 @@ def prepare(
     """
     done = []
 
-    def change(checkout: pathlib.Path) -> None:
+    def change(checkout: pathlib.Path) -> Sequence[str]:
         """Perturb the snapshot, for the wiki as it stands in a slot."""
         # an engine reads an absolute link against the root's resolved path
         stands = work.resolve() / _SLOT / _TREE / corpus.root
         done.append(apply(checkout, root=corpus.root, seed=seed, stands=stands))
+        return done[-1].denied
 
     bare = dataclasses.replace(corpus, stages=(), alone=loop)
     plan = runner.prepare(bare, work=work, seed=seed, change=change)
     (perturbation,) = done
     held = plan.stages
-    # the matrix searches by the perturbation's tag, not by one the sample drew,
-    # and expects the refusals on a folder the perturbation added under a
-    # denied name
+    # the matrix searches by the perturbation's tag, not by one the sample drew
     if not loop:
-        scopes = plan.sample.scopes
-        refused = tuple(scope for scope in scopes if scope in perturbation.denied)
-        sample = dataclasses.replace(
-            plan.sample,
-            tagged=perturbation.tagged,
-            refused=refused,
-        )
-        # the page of such a folder has no name, so the sample drew no word of it
-        if refused and (refused[0] == scopes[0]):
-            sample = dataclasses.replace(sample, scoped=WORD)
+        sample = dataclasses.replace(plan.sample, tagged=perturbation.tagged)
         plan = dataclasses.replace(plan, sample=sample)
         held = matrix.stages(sample)
     own = stages(perturbation, root=corpus.root, loop=loop)

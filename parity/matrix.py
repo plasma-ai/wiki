@@ -10,7 +10,7 @@ import os
 import pathlib
 import random
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Optional
 
 __all__ = []
@@ -129,14 +129,16 @@ class Sample:
         scopes: Folders for scoped commands, relative to the wiki root.
         pages: Pages for ``read``.
         terms: Words of one page's body, for ``search`` and ``match``.
-        scoped: A body word of a page below the first scope.
+        scoped: A body word of a page below the first scope that is not
+            refused: the folder the scoped cases run on.
         desc: A word of one page's ``desc`` field.
         label: A word of one page's ``name`` or ``tags`` field.
         tagged: A body word and a tag of one page that has tags.
         refused: The scopes that hold no index, under a name the wiki takes
-            no folder below: ``read`` and ``new`` end in an error there,
-            and their cases allow nothing else. The draw names none:
-            whoever puts such a folder into the tree does.
+            no folder below: ``read`` of one and ``new`` below one end in
+            an error, and the cases built on the first of them allow
+            nothing else. The draw finds none by itself: whoever puts such
+            a folder into the tree names it to the draw.
 
     """
 
@@ -150,7 +152,12 @@ class Sample:
     refused: tuple[str, ...] = ()
 
 
-def sample(root: pathlib.Path, *, seed: int) -> Sample:
+def sample(
+    root: pathlib.Path,
+    *,
+    seed: int,
+    refused: Collection[str] = (),
+) -> Sample:
     """Draw the matrix sample of the wiki at ``root``.
 
     The draw reads names and page text only, and is the same for one seed
@@ -159,6 +166,15 @@ def sample(root: pathlib.Path, *, seed: int) -> Sample:
     from those pages that carry a ``name`` field, read in a drawn order
     until each kind is found: a wiki with no tags at all is read to its
     last page.
+
+    Args:
+        root: The wiki root.
+        seed: The seed.
+        refused: Folders of the tree that hold no index, under a name the
+            wiki takes no folder below, relative to the root. The sample
+            lists those it drew, and draws its scoped word below the first
+            scope that is none of them.
+
     """
     generator = random.Random(seed)
     tops = _folders(root, [''])
@@ -180,10 +196,12 @@ def sample(root: pathlib.Path, *, seed: int) -> Sample:
             if page and regular and not name.startswith('-'):
                 candidates.append(os.path.join(folder, name))
     pages = _draw(generator, candidates, _PAGES)
-    # the kinds of word still to find; a scoped one only where a page can hold it
+    # the kinds of word still to find; a scoped one only where a page can hold
+    # it, below the folder the scoped cases run on
     inner = set()
-    if scopes:
-        scope, *_ = scopes
+    taken = [scope for scope in scopes if scope not in refused]
+    if taken:
+        scope, *_ = taken
         below = os.path.join(scope, '')
         inner = {page for page in candidates if page.startswith(below)}
     missing = {'terms', 'desc', 'label', 'tagged'}
@@ -215,7 +233,13 @@ def sample(root: pathlib.Path, *, seed: int) -> Sample:
             drawn['tagged'] = (generator.choice(words), generator.choice(tags))
         missing -= set(drawn)
     terms = drawn.pop('terms', ())
-    return Sample(scopes=scopes, pages=pages, terms=terms, **drawn)
+    return Sample(
+        scopes=scopes,
+        pages=pages,
+        terms=terms,
+        refused=tuple(scope for scope in scopes if scope in refused),
+        **drawn,
+    )
 
 
 def stages(sample: Sample) -> tuple[Stage, ...]:
@@ -225,17 +249,20 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
     Mutating commands run on a tree with no caches (``write``) and on the
     snapshot (``full``). ``cross`` then runs each side on the tree and
     caches each side left after ``write``. Where the sample lacks a kind
-    of word, its command takes a body word and may find nothing. On a scope
-    the sample names as refused, ``read`` and ``new`` are built to fail.
+    of word, its command takes a body word and may find nothing. The
+    scoped cases run on the first scope the sample does not name as
+    refused; on the first one it does, ``read`` and ``new`` run once more,
+    built to fail.
     """
     term = sample.terms[0] if sample.terms else _ABSENT
     other = sample.terms[-1] if sample.terms else _ABSENT
     word, tag = sample.tagged or (term, other)
-    scope = sample.scopes[0] if sample.scopes else None
+    taken = [folder for folder in sample.scopes if folder not in sample.refused]
+    scope = taken[0] if taken else None
+    denied = sample.refused[0] if sample.refused else None
     desc = sample.desc or term
     label = sample.label or term
     scoped = sample.scoped or term
-    refusal = _FAILS if scope in sample.refused else None
     # build the read-only commands, from a neutral folder and inside the wiki
     pristine = [
         _case(['lint']),
@@ -290,7 +317,9 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         query.append(_case(['map', scope]))
         query.append(_case(['search', scoped, scope, '--json']))
         query.append(_case(['match', r'^#+ \S', scope, '--lineno']))
-        query.append(_case(['read', scope], codes=refusal))
+        query.append(_case(['read', scope]))
+    if denied is not None:
+        query.append(_case(['read', denied], codes=_FAILS))
     for page in sample.pages:
         query.append(_case(['read', page]))
     for page in sample.pages[:1]:
@@ -308,8 +337,9 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         _case(['new', _NEW, *new], writes=True),
     ]
     if scope is not None:
-        below = ['new', f'{scope}/{_NEW}', *new]
-        write.append(_case(below, codes=refusal, writes=refusal is None))
+        write.append(_case(['new', f'{scope}/{_NEW}', *new], writes=True))
+    if denied is not None:
+        write.append(_case(['new', f'{denied}/{_NEW}', *new], codes=_FAILS))
     write.extend(_case(args) for args in (['update', '--check'], ['lint'], ['map']))
     write.append(_case(['search', term]))
     full = [

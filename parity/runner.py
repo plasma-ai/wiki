@@ -120,7 +120,7 @@ def prepare(
     *,
     work: pathlib.Path,
     seed: int = 0,
-    change: Optional[Callable[[pathlib.Path], None]] = None,
+    change: Optional[Callable[[pathlib.Path], Sequence[str]]] = None,
 ) -> Plan:
     """Snapshot ``corpus`` into the new folder ``work`` and plan its matrix.
 
@@ -130,7 +130,9 @@ def prepare(
         seed: Seed of the matrix sample.
         change: A change the snapshot takes before the sample is drawn: a
             function that is handed the snapshot. The matrix then runs on
-            the changed tree, and the checkout stays as it is.
+            the changed tree, and the checkout stays as it is. It returns
+            the folders it put into the wiki that the wiki refuses, as
+            :func:`parity.matrix.sample` takes them.
 
     Returns:
         The plan to hand to :func:`run`, and to :func:`discard` at the end.
@@ -143,9 +145,10 @@ def prepare(
     work.mkdir(parents=True)
     source = work / _SNAPSHOT
     snapshot.snapshot(corpus.checkout, source)
+    refused: Sequence[str] = ()
     if change is not None:
-        change(source)
-    drawn = matrix.sample(source / corpus.root, seed=seed)
+        refused = change(source)
+    drawn = matrix.sample(source / corpus.root, seed=seed, refused=refused)
     # hash the snapshot once: every clone of it starts from these digests
     entries = manifest.scan(source, skip=frozenset({'.git'}))
     stages = corpus.stages
