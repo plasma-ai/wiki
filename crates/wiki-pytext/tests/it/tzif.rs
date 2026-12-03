@@ -8,8 +8,10 @@
 //! file v1's tests read, with the stamp v1 writes from it. Three rows more
 //! reach what v1's tests leave to its other paths: a date in the last week
 //! of a month, in December and elsewhere, and daylight time from a year's
-//! first moment that ends inside the year. Each answer is v1's under CPython
-//! 3.14.6.
+//! first moment that ends inside the year. Fifteen hold the order of the
+//! judge's checks, which v1's tests leave to one fault a file: each file has
+//! the faults of two checks in a row, and is refused for the one v1 checks
+//! first. Each answer is v1's under CPython 3.14.6.
 
 use std::fs;
 
@@ -57,6 +59,9 @@ const YEAR_9600: i64 = 240_779_520_000;
 
 /// 2021-06-01T00:00:00Z.
 const JUNE_2021: i64 = 1_622_505_600;
+
+/// 2021-04-08T00:00:00Z: two days before day `J100` of 2021.
+const APRIL_8_2021: i64 = 1_617_840_000;
 
 /// 2030-12-31T23:00:00Z.
 const END_OF_2030: i64 = 1_924_988_400;
@@ -273,7 +278,8 @@ impl Refused {
 /// than RFC 8536, data a strict reader refuses, an offset Python's
 /// `datetime` does not hold, and transitions and footer rules `zoneinfo`
 /// reads otherwise, a second either side of each bound with the table of
-/// [`a_zone_file_v1_reads_writes_v1s_stamp`].
+/// [`a_zone_file_v1_reads_writes_v1s_stamp`]; and files with the faults of
+/// two checks in a row, refused for the one v1 checks first.
 #[test]
 fn a_zone_file_v1_refuses_is_refused_for_v1s_reason() {
     let rows = [
@@ -721,6 +727,142 @@ fn a_zone_file_v1_refuses_is_refused_for_v1s_reason() {
                 .footer(SUMMER_RULE)
                 .data(),
             UnusableError::RuleNear,
+        ),
+        Refused::new(
+            "rule offset and disagrees",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 0)])
+                .types(&[EST])
+                .chars(b"EST\0")
+                .footer(b"\nXXX-24\n")
+                .data(),
+            UnusableError::RuleOffset,
+        ),
+        Refused::new(
+            "disagrees and rule day",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 0)])
+                .types(&[EST])
+                .chars(b"EST\0")
+                .footer(b"\nCET-1CEST,100,M10.5.0\n")
+                .data(),
+            UnusableError::Disagrees,
+        ),
+        Refused::new(
+            "rule j59 then rule day",
+            Tzif::new().footer(b"\nAAA0BBB,J59,100\n").data(),
+            UnusableError::RuleJ59,
+        ),
+        Refused::new(
+            "rule day then rule j59",
+            Tzif::new().footer(b"\nAAA0BBB,100,J59\n").data(),
+            UnusableError::RuleDay,
+        ),
+        Refused::new(
+            "rule day and apart",
+            Tzif::new()
+                .types(&[(-43_200, 0, 0)])
+                .chars(b"AAA\0")
+                .footer(b"\nAAA12BBB-12,100,M11.1.0\n")
+                .data(),
+            UnusableError::RuleDay,
+        ),
+        Refused::new(
+            "rule j59 and apart",
+            Tzif::new()
+                .types(&[(-43_200, 0, 0)])
+                .chars(b"AAA\0")
+                .footer(b"\nAAA12BBB-12,J59,M11.1.0\n")
+                .data(),
+            UnusableError::RuleJ59,
+        ),
+        Refused::new(
+            "rule apart and margin",
+            Tzif::new()
+                .types(&[(-43_200, 0, 0)])
+                .chars(b"AAA\0")
+                .footer(b"\nAAA12BBB-12,M1.1.0,M11.1.0\n")
+                .data(),
+            UnusableError::RuleApart,
+        ),
+        Refused::new(
+            "rule margin and descending",
+            Tzif::new()
+                .transitions(&[(MARCH_6 + 600, 0), (MARCH_6, 0)])
+                .types(&[EST])
+                .chars(b"EST\0")
+                .footer(b"\nEST5EDT,M3.2.0,M3.3.0\n")
+                .data(),
+            UnusableError::RuleMargin,
+        ),
+        Refused::new(
+            "descending and late",
+            Tzif::new()
+                .transitions(&[(LAST_TRANSITION + 2, 0), (LAST_TRANSITION + 1, 0)])
+                .data(),
+            UnusableError::Descending,
+        ),
+        Refused::new(
+            "late and early",
+            Tzif::new()
+                .transitions(&[(FIRST_TRANSITION - 1, 0), (LAST_TRANSITION + 1, 0)])
+                .data(),
+            UnusableError::Late,
+        ),
+        Refused::new(
+            "early and daylight first",
+            Tzif::new()
+                .transitions(&[(FIRST_TRANSITION - 1, 1)])
+                .types(&[(3_600, 1, 0), (0, 0, 4)])
+                .chars(b"XDT\0XST\0")
+                .data(),
+            UnusableError::Early,
+        ),
+        Refused::new(
+            "daylight first and set back",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6 + 600, 2)])
+                .types(&[(3_600, 1, 0), (0, 0, 4), (-7_200, 0, 8)])
+                .chars(b"XDT\0XST\0YST\0")
+                .data(),
+            UnusableError::DaylightFirst,
+        ),
+        Refused::new(
+            "set back and set backs",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6 + 600, 2)])
+                .types(&[(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            UnusableError::SetBack,
+        ),
+        Refused::new(
+            "set back and daylight day",
+            Tzif::new()
+                .transitions(&[
+                    (MARCH_6, 0),
+                    (MARCH_6 + 30 * DAY, 1),
+                    (MARCH_6 + 60 * DAY, 0),
+                    (MARCH_6 + 60 * DAY + 600, 2),
+                ])
+                .types(&[(-7_200, 0, 0), (79_200, 1, 4), (-36_000, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            UnusableError::SetBack,
+        ),
+        Refused::new(
+            "daylight day and rule near",
+            Tzif::new()
+                .transitions(&[
+                    (APRIL_8_2021 - 60 * DAY, 0),
+                    (APRIL_8_2021 - 30 * DAY, 1),
+                    (APRIL_8_2021, 0),
+                ])
+                .types(&[(-7_200, 0, 0), (79_200, 1, 4)])
+                .chars(b"AAA\0BBB\0")
+                .footer(b"\nAAA2BBB,J100/0,J200/0\n")
+                .data(),
+            UnusableError::DaylightDay,
         ),
     ];
     let wrong: Vec<(&str, Option<UnusableError>)> = rows
