@@ -4,13 +4,13 @@ use clap::Subcommand;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 
-use crate::app::probe;
 use crate::config::Config;
 use crate::output::Output;
 use crate::output::WriteStdoutError;
 
 mod completion;
 mod install;
+mod probe;
 
 // A variant carries no doc comment: clap would take it over the help written
 // on the command's `Args` type.

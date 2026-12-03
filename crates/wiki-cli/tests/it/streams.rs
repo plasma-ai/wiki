@@ -1,0 +1,82 @@
+//! Tests for the two streams: what reaches them, in which order, and a
+//! reader that closes one early.
+
+use std::fs;
+use std::io;
+use std::io::BufRead as _;
+use std::io::BufReader;
+use std::io::Write as _;
+use std::process::Stdio;
+use std::thread;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// A folder name that holds a color sequence, a title sequence, a bell, a unit
+/// separator and a delete, which v1 writes to a pipe as they are.
+const SEQUENCES: &str = "\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
+
+/// Checks that a reader that closes stdout after one line ends the run with
+/// exit 0 and nothing on stderr, though the run had far more to write than a
+/// pipe holds.
+#[test]
+fn a_closed_stdout_ends_the_run_silently() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["_probe"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    let request = r#"{"name": "py_repr", "args": {"text": "x"}}"#.to_owned() + "\n";
+    // The run ends while requests are still written to it, which then fails.
+    let writer = thread::spawn(move || -> io::Result<()> {
+        for _ in 0..100_000 {
+            stdin.write_all(request.as_bytes())?;
+        }
+        Ok(())
+    });
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line)?;
+    assert_eq!(line, "{\"returned\":\"'x'\"}\n");
+    let output = child.wait_with_output()?;
+    assert!(writer.join().is_ok_and(|written| written.is_err()));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stderr)?, "");
+    Ok(())
+}
+
+/// Checks that the bytes a command prints reach a pipe as they are, escape
+/// sequences and control characters included, whatever the environment says
+/// of color and of the terminal.
+#[test]
+fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let folder = sandbox.work().join(SEQUENCES);
+    fs::create_dir(&folder)?;
+    let expected = format!(
+        "Installed wiki -> {0}/.claude/skills/wiki.\nInstalled wiki -> {0}/.agents/skills/wiki.\n",
+        folder.display(),
+    );
+    let environments = [
+        &[][..],
+        &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1"), ("TERM", "dumb")],
+        &[("TERM", "xterm-256color")],
+    ];
+    for variables in environments {
+        let mut command = sandbox.command(&["install", "--project"]);
+        command.current_dir(&folder).envs(variables.iter().copied());
+        let output = command.output()?;
+        assert_eq!(output.status.code(), Some(0), "{variables:?}");
+        assert_eq!(String::from_utf8(output.stdout)?, expected, "{variables:?}");
+    }
+    Ok(())
+}
