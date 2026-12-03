@@ -204,6 +204,8 @@ def _check_headers(data: bytes) -> None:
     second block, and the footer after it where the second header is of
     version 2 or later. RFC 8536 reads the first block for a NUL byte
     alone, and the footer after the second block whatever its version.
+    Data that ends before the version byte of the second header is cut
+    short.
     """
     first = _version(data, 0)
     if first is None:
@@ -218,6 +220,8 @@ def _check_headers(data: bytes) -> None:
     if (counts is None) or any(count >= 2**31 for count in counts):
         return
     second = _HEADER + _size(counts, 4)
+    if len(data) <= second + 4:
+        raise _Unusable(_SHORT)
     later = _version(data, second)
     if later is None:
         raise _Unusable(_NO_DATA)

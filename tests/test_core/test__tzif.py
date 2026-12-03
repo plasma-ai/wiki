@@ -90,6 +90,16 @@ def zone_folder(tmp_path: pathlib.Path) -> Iterator[pathlib.Path]:
 # ------ table helpers
 
 
+def _cut_in_first_block(data: bytes) -> bytes:
+    """Return ``data`` cut off a byte before the end of its first block."""
+    return data[: data.index(b'TZif', 4) - 1]
+
+
+def _cut_before_second_version(data: bytes) -> bytes:
+    """Return ``data`` cut off before the version byte of its second header."""
+    return data[: data.index(b'TZif', 4) + 4]
+
+
 def _cut_in_second_header(data: bytes) -> bytes:
     """Return ``data`` cut off inside its second header."""
     return data[: data.index(b'TZif', 4) + 30]
@@ -113,6 +123,8 @@ def _cut_in_second_header(data: bytes) -> bytes:
         ),
         # the strict reader refuses the data
         (_CLEAN[:30], 'it is cut short'),
+        (_cut_in_first_block(_CLEAN), 'it is cut short'),
+        (_cut_before_second_version(_CLEAN), 'it is cut short'),
         (_cut_in_second_header(_tzif(later=b'\0')), 'it is cut short'),
         (_CLEAN[:100], 'it is cut short'),
         (_tzif(footer=b''), 'it is cut short'),
@@ -371,6 +383,8 @@ def _cut_in_second_header(data: bytes) -> bytes:
         'version-one',
         'version-below',
         'cut-in-its-header',
+        'cut-in-its-first-block',
+        'cut-before-the-second-version-byte',
         'cut-in-a-second-header-below-version-2',
         'cut-in-its-block',
         'no-footer',
