@@ -18,6 +18,7 @@ from collections.abc import Iterator, Sequence
 from typing import Optional
 
 import pytest
+import tzdata
 
 from tests._helpers import _needs_unprivileged
 from wiki import Wiki
@@ -714,7 +715,6 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
     key: str,
 ) -> None:
     """A key that names a folder of the tzdata package, or a name too long for a file, is an unknown zone, not a file that cannot be read."""
-    pytest.importorskip('tzdata')
     _zoned_wiki(tmp_path, {'timezone': key})
     with pytest.raises(ValueError) as excinfo:
         Wiki(tmp_path).lint()
@@ -745,7 +745,6 @@ def test_every_zone_of_the_iana_database_writes_stamps() -> None:
     ]
     for key in host:
         wiki_module._timestamp_zone(key)
-    tzdata = pytest.importorskip('tzdata')
     zoneinfo.reset_tzpath(to=[])
     try:
         package = pathlib.Path(tzdata.__file__).parent / 'zoneinfo'
