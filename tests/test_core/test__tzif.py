@@ -1,4 +1,4 @@
-"""Test the zone files ``timestamp.timezone`` may name.
+"""Test the ``wiki.core._tzif`` module.
 
 A zone file writes stamps only where ``zoneinfo`` reads it as RFC 8536
 specifies and a strict reader of the RFC reads it at all; every other file
@@ -12,17 +12,15 @@ import calendar
 import json
 import os
 import pathlib
-import struct
 import zoneinfo
-from collections.abc import Iterator, Sequence
-from typing import Optional
+from collections.abc import Iterator
 
 import pytest
 import tzdata
 
-from tests._helpers import _needs_unprivileged
-from wiki import Wiki
-from wiki.core import wiki as wiki_module
+import wiki.core.wiki
+from tests._helpers import _needs_unprivileged, _tzif
+from wiki.core.wiki import Wiki
 
 from ._helpers import _make_wiki
 
@@ -36,75 +34,60 @@ __all__ = [
 ]
 
 # the key every built zone file is written under
-KEY = 'Built/Zone'
+_KEY = 'Built/Zone'
 # 2020-03-06T00:00:00Z: two days before the second Sunday of March 2020, the
 # start of daylight time by the rule M3.2.0
-MARCH_6 = calendar.timegm((2020, 3, 6, 0, 0, 0))
+_MARCH_6 = calendar.timegm((2020, 3, 6, 0, 0, 0))
 # 2020-01-01T00:00:00Z
-NEW_YEAR = calendar.timegm((2020, 1, 1, 0, 0, 0))
-# the changes of Eastern time in 2020: daylight time from 2020-03-08T07:00:00Z
-# to 2020-11-01T06:00:00Z
-MARCH_8 = calendar.timegm((2020, 3, 8, 7, 0, 0))
-NOVEMBER_1 = calendar.timegm((2020, 11, 1, 6, 0, 0))
+_NEW_YEAR = calendar.timegm((2020, 1, 1, 0, 0, 0))
+# the start and the end of Eastern daylight time in 2020,
+# 2020-03-08T07:00:00Z and 2020-11-01T06:00:00Z
+_MARCH_8 = calendar.timegm((2020, 3, 8, 7, 0, 0))
+_NOVEMBER_1 = calendar.timegm((2020, 11, 1, 6, 0, 0))
 # a day, in seconds
-DAY = 86_400
+_DAY = 86_400
 # Eastern Standard Time, its abbreviation starting the abbreviations
-EST = (-18_000, 0, 0)
+_EST = (-18_000, 0, 0)
 # 2001-09-09T01:46:40Z: the instant of a transition with no other meaning
-TRANSITION = 1_000_000_000
+_TRANSITION = 1_000_000_000
 # 9599-12-30T22:00:00Z: the last instant a transition may come at, 400 years
 # before the last instant the strict reader holds
-LAST_TRANSITION = 240_779_426_400
+_LAST_TRANSITION = 240_779_426_400
 # the first instant a first transition may come at, 2**63 - 1 seconds before
 # the last second of 9999
-FIRST_TRANSITION = -(2**63) + 253_402_300_800
-# -10000-07-01T00:00:00Z: a summer before the first year the strict reader
-# holds
-BEFORE_THE_FIRST_YEAR = -377_721_014_400
+_FIRST_TRANSITION = -(2**63) + 253_402_300_800
+# -10000-07-01T00:00:00Z: a summer before the strict reader's first year
+_BEFORE_THE_FIRST_YEAR = -377_721_014_400
 # a rule of daylight time an hour east of UTC from the 100th to the 200th day
 # of the year, named as every type of the data that goes with it is
-SUMMER_RULE = b'\nXYZ0ABC,J100/0,J200/0\n'
-# 2001-07-18T23:00:00Z: the end of daylight time by SUMMER_RULE in 2001
-SUMMER_END = 995_497_200
+_SUMMER_RULE = b'\nXYZ0ABC,J100/0,J200/0\n'
+# 2001-07-18T23:00:00Z: the end of daylight time by _SUMMER_RULE in 2001
+_SUMMER_END = 995_497_200
+# the TZif data of a zone file that writes stamps: Eastern time, standard
+# from 2020's first instant, then by its rule
+_CLEAN = _tzif(
+    transitions=[(_NEW_YEAR, 0)],
+    types=[_EST],
+    chars=b'EST\0',
+    footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
+)
 
 
-def _tzif(
-    transitions: Sequence[tuple[int, int]] = (),
-    types: Sequence[tuple[int, int, int]] = ((0, 0, 0),),
-    chars: bytes = b'UTC\0',
-    *,
-    footer: bytes = b'\n\n',
-    version: bytes = b'2',
-    later: Optional[bytes] = None,
-    indicators: tuple[bytes, bytes] = (b'', b''),
-) -> bytes:
-    """Return TZif data of ``transitions`` (instant, type) and ``types`` (offset, daylight, abbreviation start).
+# ------ fixtures
 
-    Data of version NUL is one header and a block of 32-bit times. A later
-    version adds a block of no transitions under the first header, then a
-    second header of version ``later`` (``version`` by default), the block
-    of 64-bit times, and ``footer``. ``indicators`` holds the standard and
-    the UT indicators.
-    """
 
-    def header(version: bytes, count: int) -> bytes:
-        counts = (len(ut), len(standard), 0, count, len(types), len(chars))
-        return b'TZif' + version + bytes(15) + struct.pack('>6l', *counts)
+@pytest.fixture
+def zone_folder(tmp_path: pathlib.Path) -> Iterator[pathlib.Path]:
+    """Yield a folder ``zoneinfo`` searches alone for the files of keys."""
+    folder = tmp_path / 'zones'
+    folder.mkdir()
+    zoneinfo.reset_tzpath(to=[folder])
+    yield folder
+    zoneinfo.reset_tzpath()
+    zoneinfo.ZoneInfo.clear_cache()
 
-    def block(listed: Sequence[tuple[int, int]], time_size: int) -> bytes:
-        times = b''.join(
-            instant.to_bytes(time_size, 'big', signed=True) for instant, _ in listed
-        )
-        indices = bytes(index for _, index in listed)
-        records = b''.join(struct.pack('>lBB', *record) for record in types)
-        return times + indices + records + chars + standard + ut
 
-    standard, ut = indicators
-    if version == b'\0':
-        return header(version, len(transitions)) + block(transitions, 4)
-    first = header(version, 0) + block((), 4)
-    second = header(later or version, len(transitions)) + block(transitions, 8)
-    return first + second + footer
+# ------ table helpers
 
 
 def _cut_in_second_header(data: bytes) -> bytes:
@@ -112,38 +95,7 @@ def _cut_in_second_header(data: bytes) -> bytes:
     return data[: data.index(b'TZif', 4) + 30]
 
 
-# the TZif data of a zone file that writes stamps: Eastern time, standard
-# from 2020's first instant, then by its rule
-CLEAN = _tzif(
-    [(NEW_YEAR, 0)],
-    [EST],
-    b'EST\0',
-    footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
-)
-
-
-@pytest.fixture
-def zone_folder(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
-    """Return a folder ``zoneinfo`` searches alone for the files of keys."""
-    folder = tmp_path_factory.mktemp('zones')
-    zoneinfo.reset_tzpath(to=[folder])
-    yield folder
-    zoneinfo.reset_tzpath()
-    zoneinfo.ZoneInfo.clear_cache()
-
-
-def _write_zone(folder: pathlib.Path, data: bytes) -> None:
-    """Write ``data`` as the zone file of :data:`KEY` in ``folder``."""
-    path = folder / KEY
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
-def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
-    """Make a wiki at ``root`` whose settings hold the ``timestamp`` block."""
-    _make_wiki(root, folders={'core': ['design']})
-    settings = root / '.wiki' / 'settings.json'
-    settings.write_text(json.dumps({'timestamp': timestamp}), encoding='utf-8')
+# ------ refusals
 
 
 @pytest.mark.parametrize(
@@ -156,15 +108,15 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
         # zoneinfo reads another block or footer than RFC 8536
         (_tzif(version=b'1'), 'its first header gives version 1 as a digit'),
         (
-            _tzif(types=[EST], chars=b'EST\0', later=b'\0', footer=b'\nEST5\n'),
+            _tzif(types=[_EST], chars=b'EST\0', later=b'\0', footer=b'\nEST5\n'),
             'it holds a footer rule after a header of a version below 2',
         ),
         # the strict reader refuses the data
-        (CLEAN[:30], 'it is cut short'),
+        (_CLEAN[:30], 'it is cut short'),
         (_cut_in_second_header(_tzif(later=b'\0')), 'it is cut short'),
-        (CLEAN[:100], 'it is cut short'),
+        (_CLEAN[:100], 'it is cut short'),
         (_tzif(footer=b''), 'it is cut short'),
-        (_tzif([(NEW_YEAR, 1)]), 'it is not valid TZif data'),
+        (_tzif([(_NEW_YEAR, 1)]), 'it is not valid TZif data'),
         (_tzif(indicators=(b'', b'\0\0')), 'it is not valid TZif data'),
         (_tzif(indicators=(b'\2', b'')), 'it is not valid TZif data'),
         (_tzif(indicators=(b'\0', b'\1')), 'it is not valid TZif data'),
@@ -185,12 +137,12 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
         (_tzif(footer=b'UTC0\n'), 'its footer is not a valid rule'),
         (_tzif(footer=b'\nUTC0'), 'its footer is not a valid rule'),
         (
-            _tzif([(MARCH_6, 0)], [EST], b'EST\0', footer=b'\nCET-1\n'),
+            _tzif([(_MARCH_6, 0)], [_EST], b'EST\0', footer=b'\nCET-1\n'),
             'its footer rule disagrees with its last transition',
         ),
         # zoneinfo reads the transitions otherwise
         (
-            _tzif([(MARCH_6 + 600, 0), (MARCH_6, 0)]),
+            _tzif([(_MARCH_6 + 600, 0), (_MARCH_6, 0)]),
             'its transitions are out of order',
         ),
         (
@@ -198,7 +150,7 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
             'a transition comes after 9599-12-30T22:00:00Z',
         ),
         (
-            _tzif([(LAST_TRANSITION + 1, 0)]),
+            _tzif([(_LAST_TRANSITION + 1, 0)]),
             'a transition comes after 9599-12-30T22:00:00Z',
         ),
         (
@@ -207,108 +159,116 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
         ),
         (
             _tzif(
-                [(FIRST_TRANSITION - 1, 1), (TRANSITION, 2)],
-                [(0, 0, 0), (7_200, 0, 4), (3_600, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_FIRST_TRANSITION - 1, 1), (_TRANSITION, 2)],
+                types=[(0, 0, 0), (7_200, 0, 4), (3_600, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             'its first transition is too early for 64-bit arithmetic',
         ),
         (
-            _tzif([(MARCH_6, 1)], [(3_600, 1, 0), (0, 0, 4)], b'XDT\0XST\0'),
+            _tzif([(_MARCH_6, 1)], [(3_600, 1, 0), (0, 0, 4)], b'XDT\0XST\0'),
             'its first local time type is daylight time at another offset than'
             ' standard time',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6 + 600, 2)],
-                [(0, 0, 0), (7_200, 0, 4), (-7_200, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 600, 2)],
+                types=[(0, 0, 0), (7_200, 0, 4), (-7_200, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             'a transition sets the clock back past the one before it',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6 + 600, 2)],
-                [(36_000, 0, 0), (0, 0, 4), (3_600, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 600, 2)],
+                types=[(36_000, 0, 0), (0, 0, 4), (3_600, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             'a transition sets the clock back past the one before it',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6 + 3_600, 2)],
-                [(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 3_600, 2)],
+                types=[(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             'two transitions in a row set the clock back over the same local times',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6 + 5_400, 2)],
-                [(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 5_400, 2)],
+                types=[(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             'two transitions in a row set the clock back over the same local times',
         ),
         (
             _tzif(
-                [(MARCH_6, 0), (MARCH_6 + 30 * DAY, 1), (MARCH_6 + 60 * DAY, 0)],
-                [(-7_200, 0, 0), (79_200, 1, 4)],
-                b'AAA\0BBB\0',
+                transitions=[
+                    (_MARCH_6, 0),
+                    (_MARCH_6 + 30 * _DAY, 1),
+                    (_MARCH_6 + 60 * _DAY, 0),
+                ],
+                types=[(-7_200, 0, 0), (79_200, 1, 4)],
+                chars=b'AAA\0BBB\0',
             ),
             'a daylight time type is a day or more from standard time',
         ),
         (
             _tzif(
-                [(MARCH_6, 0), (MARCH_6 + 30 * DAY, 1), (MARCH_6 + 60 * DAY, 2)],
-                [(43_200, 0, 0), (43_200, 1, 4), (-43_200, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[
+                    (_MARCH_6, 0),
+                    (_MARCH_6 + 30 * _DAY, 1),
+                    (_MARCH_6 + 60 * _DAY, 2),
+                ],
+                types=[(43_200, 0, 0), (43_200, 1, 4), (-43_200, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             'a daylight time type is a day or more from standard time',
         ),
         # zoneinfo reads the footer rule otherwise
         (
-            _tzif(types=[EST], chars=b'EST\0', footer=b'\nEST5EDT,59,M11.1.0\n'),
+            _tzif(types=[_EST], chars=b'EST\0', footer=b'\nEST5EDT,59,M11.1.0\n'),
             'its footer rule names a zero-based day',
         ),
         (
             _tzif(
-                [(calendar.timegm((2021, 6, 1, 0, 0, 0)), 0)],
-                [(-14_400, 1, 0)],
-                b'EDT\0',
+                transitions=[(calendar.timegm((2021, 6, 1, 0, 0, 0)), 0)],
+                types=[(-14_400, 1, 0)],
+                chars=b'EDT\0',
                 footer=b'\nEST5EDT,0,365\n',
             ),
             'its footer rule names a zero-based day',
         ),
         (
             _tzif(
-                [(calendar.timegm((2021, 6, 1, 0, 0, 0)), 0)],
-                [(-14_400, 1, 0)],
-                b'EDT\0',
+                transitions=[(calendar.timegm((2021, 6, 1, 0, 0, 0)), 0)],
+                types=[(-14_400, 1, 0)],
+                chars=b'EDT\0',
                 footer=b'\nXXX3EDT4,0/0,J365/23\n',
             ),
             'its footer rule names a zero-based day',
         ),
         (
             _tzif(
-                [(MARCH_6, 1)],
-                [(0, 0, 0), (3_600, 1, 4)],
-                b'+00\0+01\0',
+                transitions=[(_MARCH_6, 1)],
+                types=[(0, 0, 0), (3_600, 1, 4)],
+                chars=b'+00\0+01\0',
                 footer=b'\nXXX-2<+01>-1,0/0,J365/23\n',
             ),
             'its footer rule names a zero-based day',
         ),
         (
             _tzif(
-                [(calendar.timegm((2030, 12, 31, 23, 0, 0)), 1)],
-                [(3_600, 0, 0), (0, 1, 4)],
-                b'+01\0+00\0',
+                transitions=[(calendar.timegm((2030, 12, 31, 23, 0, 0)), 1)],
+                types=[(3_600, 0, 0), (0, 1, 4)],
+                chars=b'+01\0+00\0',
                 footer=b'\n<+01>-1<+00>0,0/0,J365/23\n',
             ),
             'its footer rule names a zero-based day',
         ),
         (
-            _tzif(types=[EST], chars=b'EST\0', footer=b'\nEST5EDT,M3.2.0,J59\n'),
+            _tzif(types=[_EST], chars=b'EST\0', footer=b'\nEST5EDT,M3.2.0,J59\n'),
             'its footer rule names day J59',
         ),
         (
@@ -320,20 +280,20 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
             'its footer rule puts daylight time a day or more from standard time',
         ),
         (
-            _tzif(types=[EST], chars=b'EST\0', footer=b'\nEST5EDT,M1.1.0,M11.1.0\n'),
+            _tzif(types=[_EST], chars=b'EST\0', footer=b'\nEST5EDT,M1.1.0,M11.1.0\n'),
             'its footer rule changes the clock within three days of another change'
             " or of a year's end",
         ),
         (
-            _tzif(types=[EST], chars=b'EST\0', footer=b'\nEST5EDT,M3.2.0,M3.3.0\n'),
+            _tzif(types=[_EST], chars=b'EST\0', footer=b'\nEST5EDT,M3.2.0,M3.3.0\n'),
             'its footer rule changes the clock within three days of another change'
             " or of a year's end",
         ),
         (
             _tzif(
-                [(MARCH_6, 0)],
-                [(7_200, 1, 0)],
-                b'BBB\0',
+                transitions=[(_MARCH_6, 0)],
+                types=[(7_200, 1, 0)],
+                chars=b'BBB\0',
                 footer=b'\nAAA-1BBB-2,J1/0,J365/26\n',
             ),
             'its footer rule changes the clock within three days of another change'
@@ -356,25 +316,28 @@ def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
         ),
         (
             _tzif(
-                [(MARCH_6, 0)], [EST], b'EST\0', footer=b'\nEST5EDT,M3.2.0,M11.1.0\n'
-            ),
-            'its footer rule changes the clock within four days of its last transition',
-        ),
-        (
-            _tzif(
-                [(calendar.timegm((1960, 3, 10, 0, 0, 0)), 0)],
-                [EST],
-                b'EST\0',
+                transitions=[(_MARCH_6, 0)],
+                types=[_EST],
+                chars=b'EST\0',
                 footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
             ),
             'its footer rule changes the clock within four days of its last transition',
         ),
         (
             _tzif(
-                [(SUMMER_END - 4 * DAY, 1)],
-                [(7_200, 0, 0), (3_600, 1, 0)],
-                b'ABC\0',
-                footer=SUMMER_RULE,
+                transitions=[(calendar.timegm((1960, 3, 10, 0, 0, 0)), 0)],
+                types=[_EST],
+                chars=b'EST\0',
+                footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
+            ),
+            'its footer rule changes the clock within four days of its last transition',
+        ),
+        (
+            _tzif(
+                transitions=[(_SUMMER_END - 4 * _DAY, 1)],
+                types=[(7_200, 0, 0), (3_600, 1, 0)],
+                chars=b'ABC\0',
+                footer=_SUMMER_RULE,
             ),
             'its footer rule changes the clock within four days of its last transition',
         ),
@@ -448,14 +411,15 @@ def test_zone_file_that_cannot_write_stamps_is_a_settings_error(
     a stamp that differs by reader, Python's own error, or the line for a
     zone with no file.
     """
+    root = tmp_path / 'wiki'
     _write_zone(zone_folder, data)
-    _zoned_wiki(tmp_path, {'timezone': KEY})
+    _zoned_wiki(root, {'timezone': _KEY})
     message = (
-        f"timestamp.timezone '{KEY}' names a zone file that cannot be used"
+        f"timestamp.timezone '{_KEY}' names a zone file that cannot be used"
         f' ({reason}) in .wiki/settings.json.'
     )
     with pytest.raises(ValueError) as excinfo:
-        Wiki(tmp_path).lint()
+        Wiki(root).lint()
     assert str(excinfo.value) == message
 
 
@@ -524,65 +488,116 @@ def test_footer_rule_outside_the_grammar_is_a_settings_error(
     ``zoneinfo`` reads some of these rules, and a strict reader refuses
     every one.
     """
+    root = tmp_path / 'wiki'
     _write_zone(zone_folder, _tzif(footer=b'\n' + rule + b'\n'))
-    _zoned_wiki(tmp_path, {'timezone': KEY})
+    _zoned_wiki(root, {'timezone': _KEY})
     message = (
-        f"timestamp.timezone '{KEY}' names a zone file that cannot be used"
+        f"timestamp.timezone '{_KEY}' names a zone file that cannot be used"
         ' (its footer is not a valid rule) in .wiki/settings.json.'
     )
     with pytest.raises(ValueError) as excinfo:
-        Wiki(tmp_path).lint()
+        Wiki(root).lint()
     assert str(excinfo.value) == message
+
+
+@_needs_unprivileged
+def test_zone_file_that_does_not_read_is_a_settings_error(
+    tmp_path: pathlib.Path,
+    zone_folder: pathlib.Path,
+) -> None:
+    """A zone file the user cannot read stops every policy command with the cause, not Python's error."""
+    root = tmp_path / 'wiki'
+    _write_zone(zone_folder, _CLEAN)
+    (zone_folder / _KEY).chmod(0)
+    _zoned_wiki(root, {'timezone': _KEY})
+    message = (
+        f"timestamp.timezone '{_KEY}' names a zone file that cannot be used"
+        ' (it cannot be read: Permission denied) in .wiki/settings.json.'
+    )
+    with pytest.raises(ValueError) as excinfo:
+        Wiki(root).lint()
+    assert str(excinfo.value) == message
+
+
+@pytest.mark.parametrize(
+    argnames='key',
+    argvalues=['America', 'A' * 300],
+    ids=['a-folder', 'a-name-too-long-for-a-file'],
+)
+def test_key_that_names_no_zone_file_is_an_unknown_zone(
+    tmp_path: pathlib.Path,
+    zone_folder: pathlib.Path,
+    key: str,
+) -> None:
+    """A key that names a folder of the tzdata package, or a name too long for a file, is an unknown zone, not a file that cannot be read."""
+    root = tmp_path / 'wiki'
+    _zoned_wiki(root, {'timezone': key})
+    message = f'Unknown timestamp.timezone {key!r} in .wiki/settings.json.'
+    with pytest.raises(ValueError) as excinfo:
+        Wiki(root).lint()
+    assert str(excinfo.value) == message
+
+
+# ------ stamps
 
 
 @pytest.mark.parametrize(
     argnames=('data', 'instant', 'stamp'),
     argvalues=[
-        (CLEAN, '2020-02-01T12:00:00Z', '2020-02-01 07:00-0500'),
-        (CLEAN, '2020-07-01T12:00:00Z', '2020-07-01 08:00-0400'),
+        (_CLEAN, '2020-02-01T12:00:00Z', '2020-02-01 07:00-0500'),
+        (_CLEAN, '2020-07-01T12:00:00Z', '2020-07-01 08:00-0400'),
         (
             _tzif(
-                [(NEW_YEAR, 0), (MARCH_8, 1), (NOVEMBER_1, 0)],
-                [EST, (-14_400, 1, 4)],
-                b'EST\0EDT\0',
+                transitions=[(_NEW_YEAR, 0), (_MARCH_8, 1), (_NOVEMBER_1, 0)],
+                types=[_EST, (-14_400, 1, 4)],
+                chars=b'EST\0EDT\0',
                 version=b'\0',
             ),
             '2020-07-01T12:00:00Z',
             '2020-07-01 08:00-0400',
         ),
         (
-            _tzif([(NEW_YEAR, 0)], [(10_800, 0, 0)], b'+03\0', footer=b'\n<+03>-3\n'),
+            _tzif(
+                transitions=[(_NEW_YEAR, 0)],
+                types=[(10_800, 0, 0)],
+                chars=b'+03\0',
+                footer=b'\n<+03>-3\n',
+            ),
             '2020-07-01T12:00:00Z',
             '2020-07-01 15:00+0300',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6, 2)],
-                [(0, 0, 0), (3_600, 0, 4), (7_200, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6, 2)],
+                types=[(0, 0, 0), (3_600, 0, 4), (7_200, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             '2020-03-06T00:00:00Z',
             '2020-03-06 02:00+0200',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6 + 7_200, 2)],
-                [(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 7_200, 2)],
+                types=[(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             '2020-03-06T00:30:00Z',
             '2020-03-06 01:30+0100',
         ),
         (
-            _tzif([(LAST_TRANSITION, 1)], [(0, 0, 0), (-3_600, 0, 4)], b'AAA\0BBB\0'),
+            _tzif(
+                transitions=[(_LAST_TRANSITION, 1)],
+                types=[(0, 0, 0), (-3_600, 0, 4)],
+                chars=b'AAA\0BBB\0',
+            ),
             '9600-01-01T00:00:00Z',
             '9599-12-31 23:00-0100',
         ),
         (
             _tzif(
-                [(FIRST_TRANSITION, 1), (TRANSITION, 2)],
-                [(0, 0, 0), (7_200, 0, 4), (3_600, 0, 8)],
-                b'AAA\0BBB\0CCC\0',
+                transitions=[(_FIRST_TRANSITION, 1), (_TRANSITION, 2)],
+                types=[(0, 0, 0), (7_200, 0, 4), (3_600, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
             ),
             '2001-09-09T01:16:40Z',
             '2001-09-09 03:16+0200',
@@ -594,18 +609,22 @@ def test_footer_rule_outside_the_grammar_is_a_settings_error(
         ),
         (
             _tzif(
-                [(MARCH_6, 0), (MARCH_6 + 30 * DAY, 1), (MARCH_6 + 60 * DAY, 0)],
-                [(-7_200, 0, 0), (79_199, 1, 4)],
-                b'AAA\0BBB\0',
+                transitions=[
+                    (_MARCH_6, 0),
+                    (_MARCH_6 + 30 * _DAY, 1),
+                    (_MARCH_6 + 60 * _DAY, 0),
+                ],
+                types=[(-7_200, 0, 0), (79_199, 1, 4)],
+                chars=b'AAA\0BBB\0',
             ),
             '2020-04-15T00:00:00Z',
             '2020-04-15 21:59+215959',
         ),
         (
             _tzif(
-                [(MARCH_6, 1), (MARCH_6 + 30 * DAY, 0)],
-                [(-43_200, 0, 0), (43_200, 1, 4)],
-                b'AAA\0BBB\0',
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 30 * _DAY, 0)],
+                types=[(-43_200, 0, 0), (43_200, 1, 4)],
+                chars=b'AAA\0BBB\0',
             ),
             '2020-03-07T00:00:00Z',
             '2020-03-07 12:00+1200',
@@ -632,19 +651,19 @@ def test_footer_rule_outside_the_grammar_is_a_settings_error(
         ),
         (
             _tzif(
-                [(SUMMER_END - 4 * DAY - 1, 1)],
-                [(7_200, 0, 0), (3_600, 1, 0)],
-                b'ABC\0',
-                footer=SUMMER_RULE,
+                transitions=[(_SUMMER_END - 4 * _DAY - 1, 1)],
+                types=[(7_200, 0, 0), (3_600, 1, 0)],
+                chars=b'ABC\0',
+                footer=_SUMMER_RULE,
             ),
             '2001-07-18T23:30:00Z',
             '2001-07-18 23:30+0000',
         ),
         (
             _tzif(
-                [(BEFORE_THE_FIRST_YEAR, 0)],
-                [EST, (-14_400, 1, 4)],
-                b'EST\0EDT\0',
+                transitions=[(_BEFORE_THE_FIRST_YEAR, 0)],
+                types=[_EST, (-14_400, 1, 4)],
+                chars=b'EST\0EDT\0',
                 footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
             ),
             '2020-07-01T12:00:00Z',
@@ -680,47 +699,54 @@ def test_zone_file_read_as_rfc_8536_writes_stamps(
     stamp: str,
 ) -> None:
     """A zone file both readers read alike writes stamps by its transitions and its rule."""
+    root = tmp_path / 'wiki'
     _write_zone(zone_folder, data)
-    _zoned_wiki(tmp_path, {'timezone': KEY, 'format': '%Y-%m-%d %H:%M%z'})
+    _zoned_wiki(root, {'timezone': _KEY, 'format': '%Y-%m-%d %H:%M%z'})
     monkeypatch.setenv('WIKI_FREEZE_TIME', instant)
-    assert Wiki(tmp_path)._utc_now() == stamp
+    assert Wiki(root)._utc_now() == stamp
 
 
-@_needs_unprivileged
-def test_zone_file_that_does_not_read_is_a_settings_error(
-    tmp_path: pathlib.Path,
-    zone_folder: pathlib.Path,
-) -> None:
-    """A zone file the user cannot read stops every policy command with the cause, not Python's error."""
-    _write_zone(zone_folder, CLEAN)
-    (zone_folder / KEY).chmod(0)
-    _zoned_wiki(tmp_path, {'timezone': KEY})
-    message = (
-        f"timestamp.timezone '{KEY}' names a zone file that cannot be used"
-        ' (it cannot be read: Permission denied) in .wiki/settings.json.'
-    )
-    with pytest.raises(ValueError) as excinfo:
-        Wiki(tmp_path).lint()
-    assert str(excinfo.value) == message
+def test_every_zone_of_the_iana_database_writes_stamps() -> None:
+    """No zone file of the host's database or of the tzdata package is refused."""
+    host = [
+        key
+        for folder in zoneinfo.TZPATH
+        if os.path.isdir(folder)
+        for key in _zone_keys(pathlib.Path(folder))
+    ]
+    for key in host:
+        wiki.core.wiki._timestamp_zone(key)
+    zoneinfo.reset_tzpath(to=[])
+    try:
+        package = pathlib.Path(tzdata.__file__).parent / 'zoneinfo'
+        packaged = _zone_keys(package)
+        for key in packaged:
+            wiki.core.wiki._timestamp_zone(key)
+    finally:
+        zoneinfo.reset_tzpath()
+        zoneinfo.ZoneInfo.clear_cache()
+    # the tzdata package holds about 600 zone files, so fewer than this means
+    # the walk missed them
+    least_zones = 500
+    packaged_count = len(packaged)
+    assert packaged_count > least_zones
 
 
-@pytest.mark.parametrize(
-    argnames='key',
-    argvalues=['America', 'A' * 300],
-    ids=['a-folder', 'a-name-too-long-for-a-file'],
-)
-def test_key_that_names_no_zone_file_is_an_unknown_zone(
-    tmp_path: pathlib.Path,
-    zone_folder: pathlib.Path,
-    key: str,
-) -> None:
-    """A key that names a folder of the tzdata package, or a name too long for a file, is an unknown zone, not a file that cannot be read."""
-    _zoned_wiki(tmp_path, {'timezone': key})
-    with pytest.raises(ValueError) as excinfo:
-        Wiki(tmp_path).lint()
-    assert str(excinfo.value) == (
-        f'Unknown timestamp.timezone {key!r} in .wiki/settings.json.'
-    )
+# ------ helpers
+
+
+def _write_zone(folder: pathlib.Path, data: bytes) -> None:
+    """Write ``data`` as the zone file of :data:`_KEY` in ``folder``."""
+    path = folder / _KEY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _zoned_wiki(root: pathlib.Path, timestamp: dict) -> None:
+    """Make a wiki at ``root`` whose settings hold the ``timestamp`` block."""
+    _make_wiki(root, folders={'core': ['design']})
+    settings = root / '.wiki' / 'settings.json'
+    settings.write_text(json.dumps({'timestamp': timestamp}), encoding='utf-8')
 
 
 def _zone_keys(folder: pathlib.Path) -> list[str]:
@@ -733,25 +759,3 @@ def _zone_keys(folder: pathlib.Path) -> list[str]:
                 if stream.read(4) == b'TZif':
                     keys.append(path.relative_to(folder).as_posix())
     return keys
-
-
-def test_every_zone_of_the_iana_database_writes_stamps() -> None:
-    """No zone file of the host's database or of the tzdata package is refused."""
-    host = [
-        key
-        for folder in zoneinfo.TZPATH
-        if os.path.isdir(folder)
-        for key in _zone_keys(pathlib.Path(folder))
-    ]
-    for key in host:
-        wiki_module._timestamp_zone(key)
-    zoneinfo.reset_tzpath(to=[])
-    try:
-        package = pathlib.Path(tzdata.__file__).parent / 'zoneinfo'
-        packaged = _zone_keys(package)
-        for key in packaged:
-            wiki_module._timestamp_zone(key)
-    finally:
-        zoneinfo.reset_tzpath()
-        zoneinfo.ZoneInfo.clear_cache()
-    assert len(packaged) > 500

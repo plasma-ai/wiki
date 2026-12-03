@@ -17,13 +17,12 @@ import os
 import pathlib
 import re
 import shutil
-import struct
 import subprocess
 from typing import Optional
 
 import pytest
 
-from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged
+from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged, _tzif
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
@@ -1267,13 +1266,7 @@ def test_malformed_settings_block_stops_every_policy_command(
 
 
 # TZif data of version 1 with one local time type, a day east of UTC
-_ZONE_A_DAY_EAST = (
-    b'TZif'
-    + bytes(16)
-    + struct.pack('>6l', 0, 0, 0, 0, 1, 4)
-    + struct.pack('>lBB', 86_400, 0, 0)
-    + b'UTC\0'
-)
+_ZONE_A_DAY_EAST = _tzif(types=[(86_400, 0, 0)], version=b'\0')
 
 
 @pytest.mark.parametrize(

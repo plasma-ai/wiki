@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Optional
 
 import pytest
@@ -20,6 +21,7 @@ __all__ = [
     '_needs_git',
     '_env',
     '_git',
+    '_tzif',
 ]
 
 # gates the tests that rely on a permission denial
@@ -94,3 +96,44 @@ def _git(
         text=True,
         env=_env(overlay=env),
     )
+
+
+def _tzif(
+    transitions: Sequence[tuple[int, int]] = (),
+    types: Sequence[tuple[int, int, int]] = ((0, 0, 0),),
+    chars: bytes = b'UTC\0',
+    *,
+    footer: bytes = b'\n\n',
+    version: bytes = b'2',
+    later: Optional[bytes] = None,
+    indicators: tuple[bytes, bytes] = (b'', b''),
+) -> bytes:
+    """Return TZif data of ``transitions`` (instant, type) and ``types`` (offset, daylight, abbreviation start).
+
+    Data of version NUL is one header and a block of 32-bit times. A later
+    version adds a block of no transitions under the first header, then a
+    second header of version ``later`` (``version`` by default), the block
+    of 64-bit times, and ``footer``. ``indicators`` holds the standard and
+    the UT indicators.
+    """
+    if later is None:
+        later = version
+
+    def header(version: bytes, count: int) -> bytes:
+        counts = (len(ut), len(standard), 0, count, len(types), len(chars))
+        return b'TZif' + version + bytes(15) + struct.pack('>6l', *counts)
+
+    def block(listed: Sequence[tuple[int, int]], time_size: int) -> bytes:
+        times = b''.join(
+            instant.to_bytes(time_size, 'big', signed=True) for instant, _ in listed
+        )
+        indices = bytes(index for _, index in listed)
+        records = b''.join(struct.pack('>lBB', *record) for record in types)
+        return times + indices + records + chars + standard + ut
+
+    standard, ut = indicators
+    if version == b'\0':
+        return header(version, len(transitions)) + block(transitions, 4)
+    first = header(version, 0) + block((), 4)
+    second = header(later, len(transitions)) + block(transitions, 8)
+    return first + second + footer
