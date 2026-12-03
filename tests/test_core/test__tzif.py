@@ -12,6 +12,7 @@ import calendar
 import json
 import os
 import pathlib
+import sys
 import zoneinfo
 from collections.abc import Iterator
 
@@ -70,6 +71,29 @@ _CLEAN = _tzif(
     types=[_EST],
     chars=b'EST\0',
     footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
+)
+# the TZif data of zones whose last transition is the first to a daylight time
+# type that is not the last type: from a standard time type at the same
+# offset, and from a daylight time type
+_LAST_FROM_STANDARD = _tzif(
+    transitions=[(_MARCH_6, 2), (_MARCH_6 + 30 * _DAY, 1)],
+    types=[(0, 0, 0), (3_600, 1, 4), (3_600, 0, 8)],
+    chars=b'AAA\0BBB\0CCC\0',
+)
+_LAST_FROM_DAYLIGHT = _tzif(
+    transitions=[(_MARCH_6, 1), (_MARCH_6 + 30 * _DAY, 2)],
+    types=[(0, 0, 0), (3_600, 1, 4), (7_200, 1, 8), (0, 0, 12)],
+    chars=b'AAA\0BBB\0CCC\0DDD\0',
+)
+# gates the tests of those zone files, which Python 3.12 and older read past
+# the end of their transitions, and later versions read by RFC 8536
+_needs_python_3_12_or_older = pytest.mark.skipif(
+    sys.version_info >= (3, 13),
+    reason='requires Python 3.12 or older',
+)
+_needs_python_3_13_or_later = pytest.mark.skipif(
+    sys.version_info < (3, 13),
+    reason='requires Python 3.13 or later',
 )
 
 
@@ -251,6 +275,18 @@ def _cut_in_second_header(data: bytes) -> bytes:
             ),
             'a daylight time type is a day or more from standard time',
         ),
+        pytest.param(
+            _LAST_FROM_STANDARD,
+            'its last transition is to a daylight time type that Python 3.12 and'
+            ' older read past',
+            marks=_needs_python_3_12_or_older,
+        ),
+        pytest.param(
+            _LAST_FROM_DAYLIGHT,
+            'its last transition is to a daylight time type that Python 3.12 and'
+            ' older read past',
+            marks=_needs_python_3_12_or_older,
+        ),
         # zoneinfo reads the footer rule otherwise
         (
             _tzif(types=[_EST], chars=b'EST\0', footer=b'\nEST5EDT,59,M11.1.0\n'),
@@ -419,6 +455,8 @@ def _cut_in_second_header(data: bytes) -> bytes:
         'set-backs',
         'daylight-day',
         'daylight-day-from-the-type-after',
+        'read-past-from-standard-time',
+        'read-past-from-daylight-time',
         'rule-day',
         'rule-day-past-a-short-year',
         'rule-all-year-west-of-utc',
@@ -698,6 +736,27 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
             '2020-04-15T00:00:00Z',
             '2020-04-15 12:00+1200',
         ),
+        pytest.param(
+            _LAST_FROM_STANDARD,
+            '2020-07-01T12:00:00Z',
+            '2020-07-01 13:00+0100',
+            marks=_needs_python_3_13_or_later,
+        ),
+        pytest.param(
+            _LAST_FROM_DAYLIGHT,
+            '2020-07-01T12:00:00Z',
+            '2020-07-01 14:00+0200',
+            marks=_needs_python_3_13_or_later,
+        ),
+        (
+            _tzif(
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 30 * _DAY, 2)],
+                types=[(0, 0, 0), (3_600, 0, 4), (3_600, 1, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            '2020-07-01T12:00:00Z',
+            '2020-07-01 13:00+0100',
+        ),
         (
             _tzif(footer=b'\nABC0XYZ,J4/0:00:01,J200\n'),
             '2020-01-05T00:00:00Z',
@@ -762,6 +821,9 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
         'daylight-a-day-from-standard-time-at-the-first-transition',
         'daylight-a-day-from-a-daylight-type-after-it',
         'last-type-of-daylight-a-day-from-standard-time-after-it',
+        'last-transition-to-daylight-time-from-standard-time',
+        'last-transition-to-daylight-time-from-daylight-time',
+        'last-transition-to-the-last-type-of-daylight-time',
         'rule-a-second-past-a-year-start-margin',
         'rule-at-the-default-hour-past-a-year-start-margin',
         'rule-a-second-before-a-year-end-margin',

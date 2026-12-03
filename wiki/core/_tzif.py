@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import sys
 from typing import Optional
 
 __all__ = []
@@ -80,6 +81,10 @@ _DAYLIGHT_FIRST = (
 _SET_BACK = 'a transition sets the clock back past the one before it'
 _SET_BACKS = 'two transitions in a row set the clock back over the same local times'
 _DAYLIGHT_DAY = 'a daylight time type is a day or more from standard time'
+_READ_PAST = (
+    'its last transition is to a daylight time type that Python 3.12 and older'
+    ' read past'
+)
 _RULE_DAY = 'its footer rule names a zero-based day'
 _RULE_J59 = 'its footer rule names day J59'
 _RULE_APART = 'its footer rule puts daylight time a day or more from standard time'
@@ -683,7 +688,8 @@ def _check_reading(block: _Block) -> None:
     gives the first type. It finds the offset of a local time in tables of
     the transitions' wall-clock times (:func:`_check_walls`), and gives
     each daylight type an offset from standard time
-    (:func:`_daylight_offsets`), failing on one of a day or more. And it
+    (:func:`_daylight_offsets`), failing on one of a day or more; Python
+    3.12 and older read past the transitions to find some. And it
     writes the offset of a local time up to the last transition's
     wall-clock time by its transitions, not by the rule.
     """
@@ -795,6 +801,8 @@ def _daylight_offsets(block: _Block) -> list[int]:
     transition to the type after the first transition, its offset less
     that of the type before it where that is standard time, or else, for
     any type but the last, less that of the type after it where that is.
+    Python 3.12 and older also look for the type after the last transition,
+    past the end of the transitions; on those versions such data is refused.
     """
     found: dict[int, int] = {}
     indices = block.indices
@@ -808,6 +816,9 @@ def _daylight_offsets(block: _Block) -> list[int]:
             offset = block.offsets[index] - block.offsets[before]
         has_next_type = index + 1 < len(block.offsets)
         has_next_transition = at + 1 < len(indices)
+        reads_past = (offset == 0) and has_next_type and not has_next_transition
+        if reads_past and (sys.version_info < (3, 13)):
+            raise _Unusable(_READ_PAST)
         if (offset == 0) and has_next_type and has_next_transition:
             after = indices[at + 1]
             if block.daylight[after]:

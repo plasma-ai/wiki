@@ -328,16 +328,20 @@ may include breaking changes, each listed under a Breaking heading.
   footer rule after a second header below version 2; and a footer rule with a
   zero-based day, `J59`, daylight time a day or more from standard time, two
   changes within three days of each other or of a year's end, or a first change
-  within four days of the last transition. Before, wiki wrote stamps from such a
-  file, some with the wrong offset, and called a file with no TZif data an
-  unknown zone. A file cut short, or a footer that did not open with a line
-  break, stopped a command with Python's own error, and a footer with no closing
-  line break hung the command on Python 3.11 and 3.12 and was called an unknown
-  zone on later versions. No zone of the current IANA data is refused, as the
-  `tzdata` package holds it or as `zic` builds it in full. Two that `zic` builds
-  otherwise are, since `zoneinfo` writes some stamps from them with the wrong
-  time: a zone whose rules end in daylight time all year, and `America/Ojinaga`
-  as `zic` 2022g builds it slim.
+  within four days of the last transition. On Python 3.11 and 3.12 it is also a
+  file whose last transition is the first to a daylight time type that is not
+  the last type, from a daylight time type or from a standard time type at the
+  same offset: `zoneinfo` reads past the end of the transitions for it, and
+  could crash the process. Before, wiki wrote stamps from such a file, some with
+  the wrong offset, and called a file with no TZif data an unknown zone. A file
+  cut short, or a footer that did not open with a line break, stopped a command
+  with Python's own error, and a footer with no closing line break hung the
+  command on Python 3.11 and 3.12 and was called an unknown zone on later
+  versions. No zone of the current IANA data is refused, as the `tzdata` package
+  holds it or as `zic` builds it in full. Two that `zic` builds otherwise are,
+  since `zoneinfo` writes some stamps from them with the wrong time: a zone
+  whose rules end in daylight time all year, and `America/Ojinaga` as `zic`
+  2022g builds it slim.
 - A `timestamp.timezone` whose zone file cannot be read, or that gives an offset
   of a day or more from UTC in a local time type or its footer rule, is a
   settings error in the same form, such as
