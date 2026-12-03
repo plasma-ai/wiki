@@ -2967,8 +2967,8 @@ turns on something its arguments do not hold shows as a difference.
   interpreter's `zoneinfo` at those instants, and holds it to misread one of
   them, so a reader that takes a class as RFC 8536 does differs from `zoneinfo`
   there; a clean file it holds to misread none. A `descending` file has no
-  reading by RFC 8536 to hold it to; it is held by the seeded bugs of the
-  engine's reader alone.
+  reading by RFC 8536 for that test to hold it to; v1 refuses it, and an engine
+  is held to v1's reason.
 
   | Class              | The file                                                                                        |
   | ------------------ | ----------------------------------------------------------------------------------------------- |

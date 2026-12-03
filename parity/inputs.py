@@ -3157,8 +3157,8 @@ SCALAR = Kind(name='scalar', draw=scalar)
 #: written with, each also taken from every index of a corpus, cut from it;
 #: the delimiter of an index, v1's own in a corpus case, and v1's flag that
 #: repairs a row, which every caller of v1 sets; and the text of a page and
-#: the lines of a file, an index of a corpus each, or a page where the run
-#: reads them
+#: the lines of a file, an index of a corpus each, or a page where the
+#: run reads them
 INDEX_LINE = Kind(name='index line', draw=index_line, pool=INDEXES, cut=cut_lines)
 INDEX_BODY = Kind(name='index body', draw=index_body, pool=INDEXES, cut=cut_index_body)
 DESC = Kind(name='desc', draw=desc, pool=INDEXES, cut=cut_descs)

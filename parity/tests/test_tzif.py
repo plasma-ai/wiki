@@ -32,10 +32,10 @@ _FORMAT = '%Y-%m-%dT%H:%M:%S%z'
 _KEYS = 12_000
 _FILES = 40
 _CLEAN = 300
-# the classes `zoneinfo` reads otherwise and an engine refuses, beside a
+# the classes `zoneinfo` reads otherwise and v1's judge refuses, beside a
 # file of no transition and no rule, where an engine follows `zoneinfo`;
-# `descending` has no reading by RFC 8536 to hold it to, and the other
-# classes are refused by the engine's reader of TZif data
+# `descending` has no reading by RFC 8536 for this test to hold it to, and
+# v1's judge refuses the other classes as a strict reader of TZif data does
 _LAST_TYPE = 'last type'
 _MISREAD = (
     'version-one',
