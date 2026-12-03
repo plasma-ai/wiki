@@ -60,6 +60,13 @@ _RULE_MARGIN = 3 * _DAY
 # up to the last transition's wall-clock time by its table of transitions, and
 # may read a repeated hour of the rule at the fold of the type before
 _TRANSITION_MARGIN = 4 * _DAY
+# whether this Python's zoneinfo looks for the type after the last transition,
+# past the end of the transitions: its C module stops there from 3.13.13 and
+# 3.14.4 on, and no 3.11 or 3.12 release does
+# (https://github.com/python/cpython/issues/145883)
+_READS_PAST_TRANSITIONS = (sys.version_info < (3, 13, 13)) or (
+    (3, 14) <= sys.version_info < (3, 14, 4)
+)
 
 # the reasons a zone file cannot be used, each named after what is wrong
 # with its data
@@ -82,8 +89,8 @@ _SET_BACK = 'a transition sets the clock back past the one before it'
 _SET_BACKS = 'two transitions in a row set the clock back over the same local times'
 _DAYLIGHT_DAY = 'a daylight time type is a day or more from standard time'
 _READ_PAST = (
-    'its last transition is to a daylight time type that Python 3.12 and older'
-    ' read past'
+    'its last transition is to a daylight time type this Python reads past;'
+    ' Python 3.13.13, 3.14.4 and later read it'
 )
 _RULE_DAY = 'its footer rule names a zero-based day'
 _RULE_J59 = 'its footer rule names day J59'
@@ -688,10 +695,11 @@ def _check_reading(block: _Block) -> None:
     gives the first type. It finds the offset of a local time in tables of
     the transitions' wall-clock times (:func:`_check_walls`), and gives
     each daylight type an offset from standard time
-    (:func:`_daylight_offsets`), failing on one of a day or more; Python
-    3.12 and older read past the transitions to find some. And it
-    writes the offset of a local time up to the last transition's
-    wall-clock time by its transitions, not by the rule.
+    (:func:`_daylight_offsets`), failing on one of a day or more and,
+    where :data:`_READS_PAST_TRANSITIONS` holds, reading past the
+    transitions to find some. And it writes the offset of a local time up
+    to the last transition's wall-clock time by its transitions, not by the
+    rule.
     """
     rule = block.rule
     if rule is not None:
@@ -801,8 +809,9 @@ def _daylight_offsets(block: _Block) -> list[int]:
     transition to the type after the first transition, its offset less
     that of the type before it where that is standard time, or else, for
     any type but the last, less that of the type after it where that is.
-    Python 3.12 and older also look for the type after the last transition,
-    past the end of the transitions; on those versions such data is refused.
+    Where :data:`_READS_PAST_TRANSITIONS` holds, it also looks for the type
+    after the last transition, past the end of the transitions, and such
+    data is refused.
     """
     found: dict[int, int] = {}
     indices = block.indices
@@ -817,7 +826,7 @@ def _daylight_offsets(block: _Block) -> list[int]:
         has_next_type = index + 1 < len(block.offsets)
         has_next_transition = at + 1 < len(indices)
         reads_past = (offset == 0) and has_next_type and not has_next_transition
-        if reads_past and (sys.version_info < (3, 13)):
+        if reads_past and _READS_PAST_TRANSITIONS:
             raise _Unusable(_READ_PAST)
         if (offset == 0) and has_next_type and has_next_transition:
             after = indices[at + 1]

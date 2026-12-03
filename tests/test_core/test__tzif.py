@@ -12,13 +12,13 @@ import calendar
 import json
 import os
 import pathlib
-import sys
 import zoneinfo
 from collections.abc import Iterator
 
 import pytest
 import tzdata
 
+import wiki.core._tzif
 import wiki.core.wiki
 from tests._helpers import _needs_unprivileged, _tzif
 from wiki.core.wiki import Wiki
@@ -85,15 +85,16 @@ _LAST_FROM_DAYLIGHT = _tzif(
     types=[(0, 0, 0), (3_600, 1, 4), (7_200, 1, 8), (0, 0, 12)],
     chars=b'AAA\0BBB\0CCC\0DDD\0',
 )
-# gates the tests of those zone files, which Python 3.12 and older read past
-# the end of their transitions, and later versions read by RFC 8536
-_needs_python_3_12_or_older = pytest.mark.skipif(
-    sys.version_info >= (3, 13),
-    reason='requires Python 3.12 or older',
+# gates the tests of those zone files, which a Python without zoneinfo's bound
+# check reads past the end of their transitions, and one with it reads by
+# RFC 8536
+_needs_python_that_reads_past = pytest.mark.skipif(
+    not wiki.core._tzif._READS_PAST_TRANSITIONS,
+    reason='requires Python 3.11 to 3.13.12 or 3.14 to 3.14.3',
 )
-_needs_python_3_13_or_later = pytest.mark.skipif(
-    sys.version_info < (3, 13),
-    reason='requires Python 3.13 or later',
+_needs_python_that_stops = pytest.mark.skipif(
+    wiki.core._tzif._READS_PAST_TRANSITIONS,
+    reason='requires Python 3.13.13, 3.14.4 or later',
 )
 
 
@@ -277,15 +278,15 @@ def _cut_in_second_header(data: bytes) -> bytes:
         ),
         pytest.param(
             _LAST_FROM_STANDARD,
-            'its last transition is to a daylight time type that Python 3.12 and'
-            ' older read past',
-            marks=_needs_python_3_12_or_older,
+            'its last transition is to a daylight time type this Python reads'
+            ' past; Python 3.13.13, 3.14.4 and later read it',
+            marks=_needs_python_that_reads_past,
         ),
         pytest.param(
             _LAST_FROM_DAYLIGHT,
-            'its last transition is to a daylight time type that Python 3.12 and'
-            ' older read past',
-            marks=_needs_python_3_12_or_older,
+            'its last transition is to a daylight time type this Python reads'
+            ' past; Python 3.13.13, 3.14.4 and later read it',
+            marks=_needs_python_that_reads_past,
         ),
         # zoneinfo reads the footer rule otherwise
         (
@@ -740,13 +741,13 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
             _LAST_FROM_STANDARD,
             '2020-07-01T12:00:00Z',
             '2020-07-01 13:00+0100',
-            marks=_needs_python_3_13_or_later,
+            marks=_needs_python_that_stops,
         ),
         pytest.param(
             _LAST_FROM_DAYLIGHT,
             '2020-07-01T12:00:00Z',
             '2020-07-01 14:00+0200',
-            marks=_needs_python_3_13_or_later,
+            marks=_needs_python_that_stops,
         ),
         (
             _tzif(
