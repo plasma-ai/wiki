@@ -1,5 +1,8 @@
 //! What a command returns: its own answer, or the failure the binary reports.
 
+use std::io;
+
+use wiki_core::Interrupted;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 
@@ -43,4 +46,16 @@ pub(crate) enum CommandError {
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
+    /// SIGINT and SIGTERM could not be watched.
+    #[error("cannot watch for signals")]
+    WatchSignals(#[source] io::Error),
+    /// A signal asked the run to stop.
+    #[error("the run was asked to stop")]
+    Interrupted,
+}
+
+impl From<Interrupted> for CommandError {
+    fn from(_: Interrupted) -> Self {
+        Self::Interrupted
+    }
 }

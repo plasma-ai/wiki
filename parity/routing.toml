@@ -169,6 +169,7 @@ tests = [
     "tests/test_cli/test_utils.py::test_interrupt_reports_and_exits_130",
 ]
 to = "rust"
+target = "crates/wiki-cli/tests/it/interrupt.rs::sigint_stops_the_run_at_its_next_check_and_exits_130"
 reason = "The test runs the command wrapper in a script of its own and interrupts it. The terminal table interrupts a real command, and a second engine tests what an interrupt does to its own process."
 
 [[route]]

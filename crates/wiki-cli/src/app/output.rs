@@ -60,6 +60,11 @@ impl Output {
         self.write_stdout(line, "\n")
     }
 
+    /// Writes one line to stderr: a notice, or other text v1 prints there.
+    pub(crate) fn notice(&mut self, line: &str) -> Result<(), WriteError> {
+        self.write_stderr(&format!("{line}\n"))
+    }
+
     /// Writes a failure to stderr, after what stdout still holds: a usage
     /// error as the parser words it, and any other failure as v1's
     /// `Error: <message>`, with the message of each cause after it.

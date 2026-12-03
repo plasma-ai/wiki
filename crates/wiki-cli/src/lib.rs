@@ -5,18 +5,23 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::c_int;
 use std::io;
 use std::io::Write as _;
 use std::panic;
 use std::process::ExitCode;
 
+use signal_hook::consts::SIGINT;
+
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::config::Config;
+use crate::interrupt::Interrupt;
 
 mod app;
 mod config;
+mod interrupt;
 mod trace;
 
 /// Where a bug in the program is reported.
@@ -26,8 +31,9 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 ///
 /// A positive outcome exits 0 and a negative one 1. A failure prints
 /// `Error: <message>` and exits 2, as a usage error does; a reader that
-/// closed stdout or stderr early is not a failure and exits 0. A panic exits
-/// 101.
+/// closed stdout or stderr early is not a failure and exits 0. A run that
+/// received SIGINT prints `Interrupted.` and exits 130, and one that received
+/// SIGTERM ends by that signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     let config = Config::from_env();
@@ -36,11 +42,15 @@ pub fn main() -> ExitCode {
     if let Some(path) = &config.trace {
         trace::append(path);
     }
+    let interrupt = Interrupt::new();
     let mut output = Output::new();
-    let result = app::run(&mut output, &config).and_then(|outcome| {
+    let result = app::run(&mut output, &config, &interrupt).and_then(|outcome| {
         output.flush()?;
         Ok(outcome)
     });
+    if let Some(signal) = interrupt.signal() {
+        return interrupted(&mut output, signal);
+    }
     match result {
         Ok(CommandOutcome::Success) => ExitCode::SUCCESS,
         Ok(CommandOutcome::Negative) => ExitCode::from(1),
@@ -54,6 +64,23 @@ pub fn main() -> ExitCode {
             Err(_) => ExitCode::from(1),
         },
     }
+}
+
+/// Ends a run that `signal` asked to stop, once the command has unwound,
+/// whatever it returned: Ctrl-C reaches the whole process group, so a child
+/// killed by it surfaces as an ordinary failure. After SIGINT the run prints
+/// `Interrupted.` and exits 130, as v1 does, and after SIGTERM it ends by
+/// the signal.
+fn interrupted(output: &mut Output, signal: c_int) -> ExitCode {
+    if signal == SIGINT {
+        return match output.notice("Interrupted.") {
+            Ok(()) => ExitCode::from(130),
+            Err(_) => ExitCode::from(1),
+        };
+    }
+    // A failed write of what stdout still holds has nowhere to be reported.
+    let _ = output.flush();
+    interrupt::terminate(signal)
 }
 
 /// Adds a line to the default panic message that says where to report it.

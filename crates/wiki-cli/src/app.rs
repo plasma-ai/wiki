@@ -14,6 +14,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::config::Config;
+use crate::interrupt::Interrupt;
 
 mod args;
 mod install;
@@ -21,16 +22,23 @@ pub(crate) mod outcome;
 pub(crate) mod output;
 mod probe;
 
-/// Parses the command line and runs the command it names.
+/// Parses the command line and runs the command it names, as v1's command
+/// wrapper runs each command.
 ///
 /// What the parser answers itself, help, the version or a usage error, it
-/// prints as v1's parser does.
-pub(crate) fn run(output: &mut Output, config: &Config) -> Result<CommandOutcome, CommandError> {
+/// prints as v1's parser does. A command watches for SIGINT and SIGTERM from
+/// its start, since v1 reports an interrupt of any command.
+pub(crate) fn run(
+    output: &mut Output,
+    config: &Config,
+    interrupt: &Interrupt,
+) -> Result<CommandOutcome, CommandError> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => return answer(output, error),
     };
-    cli.command.run(output, config)
+    interrupt.watch().map_err(CommandError::WatchSignals)?;
+    cli.command.run(output, config, interrupt.context())
 }
 
 /// Prints what the parser answers for a command line that runs no command:

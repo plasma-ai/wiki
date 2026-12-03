@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod build_script;
+mod interrupt;
 mod probe;
 mod skills;
 mod streams;

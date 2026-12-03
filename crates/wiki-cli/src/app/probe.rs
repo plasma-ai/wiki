@@ -8,6 +8,7 @@ use clap::Args;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
+use wiki_core::Context;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
@@ -136,10 +137,13 @@ impl PythonException {
 }
 
 /// Runs the `_probe` command.
+///
+/// A request read once a signal has asked the run to stop is not answered.
 pub(crate) fn run(
     output: &mut Output,
     args: &ProbeArgs,
     config: &Config,
+    context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     if args.list {
         for entry in entries() {
@@ -172,6 +176,7 @@ pub(crate) fn run(
         if stdin.read_until(b'\n', &mut line).map_err(ReadStdinError)? == 0 {
             return Ok(CommandOutcome::Success);
         }
+        context.check_interrupt()?;
         let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config) {
             Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}).to_string(),
             Ok(ProbeOutcome::Written(text)) => format!(r#"{{"returned":{text}}}"#),

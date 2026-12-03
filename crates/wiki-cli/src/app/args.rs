@@ -11,6 +11,7 @@ use clap::ArgAction;
 use clap::ColorChoice;
 use clap::Parser;
 use clap::Subcommand;
+use wiki_core::Context;
 
 use crate::app::install;
 use crate::app::outcome::CommandError;
@@ -56,10 +57,11 @@ impl Command {
         &self,
         output: &mut Output,
         config: &Config,
+        context: Context<'_>,
     ) -> Result<CommandOutcome, CommandError> {
         match self {
             Self::Install(args) => install::run(output, args, config),
-            Self::Probe(args) => probe::run(output, args, config),
+            Self::Probe(args) => probe::run(output, args, config, context),
         }
     }
 }
