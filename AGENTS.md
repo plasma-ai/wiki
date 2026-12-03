@@ -33,7 +33,7 @@ Obsidian files, and the plugin manifests point at the skill. The engine is a
 port of v1, the Python tool at the commit `parity/oracle.toml` names. v1's
 commands arrive one at a time, and `parity/ported.toml` lists the ones the
 binary has, with the crates whose port is complete; beside them the binary holds
-`install` and `completion`.
+`install` and the hidden `_probe`.
 
 The workspace has five crates, each the home of one piece of the port.
 Dependencies point one way, up the list below: the first two crates know nothing
@@ -539,7 +539,15 @@ that keeps it off the schedule and a dispatch, and the `nightly`, `differential`
 and `fuzz` jobs carry the opposite guard; no added job carries a YAML comment.
 The three other crates are the repository's own files. A seed file takes a
 change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. `cruft update` and
+line, an `#[expect]` or a field of the configuration. Wiki's own command line
+(below) changes these seed files besides: the module lists of `wiki-cli`'s
+`src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
+which runs it; `src/config.rs`, for `WIKI_FREEZE_TIME` and its judge; and the
+`[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
+`[workspace.dependencies]`, which take `signal-hook` and leave out `anstream`,
+`anstyle` and `clap_complete`, since only the seed files it leaves out use them,
+and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which names those files.
+`wiki-core`'s `src/lib.rs` takes the `context` module. `cruft update` and
 `cruft diff` render the template, whose hooks call `cargo fmt`, so they need
 `cargo` on `PATH`; `cruft check` does not.
 
@@ -715,9 +723,9 @@ full-text table, so a binary whose C code does not work leaves none.
   the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
-  (`crates/wiki-cli/src/command/probe.rs`, and Function Differential in the
-  spec): a line of stdin names a function and gives each parameter its argument,
-  and a line of stdout holds what the function returned.
+  (`crates/wiki-cli/src/app/probe.rs`, and Function Differential in the spec): a
+  line of stdin names a function and gives each parameter its argument, and a
+  line of stdout holds what the function returned.
   `python -m parity probe --engine rust` puts every function the probe lists to
   the same cases as v1's and fails on a difference, in the `suite` job of every
   pull request. So the change that writes a function also writes, in order: its
@@ -779,6 +787,38 @@ full-text table, so a binary whose C code does not work leaves none.
   input outside the supported set with the engine's message. The fourth,
   `invalid`, is the adapter's `InvalidRequestError` for a request it does not
   take. No code outside the probe keeps a Python shape for it.
+- **The binary runs wiki's own command line, in v1's forms.** Until the binary
+  takes the org's command-line behaviors, it prints what v1 prints, so every
+  byte of a run can be compared with v1's. The seeded command line stays in the
+  tree unchanged, so a template change still applies to it, and out of the
+  module lists: `src/cli.rs`, `src/command.rs` with `src/command/`, and
+  `src/output.rs`, and the tests `tests/it/help.rs`, `completion.rs` and
+  `install.rs`. `cargo shear` is told they are left out. Wiki's own command line
+  is `src/app.rs` and `src/app/`: `args.rs` holds the parser and the dispatch,
+  `output.rs` the writer, `outcome.rs` `CommandOutcome` and `CommandError`, and
+  each command a module of its own (`install.rs`, `probe.rs`). The parser takes
+  what v1's takes wherever a script could notice: each option overrides itself,
+  `-h` and `--help` print one page, a run with no command prints it on stderr
+  with exit 2, and `--version` prints the bare version; every help text is v1's,
+  given as an attribute, since clap drops the period of a doc comment's summary,
+  and an unknown argument gets clap's own message (D2). A valued option a
+  command adds takes `allow_hyphen_values`, as click reads a value that opens
+  with a dash. The writer has three paths: `data` (and `data_text`, which adds
+  no newline) for a command's product and `status` for its narration, both on
+  stdout, where v1 prints them, and `notice` for what v1 prints on stderr.
+  stdout is buffered and flushed before each write to stderr and at the end, so
+  the streams keep v1's order, and nothing is stripped from either: v1 writes
+  with color on. A failure prints `Error: <message>`, with v1's message and the
+  message of each cause after it, and exits 2; a closed stdout or stderr in a
+  command ends the run with exit 0, and help, the version or the line of a
+  failure that meets a failed write exits 1, as in v1. A command watches for
+  SIGINT and SIGTERM from its start (`src/interrupt.rs`): the first sets a flag
+  that `wiki_core::Context` carries into the engine, which returns `Interrupted`
+  at its next check, and a second ends the process at once. `main` reads the
+  flag before it maps any result: after SIGINT the run prints `Interrupted.` and
+  exits 130, and after SIGTERM it ends by the signal. A public command then
+  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
+  what the parser answers itself and the probe read no clock.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
