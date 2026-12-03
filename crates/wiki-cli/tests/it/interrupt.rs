@@ -96,6 +96,23 @@ fn sigint_exits_130_after_stdout_closes_on_a_held_answer() -> TestResult {
     Ok(())
 }
 
+/// Checks that SIGINT whose `Interrupted.` meets a closed stderr ends the
+/// run with exit 1, as v1's parser ends a run whose write meets a closed
+/// pipe outside the command body.
+#[test]
+fn sigint_exits_1_when_stderr_is_closed() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut probe = Probe::start(&sandbox)?;
+    drop(probe.child.stderr.take());
+    signal(&probe.child, "INT")?;
+    probe.assert_running()?;
+    probe.stdin.write_all(REQUEST.as_bytes())?;
+    let (status, stdout, _) = probe.finish()?;
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(stdout, "");
+    Ok(())
+}
+
 /// Checks that a second signal ends the run at once, though it has not
 /// reached a check of the first.
 #[test]
