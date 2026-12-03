@@ -17,17 +17,17 @@ use wiki_format::patterns;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 
-use crate::command::probe;
-use crate::command::probe::PatternEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::PatternEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// An operation of Python's `re` that a compiled pattern answers, as v1
 /// calls it on the pattern; `findall`, `split` and `sub` step through the
 /// matches of `finditer`.
 #[derive(Clone, Copy)]
-pub(in crate::command::probe) enum Operation {
+pub(in crate::app::probe) enum Operation {
     /// `search`: the first match.
     Search,
     /// `match`: a match at the start of the text.
@@ -40,7 +40,7 @@ pub(in crate::command::probe) enum Operation {
 
 impl Operation {
     /// Returns the name Python's `re` gives the operation.
-    pub(in crate::command::probe) const fn name(self) -> &'static str {
+    pub(in crate::app::probe) const fn name(self) -> &'static str {
         match self {
             Self::Search => "search",
             Self::Match => "match",
@@ -119,7 +119,7 @@ macro_rules! built {
 }
 
 /// The entries, in the order of the format map.
-pub(in crate::command::probe) const ENTRIES: &[PatternEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[PatternEntry] = &[
     gateway!(LINK_ROW, [Match]),
     gateway!(REGION_DIRECTIVE, [Fullmatch]),
     scanner!(ESCAPED_WIKILINK, [Search], escaped_wikilink),
@@ -256,7 +256,7 @@ fn block_body(
 
 /// Answers what each of `operations` finds with `pattern` in the text of a
 /// request.
-pub(in crate::command::probe) fn operated(
+pub(in crate::app::probe) fn operated(
     pattern: &Pattern,
     operations: &[Operation],
     arguments: &mut Arguments<'_>,

@@ -18,18 +18,18 @@ use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
 use wiki_format::ScalarStyle;
 
-use crate::command::probe;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::TAG;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::TAG;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
 
 /// The entries, in the order of the format map.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "is_nonmapping_frontmatter",
         home: || any::type_name_of_val(&Frontmatter::is_nonmapping),
@@ -116,7 +116,7 @@ fn compose_block(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
 
 /// Returns the fields of a block as v1's mapping of each key to the text,
 /// the style and the tag of its scalar, or to `None` for a collection.
-pub(in crate::command::probe) fn fields(fields: &[Field]) -> Value {
+pub(in crate::app::probe) fn fields(fields: &[Field]) -> Value {
     let items: Vec<Value> = fields
         .iter()
         .map(|field| {
@@ -135,7 +135,7 @@ pub(in crate::command::probe) fn fields(fields: &[Field]) -> Value {
 }
 
 /// Returns a finding as v1's tuple of its line, its reason and its cause.
-pub(in crate::command::probe) fn issue(issue: &BlockIssue) -> Value {
+pub(in crate::app::probe) fn issue(issue: &BlockIssue) -> Value {
     let cause = match issue.cause {
         IssueCause::Parse => "parse",
         IssueCause::Escape => "escape",

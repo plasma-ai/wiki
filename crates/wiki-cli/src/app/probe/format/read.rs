@@ -19,20 +19,20 @@ use wiki_format::Frontmatter;
 use wiki_format::LineKey;
 use wiki_format::ReadFieldError;
 
-use crate::command::probe;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::TAG;
-use crate::command::probe::format::block;
-use crate::command::probe::format::scan;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::TAG;
+use crate::app::probe::format::block;
+use crate::app::probe::format::scan;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
 
 /// The entries, in the order of the format map.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "is_collection_field",
         home: || any::type_name_of_val(&Frontmatter::is_collection_field),

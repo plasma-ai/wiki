@@ -12,12 +12,12 @@ use wiki_pytext::re::Flags;
 use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
 
+use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
+use crate::app::probe::request::Request;
 use crate::command::CommandError;
 use crate::command::CommandOutcome;
-use crate::command::probe::format::patterns::Operation;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
-use crate::command::probe::request::Request;
 use crate::config::Config;
 use crate::output::Output;
 

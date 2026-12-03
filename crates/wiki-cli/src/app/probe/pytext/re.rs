@@ -19,15 +19,15 @@ use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
-use crate::command::probe;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::PythonException;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::PythonException;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The entries, in the order of the reference side's names.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "re_search",
         home: || any::type_name_of_val(&Pattern::search),

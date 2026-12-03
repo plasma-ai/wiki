@@ -9,19 +9,19 @@ use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::LoadError;
 use wiki_pytext::json::StrictLoadError;
 
-use crate::command::probe::PatternEntry;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::PythonException;
-use crate::command::probe::TAG;
-use crate::command::probe::format::patterns;
-use crate::command::probe::format::patterns::Operation;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe::PatternEntry;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::PythonException;
+use crate::app::probe::TAG;
+use crate::app::probe::format::patterns;
+use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The entries: v1's function under the name its row of the format map
 /// states, then Python's own in the order of the reference side's names.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "strict_loads",
         home: || any::type_name_of_val(&json::strict_loads),
@@ -42,7 +42,7 @@ pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
 /// The pattern v1's strict reader counts the nesting of a text with, under
 /// the name its row of the format map states, with the one operation v1
 /// calls on it.
-pub(in crate::command::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
+pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
     name: "JSON_NESTING_TOKEN",
     home: "wiki_pytext::json::NESTING_TOKEN",
     text: Some(|| json::NESTING_TOKEN.as_str()),

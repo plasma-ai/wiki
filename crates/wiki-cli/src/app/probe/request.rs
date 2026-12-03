@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::command::probe::TAG;
-use crate::command::probe::TUPLE;
+use crate::app::probe::TAG;
+use crate::app::probe::TUPLE;
 
 /// One request: a JSON object that holds `name`, the name of a function, and
 /// `args`, an object that gives each argument under the name of its

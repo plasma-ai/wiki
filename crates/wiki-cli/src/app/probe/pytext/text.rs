@@ -7,14 +7,14 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_pytext::text;
 
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The entries: v1's function under the name its row of the format map
 /// states, then Python's own in the order of the reference side's names.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "split_lines",
         home: || any::type_name_of_val(&text::split_lines),

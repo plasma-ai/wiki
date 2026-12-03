@@ -15,10 +15,10 @@ use wiki_yaml::Reader;
 use wiki_yaml::ScalarStyle;
 use wiki_yaml::TagText;
 
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The mark that may open a text to state its encoding, which libyaml reads
 /// past before it counts an index.

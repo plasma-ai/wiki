@@ -8,14 +8,14 @@ use serde_json::Value;
 use wiki_format::ConstructError;
 use wiki_format::ScalarTag;
 
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The entries, in the order of the format map, and then the two of the
 /// strict reader's loader.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "quote",
         home: || any::type_name_of_val(&wiki_format::quote),

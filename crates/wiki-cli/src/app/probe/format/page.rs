@@ -10,14 +10,14 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_format::Frontmatter;
 
-use crate::command::probe;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The entries, in the order of the format map.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "extract_frontmatter",
         home: || any::type_name_of_val(&wiki_format::extract_frontmatter),

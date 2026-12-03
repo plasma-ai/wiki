@@ -18,13 +18,13 @@ use wiki_format::Regions;
 use wiki_format::patterns;
 use wiki_pytext::text;
 
-use crate::command::probe;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::PythonException;
-use crate::command::probe::TAG;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::PythonException;
+use crate::app::probe::TAG;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The mark of a mapping of Python's.
 const MAP: &str = "map";
@@ -33,7 +33,7 @@ const MAP: &str = "map";
 const SET: &str = "set";
 
 /// The entries, in the order of the format map.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "parse_regions",
         home: || any::type_name_of_val(&wiki_format::parse_regions),
@@ -150,7 +150,7 @@ fn regions(regions: &Regions<'_>) -> Value {
 
 /// Returns a set of lines in its marked form, its members in the order of
 /// their JSON text, as the spec states.
-pub(in crate::command::probe) fn set(lines: &BTreeSet<usize>) -> Value {
+pub(in crate::app::probe) fn set(lines: &BTreeSet<usize>) -> Value {
     let mut items: Vec<usize> = lines.iter().copied().collect();
     items.sort_by_cached_key(usize::to_string);
     json!({TAG: SET, "items": items})

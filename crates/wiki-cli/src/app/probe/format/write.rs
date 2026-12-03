@@ -20,12 +20,12 @@ use wiki_format::Frontmatter;
 use wiki_format::RepairError;
 use wiki_format::RepairOptions;
 
-use crate::command::probe;
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::format::block;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::format::block;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// The block a new page's block is checked against: the empty one, of a
 /// page that has none.
@@ -33,7 +33,7 @@ const EMPTY: &str = "---\n---";
 
 /// The entries, in the order of the format map, each followed by its
 /// checked form.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "build_frontmatter",
         home: || any::type_name_of_val(&wiki_format::build_frontmatter),

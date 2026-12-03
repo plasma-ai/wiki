@@ -8,10 +8,10 @@ use wiki_pytext::unicode;
 use wiki_pytext::unicode::CharMap;
 use wiki_pytext::unicode::CharSet;
 
-use crate::command::probe::ProbeEntry;
-use crate::command::probe::ProbeOutcome;
-use crate::command::probe::request::Arguments;
-use crate::command::probe::request::InvalidRequestError;
+use crate::app::probe::ProbeEntry;
+use crate::app::probe::ProbeOutcome;
+use crate::app::probe::request::Arguments;
+use crate::app::probe::request::InvalidRequestError;
 
 /// Makes the entry of a character table, which answers under the name of
 /// its static: `table!(held, WHITESPACE)` for a set, and
@@ -29,7 +29,7 @@ macro_rules! table {
 
 /// The entries: the character tables in the order the harness lists them,
 /// then the functions.
-pub(in crate::command::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     table!(held, WHITESPACE),
     table!(held, LINE_BREAK),
     table!(held, PRINTABLE),

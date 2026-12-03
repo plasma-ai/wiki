@@ -18,6 +18,7 @@ use crate::command::CommandOutcome;
 use crate::config::Config;
 use crate::output::Output;
 
+mod app;
 mod cli;
 mod command;
 mod config;
