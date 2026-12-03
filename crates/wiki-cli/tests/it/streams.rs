@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::io::BufRead as _;
 use std::io::BufReader;
+use std::io::Read as _;
 use std::io::Write as _;
 use std::process::Stdio;
 use std::thread;
@@ -54,6 +55,24 @@ fn a_closed_stdout_ends_the_run_silently() -> TestResult {
     Ok(())
 }
 
+/// Checks that a reader that has closed stderr ends the run with exit 0 at
+/// the first line written there, before the command does anything else.
+#[test]
+fn a_closed_stderr_ends_the_run_silently() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let mut command = sandbox.command(&["install", "--project"]);
+    command
+        .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
+        .stderr(writer);
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    assert!(!sandbox.work().join(".claude").exists());
+    Ok(())
+}
+
 /// Checks that the bytes a command prints reach a pipe as they are, escape
 /// sequences and control characters included, whatever the environment says
 /// of color and of the terminal.
@@ -78,5 +97,35 @@ fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
         assert_eq!(output.status.code(), Some(0), "{variables:?}");
         assert_eq!(String::from_utf8(output.stdout)?, expected, "{variables:?}");
     }
+    Ok(())
+}
+
+/// Checks that the two streams keep the order of the writes: the line that
+/// opens stderr comes before the narration on stdout.
+#[test]
+fn the_streams_keep_the_order_of_the_writes() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (mut reader, writer) = io::pipe()?;
+    let mut command = sandbox.command(&["install", "--project"]);
+    command
+        .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let mut child = command.spawn()?;
+    // The pipe ends only once no process holds its writing end.
+    drop(command);
+    let mut both = Vec::new();
+    reader.read_to_end(&mut both)?;
+    assert!(child.wait()?.success());
+    let work = sandbox.work();
+    assert_eq!(
+        String::from_utf8(both)?,
+        format!(
+            "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n\
+             Installed wiki -> {0}/.claude/skills/wiki.\n\
+             Installed wiki -> {0}/.agents/skills/wiki.\n",
+            work.display(),
+        ),
+    );
     Ok(())
 }

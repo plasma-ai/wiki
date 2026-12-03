@@ -926,7 +926,7 @@ sites = [
     "wiki.core.wiki._PINNED_INSTANT",
     "wiki.core.wiki._pinned_now",
 ]
-rust = "wiki_cli"
+rust = "wiki_cli::config::PINNED_INSTANT"
 probe = "PINNED_INSTANT"
 operations = ["fullmatch"]
 

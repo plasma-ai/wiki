@@ -8,6 +8,7 @@ use wiki_core::skill::LinkSkillsError;
 
 use crate::app::output::WriteError;
 use crate::app::probe::ReadStdinError;
+use crate::config::PinnedClockError;
 
 /// A command's own answer, which the exit status reports.
 #[derive(Debug)]
@@ -46,6 +47,9 @@ pub(crate) enum CommandError {
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
+    /// `WIKI_FREEZE_TIME` holds no instant v1 takes.
+    #[error(transparent)]
+    PinnedClock(#[from] PinnedClockError),
     /// SIGINT and SIGTERM could not be watched.
     #[error("cannot watch for signals")]
     WatchSignals(#[source] io::Error),

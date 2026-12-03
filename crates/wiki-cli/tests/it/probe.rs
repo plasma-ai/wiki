@@ -248,6 +248,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"x","name":"TIMESTAMP_REGEXP","operations":["match"],"pattern":"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$","rust":"wiki_format::patterns::TIMESTAMP_REGEXP"}
     {"flags":"","name":"NON_PRINTABLE","operations":["search"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
+    {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::config::PINNED_INSTANT"}
     "#);
     Ok(())
 }
@@ -346,6 +347,7 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
         r#"{"name": "REGION_DIRECTIVE", "args": {"text": "<!-- start: a-b c -->"}}"#,
         r#"{"name": "CONTENT_CONTROLS", "args": {"text": "a\u0001b\u007f"}}"#,
         r#"{"name": "JSON_NESTING_TOKEN", "args": {"text": "[\"[\", {\"a\\\"]\": [1]}"}}"#,
+        r#"{"name": "PINNED_INSTANT", "args": {"text": "2026-01-02T03:04:05.5+05:30"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
         r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
@@ -362,6 +364,7 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
     {"returned":{"fullmatch":[[[0,21],[5,10],[12,15],[15,17]],[]]}}
     {"returned":{"finditer":[[[[1,2]],[]],[[[3,4]],[]]],"search":[[[1,2]],[]]}}
     {"returned":{"finditer":[[[[0,1]],[]],[[[1,4]],[]],[[[6,7]],[]],[[[7,13]],[]],[[[15,16]],[]],[[[17,18]],[]],[[[18,19]],[]]]}}
+    {"returned":{"fullmatch":[[[0,27]],[]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)"}}
     {"returned":{"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)"}}

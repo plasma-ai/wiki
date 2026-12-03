@@ -22,6 +22,7 @@ use crate::app::probe::request::InvalidRequestError;
 use crate::app::probe::request::Request;
 use crate::config::Config;
 
+mod cli;
 mod format;
 mod pytext;
 mod request;
@@ -227,6 +228,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
     format::patterns::ENTRIES
         .iter()
         .chain(pytext::json::PATTERNS)
+        .chain(cli::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a

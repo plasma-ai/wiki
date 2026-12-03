@@ -52,6 +52,15 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    /// Returns whether the command is a public one, whose name opens with no
+    /// underscore.
+    pub(crate) fn is_public(&self) -> bool {
+        match self {
+            Self::Install(_) => true,
+            Self::Probe(_) => false,
+        }
+    }
+
     /// Runs the command and returns its outcome.
     pub(crate) fn run(
         &self,

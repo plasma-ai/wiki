@@ -18,7 +18,7 @@ pub fn py_repr(text: &str) -> String {
 /// `points`, which may hold a surrogate, as a `str` of Python's does. A
 /// surrogate is no character of [`unicode::PRINTABLE`], so it is written as
 /// `\uhhhh`.
-pub(crate) fn py_repr_code_points(points: impl Iterator<Item = u32> + Clone) -> String {
+pub fn py_repr_code_points(points: impl Iterator<Item = u32> + Clone) -> String {
     let quote = if points.clone().any(|point| point == u32::from('\''))
         && !points.clone().any(|point| point == u32::from('"'))
     {

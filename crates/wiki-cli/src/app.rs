@@ -22,12 +22,21 @@ pub(crate) mod outcome;
 pub(crate) mod output;
 mod probe;
 
+/// The line a public command opens stderr with while `WIKI_FREEZE_TIME` fixes
+/// the clock, so the test switch is never silent in a shell it leaked into.
+const PINNED_CLOCK_NOTICE: &str =
+    "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.";
+
 /// Parses the command line and runs the command it names, as v1's command
 /// wrapper runs each command.
 ///
 /// What the parser answers itself, help, the version or a usage error, it
-/// prints as v1's parser does. A command watches for SIGINT and SIGTERM from
-/// its start, since v1 reports an interrupt of any command.
+/// prints as v1's parser does, and it reads no clock. A command watches for
+/// SIGINT and SIGTERM from its start, since v1 reports an interrupt of any
+/// command. A public one then judges `WIKI_FREEZE_TIME` before it does
+/// anything else: a set value opens stderr with [`PINNED_CLOCK_NOTICE`], and
+/// an invalid one is the command's error. A private command's exit code is
+/// its caller's protocol, so it never reads the variable.
 pub(crate) fn run(
     output: &mut Output,
     config: &Config,
@@ -38,6 +47,9 @@ pub(crate) fn run(
         Err(error) => return answer(output, error),
     };
     interrupt.watch().map_err(CommandError::WatchSignals)?;
+    if cli.command.is_public() && config.pinned_now()?.is_some() {
+        output.notice(PINNED_CLOCK_NOTICE)?;
+    }
     cli.command.run(output, config, interrupt.context())
 }
 
