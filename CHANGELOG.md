@@ -329,13 +329,15 @@ may include breaking changes, each listed under a Breaking heading.
   zero-based day, `J59`, daylight time a day or more from standard time, two
   changes within three days of each other or of a year's end, or a first change
   within four days of the last transition. Before, wiki wrote stamps from such a
-  file, some with the wrong offset, called a file with no TZif data an unknown
-  zone, and stopped on a cut short file or a broken footer with Python's own
-  error. No zone of the current IANA data is refused, as the `tzdata` package
-  holds it or as `zic` builds it in full. Two that `zic` builds otherwise are,
-  since `zoneinfo` writes some stamps from them with the wrong time: a zone
-  whose rules end in daylight time all year, and `America/Ojinaga` as `zic`
-  2022g builds it slim.
+  file, some with the wrong offset, and called a file with no TZif data an
+  unknown zone. A file cut short, or a footer that did not open with a line
+  break, stopped a command with Python's own error, and a footer with no closing
+  line break hung the command on Python 3.11 and 3.12 and was called an unknown
+  zone on later versions. No zone of the current IANA data is refused, as the
+  `tzdata` package holds it or as `zic` builds it in full. Two that `zic` builds
+  otherwise are, since `zoneinfo` writes some stamps from them with the wrong
+  time: a zone whose rules end in daylight time all year, and `America/Ojinaga`
+  as `zic` 2022g builds it slim.
 - A `timestamp.timezone` whose zone file cannot be read, or that gives an offset
   of a day or more from UTC in a local time type or its footer rule, is a
   settings error in the same form, such as
@@ -344,6 +346,11 @@ may include breaking changes, each listed under a Breaking heading.
   `[Errno 13] Permission denied: '<path>'`, or, whenever it wrote a stamp with
   `%z` in such an offset, `offset must be a timedelta strictly between ...`; a
   format without `%z` wrote stamps from such a file.
+- A `timestamp.timezone` that names a folder of the `tzdata` package, such as
+  `America`, or a name too long for a file is an unknown zone, as any other key
+  with no zone file is. Before, a command stopped with Python's own error:
+  `Is a directory` for a folder on Python 3.11 and 3.12, and
+  `File name too long` for a long name wherever `tzdata` is installed.
 
 ## [1.10.0] - 2026-11-27
 
