@@ -44,21 +44,27 @@ pub fn main() -> ExitCode {
     }
     let interrupt = Interrupt::new();
     let mut output = Output::new();
-    let result = app::run(&mut output, &config, &interrupt).and_then(|outcome| {
-        output.flush()?;
-        Ok(outcome)
-    });
+    let result = app::run(&mut output, &config, &interrupt);
+    // The one flush after the command: a failed write keeps its bytes in the
+    // buffer, so the line that reports how the run ended is written without
+    // another.
+    let flushed = output.flush();
     if let Some(signal) = interrupt.signal() {
         return interrupted(&mut output, signal);
     }
+    let result = match result {
+        // NOTE: v1's parser ends with 1, silently, a run whose help or
+        // version meets a failed write, and so does a write of the line that
+        // reports a failure. The flush above fails again on the same bytes.
+        Err(CommandError::Answer(_)) => return ExitCode::from(1),
+        // v1 flushes each write, so it meets a failed write of stdout before
+        // whatever the command did after it.
+        result => flushed.map_err(CommandError::Write).and(result),
+    };
     match result {
         Ok(CommandOutcome::Success) => ExitCode::SUCCESS,
         Ok(CommandOutcome::Negative) => ExitCode::from(1),
         Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
-        // NOTE: v1's parser ends with 1, silently, a run whose help or
-        // version meets a failed write, and so does a write of the line that
-        // reports a failure.
-        Err(CommandError::Answer(_)) => ExitCode::from(1),
         Err(error) => match output.error(&error) {
             Ok(()) => ExitCode::from(2),
             Err(_) => ExitCode::from(1),
@@ -67,19 +73,17 @@ pub fn main() -> ExitCode {
 }
 
 /// Ends a run that `signal` asked to stop, once the command has unwound,
-/// whatever it returned: Ctrl-C reaches the whole process group, so a child
-/// killed by it surfaces as an ordinary failure. After SIGINT the run prints
-/// `Interrupted.` and exits 130, as v1 does, and after SIGTERM it ends by
-/// the signal.
+/// whatever it and the last flush of stdout returned: Ctrl-C reaches the
+/// whole process group, so a child killed by it surfaces as an ordinary
+/// failure. After SIGINT the run prints `Interrupted.` and exits 130, as v1
+/// does, and after SIGTERM it ends by the signal.
 fn interrupted(output: &mut Output, signal: c_int) -> ExitCode {
     if signal == SIGINT {
-        return match output.notice("Interrupted.") {
+        return match output.final_notice("Interrupted.") {
             Ok(()) => ExitCode::from(130),
             Err(_) => ExitCode::from(1),
         };
     }
-    // A failed write of what stdout still holds has nowhere to be reported.
-    let _ = output.flush();
     interrupt::terminate(signal)
 }
 

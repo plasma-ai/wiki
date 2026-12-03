@@ -104,7 +104,9 @@ fn a_closed_pipe_outside_a_command_exits_1() -> TestResult {
 }
 
 /// Checks that a write to stdout that fails for another reason than a closed
-/// pipe is the run's failure, with the text of v1's `OSError`.
+/// pipe is the run's failure: an `Error:` line with the text of the `OSError`
+/// v1 prints for it, and exit 2. v1's own status is 120 there, since its exit
+/// flush of stdout fails again.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_write_to_stdout_is_an_error() -> TestResult {

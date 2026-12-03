@@ -806,16 +806,18 @@ full-text table, so a binary whose C code does not work leaves none.
   with a dash. The writer has three paths: `data` (and `data_text`, which adds
   no newline) for a command's product and `status` for its narration, both on
   stdout, where v1 prints them, and `notice` for what v1 prints on stderr.
-  stdout is buffered and flushed before each write to stderr and at the end, so
-  the streams keep v1's order, and nothing is stripped from either: v1 writes
-  with color on. A failure prints `Error: <message>`, with v1's message and the
-  message of each cause after it, and exits 2; a closed stdout or stderr in a
-  command ends the run with exit 0, and help, the version or the line of a
-  failure that meets a failed write exits 1, as in v1. A command watches for
-  SIGINT and SIGTERM from its start (`src/interrupt.rs`): the first sets a flag
-  that `wiki_core::Context` carries into the engine, which returns `Interrupted`
-  at its next check, and a second ends the process at once. `main` reads the
-  flag before it maps any result: after SIGINT the run prints `Interrupted.` and
+  stdout is buffered and flushed before each notice and once after the command,
+  so the streams keep v1's order; the line that reports how the run ended is
+  written without a second flush, since a failed write keeps its bytes in the
+  buffer. Nothing is stripped from either stream: v1 writes with color on. A
+  failure prints `Error: <message>`, with v1's message and the message of each
+  cause after it, and exits 2; a closed stdout or stderr in a command ends the
+  run with exit 0, and help, the version or the line of a failure that meets a
+  failed write exits 1, as in v1. A command watches for SIGINT and SIGTERM from
+  its start (`src/interrupt.rs`): the first sets a flag that
+  `wiki_core::Context` carries into the engine, which returns `Interrupted` at
+  its next check, and a second ends the process at once. `main` reads the flag
+  before it maps any result: after SIGINT the run prints `Interrupted.` and
   exits 130, and after SIGTERM it ends by the signal. A public command then
   judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
   what the parser answers itself and the probe read no clock.

@@ -18,9 +18,10 @@ use crate::app::outcome::CommandError;
 ///
 /// Every byte reaches its stream as the command wrote it: v1 writes with
 /// color on, so it strips no escape sequence and no control character from a
-/// pipe or a file, whatever the environment asks. stdout is buffered and
-/// flushed before every write to stderr, so the two streams keep the order
-/// of v1's writes, each of which it flushes.
+/// pipe or a file, whatever the environment asks. stdout is buffered,
+/// flushed before each notice and once when the command ends, before the
+/// line that reports how the run ended, so the two streams keep the order of
+/// v1's writes, each of which it flushes.
 pub(crate) struct Output {
     stdout: BufWriter<StdoutLock<'static>>,
     stderr: Stderr,
@@ -60,18 +61,31 @@ impl Output {
         self.write_stdout(line, "\n")
     }
 
-    /// Writes one line to stderr: a notice, or other text v1 prints there.
+    /// Writes one line to stderr, once stdout is flushed: a notice, or other
+    /// text v1 prints there.
     pub(crate) fn notice(&mut self, line: &str) -> Result<(), WriteError> {
+        self.flush()?;
         self.write_stderr(&format!("{line}\n"))
     }
 
-    /// Writes a failure to stderr, after what stdout still holds: a usage
-    /// error as the parser words it, and any other failure as v1's
-    /// `Error: <message>`, with the message of each cause after it.
+    /// Writes the line that ends a run to stderr, such as `Interrupted.`.
+    ///
+    /// Like [`Self::error`], it leaves stdout to the run's last flush.
+    pub(crate) fn final_notice(&mut self, line: &str) -> Result<(), WriteError> {
+        self.write_stderr(&format!("{line}\n"))
+    }
+
+    /// Writes a failure to stderr: a usage error as the parser words it, and
+    /// any other failure as v1's `Error: <message>`, with the message of each
+    /// cause after it.
+    ///
+    /// It does not flush stdout, which the run flushes once before it reports
+    /// how it ended: a failed write leaves its bytes in the buffer, so a
+    /// second flush would fail again and the line would be lost.
     ///
     /// # Errors
     ///
-    /// Returns [`WriteError`] where stdout or stderr fails.
+    /// Returns [`WriteError`] where stderr fails.
     pub(crate) fn error(&mut self, error: &CommandError) -> Result<(), WriteError> {
         let text = match error {
             CommandError::Usage(error) => error.render().to_string(),
@@ -103,9 +117,8 @@ impl Output {
         Ok(())
     }
 
-    /// Writes `text` to stderr in one call, once stdout is flushed.
+    /// Writes `text` to stderr in one call.
     fn write_stderr(&mut self, text: &str) -> Result<(), WriteError> {
-        self.flush()?;
         self.stderr.write_all(text.as_bytes()).map_err(WriteError)
     }
 }
