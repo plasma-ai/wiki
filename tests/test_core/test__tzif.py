@@ -140,9 +140,22 @@ def _cut_in_second_header(data: bytes) -> bytes:
             _tzif([(_MARCH_6, 0)], [_EST], b'EST\0', footer=b'\nCET-1\n'),
             'its footer rule disagrees with its last transition',
         ),
+        (
+            _tzif(
+                transitions=[(_MARCH_8, 1)],
+                types=[_EST, (-14_400, 2, 4)],
+                chars=b'EST\0EDT\0',
+                footer=b'\nEST5EDT,M3.2.0,M11.1.0\n',
+            ),
+            'its footer rule disagrees with its last transition',
+        ),
         # zoneinfo reads the transitions otherwise
         (
             _tzif([(_MARCH_6 + 600, 0), (_MARCH_6, 0)]),
+            'its transitions are out of order',
+        ),
+        (
+            _tzif([(_MARCH_6 + 1, 0), (_MARCH_6, 0)]),
             'its transitions are out of order',
         ),
         (
@@ -285,6 +298,15 @@ def _cut_in_second_header(data: bytes) -> bytes:
             " or of a year's end",
         ),
         (
+            _tzif(
+                types=[_EST],
+                chars=b'EST\0',
+                footer=b'\nEST5EDT,M3.2.0,M12.4.0/0\n',
+            ),
+            'its footer rule changes the clock within three days of another change'
+            " or of a year's end",
+        ),
+        (
             _tzif(types=[_EST], chars=b'EST\0', footer=b'\nEST5EDT,M3.2.0,M3.3.0\n'),
             'its footer rule changes the clock within three days of another change'
             " or of a year's end",
@@ -369,7 +391,9 @@ def _cut_in_second_header(data: bytes) -> bytes:
         'footer-without-a-line-break',
         'footer-without-an-end',
         'footer-disagrees',
+        'footer-disagrees-with-a-daylight-byte-of-2',
         'descending',
+        'descending-by-a-second',
         'late',
         'late-by-a-second',
         'early',
@@ -389,6 +413,7 @@ def _cut_in_second_header(data: bytes) -> bytes:
         'rule-j59',
         'rule-apart',
         'rule-margin-year-end',
+        'rule-margin-at-a-week-4-year-end',
         'rule-margin-dates',
         'rule-margin-all-year',
         'rule-margin-at-a-year-start',
@@ -441,8 +466,10 @@ def test_zone_file_that_cannot_write_stamps_is_a_settings_error(
         b'EST5EDT,M3.2.0',
         b'EST5EDT,M3.2.0,',
         b'EST5EDT,J0,M11.1.0',
+        b'EST5EDT,J366,M11.1.0',
         b'EST5EDT,366,M11.1.0',
         b'EST5EDT,M13.1.0,M11.1.0',
+        b'EST5EDT,M3.0.0,M11.1.0',
         b'EST5EDT,M3.6.0,M11.1.0',
         b'EST5EDT,M3.2.7,M11.1.0',
         b'EST5EDT,M3.2,M11.1.0',
@@ -467,8 +494,10 @@ def test_zone_file_that_cannot_write_stamps_is_a_settings_error(
         'one-date',
         'comma-with-no-second-date',
         'julian-day-0',
+        'julian-day-past-365',
         'zero-based-day-past-365',
         'month-past-december',
+        'week-0',
         'week-past-5',
         'weekday-past-6',
         'month-and-week-alone',
@@ -630,6 +659,32 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
             '2020-03-07 12:00+1200',
         ),
         (
+            _tzif(
+                transitions=[
+                    (_MARCH_6, 2),
+                    (_MARCH_6 + 30 * _DAY, 1),
+                    (_MARCH_6 + 60 * _DAY, 2),
+                ],
+                types=[(0, 0, 0), (43_200, 1, 4), (-43_200, 1, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            '2020-04-15T00:00:00Z',
+            '2020-04-15 12:00+1200',
+        ),
+        (
+            _tzif(
+                transitions=[
+                    (_MARCH_6, 1),
+                    (_MARCH_6 + 30 * _DAY, 2),
+                    (_MARCH_6 + 60 * _DAY, 0),
+                ],
+                types=[(-43_200, 0, 0), (-39_600, 1, 4), (43_200, 1, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            '2020-04-15T00:00:00Z',
+            '2020-04-15 12:00+1200',
+        ),
+        (
             _tzif(footer=b'\nABC0XYZ,J4/0:00:01,J200\n'),
             '2020-01-05T00:00:00Z',
             '2020-01-05 01:00+0100',
@@ -643,6 +698,15 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
             _tzif(footer=b'\nABC0XYZ,J100,J361/23:59:59\n'),
             '2020-12-26T12:00:00Z',
             '2020-12-26 13:00+0100',
+        ),
+        (
+            _tzif(
+                types=[_EST],
+                chars=b'EST\0',
+                footer=b'\nEST5EDT,M3.2.0,M12.4.0/-0:00:01\n',
+            ),
+            '2020-12-26T12:00:00Z',
+            '2020-12-26 08:00-0400',
         ),
         (
             _tzif(footer=b'\nABC0XYZ,J100/0,J104/0:00:01\n'),
@@ -682,9 +746,12 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
         'offset-a-second-short-of-a-day',
         'daylight-a-second-short-of-a-day-from-standard-time',
         'daylight-a-day-from-standard-time-at-the-first-transition',
+        'daylight-a-day-from-a-daylight-type-after-it',
+        'last-type-of-daylight-a-day-from-standard-time-after-it',
         'rule-a-second-past-a-year-start-margin',
         'rule-at-the-default-hour-past-a-year-start-margin',
         'rule-a-second-before-a-year-end-margin',
+        'rule-a-second-before-a-week-4-year-end-margin',
         'rule-dates-a-second-past-the-margin',
         'rule-a-second-past-four-days-after-the-last-transition',
         'last-transition-before-the-first-year',
