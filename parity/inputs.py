@@ -1888,19 +1888,22 @@ def utf8(generator: random.Random, known: Sequence[Any]) -> list[int]:
 def zone_data(generator: random.Random, known: Sequence[Any]) -> list[int]:
     """Draw the bytes of a zone file, for v1's judge of one.
 
-    Half are a drawn zone file whole (``parity/tzif.py``), in a class of
-    fault or in none. Most of the others are one with one to three faults
-    more: a byte changed, cut out or put in, a count of a header set to
-    another number, or the data cut short at any byte, so that data with
-    several faults meets the order the judge's checks come in. A few are no
-    TZif data: the start of a header's magic, or text. Bytes are a list of
-    integers, which JSON holds.
+    Two in five are a drawn zone file whole (``parity/tzif.py``), in a class
+    of fault or in none, and three in twenty one past the margins of two
+    checks in a row of the judge. Most of the others are a drawn file with
+    one to three faults more: a byte changed, cut out or put in, a count of
+    a header set to another number, or the data cut short at any byte. So
+    data with several faults meets the order the judge's checks come in. A
+    few are no TZif data: the start of a header's magic, or text. Bytes are
+    a list of integers, which JSON holds.
     """
     drawn = generator.random()
     if drawn < 0.05:
         return list(generator.choice(_NO_ZONE_DATA))
+    if drawn < 0.2:
+        return list(tzif.paired(generator))
     data = bytearray(tzif.data(generator))
-    if drawn < 0.55:
+    if drawn < 0.6:
         return list(data)
     for _ in range(generator.randint(1, _CHANGES)):
         at = generator.randrange(len(data) + 1)

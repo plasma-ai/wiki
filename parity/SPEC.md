@@ -2904,17 +2904,29 @@ turns on something its arguments do not hold shows as a difference.
   refuses, an offset Python's `datetime` does not hold, and data `zoneinfo`
   reads otherwise than the RFC, each with a reason of its own, and where data
   has several faults the reason is that of the check v1 runs first. So an engine
-  is held to v1's checks in v1's order. Half the drawn data is a drawn zone file
-  whole (Zone Files, below), in a class of fault or in none. Most of the rest is
-  one with one to three faults more: a byte changed, cut out or put in, a count
-  of either header set to a small number or to one either side of what a signed
-  32-bit number holds, or the data cut short at any byte. A few are no TZif
-  data: the start of a header's magic, or text. v1 has one reason that turns on
-  its interpreter: a last transition to a daylight type that `zoneinfo` looks
-  past the transitions for, which it refuses under the Python releases without
-  the bound check and reads under the others. The oracle side's interpreter
-  reads such a file, so `refusal` answers null for it there and the drawn files
-  that hold one are compared as files v1 reads.
+  is held to v1's checks in v1's order. Two in five of the drawn data are a
+  drawn zone file whole (Zone Files, below), in a class of fault or in none.
+  Three in twenty stand past the margins of two checks v1 runs one after the
+  other, each file one of thirteen pairs: a rule a day from UTC that disagrees
+  with the last transition; such a rule that names a zero-based day; a rule of
+  `J59` and a zero-based day, either first; a rule of daylight time a day from
+  standard time with `J59` or a zero-based day, or with dates at a margin;
+  transitions out of order under a rule at that margin; transitions out of order
+  past 9599-12-30T22:00:00Z; a first transition at the 64-bit bound with a last
+  one past that instant, or with a first type of daylight time; a first type of
+  daylight time with a transition that sets the clock back; two set back in a
+  row, the second past the first; and a daylight type a day from standard time
+  with a later transition that sets the clock back, or with a last transition
+  four days or less before the rule's first change. Most of the rest is a drawn
+  zone file with one to three faults more: a byte changed, cut out or put in, a
+  count of either header set to a small number or to one either side of what a
+  signed 32-bit number holds, or the data cut short at any byte. A few are no
+  TZif data: the start of a header's magic, or text. v1 has one reason that
+  turns on its interpreter: a last transition to a daylight type that `zoneinfo`
+  looks past the transitions for, which it refuses under the Python releases
+  without the bound check and reads under the others. The oracle side's
+  interpreter reads such a file, so `refusal` answers null for it there and the
+  drawn files that hold one are compared as files v1 reads.
 
 - **Zone files.** Four keys in ten of `strftime` name a drawn zone file
   (`parity/tzif.py`): TZif data written from a number, of version 1 or later,

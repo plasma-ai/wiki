@@ -92,6 +92,11 @@ __all__ = [
 # thousand patterns
 _DRAWS = 2_000
 _PATTERNS = 10_000
+# the last instant a transition comes at for v1's judge, 400 years before
+# the last instant a strict reader holds; and the last instant a first
+# transition is too early at for 64-bit arithmetic
+_LATE = 240_779_426_400
+_EARLY = -(2**63) + 253_402_300_799
 # the parser of `re` and the node names of its parse tree
 _constants: Any = importlib.import_module('re._constants')
 _parser: Any = importlib.import_module('re._parser')
@@ -646,8 +651,11 @@ def test_zone_data_is_a_drawn_file_whole_or_with_faults() -> None:
 
     Most open with the magic of TZif data. The faults among them reach
     data cut inside its first header, and a count of either header past
-    what a signed 32-bit number holds; the others are the start of the
-    magic and no more, or nothing.
+    what a signed 32-bit number holds; and some files stand past the
+    margins of two checks at once: a first transition at the 64-bit bound
+    with a last one past 9599-12-30T22:00:00Z, transitions out of order
+    past that instant, and a rule of a zero-based day and of ``J59``. The
+    others are the start of the magic and no more, or nothing.
     """
     generator = random.Random('0/refusal')
     drawn = [bytes(inputs.zone_data(generator, ())) for _ in range(_DRAWS)]
@@ -660,6 +668,11 @@ def test_zone_data_is_a_drawn_file_whole_or_with_faults() -> None:
     assert any(4 < len(data) < 44 for data in magic)
     assert any(max(counts, default=0) >= 2**31 for counts in first)
     assert any(max(counts, default=0) >= 2**31 for counts in second)
+    parts = [_zone_parts(data) for data in magic]
+    spans = [(times[0], times[-1]) for times, _ in parts if times]
+    assert any((first <= _EARLY) and (last > _LATE) for first, last in spans)
+    assert any((times != sorted(times)) and (times[-1] > _LATE) for times, _ in parts)
+    assert any(re.search(rb',(J59,[0-9]|[0-9]+,J59)', footer) for _, footer in parts)
 
 
 def test_stamps_read_and_fail_for_each_reason() -> None:
@@ -770,6 +783,23 @@ def _zone_counts(data: bytes, header: int) -> list[int]:
     fields = data[header + 20 : header + 44]
     places = range(0, len(fields), 4)
     return [int.from_bytes(fields[at : at + 4], 'big') for at in places]
+
+
+def _zone_parts(data: bytes) -> tuple[list[int], bytes]:
+    """Return the transitions of the second block of TZif data, and the data after the block."""
+    header = data.find(b'TZif', 4)
+    if header < 0:
+        return [], b''
+    counts = _zone_counts(data, header)
+    if len(counts) < 6:
+        return [], b''
+    ut, standard, leaps, times, types, chars = counts
+    start = header + 44
+    instants = data[start : start + 8 * times]
+    places = range(0, len(instants) - 7, 8)
+    found = [int.from_bytes(instants[at : at + 8], 'big', signed=True) for at in places]
+    size = 9 * times + 6 * types + chars + 12 * leaps + standard + ut
+    return found, data[start + size :]
 
 
 def test_doubles_meet_every_form_of_their_text() -> None:
