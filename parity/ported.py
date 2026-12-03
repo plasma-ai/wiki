@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import tomllib
+from collections.abc import Sequence
 from typing import Any, Optional
 
 __all__ = []
@@ -17,20 +19,62 @@ FOLDER = pathlib.Path(__file__).parent.parent / 'crates'
 # complete
 _COMMANDS = 'commands'
 _CRATES = 'crates'
+# what parts the command of an entry from the flag it requires
+_PART = ' '
+# the form of that flag: a long option, spelled as a call spells it
+_FLAG = re.compile(r'--[a-z][a-z0-9-]*')
+# the argument that ends the options of a command line
+_END = '--'
 
 
 def load(path: Optional[pathlib.Path] = None) -> tuple[str, ...]:
     """Return the ported commands the TOML file at ``path`` lists, in its order.
 
+    An entry is a command, or a command and the one flag a call of it must
+    hold to be ported, parted by a space: ``update --check``.
+
     Raises:
         ValueError: If the file holds another key than ``commands`` and
             ``crates``, if ``commands`` or a ``crates`` it holds is not a
-            list of strings, or if either holds an empty string or one
-            string twice.
+            list of strings, if either holds an empty string or one
+            string twice, or if an entry of ``commands`` has another form
+            than a command or a command and one flag, or names a command
+            another entry names.
 
     """
     path = path or PATH
     return _names(path, _read(path), _COMMANDS)
+
+
+def command(entry: str) -> str:
+    """Return the command an entry of the ported commands names."""
+    name, _, _ = entry.partition(_PART)
+    return name
+
+
+def takes(entries: Sequence[str], args: Sequence[str]) -> Optional[str]:
+    """Return the entry of ``entries`` that takes a call, if one does.
+
+    A call belongs to its first argument. An entry with a flag takes a
+    call of its command only where the flag is one of the arguments behind
+    the command, before an argument ``--``: behind that one a parser reads
+    every argument as a value.
+
+    Args:
+        entries: The ported commands, from :func:`load`.
+        args: The wiki arguments of the call.
+
+    """
+    if not args:
+        return None
+    first, *rest = args
+    if _END in rest:
+        rest = rest[: rest.index(_END)]
+    for entry in entries:
+        name, _, flag = entry.partition(_PART)
+        if (name == first) and ((not flag) or (flag in rest)):
+            return entry
+    return None
 
 
 def load_crates(
@@ -94,7 +138,33 @@ def _read(path: pathlib.Path) -> dict[str, Any]:
         raise ValueError(f'{path.name} has the unknown key {unknown[0]!r}.')
     for key in data:
         _names(path, data, key)
+    _entries(path, data.get(_COMMANDS, []))
     return data
+
+
+def _entries(path: pathlib.Path, entries: Sequence[str]) -> None:
+    """Hold each entry of the ported commands to its form.
+
+    Raises:
+        ValueError: If an entry is neither a command nor a command and one
+            flag, or if two entries name one command: a call would belong
+            to both.
+
+    """
+    for entry in entries:
+        name, *flags = entry.split(_PART)
+        # a root option such as `--version` is a command, and takes no flag
+        plain = bool(name) and not (flags and name.startswith('-'))
+        flagged = all(_FLAG.fullmatch(flag) for flag in flags)
+        if (not plain) or (len(flags) > 1) or not flagged:
+            raise ValueError(
+                f'{path.name}: {_COMMANDS} holds {entry!r}, which is neither a'
+                f' command nor a command and one flag it requires.'
+            )
+    named = [command(entry) for entry in entries]
+    twice = sorted({name for name in named if named.count(name) > 1})
+    if twice:
+        raise ValueError(f'{path.name}: {_COMMANDS} names {twice[0]!r} twice.')
 
 
 def _names(path: pathlib.Path, data: dict[str, Any], key: str) -> tuple[str, ...]:

@@ -9,6 +9,7 @@ an engine to names, by a rule nobody wrote.
 from __future__ import annotations
 
 import pathlib
+from typing import Optional
 
 import pytest
 
@@ -16,8 +17,12 @@ from parity import formatmap, ported
 
 __all__ = [
     'test_list_that_breaks_a_rule_is_refused',
+    'test_entry_takes_the_calls_that_hold_its_flag',
     'test_crates_are_crates_of_the_workspace',
 ]
+
+#: a list with a command, a root option and a command ported in part
+ENTRIES = ('read', '--version', 'update --check')
 
 
 @pytest.mark.parametrize(
@@ -30,8 +35,34 @@ __all__ = [
         ('commands = ["read", 1]\n', 'must be a list of strings'),
         ('commands = ["read", ""]\n', 'holds an empty string'),
         ('commands = ["read", "lint", "read"]\n', "lists 'read' twice"),
+        ('commands = ["update --check --full"]\n', 'neither a command nor'),
+        ('commands = ["update  --check"]\n', 'neither a command nor'),
+        ('commands = [" --check"]\n', 'neither a command nor'),
+        ('commands = ["update check"]\n', 'neither a command nor'),
+        ('commands = ["update -c"]\n', 'neither a command nor'),
+        ('commands = ["update --"]\n', 'neither a command nor'),
+        ('commands = ["--version --check"]\n', 'neither a command nor'),
+        ('commands = ["update", "update --check"]\n', "names 'update' twice"),
+        ('commands = ["update --check", "update --full"]\n', "names 'update' twice"),
     ],
-    ids=['key', 'crates', 'missing', 'string', 'number', 'empty', 'twice'],
+    ids=[
+        'key',
+        'crates',
+        'missing',
+        'string',
+        'number',
+        'empty',
+        'twice',
+        'two flags',
+        'two spaces',
+        'no command',
+        'no option',
+        'short option',
+        'bare end',
+        'flag of a root option',
+        'whole and in part',
+        'two parts',
+    ],
 )
 def test_list_that_breaks_a_rule_is_refused(
     tmp_path: pathlib.Path,
@@ -44,14 +75,73 @@ def test_list_that_breaks_a_rule_is_refused(
     name would take the calls that have no argument, and a key the harness
     does not know would be a rule it does not apply; the list of crates is
     the one other key, held to the same shape, so every reader of the file
-    refuses it alike. A well-formed list comes back in its own order.
+    refuses it alike. An entry is a command or a command and the one flag
+    it requires: any other text would be matched against a first argument
+    it can never equal, and two entries for one command would both own its
+    calls. A well-formed list comes back in its own order, and the reader
+    of the crates refuses what the reader of the commands refuses.
     """
     path = tmp_path / 'ported.toml'
     path.write_text(text, encoding='utf-8')
     with pytest.raises(ValueError, match=message):
         ported.load(path)
-    path.write_text('commands = ["read", "--version"]\n', encoding='utf-8')
-    assert ported.load(path) == ('read', '--version')
+    with pytest.raises(ValueError, match=message):
+        ported.load_crates(path, folder=tmp_path)
+    listed = ', '.join(f'"{entry}"' for entry in ENTRIES)
+    path.write_text(f'commands = [{listed}]\n', encoding='utf-8')
+    assert ported.load(path) == ENTRIES
+    assert [ported.command(entry) for entry in ENTRIES] == [
+        'read',
+        '--version',
+        'update',
+    ]
+
+
+@pytest.mark.parametrize(
+    argnames=('args', 'entry'),
+    argvalues=[
+        (['read', 'page.md'], 'read'),
+        (['read'], 'read'),
+        (['--version'], '--version'),
+        (['update', '--check'], 'update --check'),
+        (['update', '--full', '--check', '--path', 'wiki'], 'update --check'),
+        (['update', '--check', '--', 'folder'], 'update --check'),
+        (['update'], None),
+        (['update', '--full'], None),
+        (['update', '--', '--check'], None),
+        (['update', '--checked'], None),
+        (['lint', '--check'], None),
+        (['--check', 'update'], None),
+        ([], None),
+    ],
+    ids=[
+        'command',
+        'bare command',
+        'root option',
+        'flag',
+        'flag among options',
+        'flag before the end',
+        'no flag',
+        'another flag',
+        'flag behind the end',
+        'longer flag',
+        'another command',
+        'flag first',
+        'no argument',
+    ],
+)
+def test_entry_takes_the_calls_that_hold_its_flag(
+    args: list[str],
+    entry: Optional[str],
+) -> None:
+    """A call goes to the entry of its first argument, if it holds the entry's flag.
+
+    A command ported in part takes the calls that spell its flag as an
+    argument of their own, before the argument that ends the options; a
+    call of that command without the flag, or with the flag's text behind
+    ``--`` where it is a value, belongs to v1.
+    """
+    assert ported.takes(ENTRIES, args) == entry
 
 
 @pytest.mark.parametrize(

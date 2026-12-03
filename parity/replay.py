@@ -26,7 +26,17 @@ import threading
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, doctor, manifest, side, snapshot, suite
+from . import (
+    cache,
+    classify,
+    compare,
+    doctor,
+    manifest,
+    ported,
+    side,
+    snapshot,
+    suite,
+)
 from .cache import CACHE, View
 from .classify import Excused, Judge
 from .compare import Difference, Record, Run
@@ -250,7 +260,8 @@ def run(
         recording: The calls, from :func:`parity.record.run`.
         sides: The sides; the first is v1, the reference the others are
             compared against and the one held to the tests' own calls.
-        commands: The commands whose calls are replayed; ``None`` replays
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them: the calls an entry takes are replayed. ``None`` replays
             every call.
         routed: The ids of the tests that another check holds. A call of
             such a test is replayed and compared like any other, and is
@@ -276,7 +287,7 @@ def run(
     chosen = [
         call
         for call in recording.calls
-        if (commands is None) or (call.command in commands)
+        if (commands is None) or _is_ported(call, commands)
     ]
     played = _play(chosen, sides, work=recording.store.parent, jobs=jobs)
     # gather what is not the expected result
@@ -571,6 +582,17 @@ def threaded(engine: Side) -> Side:
 
 
 # ------ helper functions
+
+
+def _is_ported(call: Call, commands: Sequence[str]) -> bool:
+    """Return whether an entry of the ported commands takes ``call``.
+
+    A call with no command line has no arguments to read a flag from: it
+    counts for its command, so that it stays a finding of the replay.
+    """
+    if call.unformed:
+        return call.command in {ported.command(entry) for entry in commands}
+    return ported.takes(commands, call.argv) is not None
 
 
 def _unrecorded(recording: Recording) -> dict[str, int]:

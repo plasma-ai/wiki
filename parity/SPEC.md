@@ -1471,9 +1471,12 @@ else. It sends each call to a side and becomes that side's command, so the
 caller's streams, signals and exit code are the side's own.
 
 - **Routing.** A call belongs to its first argument: the name of a command, or a
-  root option such as `--version`. A call whose first argument is a ported
-  command goes to the second engine. Every other call goes to v1, a call with no
-  argument included. With no second engine every call goes to v1.
+  root option such as `--version`. A call that an entry of the ported commands
+  takes (Ported Commands, Entries) goes to the second engine. Every other call
+  goes to v1, a call with no argument included. With no second engine every call
+  goes to v1. The rule is one function, `takes` of `parity/ported.py`, which the
+  replay's selection calls too; the executable states the same rule in shell,
+  and a test holds the two to one table of calls.
 - **Sides.** A call runs under the caller's environment with the side's own
   variables set over it. A side with no identity gets no `WIKI_TRACE`.
 - **Notes.** Before it hands a call on, the dispatcher appends one line of JSON
@@ -1492,21 +1495,36 @@ caller's streams, signals and exit code are the side's own.
 
 ### Ported Commands
 
-`parity/ported.toml` lists the ported commands: the first arguments of the calls
-a second engine takes. Each porting change adds its commands to the list. The
-file also lists the crates whose port is complete, which the function
-differential reads (Function Differential, Listing).
+`parity/ported.toml` lists the ported commands: the calls a second engine takes.
+Each porting change adds its commands to the list. The file also lists the
+crates whose port is complete, which the function differential reads (Function
+Differential, Listing).
 
 ```toml
-commands = ["read", "--version"]
+commands = ["read", "--version", "update --check"]
 crates = ["wiki_yaml", "wiki_pytext", "wiki_format"]
 ```
 
+- **Entries.** An entry is a command, which takes every call whose first
+  argument it is, or a command ported in part: the command, one space, and the
+  one flag a call of it must hold. `update --check` takes a call of `update`
+  that holds `--check` among the arguments behind the command and before an
+  argument `--`, behind which a parser reads every argument as a value. A call
+  of `update` without the flag goes to v1. The rule reads the arguments as text:
+  it does not know which options take a value, so a call that spells the flag
+  where its parser reads the value of another option goes to the second engine
+  too, and no run of the harness makes such a call.
+- **Counts.** A count of the CLI suite and a note of the dispatcher name the
+  entry as the file spells it, flag included.
 - **Refusals.** A list is refused when it holds a key other than `commands` and
   `crates`, a value that is not a list of strings, an empty string, or one
-  command or crate twice. A crate is named as a Rust path names it, and a crate
-  the workspace does not hold as a member of its own, under `crates/`, is
-  refused.
+  command or crate twice. An entry of `commands` is refused when it is not a
+  command or a command and one flag: more than one space or more than two parts,
+  a second part that is no long option (`--` and lowercase letters, digits and
+  dashes), or a flag behind a root option. Two entries that name one command are
+  refused, with or without a flag: a call would belong to both. A crate is named
+  as a Rust path names it, and a crate the workspace does not hold as a member
+  of its own, under `crates/`, is refused.
 - **Nothing ported.** With an empty list no call would reach a second engine, so
   a run that names one is refused.
 
@@ -1962,8 +1980,9 @@ it.
 - **The table.** The account holds the routing table to the tests in turn. A row
   that names a test v1 does not have is an `absent` finding. A dropped row that
   cites a test must cite one the CLI suite holds, or it is a `cite` finding. A
-  `replay` row whose command is a ported command is a `waiting` finding: the
-  recorder was to have a command line for the tests' method by then.
+  `replay` row whose command the list of ported commands names, whole or in
+  part, is a `waiting` finding: the recorder was to have a command line for the
+  tests' method by then.
 - **Counts.** The run prints, and the result file records, how many tests have
   each home, how many the table sends to each place and how many the host
   skipped.

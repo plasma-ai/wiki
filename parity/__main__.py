@@ -1155,7 +1155,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             document['formats'],
             routes,
             folder=named.folder,
-            ported=commands,
+            ported=[ported.command(entry) for entry in commands],
         )
         findings.extend(found)
         found, document['kind_list'] = kinds.check(
