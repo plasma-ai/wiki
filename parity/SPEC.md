@@ -1014,11 +1014,12 @@ its kind compares less than the table says.
 - **Tap.** A command line prints the text of a notice and not its kind. So the
   tap of the reference side (`parity/tap.py`) runs `lint` and then `update` on
   the wiki inside v1's interpreter, as the command line runs them, and prints
-  the kind of each issue and of each notice they met, the path of each file
-  `update` restamped as edited since its stamp, and the text of the error if
-  `update` refused. It runs once on each of the three trees: a fresh clone of
-  the snapshot at the path every side runs at, changed as the tree's stage
-  changes it. The tap writes to that clone, and no run is compared on it.
+  the kind of each issue and of each notice they met, each notice once more as
+  its kind and its text, the path of each file `update` restamped as edited
+  since its stamp, and the text of the error if `update` refused. It runs once
+  on each of the three trees: a fresh clone of the snapshot at the path every
+  side runs at, changed as the tree's stage changes it. The tap writes to that
+  clone, and no run is compared on it.
 - **Named kinds.** Each change names the kinds it put into its tree, where the
   table says it does. A named kind that the tap does not meet on that tree is a
   `kind` finding, and the run fails: the operator did not do what it names. A
@@ -1040,6 +1041,25 @@ its kind compares less than the table says.
 - **Whole run.** A run that names no tree (no `--corpus`, no `--family`) also
   holds the kind list to what its trees showed: a kind whose home is the
   perturbation and that no tree of the run shows is a `kind` finding.
+- **Compared kinds.** The tap runs on a tree no side is compared on, so the
+  kinds it meets say what v1 makes of a tree and nothing of a second engine. A
+  run with an engine therefore also records which kinds the cases the engine ran
+  showed, by what v1 printed there, which an engine that shows no difference
+  printed too. A `lint --json` case shows the kind of every issue and of every
+  note its document names. An `update` case with `--full`, which prints every
+  notice, shows a notice by its text: the tap prints each notice it met on a
+  tree with its kind, and a line of the case's stderr that is that text shows
+  the kind, under `--check` the text that words the change as pending. The tree
+  is the one the case's stage is named for, or the edited tree for every other
+  stage. No other case shows a kind: a condensed `update` prints counts. A kind
+  an operator named in a tree of the run that no such case of the run showed is
+  a `kind` finding, `no compared case of the run shows it`, and the run exits
+  1. The rule holds a run to the trees it ran, so it stands for a run of one
+     corpus too; on every tree with a repository the named kinds are the kinds
+     whose home is the perturbation. An engine that holds neither `lint` nor a
+     dry run of `update` shows no kind, and such a run fails on each. The result
+     file of a tree lists the kinds its cases showed under `compared`, and
+     `perturb.json` those of the whole run.
 - **Limits.** A wiki whose settings make a stale link an issue shows
   `link_stale` as an issue, and the notice the operator names is then a finding.
   No corpus and no small tree has such settings. A kind that a tree shows before

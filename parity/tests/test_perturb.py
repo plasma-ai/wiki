@@ -41,6 +41,7 @@ __all__ = [
     'test_refusals_are_compared_beside_the_scoped_cases',
     'test_stages_of_a_perturbation_run_on_its_three_trees',
     'test_kind_list_that_disagrees_with_the_operators_is_refused',
+    'test_engine_is_held_to_the_kinds_its_cases_show',
     'test_kind_that_no_tree_shows_is_a_finding',
     'test_loop_runs_on_the_example_and_the_families_update_takes',
     'test_wiki_of_a_corpus_is_copied_into_a_repository_of_its_own',
@@ -641,6 +642,55 @@ def test_kind_that_no_tree_shows_is_a_finding() -> None:
     assert perturb.unshown(listed, [one]) == [
         replay.Finding('kind', 'issue bare_page', 'no tree of the run shows it')
     ]
+
+
+def test_engine_is_held_to_the_kinds_its_cases_show() -> None:
+    """A kind counts for an engine where a case the engine ran names it.
+
+    The tap meets a kind on a tree no side is compared on, so it says
+    what v1 makes of a tree and nothing of an engine. The cases an engine
+    ran show a kind in what they print: a ``lint --json`` document by the
+    kind of each issue and note, an ``update`` that prints every notice by
+    the notice's text, which the tap pairs with its kind on the tree of
+    the case's stage, and under ``--check`` by the text that words the
+    change as pending. A condensed ``update`` prints no notice text and
+    shows none, a text of another tree's does not count, and a kind an
+    operator named that no such case shows is a finding.
+    """
+    added = 'New link: [[page]] in _index.md'
+    created = 'New index: topic/_index.md (fill in its desc)'
+    shown = {
+        perturb.EDITED: {'texts': [['link_add', added], ['index_create', created]]},
+        'unindexed': {'texts': [['index_create', created]]},
+    }
+    document = {
+        'issues': [{'kind': 'bare_page'}],
+        'notes': [{'kind': 'desc_missing'}],
+    }
+    pending = b'Would add link: [[page]] in _index.md\n'
+    made = f'{created}\n'.encode()
+
+    def held(stage: str, args: list[str], *streams: bytes) -> tuple:
+        """Return one case an engine ran, with the streams v1 answered it with."""
+        stdout, stderr = streams
+        case = matrix.Case(name=' '.join(args), args=tuple(args))
+        return stage, case, side.Outcome(stdout=stdout, stderr=stderr, code=0)
+
+    cases = [
+        held('pristine', ['lint', '--json'], json.dumps(document).encode(), b''),
+        held('pristine', ['lint'], b'bare_page: page.md\n', b''),
+        held('pristine', ['update', '--check', '--full'], b'', pending),
+        held('pristine', ['update', '--check'], b'', made),
+        held('unindexed', ['update', '--full'], b'', made),
+    ]
+    met = perturb.compared(cases, shown)
+    notices = ('desc_missing', 'index_create', 'link_add')
+    assert met == {'notices': notices, 'issues': ('bare_page',)}
+    assert perturb.compared(cases[:4], shown)['notices'] == ('desc_missing', 'link_add')
+    named = {'notices': {'link_add', 'restamp'}, 'issues': {'bare_page'}}
+    findings = perturb.uncompared(named, met)
+    detail = 'no compared case of the run shows it'
+    assert findings == [replay.Finding('kind', 'notice restamp', detail)]
 
 
 @_needs_git

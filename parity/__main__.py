@@ -1494,6 +1494,8 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     started = time.monotonic()
     rows: dict[str, list[dict[str, Any]]] = {tree.label: [] for tree in trees}
     shown = []
+    named: dict[str, set[str]] = {family: set() for family in kinds.FAMILIES}
+    met: dict[str, set[str]] = {family: set() for family in kinds.FAMILIES}
     taken: dict[str, list[int]] = {}
     failed = 0
     errors = 0
@@ -1510,6 +1512,11 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
                 rows[label].append(_tried(done, header, out=options.out, loop=loop))
                 shown.extend(done.shown.values())
                 failed += done.failed
+                # add up the kinds the operators named and the cases showed
+                for family, found in done.compared.items():
+                    met[family].update(found)
+                    for given in done.perturbation.expected.values():
+                        named[family].update(given[family])
                 # add up how much of each stage the engine took
                 stages = done.result.report['stages'] if commands is not None else ()
                 for stage in stages:
@@ -1528,6 +1535,9 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     findings = []
     if not (options.corpus or (loop and options.family) or errors):
         findings = perturb.unshown(listed, shown)
+    # a run with an engine holds the engine to every kind its trees were given
+    if engines and not errors:
+        findings.extend(perturb.uncompared(named, met))
     for finding in findings:
         line = _line(finding)
         print(f'  {line}')
@@ -1543,6 +1553,8 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         'findings': [dataclasses.asdict(finding) for finding in findings],
         'seconds': seconds,
     }
+    if engines:
+        document['compared'] = {family: sorted(met[family]) for family in met}
     if commands is not None:
         document['ported'] = list(commands)
         document['engine'] = {
@@ -1607,6 +1619,9 @@ def _tried(
             **result.report,
             'perturbation': dataclasses.asdict(done.perturbation),
             'kinds': done.shown,
+            'compared': {
+                family: list(found) for family, found in done.compared.items()
+            },
             'findings': [dataclasses.asdict(finding) for finding in done.findings],
             'seconds': done.seconds,
         }

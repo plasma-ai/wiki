@@ -1331,12 +1331,14 @@ operators leave, that tree with every index deleted, and that tree with conflict
 markers, which `update` refuses. An operator is one kind of change, and it names
 the notice and issue kinds its change puts into the tree. The tap
 (`parity/tap.py`) runs `lint` and `update` inside v1's interpreter on each tree,
-and a named kind that v1 does not meet there is a finding. So an operator names
-a kind only where its change shows it whatever else the perturbation did: draw a
-page, an index or a folder through the tree's own methods, which hand out what
-the engine left and keep the operators off each other's files. One seed gives
-one tree, byte for byte: draw only from the generator the operator is handed,
-and write only through the tree, which sets every file's time (one of two fixed
+and a named kind that v1 does not meet there is a finding. With an engine, a
+named kind that no case the engine ran shows (a `lint --json` document, or an
+`update` that prints every notice) is a finding too. So an operator names a kind
+only where its change shows it whatever else the perturbation did: draw a page,
+an index or a folder through the tree's own methods, which hand out what the
+engine left and keep the operators off each other's files. One seed gives one
+tree, byte for byte: draw only from the generator the operator is handed, and
+write only through the tree, which sets every file's time (one of two fixed
 times far from any stamp, or the time an operator gives the file, which the file
 then keeps) and refuses a path that leads out of the checkout through a symlink.
 The matrix of `perturb corpus` may draw any folder of the first two levels for

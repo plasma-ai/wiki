@@ -76,6 +76,7 @@ __all__ = [
     'test_failed_perturbation_keeps_its_result_and_its_streams',
     'test_whole_perturbation_run_holds_the_kind_list',
     'test_tree_that_ends_in_an_error_leaves_the_other_results',
+    'test_perturbation_holds_an_engine_to_the_kinds_of_its_trees',
     'test_perturbation_run_that_would_compare_nothing_is_refused',
 ]
 
@@ -1545,6 +1546,62 @@ def test_perturb_command_runs_a_loop_and_a_corpus(
     assert list(document['kinds']) == [perturb.EDITED, 'unindexed', 'conflicted']
     applied = document['perturbation']['applied']
     assert [name for name, paths in applied.items() if not paths] == []
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('commands', 'code'),
+    argvalues=[(['lint', 'update --check'], 0), (['read', 'update --check'], 1)],
+    ids=['every kind', 'no issue'],
+)
+def test_perturbation_holds_an_engine_to_the_kinds_of_its_trees(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    commands: list[str],
+    code: int,
+) -> None:
+    """A run with an engine fails while a kind of its trees shows in no compared case.
+
+    The operators put every kind of the perturbation into the trees, and
+    the tap holds v1 to them. An engine is held to a kind only by a case
+    it ran. With ``lint`` and the dry run of ``update`` ported, the cases
+    of the engine show every kind the operators named, and the run
+    records them. With ``read`` in the place of ``lint`` no compared case
+    names an issue: each issue kind of the perturbation is a finding, and
+    so is each notice only ``lint`` reports, while the notices the dry run
+    prints still count. The run exits 1.
+    """
+    listed = tmp_path / 'ported.toml'
+    listed.write_text(f'commands = {json.dumps(commands)}\n', encoding='utf-8')
+    monkeypatch.setattr(ported, 'PATH', listed)
+    out = tmp_path / 'out'
+    argv = ['perturb', 'loop', '--family', 'hello', '--seed', '3']
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}', '--engine', 'engine']
+    argv += ['--work', f'{tmp_path / "work"}', '--out', f'{out}', '--now', NOW]
+    assert cli.main(argv) == code
+    lines = capsys.readouterr().out.splitlines()
+    document = json.loads((out / 'perturb.json').read_text(encoding='utf-8'))
+    homes = kinds.load()
+    named = {
+        family: {
+            kind for kind, home in homes[family].items() if home == kinds.PERTURBATION
+        }
+        for family in kinds.FAMILIES
+    }
+    met = {family: set(document['compared'][family]) for family in kinds.FAMILIES}
+    missed = {finding['subject'] for finding in document['findings']}
+    if code == 0:
+        assert named['notices'] <= met['notices']
+        assert named['issues'] <= met['issues']
+        assert missed == set()
+        return
+    assert {'link_add', 'page_adopt', 'restamp'} <= met['notices']
+    assert met['issues'] == set()
+    assert {f'issue {kind}' for kind in named['issues']} <= missed
+    assert not any(f'notice {kind}' in missed for kind in met['notices'])
+    assert '  kind: issue bare_page: no compared case of the run shows it' in lines
 
 
 @_needs_git

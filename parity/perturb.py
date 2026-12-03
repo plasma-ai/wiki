@@ -30,16 +30,17 @@ import subprocess
 import time
 import tomllib
 import zoneinfo
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, Optional
 
-from . import fixtures, matrix, runner, snapshot
+from . import fixtures, matrix, replay, runner, snapshot
+from .compare import Run
 from .fixtures import Family
 from .kinds import FAMILIES, PERTURBATION
-from .matrix import _FAILS, Stage, _case, _named
+from .matrix import _FAILS, Case, Stage, _case, _named
 from .replay import Finding
 from .runner import _SLOT, _TREE, WIKI_SETTINGS, Corpus, Plan
-from .side import Side
+from .side import Outcome, Side
 
 __all__ = []
 
@@ -90,6 +91,8 @@ _IGNORED = 'perturbedignored'
 _LONG = 600
 _INDEX = '_index.md'
 _FENCE = '---'
+# the key under which the tap pairs each notice's kind with its text
+_TEXTS = 'texts'
 _DELIMITER = '***'
 # the lines a merge leaves around a conflict
 _CONFLICT = (
@@ -179,10 +182,12 @@ class Trial:
             not show, the pages restamped under a time their stamp covers,
             and the searches by the perturbation's tag that found nothing.
         shown: What the tap printed for each tree of the perturbation, by
-            the tree's name.
+            the tree's name, without the texts of the notices.
         failed: Whether the sides differ or a finding stands. Between two
             builds of v1 a command the registry excuses fails too.
         seconds: How long the trial took.
+        compared: The kinds the cases a second engine ran showed, by
+            family, from :func:`compared`. Empty for a trial with none.
 
     """
 
@@ -194,6 +199,7 @@ class Trial:
     shown: Mapping[str, Any]
     failed: bool
     seconds: float
+    compared: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
 
 def run(
@@ -239,10 +245,31 @@ def run(
     started = time.monotonic()
     folder = work / corpus.label / f'{seed}'
     plan, done = prepare(corpus, work=folder, seed=seed, loop=loop)
-    result = runner.run(plan, sides, now=now, commands=commands)
+    held: list[tuple[str, Case, Outcome]] = []
+
+    def keep(stage: Stage, runs: Sequence[Run]) -> None:
+        """Keep what the reference side answered on each case a second engine ran."""
+        first, *others = runs
+        for index, case in enumerate(stage.cases):
+            record = first.records[index]
+            if any(run.records[index].side != record.side for run in others):
+                held.append((stage.name, case, record.outcome))
+
+    result = runner.run(
+        plan=plan,
+        sides=sides,
+        now=now,
+        commands=commands,
+        each=keep if second else None,
+    )
     reference, *engines = sides
     findings, shown = check(plan, done, reference, now=now)
     findings.extend(unfound(done, result.report))
+    met = compared(held, shown) if second else {}
+    shown = {
+        name: {key: value for key, value in tree.items() if key != _TEXTS}
+        for name, tree in shown.items()
+    }
     # a trial in which the engine ran nothing compared v1 with itself
     stages = result.report['stages'] if commands is not None else ()
     if stages and not any(stage['engine']['took'] for stage in stages):
@@ -260,6 +287,7 @@ def run(
         shown=shown,
         failed=failed,
         seconds=round(time.monotonic() - started, 1),
+        compared=met,
     )
 
 
@@ -511,6 +539,74 @@ def unfound(done: Perturbation, report: Mapping[str, Any]) -> list[Finding]:
             if tagged and (case['name'] in stage['no_hit']):
                 subject = f'{label} seed {done.seed}: {name}: {case["name"]}'
                 findings.append(Finding('tag', subject, 'no side finds a page'))
+    return findings
+
+
+def compared(
+    held: Sequence[tuple[str, Case, Outcome]],
+    shown: Mapping[str, Mapping[str, Any]],
+) -> dict[str, tuple[str, ...]]:
+    """Return the kinds the cases a second engine ran showed, by family.
+
+    The tap meets a kind on a tree that no side is compared on, so a kind
+    it meets says nothing of an engine. A compared case shows a kind where
+    its output names it. A ``lint --json`` document names the kind of
+    every issue and of every note. An ``update`` that prints every notice
+    shows a notice by its text, which the tap paired with its kind on the
+    tree of the case's stage; under ``--check`` the text is the one that
+    words the change as pending.
+
+    Args:
+        held: The stage, the case and the reference side's answer, for
+            each case a second engine ran: an engine that shows no
+            difference there printed the same.
+        shown: What the tap printed for each tree of the perturbation, by
+            the tree's name, from :func:`check`.
+
+    """
+    met: dict[str, set[str]] = {family: set() for family in FAMILIES}
+    for stage, case, outcome in held:
+        verb, *options = case.args
+        if (verb == 'lint') and ('--json' in options):
+            try:
+                document = json.loads(outcome.stdout)
+                issues = [row['kind'] for row in document['issues']]
+                notes = [row['kind'] for row in document['notes']]
+            except (ValueError, TypeError, KeyError):
+                continue
+            met['issues'].update(issues)
+            met['notices'].update(notes)
+        elif (verb == 'update') and ('--full' in options):
+            # the tap ran on the tree of the case's stage, or on the edited tree
+            tree = shown.get(stage, shown[EDITED])
+            printed = set(outcome.stderr.decode('utf-8', 'replace').split('\n'))
+            for kind, text in tree[_TEXTS]:
+                line = text
+                if '--check' in options:
+                    line = replay._pending(kind, text)
+                if line in printed:
+                    met['notices'].add(kind)
+    return {family: tuple(sorted(met[family])) for family in FAMILIES}
+
+
+def uncompared(
+    named: Mapping[str, Collection[str]],
+    met: Mapping[str, Collection[str]],
+) -> list[Finding]:
+    """Return a finding for each kind an operator named that no compared case showed.
+
+    Args:
+        named: The kinds the operators named in the trees of a run with a
+            second engine, by family.
+        met: The kinds the cases that engine ran showed, by family.
+
+    """
+    findings = []
+    for family in FAMILIES:
+        label = family.removesuffix('s')
+        for kind in sorted(set(named.get(family, ())) - set(met.get(family, ()))):
+            detail = 'no compared case of the run shows it'
+            findings.append(Finding('kind', f'{label} {kind}', detail))
     return findings
 
 
