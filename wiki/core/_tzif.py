@@ -64,9 +64,9 @@ _TRANSITION_MARGIN = 4 * _DAY
 # past the end of the transitions: its C module stops there from 3.13.13 and
 # 3.14.4 on, and no 3.11 or 3.12 release does
 # (https://github.com/python/cpython/issues/145883)
-_READS_PAST_TRANSITIONS = (sys.version_info < (3, 13, 13)) or (
-    (3, 14) <= sys.version_info < (3, 14, 4)
-)
+_BEFORE_3_13_13 = sys.version_info < (3, 13, 13)
+_EARLY_3_14 = (3, 14) <= sys.version_info < (3, 14, 4)
+_READS_PAST_TRANSITIONS = _BEFORE_3_13_13 or _EARLY_3_14
 
 # the reasons a zone file cannot be used, each named after what is wrong
 # with its data

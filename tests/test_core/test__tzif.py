@@ -85,9 +85,9 @@ _LAST_FROM_DAYLIGHT = _tzif(
     types=[(0, 0, 0), (3_600, 1, 4), (7_200, 1, 8), (0, 0, 12)],
     chars=b'AAA\0BBB\0CCC\0DDD\0',
 )
-# gates the tests of those zone files, which a Python without zoneinfo's bound
-# check reads past the end of their transitions, and one with it reads by
-# RFC 8536
+# gates the tests of those zone files, which a Python without zoneinfo's
+# bound check reads past the end of their transitions and a Python with it
+# reads by RFC 8536
 _needs_python_that_reads_past = pytest.mark.skipif(
     not wiki.core._tzif._READS_PAST_TRANSITIONS,
     reason='requires Python 3.11 to 3.13.12 or 3.14 to 3.14.3',
