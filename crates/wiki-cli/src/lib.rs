@@ -5,23 +5,23 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::c_int;
 use std::io;
 use std::io::Write as _;
 use std::panic;
 use std::process::ExitCode;
 
-use clap::ColorChoice;
+use signal_hook::consts::SIGINT;
 
-use crate::cli::Cli;
-use crate::command::CommandError;
-use crate::command::CommandOutcome;
+use crate::app::outcome::CommandError;
+use crate::app::outcome::CommandOutcome;
+use crate::app::output::Output;
 use crate::config::Config;
-use crate::output::Output;
+use crate::interrupt::Interrupt;
 
-mod cli;
-mod command;
+mod app;
 mod config;
-mod output;
+mod interrupt;
 mod trace;
 
 /// Where a bug in the program is reported.
@@ -29,10 +29,11 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 
 /// Runs the command line and returns the status the process exits with.
 ///
-/// A successful command exits 0, and exit 1 is left for a command's own
-/// negative answer. A failure is printed and exits 2, as a usage error does; a
-/// reader that closed stdout early is not a failure and exits 0. A run that
-/// received SIGINT or SIGTERM ends by that signal. A panic exits 101.
+/// A positive outcome exits 0 and a negative one 1. A failure prints
+/// `Error: <message>` and exits 2, as a usage error does; a reader that
+/// closed stdout or stderr early is not a failure and exits 0. A run that
+/// received SIGINT prints `Interrupted.` and exits 130, and one that received
+/// SIGTERM ends by that signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     let config = Config::from_env();
@@ -41,33 +42,49 @@ pub fn main() -> ExitCode {
     if let Some(path) = &config.trace {
         trace::append(path);
     }
-    let cli = Cli::parse_or_version();
-    let (color, quiet) = cli.as_ref().map_or((ColorChoice::Auto, false), |cli| {
-        (cli.global.color, cli.global.quiet)
-    });
-    let mut output = Output::new(color, quiet);
-    let result = match &cli {
-        Some(cli) => cli.command.run(&mut output, &config),
-        None => print_version(&mut output),
+    let interrupt = Interrupt::new();
+    let mut output = Output::new();
+    let result = app::run(&mut output, &config, &interrupt);
+    // The one flush after the command: a failed write keeps its bytes in the
+    // buffer, so the line that reports how the run ended is written without
+    // another.
+    let flushed = output.flush();
+    if let Some(signal) = interrupt.signal() {
+        return interrupted(&mut output, signal);
     }
-    .and_then(|outcome| {
-        output.flush()?;
-        Ok(outcome)
-    });
+    let result = match result {
+        // NOTE: v1's parser ends with 1, silently, a run whose help or
+        // version meets a failed write, and so does a write of the line that
+        // reports a failure. The flush above fails again on the same bytes.
+        Err(CommandError::Answer(_)) => return ExitCode::from(1),
+        // v1 flushes each write, so it meets a failed write of stdout before
+        // whatever the command did after it.
+        result => flushed.map_err(CommandError::Write).and(result),
+    };
     match result {
         Ok(CommandOutcome::Success) => ExitCode::SUCCESS,
-        Err(CommandError::Stdout(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
-        Err(error) => {
-            output.error(&error);
-            ExitCode::from(2)
-        }
+        Ok(CommandOutcome::Negative) => ExitCode::from(1),
+        Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
+        Err(error) => match output.error(&error) {
+            Ok(()) => ExitCode::from(2),
+            Err(_) => ExitCode::from(1),
+        },
     }
 }
 
-/// Prints the bare version, the form `--version` has on every org tool.
-fn print_version(output: &mut Output) -> Result<CommandOutcome, CommandError> {
-    output.data(env!("CARGO_PKG_VERSION"))?;
-    Ok(CommandOutcome::Success)
+/// Ends a run that `signal` asked to stop, once the command has unwound,
+/// whatever it and the last flush of stdout returned: Ctrl-C reaches the
+/// whole process group, so a child killed by it surfaces as an ordinary
+/// failure. After SIGINT the run prints `Interrupted.` and exits 130, as v1
+/// does, and after SIGTERM it ends by the signal.
+fn interrupted(output: &mut Output, signal: c_int) -> ExitCode {
+    if signal == SIGINT {
+        return match output.final_notice("Interrupted.") {
+            Ok(()) => ExitCode::from(130),
+            Err(_) => ExitCode::from(1),
+        };
+    }
+    interrupt::terminate(signal)
 }
 
 /// Adds a line to the default panic message that says where to report it.
@@ -86,4 +103,34 @@ fn install_panic_hook() {
             env!("CARGO_PKG_VERSION"),
         );
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    /// Checks that the panic hook lets a panic unwind past it: the panic
+    /// reaches the code that catches it, and the destructors on its way run.
+    #[test]
+    fn the_panic_hook_lets_the_unwind_continue() {
+        static DROPPED: AtomicBool = AtomicBool::new(false);
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                DROPPED.store(true, Ordering::Relaxed);
+            }
+        }
+        install_panic_hook();
+        let caught = panic::catch_unwind(|| {
+            let _guard = Guard;
+            panic!("a panic the test raises");
+        });
+        // The default hook comes back, for whatever runs next in the process.
+        let _ = panic::take_hook();
+        assert!(caught.is_err());
+        assert!(DROPPED.load(Ordering::Relaxed));
+    }
 }

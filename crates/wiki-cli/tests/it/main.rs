@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 mod build_script;
-mod completion;
-mod help;
-mod install;
+mod clock;
+mod interrupt;
 mod probe;
+mod skills;
+mod streams;
 mod support;
 mod trace;
+mod usage;

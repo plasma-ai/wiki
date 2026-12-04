@@ -11,11 +11,8 @@ publish = false
 rust-version = "1.100.0"
 
 [workspace.dependencies]
-anstream = "1.0.0"
-anstyle = "1.0.14"
 anyhow = "1.0.105"
 clap = "4.6.10"
-clap_complete = "4.6.12"
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "perf"] }
 include_dir = "0.7.4"
 insta = "1.49.0"
@@ -27,6 +24,7 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf"] }
 rusqlite = { version = "0.43.0", default-features = false }
 serde_json = "1.0.154"
+signal-hook = { version = "0.4.6", default-features = false }
 tempfile = "3.27.0"
 test-case = "3.4.1"
 thiserror = "2.0.21"

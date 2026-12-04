@@ -1,0 +1,180 @@
+//! Tests for the two streams: what reaches them, in which order, and a
+//! reader that closes one early.
+
+use std::fs;
+use std::io;
+use std::io::BufRead as _;
+use std::io::BufReader;
+use std::io::Read as _;
+use std::io::Write as _;
+use std::process::Stdio;
+use std::thread;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// A folder name that holds a color sequence, a title sequence, a bell, a unit
+/// separator and a delete, which v1 writes to a pipe as they are.
+const SEQUENCES: &str = "\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
+
+/// Checks that a reader that closes stdout after one line ends the run with
+/// exit 0 and nothing on stderr, though the run had far more to write than a
+/// pipe holds.
+#[test]
+fn a_closed_stdout_ends_the_run_silently() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["_probe"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    let request = r#"{"name": "py_repr", "args": {"text": "x"}}"#.to_owned() + "\n";
+    // The run ends while requests are still written to it, which then fails.
+    let writer = thread::spawn(move || -> io::Result<()> {
+        for _ in 0..100_000 {
+            stdin.write_all(request.as_bytes())?;
+        }
+        Ok(())
+    });
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line)?;
+    assert_eq!(line, "{\"returned\":\"'x'\"}\n");
+    let output = child.wait_with_output()?;
+    assert!(writer.join().is_ok_and(|written| written.is_err()));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stderr)?, "");
+    Ok(())
+}
+
+/// Checks that a reader that has closed stderr ends the run with exit 0 at
+/// the first line written there, before the command does anything else.
+#[test]
+fn a_closed_stderr_ends_the_run_silently() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let mut command = sandbox.command(&["install", "--project"]);
+    command
+        .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
+        .stderr(writer);
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    assert!(!sandbox.work().join(".claude").exists());
+    Ok(())
+}
+
+/// Checks that what the parser answers itself, or the line of a failure,
+/// that meets a closed pipe ends the run with exit 1 and nothing else, as
+/// v1's parser ends it.
+#[test]
+fn a_closed_pipe_outside_a_command_exits_1() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for (args, freeze_time) in [
+        (&["--version"][..], ""),
+        (&["--help"], ""),
+        (&["install"], "now"),
+    ] {
+        let (reader, writer) = io::pipe()?;
+        drop(reader);
+        let mut command = sandbox.command(args);
+        command.env("WIKI_FREEZE_TIME", freeze_time);
+        if freeze_time.is_empty() {
+            command.stdout(writer);
+        } else {
+            command.stderr(writer);
+        }
+        let output = command.output()?;
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{args:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a write to stdout that fails for another reason than a closed
+/// pipe is the run's failure: an `Error:` line with the text of the `OSError`
+/// v1 prints for it, and exit 2. v1's own status is 120 there, since its exit
+/// flush of stdout fails again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_to_stdout_is_an_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["install", "--project"]);
+    command.stdout(fs::File::create("/dev/full")?);
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "Error: [Errno 28] No space left on device\n"
+    );
+    Ok(())
+}
+
+/// Checks that the bytes a command prints reach a pipe as they are, escape
+/// sequences and control characters included, whatever the environment says
+/// of color and of the terminal.
+#[test]
+fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let folder = sandbox.work().join(SEQUENCES);
+    fs::create_dir(&folder)?;
+    let expected = format!(
+        "Installed wiki -> {0}/.claude/skills/wiki.\nInstalled wiki -> {0}/.agents/skills/wiki.\n",
+        folder.display(),
+    );
+    let environments = [
+        &[][..],
+        &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1"), ("TERM", "dumb")],
+        &[("TERM", "xterm-256color")],
+    ];
+    for variables in environments {
+        let mut command = sandbox.command(&["install", "--project"]);
+        command.current_dir(&folder).envs(variables.iter().copied());
+        let output = command.output()?;
+        assert_eq!(output.status.code(), Some(0), "{variables:?}");
+        assert_eq!(String::from_utf8(output.stdout)?, expected, "{variables:?}");
+    }
+    Ok(())
+}
+
+/// Checks that the two streams keep the order of the writes: the line that
+/// opens stderr comes before the narration on stdout.
+#[test]
+fn the_streams_keep_the_order_of_the_writes() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (mut reader, writer) = io::pipe()?;
+    let mut command = sandbox.command(&["install", "--project"]);
+    command
+        .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let mut child = command.spawn()?;
+    // The pipe ends only once no process holds its writing end.
+    drop(command);
+    let mut both = Vec::new();
+    reader.read_to_end(&mut both)?;
+    assert!(child.wait()?.success());
+    let work = sandbox.work();
+    assert_eq!(
+        String::from_utf8(both)?,
+        format!(
+            "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n\
+             Installed wiki -> {0}/.claude/skills/wiki.\n\
+             Installed wiki -> {0}/.agents/skills/wiki.\n",
+            work.display(),
+        ),
+    );
+    Ok(())
+}

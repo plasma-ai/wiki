@@ -1,0 +1,134 @@
+//! Tests for what the parser answers itself: the help pages, the version and
+//! the usage errors.
+
+use insta::assert_snapshot;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// Checks the help of the root and of every public command: v1's commands,
+/// options and sentences, with v1's `-h` and `--help`, and without typer's
+/// `--install-completion` and `--show-completion`, which the binary does not
+/// have.
+#[test]
+fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    assert_snapshot!(sandbox.run(&["--help"])?, @"
+    Wiki command-line interface.
+
+    Usage: wiki <COMMAND>
+
+    Commands:
+      install  Install the wiki skill for Claude Code and Codex.
+
+    Options:
+          --version  Show the version and exit.
+      -h, --help     Show this message and exit.
+    ");
+    assert_snapshot!(sandbox.run(&["install", "--help"])?, @"
+    Install the wiki skill for Claude Code and Codex.
+
+    Copies the bundled skill into the Claude (.claude/skills) and Codex (.agents/skills) skill directories. Targets your home directory by default, or the current project with --project. --link symlinks the skill instead of copying it, for an editable install, where source edits apply without re-installing.
+
+    Usage: wiki install [OPTIONS]
+
+    Options:
+          --project
+              Install the skill in cwd rather than home directory.
+
+          --link
+              Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing.
+
+      -h, --help
+              Show this message and exit.
+    ");
+    Ok(())
+}
+
+/// Checks that `-h` prints what `--help` prints, on the root and on every
+/// command, as v1's two names of one option do.
+#[test]
+fn short_help_prints_the_long_help_page() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for command in [&[][..], &["install"], &["_probe"]] {
+        let short = sandbox.run(&[command, &["-h"]].concat())?;
+        let long = sandbox.run(&[command, &["--help"]].concat())?;
+        assert_eq!(short.to_string(), long.to_string(), "{command:?}");
+    }
+    Ok(())
+}
+
+/// Checks that a run with no command, bare or with a lone `--`, prints the
+/// help page on stderr and exits 2, so it never looks like a run that did
+/// something.
+#[test]
+fn no_command_prints_the_help_page_as_a_usage_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let help = sandbox.run(&["--help"])?;
+    for args in [&[][..], &["--"]] {
+        let bare = sandbox.run(args)?;
+        assert_eq!(bare.status.code(), Some(2), "{bare}");
+        assert!(bare.stdout.is_empty(), "{bare}");
+        assert_eq!(bare.stderr, help.stdout, "{bare}");
+    }
+    Ok(())
+}
+
+/// Checks that `--version` prints the bare workspace version, with no name
+/// before it, so a script can parse the output as a version, and that it
+/// answers before a command is looked up, as v1's eager option does.
+#[test]
+fn version_prints_the_bare_workspace_version() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for args in [&["--version"][..], &["--version", "no-such-command"]] {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
+    }
+    Ok(())
+}
+
+/// Checks that a command line the parser does not take exits 2 with its
+/// message on stderr and nothing on stdout: an unknown command or option,
+/// typer's two completion options and the short version option, which the
+/// binary does not have, and the version option after a command.
+#[test]
+fn an_unknown_argument_is_a_usage_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    assert_snapshot!(sandbox.run(&["no-such-command"])?, @"
+    ------- stderr -------
+    error: unrecognized subcommand 'no-such-command'
+
+    Usage: wiki <COMMAND>
+
+    For more information, try '--help'.
+    [exit status: 2]
+    ");
+    let cases = [
+        &["--no-such-option"][..],
+        &["--install-completion"],
+        &["--show-completion"],
+        &["-V"],
+        &["help"],
+        &["install", "--version"],
+        &["install", "--no-such-option"],
+    ];
+    for args in cases {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output}");
+        assert!(output.stderr.starts_with("error: "), "{args:?}: {output}");
+    }
+    Ok(())
+}
+
+/// Checks that a flag given twice is taken as given once, as v1's parser
+/// takes it: the last of a repeated option wins.
+#[test]
+fn a_repeated_flag_is_taken() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.run(&["install", "--project", "--project"])?;
+    assert_eq!(output.status.code(), Some(0), "{output}");
+    let skill = sandbox.work().join(".claude/skills/wiki/SKILL.md");
+    assert!(skill.is_file(), "{} should exist", skill.display());
+    Ok(())
+}
