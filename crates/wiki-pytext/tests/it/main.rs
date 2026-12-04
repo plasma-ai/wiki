@@ -13,4 +13,5 @@ mod repr;
 mod support;
 mod text;
 mod time;
+mod tzif;
 mod unicode;

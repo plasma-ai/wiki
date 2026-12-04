@@ -10,7 +10,9 @@ names stands behind a second name, with the check of v1 that a repair
 breaks a block put to what it writes, and the repair stands behind the name
 :data:`REPAIRED` gives it a second time, as v1's planners check and write
 it. A function :data:`LOADED` names stands behind its name with the loader
-v1 composes a block with in the place of the parameter that takes one.
+v1 composes a block with in the place of the parameter that takes one, and
+one :data:`BYTED` names with the bytes of the list a request holds in the
+place of the parameter that takes bytes.
 
 With no option the script answers requests as a second engine's probe
 does. Each line of stdin is one request: an object of ``name`` and ``args``,
@@ -60,7 +62,6 @@ import tempfile
 import textwrap
 import unicodedata
 import warnings
-import zoneinfo
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
@@ -351,19 +352,27 @@ def json_dumps(
 def strftime(format: str, instant: int, zone: Optional[str]) -> Optional[str]:
     """Return the instant ``instant`` written in ``format`` in ``zone``, as v1 writes a stamp.
 
-    ``instant`` is in seconds since the epoch, and ``zone`` is a key of
-    ``zoneinfo`` or ``None`` for UTC. ``None`` where ``zoneinfo`` gives no
-    zone for the key, or where the instant falls outside the years
-    ``datetime`` holds, which the C library's ``gmtime`` reports as an
-    ``OSError`` once it overflows: v1 reads each as a failure. The catch of
-    ``OSError`` also answers ``None`` for a zone file that does not read,
-    where v1 prints Python's own error; a zone file shorter than its headers
-    count raises ``struct``'s error, here as in v1.
+    ``instant`` is in seconds since the epoch, and ``zone`` is the key of a
+    ``timestamp.timezone`` or ``None`` for UTC. The zone of a key is the one
+    v1 gives it, which judges the zone file before ``zoneinfo`` reads it.
+    ``None`` where v1 knows no zone of the key, or where the instant falls
+    outside the years ``datetime`` holds, which the C library's ``gmtime``
+    reports as an ``OSError`` once it overflows: v1 reads each as a failure.
+
+    Raises:
+        ValueError: If v1 finds that the zone file of the key cannot be
+            used. The text is the reason alone, which v1's settings error
+            holds between its parentheses.
+
     """
+    tz = dt.UTC
+    if zone is not None:
+        tz = _zone(zone)
+        if tz is None:
+            return None
     try:
-        tz = dt.UTC if zone is None else zoneinfo.ZoneInfo(zone)
         moment = dt.datetime.fromtimestamp(instant, tz)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OverflowError, OSError):
+    except (ValueError, OverflowError, OSError):
         return None
     return moment.strftime(format)
 
@@ -632,6 +641,11 @@ OWN: Mapping[str, Callable[..., Any]] = {
 #: block chooses, so a request states the other arguments alone
 LOADED: Mapping[str, str] = {'_nested_too_deep': 'loader'}
 
+#: v1's functions that take bytes, each with the parameter that takes them: a
+#: request states the bytes as a list of integers, which JSON holds, and a call
+#: is given the bytes
+BYTED: Mapping[str, str] = {'refusal': 'data'}
+
 #: v1's writers of a block, each by the second name that stands for it with
 #: the check of what it writes: a call answers a list of the block written and
 #: whether it breaks the block the writer was given, its ``frontmatter``
@@ -751,10 +765,40 @@ def _match(found: re.Match[str]) -> list[Any]:
     return [spans, [[name, spans[group]] for name, group in names]]
 
 
+def _zone(key: str) -> Optional[dt.tzinfo]:
+    """Return the zone v1 gives the key ``key`` of a ``timestamp.timezone``, or ``None`` where it knows none.
+
+    The zone is the one v1's settings load: v1 judges the zone file of the
+    key and reads it with ``zoneinfo`` only where the file can be used.
+
+    Raises:
+        ValueError: If v1 finds that the zone file cannot be used. The text
+            is the reason alone, cut from between the parentheses of v1's
+            settings error; any other error of v1's is raised as it is.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    settings = importlib.import_module('wiki.constants').WIKI_SETTINGS
+    try:
+        return engine._timestamp_zone(key)
+    except ValueError as e:
+        text = f'{e}'
+    if text == f'Unknown timestamp.timezone {key!r} in {settings}.':
+        return None
+    opening = f'timestamp.timezone {key!r} names a zone file that cannot be used ('
+    closing = f') in {settings}.'
+    if text.startswith(opening) and text.endswith(closing):
+        raise ValueError(text[len(opening) : -len(closing)])
+    raise ValueError(text)
+
+
 def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
     """Return the function behind each name: Python's own, then v1's, then v1's writers checked.
 
-    A function of :data:`LOADED` is given its loader where the file gives
+    A function of :data:`LOADED` is given its loader, and one of
+    :data:`BYTED` its bytes, where the file gives
     the function. A writer of :data:`CHECKED` is checked where the file
     gives it and the check, and the repair of :data:`REPAIRED` is planned
     where the file gives it and every function of :data:`_PLANNED`.
@@ -775,6 +819,9 @@ def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
     for name, parameter in LOADED.items():
         if name in functions:
             functions[name] = _loaded(functions[name], parameter)
+    for name, parameter in BYTED.items():
+        if name in functions:
+            functions[name] = _byted(functions[name], parameter)
     for name, writer in CHECKED.items():
         if (writer in functions) and (_CHECK in functions):
             functions[name] = _checked(functions[writer], functions[_CHECK])
@@ -811,6 +858,22 @@ def _loaded(function: Callable[..., Any], parameter: str) -> Callable[..., Any]:
     #   wrapped function's
     loaded.__signature__ = stated  # type: ignore[attr-defined]
     return loaded
+
+
+def _byted(function: Callable[..., Any], parameter: str) -> Callable[..., Any]:
+    """Return ``function`` given the bytes of the list of integers its ``parameter`` is stated as.
+
+    The function returned has the parameters of ``function``.
+    """
+    signature = _signature(function)
+
+    @functools.wraps(function)
+    def byted(*args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind(*args, **kwargs)
+        stated = bytes(bound.arguments[parameter])
+        return function(**{**bound.arguments, parameter: stated})
+
+    return byted
 
 
 def _checked(

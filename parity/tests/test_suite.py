@@ -412,26 +412,27 @@ def test_ported_commands_go_to_the_second_engine(
     not, so each side takes one call. The second engine is a command that
     succeeds only under its side's own variable, so the test passes only
     if the call ran under it. It has no identity, so it gets no trace file
-    and owes no record. A ported command that no test called is reported:
-    the run proved nothing about it.
+    and owes no record. A ported entry that no test called is reported,
+    under the entry and its flag: the run proved nothing about it.
     """
     second = side.Side(
         name='second',
         argv=(sys.executable, '-c', _OWN),
         env={'PARITY_OWN': 'own'},
     )
-    commands = ['--version', 'lint']
+    commands = ['--version', 'update --check']
     result = _run(tmp_path, _PAIR, reference=engine, engine=second, commands=commands)
     (test,) = result.report['tests']
     assert test['outcome'] == 'passed'
     assert test['calls'] == {engine.name: 1, 'second': 1}
     assert test['commands'] == {'--version': 1}
     assert test['identified'] is True
-    assert result.findings == (suite.Finding('unused', 'command lint'),)
-    assert result.report['counts']['commands'] == {
+    assert result.findings == (suite.Finding('unused', 'command update --check'),)
+    counts = {
         '--version': {'tests': 1, 'calls': 1},
-        'lint': {'tests': 0, 'calls': 0},
+        'update --check': {'tests': 0, 'calls': 0},
     }
+    assert result.report['counts']['commands'] == counts
 
 
 @pytest.mark.parametrize('ported', [False, True], ids=['v1', 'second engine'])

@@ -223,7 +223,7 @@ def run(
     document = {
         'helper': source.helper,
         'wiki': f'{dispatcher.path}',
-        'version': dispatch.route(dispatcher, _VERSION).identity.get('version'),
+        'version': dispatch.route(dispatcher, [_VERSION]).identity.get('version'),
         'traces': f'{traces}',
         'result': f'{result}',
     }

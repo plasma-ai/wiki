@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import tomllib
 
+from . import cache
+from .cache import Names
 from .runner import Corpus
 from .side import Side
 
@@ -60,16 +63,19 @@ def load_sides(path: pathlib.Path) -> dict[str, Side]:
     optional table of variables for that side only, ``describe`` an
     optional whole command that prints what the side is made of,
     ``notice`` whether the side prints the ``WIKI_FREEZE_TIME`` notice
-    (true unless stated), and ``judge`` an optional whole command that
-    answers what the side's interpreter makes of an input.
+    (true unless stated), ``judge`` an optional whole command that
+    answers what the side's interpreter makes of an input, and ``caches``
+    an optional table of the names of its two cache files, ``counts`` and
+    ``search`` (v1's unless stated).
 
     Raises:
         ValueError: If the file is not TOML, if a top-level value is not a
             table, or if a side's ``argv`` is not a non-empty list of
             strings, its ``env`` not a table of strings, its ``describe``
-            or its ``judge`` not a list of strings, or its ``notice`` not a
-            boolean. Every side of the file is checked, whether or not the
-            run names it.
+            or its ``judge`` not a list of strings, its ``notice`` not a
+            boolean, or its ``caches`` not a table of two different file
+            names under those two keys. Every side of the file is
+            checked, whether or not the run names it.
 
     """
     data = tomllib.loads(path.read_text(encoding='utf-8'))
@@ -103,6 +109,12 @@ def load_sides(path: pathlib.Path) -> dict[str, Side]:
             raise ValueError(
                 f'Side {name!r}: judge must be a list of strings, got {judge!r}.'
             )
+        caches = table.get('caches', dataclasses.asdict(Names()))
+        if not _is_names(caches):
+            raise ValueError(
+                f'Side {name!r}: caches must be a table of two different file'
+                f' names, counts and search, got {caches!r}.'
+            )
         result[name] = Side(
             name=name,
             argv=tuple(argv),
@@ -110,11 +122,29 @@ def load_sides(path: pathlib.Path) -> dict[str, Side]:
             describe=tuple(describe),
             notice=notice,
             judge=tuple(judge),
+            caches=Names(**caches),
         )
     return result
 
 
 # ------ helper functions
+
+
+def _is_names(value: object) -> bool:
+    """Return whether ``value`` is a table that names the two cache files of a side.
+
+    Each is the plain name of a file in the cache folder, and neither is a
+    name the other's database keeps its write-ahead files under.
+    """
+    if (not isinstance(value, dict)) or (set(value) != {'counts', 'search'}):
+        return False
+    names = list(value.values())
+    if not _is_string_list(names):
+        return False
+    plain = [
+        name for name in names if (name not in ('', '.', '..')) and ('/' not in name)
+    ]
+    return (plain == names) and (len(cache.labels(Names(**value))) == 4)
 
 
 def _is_string_list(value: object) -> bool:

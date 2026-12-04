@@ -37,6 +37,7 @@ __all__ = [
     'test_workers_share_the_merges_of_a_long_history',
     'test_cache_follows_the_engine_files_and_not_the_version',
     'test_cache_follows_the_harness_files_of_a_pass',
+    'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
     'test_merges_command_replays_a_history',
     'test_merge_that_ends_in_an_error_costs_no_other_result',
     'test_merges_run_that_would_compare_nothing_is_refused',
@@ -219,6 +220,63 @@ def test_engine_is_compared_with_what_the_cache_holds(
     assert {item.commit: sorted(item.differences) for item in held} == {
         item.commit: sorted(item.differences) for item in live
     }
+
+
+@_needs_git
+def test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged(
+    history: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+) -> None:
+    """An engine that holds the dry run alone checks the trees v1's driver merged.
+
+    The second side's driver adds a line to every index it merges, so a
+    pass it makes whole differs from v1's at that index. With the dry run
+    alone ported, v1's driver makes the merge in that side's pass and v1
+    runs the ``update`` there: no merge differs, the report names v1 as
+    the side of the merge and of ``update``, and the engine as the side of
+    the two dry runs. With the driver's command ported too, the engine's
+    driver makes the merge, and the index differs again.
+    """
+    (told,) = merges.histories([history])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    doctored = _doctored(engine, tmp_path, LINE)
+    sides = [engine, doctored]
+    replayed = merges.run(
+        plan=plan,
+        merges=plan.merges,
+        sides=sides,
+        now=NOW,
+        second=True,
+        commands=['update --check'],
+    )
+    partial = list(replayed)
+    assert [item.differences for item in partial] == [(), (), ()]
+    ran = {
+        (stage['name'] == merges.MERGE, case['name']): case['runs']['doctored']['side']
+        for item in partial
+        for stage in item.report['stages']
+        for case in stage['cases']
+    }
+    expected = {
+        (True, merges.MERGE): engine.name,
+        (False, 'update --check --full'): 'doctored',
+        (False, 'update --full'): engine.name,
+        (False, 'update --check'): 'doctored',
+    }
+    assert ran == expected
+    counts = merges.summary(partial)
+    assert (counts['taken'], counts['cases']) == (6, 12)
+    replayed = merges.run(
+        plan=plan,
+        merges=plan.merges,
+        sides=sides,
+        now=NOW,
+        second=True,
+        commands=['update --check', merges.DRIVER],
+    )
+    index = merges.Difference(merges.MERGE, 'doctored', merges.MERGE, 'tree', _INDEX)
+    assert index in {difference for item in replayed for difference in item.differences}
 
 
 @_needs_git
@@ -452,6 +510,7 @@ def test_merge_that_ends_in_an_error_costs_no_other_result(
     history: runner.Corpus,
     engine: side.Side,
     tmp_path: pathlib.Path,
+    whole: tuple[str, ...],
 ) -> None:
     """A merge a side cannot run is recorded, the others run on, and the run exits 2.
 

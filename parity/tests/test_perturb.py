@@ -38,8 +38,10 @@ __all__ = [
     'test_page_stamped_since_its_commit_names_no_restamp',
     'test_search_by_the_tag_that_finds_nothing_is_a_finding',
     'test_matrix_expects_what_v1_does_with_a_denied_name',
+    'test_refusals_are_compared_beside_the_scoped_cases',
     'test_stages_of_a_perturbation_run_on_its_three_trees',
     'test_kind_list_that_disagrees_with_the_operators_is_refused',
+    'test_engine_is_held_to_the_kinds_its_cases_show',
     'test_kind_that_no_tree_shows_is_a_finding',
     'test_loop_runs_on_the_example_and_the_families_update_takes',
     'test_wiki_of_a_corpus_is_copied_into_a_repository_of_its_own',
@@ -468,10 +470,10 @@ def test_matrix_expects_what_v1_does_with_a_denied_name(
     folder below such a name at any time. Both exit 2, and the ``new``
     writes nothing, while every other scoped command runs. Here the two
     operators that make such names apply to the example wiki, which has no
-    folder of its own, so the sample draws the folder first and every page
-    for ``read``. The matrix names the folder as refused, and its search
-    below the folder names the word the folder's page holds. v1 ends every
-    case as the case is built to end, and that search finds the page.
+    folder of its own, so the sample draws no other folder and every page
+    for ``read``. The matrix names each folder as refused, builds the two
+    refusals on the first and has no other scoped case. v1 ends every case
+    as the case is built to end.
     """
     denied = ('invalid-page', 'invalid-folder')
     alone = tuple(
@@ -486,8 +488,8 @@ def test_matrix_expects_what_v1_does_with_a_denied_name(
     assert done.denied
     assert set(plan.sample.refused) == set(plan.sample.scopes) == set(done.denied)
     (query,) = [stage for stage in plan.stages if stage.name == 'query']
-    searches = [case.args for case in query.cases]
-    assert ('search', perturb.WORD, scope, '--json') in searches
+    scoped = [case.args for case in query.cases if scope in case.args]
+    assert scoped == [('read', scope)]
     pages = done.applied['invalid-page']
     assert set(pages) <= set(plan.sample.pages)
     result = runner.run(plan, [engine], now=NOW, only=['query', 'write'])
@@ -502,6 +504,53 @@ def test_matrix_expects_what_v1_does_with_a_denied_name(
     (new,) = [name for name in exits if name.startswith(f'new {scope}/')]
     assert (exits[f'read {scope}'], exits[new]) == (2, 2)
     assert [exits[f'read {page}'] for page in pages] == [0] * len(pages)
+
+
+@_needs_git
+def test_refusals_are_compared_beside_the_scoped_cases(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+) -> None:
+    """A run that draws a refused folder compares the refusals and loses no scoped case.
+
+    The folder a perturbation adds under a denied name is one of several
+    the sample draws, and seldom the first. Here such a folder sorts
+    before the wiki's own, so the sample draws it first. The matrix still
+    runs every scoped case on a folder the wiki takes, with a word drawn
+    below that folder, and adds ``read`` of the refused folder and ``new``
+    below it, both built to fail. v1 ends each as it is built to: the
+    scoped ``read`` and ``new`` exit 0, the two refusals exit 2 and write
+    nothing, and the scoped search finds a page.
+    """
+    denied = 'aaa['
+
+    def change(checkout: pathlib.Path) -> list[str]:
+        """Add a folder with a page and no index, as the perturbation does."""
+        folder = checkout / corpus.root / denied
+        folder.mkdir()
+        (folder / 'page.md').write_text('# A page\n\nText.\n', encoding='utf-8')
+        return [denied]
+
+    plan = runner.prepare(corpus, work=tmp_path / 'work', seed=0, change=change)
+    first, scope, *_ = plan.sample.scopes
+    assert (first, plan.sample.refused) == (denied, (denied,))
+    assert plan.sample.scoped is not None
+    result = runner.run(plan, [engine], now=NOW, only=['query', 'write'])
+    assert result.differences == ()
+    assert [stage['no_hit'] for stage in result.report['stages']] == [[], []]
+    exits = {
+        case['name']: case['runs'][engine.name]['exit']
+        for stage in result.report['stages']
+        for case in stage['cases']
+    }
+    assert f'search {plan.sample.scoped} {scope} --json' in exits
+    made = [code for name, code in exits.items() if name.startswith(f'new {scope}/')]
+    refused = [
+        code for name, code in exits.items() if name.startswith(f'new {denied}/')
+    ]
+    assert (exits[f'read {scope}'], made) == (0, [0])
+    assert (exits[f'read {denied}'], refused) == (2, [2])
 
 
 @_needs_git
@@ -593,6 +642,55 @@ def test_kind_that_no_tree_shows_is_a_finding() -> None:
     assert perturb.unshown(listed, [one]) == [
         replay.Finding('kind', 'issue bare_page', 'no tree of the run shows it')
     ]
+
+
+def test_engine_is_held_to_the_kinds_its_cases_show() -> None:
+    """A kind counts for an engine where a case the engine ran names it.
+
+    The tap meets a kind on a tree no side is compared on, so it says
+    what v1 makes of a tree and nothing of an engine. The cases an engine
+    ran show a kind in what they print: a ``lint --json`` document by the
+    kind of each issue and note, an ``update`` that prints every notice by
+    the notice's text, which the tap pairs with its kind on the tree of
+    the case's stage, and under ``--check`` by the text that words the
+    change as pending. A condensed ``update`` prints no notice text and
+    shows none, a text of another tree's does not count, and a kind an
+    operator named that no such case shows is a finding.
+    """
+    added = 'New link: [[page]] in _index.md'
+    created = 'New index: topic/_index.md (fill in its desc)'
+    shown = {
+        perturb.EDITED: {'texts': [['link_add', added], ['index_create', created]]},
+        'unindexed': {'texts': [['index_create', created]]},
+    }
+    document = {
+        'issues': [{'kind': 'bare_page'}],
+        'notes': [{'kind': 'desc_missing'}],
+    }
+    pending = b'Would add link: [[page]] in _index.md\n'
+    made = f'{created}\n'.encode()
+
+    def held(stage: str, args: list[str], *streams: bytes) -> tuple:
+        """Return one case an engine ran, with the streams v1 answered it with."""
+        stdout, stderr = streams
+        case = matrix.Case(name=' '.join(args), args=tuple(args))
+        return stage, case, side.Outcome(stdout=stdout, stderr=stderr, code=0)
+
+    cases = [
+        held('pristine', ['lint', '--json'], json.dumps(document).encode(), b''),
+        held('pristine', ['lint'], b'bare_page: page.md\n', b''),
+        held('pristine', ['update', '--check', '--full'], b'', pending),
+        held('pristine', ['update', '--check'], b'', made),
+        held('unindexed', ['update', '--full'], b'', made),
+    ]
+    met = perturb.compared(cases, shown)
+    notices = ('desc_missing', 'index_create', 'link_add')
+    assert met == {'notices': notices, 'issues': ('bare_page',)}
+    assert perturb.compared(cases[:4], shown)['notices'] == ('desc_missing', 'link_add')
+    named = {'notices': {'link_add', 'restamp'}, 'issues': {'bare_page'}}
+    findings = perturb.uncompared(named, met)
+    detail = 'no compared case of the run shows it'
+    assert findings == [replay.Finding('kind', 'notice restamp', detail)]
 
 
 @_needs_git

@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from typing import Any, Optional
 
 from . import doctor, judge, runner, standin
-from .cache import CACHE
+from .cache import CACHE, Names
 from .classify import Excused
 from .compare import Difference
 from .doctor import COUNTS_KEY, INDEX_PATH, SCHEMA_TABLE
@@ -47,6 +47,7 @@ CHECKS = (
     ('schema', 'schema', 'write'),
     ('notice', 'notice', 'full'),
     ('identity', 'identity', 'full'),
+    ('foreign', 'extra', 'query'),
 )
 
 #: what each tree of the registry check sets in the settings file the
@@ -61,12 +62,16 @@ TREES: Mapping[str, Mapping[str, Any]] = {
 
 # the two sides of one engine differ only in their hash seed
 _SEEDS = ('1', '2')
+# the names a side keeps its caches under where a check gives it its own
+_OWN = Names(counts='word_counts.parity.json', search='search.parity.db')
 # the paths a doctored side acts on, relative to the wiki root
 _EXTRA = 'parity_doctored.md'
 _COUNTS = f'{CACHE}/word_counts.json'
 _SEARCH = f'{CACHE}/search.db'
 # where the trees of a failed check are filed, below the work folder
 _FAILED = 'failed'
+# the check whose doctored side is a second engine with cache names of its own
+_FOREIGN = 'foreign'
 # the name of the stand-in side, and of a stage of the registry check
 _STANDIN = 'stand-in'
 _STAGE = 'registry {tree}'
@@ -425,7 +430,11 @@ def doctored(
 ) -> Check:
     """Run one stage with ``base`` against a doctored copy of itself.
 
-    The doctored side changes one thing in the stage's last command.
+    The doctored side changes one thing in the stage's last command. In the
+    ``foreign`` check it is a second engine that keeps its caches under
+    names of its own and holds the command of that last case alone: v1 runs
+    every other case on its clone, and in its own case it writes one of
+    v1's cache files.
 
     Args:
         plan: The snapshot to run on.
@@ -466,12 +475,23 @@ def doctored(
         *two.argv,
     )
     changed = dataclasses.replace(two, name=f'doctored {name}', argv=argv)
+    commands = None
+    if name == _FOREIGN:
+        changed = dataclasses.replace(changed, caches=_OWN)
+        commands = [case.args[0]]
     expected = tuple(
         Difference(stage, changed.name, case.name, aspect, detail)
         for aspect, detail in _shows_as(name, kind, case, plan.corpus)
     )
     # run the one stage
-    found = runner.run(plan, [one, changed], now=now, only=[stage], keep=keep)
+    found = runner.run(
+        plan=plan,
+        sides=[one, changed],
+        now=now,
+        only=[stage],
+        keep=keep,
+        commands=commands,
+    )
     return Check(
         name=f'doctored {name}',
         expected=expected,
@@ -565,6 +585,11 @@ def fixtures(
         zone.parent.mkdir(parents=True)
         zone.write_bytes(_TZIF)
         empty.mkdir()
+        # NOTE: each folder is a package of its own, so that the interpreter
+        #   imports this `tzdata` ahead of one a side's venv holds: a folder
+        #   with no `__init__.py` gives way to a package further down the path
+        for folder in zone.parents[:3]:
+            (folder / '__init__.py').touch()
     env = {'PYTHONPATH': f'{zones}', 'PYTHONTZPATH': f'{empty}'}
     one, two = (
         dataclasses.replace(seeded, env={**seeded.env, **env})
@@ -656,7 +681,7 @@ def _acts_on(name: str) -> str:
     """Return the path the doctored side of check ``name`` acts on, below the wiki root."""
     if name in ('extra', 'stray'):
         return _EXTRA
-    if name in ('counts', 'cache-mode'):
+    if name in ('counts', 'cache-mode', _FOREIGN):
         return _COUNTS
     if name in ('index', 'schema'):
         return _SEARCH
@@ -686,6 +711,9 @@ def _shows_as(
     if kind == 'schema':
         return [('cache', f'search.db: schema: {SCHEMA_TABLE}')]
     target = _acts_on(name)
+    # a cache file of v1's, written by a side that keeps its own
+    if name == _FOREIGN:
+        return [('cache', f'{target[len(CACHE) + 1 :]}: a file of another side')]
     # a path of the cache folder is compared by the cache rule alone
     if target.startswith(f'{CACHE}/'):
         return [('cache', f'file list: {target[len(CACHE) + 1 :]}')]

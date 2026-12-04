@@ -179,6 +179,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"strftime","rust":"wiki_pytext::time::datetime::DateTime::strftime"}
     {"name":"strptime","rust":"wiki_pytext::time::datetime::DateTime::strptime"}
     {"name":"strptime_pattern","rust":"wiki_pytext::time::format::Format::pattern"}
+    {"name":"refusal","rust":"wiki_pytext::time::tzif::refusal"}
     {"name":"unified_diff","rust":"wiki_pytext::difflib::unified_diff"}
     {"name":"os_path_normpath","rust":"wiki_pytext::path::normpath"}
     {"name":"os_path_relpath","rust":"wiki_pytext::path::relpath"}
@@ -1237,13 +1238,15 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     Ok(())
 }
 
-/// Checks one answer of each timestamp function, each CPython 3.14.6's under
-/// the same search path: a zone read from the folder `PYTHONTZPATH` names, a
-/// refusal of a key no folder holds a file of, the failures of a key
-/// `zoneinfo` refuses, of a file that holds no zone, of one whose version
-/// byte is no digit and of an instant past the years Python holds, a
-/// refusal of a file jiff refuses, a stamp of digits of two scripts, and a
-/// request the probe does not take for a format v1 does not take.
+/// Checks one answer of each timestamp function, each v1's under CPython
+/// 3.14.6 and the same search path: a zone read from the folder
+/// `PYTHONTZPATH` names, a refusal of a key no folder holds a file of, the
+/// failures of a key `zoneinfo` refuses and of an instant past the years
+/// Python holds, v1's error with its reason for a file that holds no TZif
+/// data, for one whose version byte is no digit and for one with no
+/// abbreviation, a stamp of digits of two scripts, v1's reason for the
+/// bytes of a zone file and none for bytes it can use, and a request the
+/// probe does not take for a format v1 does not take.
 #[test]
 fn a_timestamp_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1261,7 +1264,7 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
     fs::write(zones.join("Parity/Zone"), &zone)?;
     fs::write(zones.join("Parity/Text"), "no zone")?;
     // The same zone under a version byte that is no digit, and with no
-    // abbreviation, which jiff refuses and `zoneinfo` reads.
+    // abbreviation, which `zoneinfo` reads and a strict reader refuses.
     let mut lettered = zone.clone();
     lettered[4] = b'A';
     fs::write(zones.join("Parity/Lettered"), lettered)?;
@@ -1283,6 +1286,8 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
         r#"{"name": "strptime", "args": {"data_string": "19991999", "format": "%Y%Y"}}"#,
         r#"{"name": "strptime_pattern", "args": {"format": "%Y '%% %z"}}"#,
         r#"{"name": "strptime_pattern", "args": {"format": "%j"}}"#,
+        r#"{"name": "refusal", "args": {"data": [84, 90, 105, 102]}}"#,
+        &format!(r#"{{"name": "refusal", "args": {{"data": {zone:?}}}}}"#),
         r#"{"name": "strftime", "args": {"format": "%Y", "instant": "0", "zone": null}}"#,
     ];
     let path = sandbox.work().join("requests");
@@ -1296,14 +1301,16 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
     {"returned":"0001"}
     {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
     {"returned":null}
-    {"returned":null}
-    {"returned":null}
-    {"refused":"the file \"[ROOT]/work/zones/Parity/Bare\" holds TZif data the engine does not read: invalid 32-bit TZif header: expected number of time zone abbreviations to be at least 1"}
+    {"raised":"ValueError","text":"it holds no TZif data"}
+    {"raised":"ValueError","text":"it holds no TZif data"}
+    {"raised":"ValueError","text":"it is not valid TZif data"}
     {"returned":[[2023,11,25,22,14,0],19815500000,"2023-11-25T22:14 +053015.500000"]}
     {"returned":null}
     {"returned":null}
     {"returned":"(?P<Y>\\d\\d\\d\\d)\\s+['ʼ]%\\s+(?P<z>[+-]\\d\\d:?[0-5]\\d(:?[0-5]\\d(\\.\\d{1,6})?)?|(?-i:Z))"}
     {"invalid":"the argument for `format` is not a format of the directives v1 takes"}
+    {"returned":"it is cut short"}
+    {"returned":null}
     {"invalid":"the argument for `instant` is not an integer of 64 bits"}
     "#);
     Ok(())

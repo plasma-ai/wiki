@@ -8,10 +8,11 @@
 //! its `datetime.strptime` does: by the pattern `_strptime` builds from the
 //! format, run through the regex gateway. A [`TzInfo`] is UTC or a zone of
 //! `zoneinfo`, built from the file that names it on `zoneinfo`'s search
-//! path.
+//! path, once [`tzif::refusal`] finds its data can write stamps.
 
 mod datetime;
 mod format;
+pub mod tzif;
 mod zone;
 
 pub use crate::time::datetime::DateTime;

@@ -12,12 +12,22 @@ import json
 import os
 import pathlib
 import sqlite3
+from collections.abc import Sequence
+from typing import Optional
 
 import pytest
 
 from parity import cache, manifest
 
-__all__ = ['test_cache_rule_reports_its_difference']
+__all__ = [
+    'test_cache_rule_reports_its_difference',
+    'test_side_is_read_in_the_files_it_names',
+    'test_side_starts_with_the_caches_its_tree_came_with',
+    'test_lent_caches_stand_under_the_names_of_the_command',
+]
+
+# the names a second side keeps its two caches under
+_OWN = cache.Names(counts='word_counts.own.json', search='search.own.db')
 
 # when each side wrote its page, in nanoseconds: two different moments
 _STAMPS = (1_700_000_000_000_000_000, 1_700_000_001_000_000_000)
@@ -102,6 +112,117 @@ def test_cache_rule_reports_its_difference(
     assert lines == expected
 
 
+def test_side_is_read_in_the_files_it_names(tmp_path: pathlib.Path) -> None:
+    """A side's caches are read from its own files and named as v1 names them.
+
+    Two sides hold the same caches, one under v1's names and one under
+    names of its own, each beside a file of the other's that it never
+    opens. The two views are equal, so the cache rule has nothing to
+    report: a view lists the side's files under v1's names and leaves the
+    other side's files out. A side whose own counts differ is still
+    reported, under v1's name for that cache.
+    """
+    first = _side(tmp_path / 'one', stamp=_STAMPS[0])
+    second = _side(tmp_path / 'two', stamp=_STAMPS[1])
+    folder = second / cache.CACHE
+    for name, label in cache.labels(_OWN).items():
+        if (folder / label).exists():
+            (folder / label).rename(folder / name)
+    (first / cache.CACHE / _OWN.counts).write_bytes(b'not opened\n')
+    (folder / 'word_counts.json').write_bytes(b'not opened\n')
+    declared = [cache.Names(), _OWN]
+    others = {'word_counts.json', 'search.db', 'search.db-wal', 'search.db-shm'}
+    assert cache.foreign(_OWN, declared) == others
+    one = _view(first, declared=declared)
+    two = _view(second, names=_OWN, declared=declared)
+    assert sorted(two.files) == ['', '.gitignore', 'search.db', 'word_counts.json']
+    assert cache.compare(one, two, raw=False) == []
+    _change_counts(folder / _OWN.counts)
+    two = _view(second, names=_OWN, declared=declared)
+    assert cache.compare(one, two, raw=False) == ['word_counts.json: page.md']
+
+
+def test_side_starts_with_the_caches_its_tree_came_with(tmp_path: pathlib.Path) -> None:
+    """Every side starts from the caches of the first declaration that holds them.
+
+    A snapshot holds the caches of the version in use on the wiki, and a
+    side opens its own files alone: left as it is, one side would start
+    warm and the other cold, or each from caches of another age. Each
+    cache is copied, with its mode and time, to the names of every other
+    side, in place of what the tree holds there, a write-ahead file the
+    copied cache lacks among them; the files it was copied from stay. A
+    cache folder its owner cannot write is opened for the copies and
+    closed again, with its time. A tree with no cache is left as it is.
+    """
+    root = _side(tmp_path / 'wiki', stamp=_STAMPS[0])
+    folder = root / cache.CACHE
+    declared = [cache.Names(), _OWN]
+    # the tree holds older caches under the second side's names too
+    (folder / _OWN.counts).write_bytes(b'older\n')
+    (folder / f'{_OWN.search}-wal').write_bytes(b'older\n')
+    folder.chmod(0o555)
+    before = folder.stat()
+    try:
+        assert not cache.seed(root, cache.Names(), declared)
+        assert cache.seed(root, _OWN, declared)
+        after = folder.stat()
+    finally:
+        folder.chmod(0o755)
+    assert (after.st_mode, after.st_mtime_ns) == (before.st_mode, before.st_mtime_ns)
+    for label, name in (('word_counts.json', _OWN.counts), ('search.db', _OWN.search)):
+        assert (folder / name).read_bytes() == (folder / label).read_bytes()
+        assert (folder / name).stat().st_mtime_ns == (folder / label).stat().st_mtime_ns
+    held = ['.gitignore', 'search.db', 'search.own.db', 'word_counts.json']
+    assert sorted(os.listdir(folder)) == [*held, 'word_counts.own.json']
+    # a tree that holds the caches under the second side's names alone
+    for label in ('word_counts.json', 'search.db'):
+        (folder / label).unlink()
+    assert not cache.seed(root, _OWN, declared)
+    assert cache.seed(root, cache.Names(), declared)
+    assert sorted(os.listdir(folder)) == [*held, 'word_counts.own.json']
+    bare = tmp_path / 'bare'
+    bare.mkdir()
+    cache.seed(bare, _OWN, declared)
+    assert list(bare.iterdir()) == []
+
+
+def test_lent_caches_stand_under_the_names_of_the_command(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A command of another side finds a clone's caches under the names it opens.
+
+    v1 runs the cases a second engine does not hold on that engine's
+    clone, which keeps one set of caches, under the engine's names. For
+    the command they stand under v1's names, and a file the tree holds
+    under v1's names stands aside. When the command has ended, what it
+    left under its names is the clone's again, a cache it built among it,
+    and the file that stood aside is back, the same file as before.
+    """
+    root = _side(tmp_path / 'wiki', stamp=_STAMPS[0])
+    folder = root / cache.CACHE
+    (folder / 'search.db').rename(folder / _OWN.search)
+    kept = folder / 'word_counts.json'
+    kept.rename(folder / _OWN.counts)
+    kept.write_bytes(b'of the snapshot\n')
+    before = kept.stat()
+    with cache.lent(root, _OWN, cache.Names()):
+        assert json.loads(kept.read_bytes())['page.md']['words'] == 3
+        assert (folder / 'search.db').is_file()
+        assert not (folder / _OWN.search).exists()
+        _change_counts(kept)
+        (folder / 'search.db-wal').write_bytes(b'left by the command\n')
+    after = kept.stat()
+    assert kept.read_bytes() == b'of the snapshot\n'
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert json.loads((folder / _OWN.counts).read_bytes())['page.md']['mtime'] < 0
+    assert (folder / f'{_OWN.search}-wal').read_bytes() == b'left by the command\n'
+    held = ['.gitignore', 'search.own.db', 'search.own.db-wal', 'word_counts.json']
+    assert sorted(os.listdir(folder)) == [*held, 'word_counts.own.json']
+    # a command of the clone's own side is handed nothing
+    with cache.lent(root, _OWN, _OWN):
+        assert kept.read_bytes() == b'of the snapshot\n'
+
+
 # ------ helpers
 
 
@@ -166,7 +287,26 @@ def _change(root: pathlib.Path, rule: str) -> None:
         (folder / 'search.db').write_bytes(b'no database\n')
 
 
-def _view(root: pathlib.Path) -> cache.View:
-    """Read the caches of the wiki at ``root`` from a fresh manifest."""
+def _change_counts(path: pathlib.Path) -> None:
+    """Give the one entry of the counts file at ``path`` a time no page has."""
+    data = json.loads(path.read_text(encoding='utf-8'))
+    data['page.md']['mtime'] = -1.0
+    text = json.dumps(data, indent=2, sort_keys=True) + '\n'
+    path.write_text(text, encoding='utf-8')
+
+
+def _view(
+    root: pathlib.Path,
+    *,
+    names: Optional[cache.Names] = None,
+    declared: Sequence[cache.Names] = (),
+) -> cache.View:
+    """Read the caches of the wiki at ``root`` from a fresh manifest.
+
+    The side keeps them under ``names``, v1's when ``None``, among the
+    names ``declared`` of every side.
+    """
+    names = names or cache.Names()
     entries = manifest.scan(root)
-    return cache.view(root, entries)
+    others = cache.foreign(names, declared)
+    return cache.view(root, entries, names=names, others=others)

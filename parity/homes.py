@@ -123,7 +123,8 @@ def check(
         routes: The routing table, from :func:`parity.routing.load`.
         folder: The folder of the CLI suite's tests, relative to v1's
             checkout.
-        ported: The ported commands.
+        ported: The commands the list of ported commands names, whole or
+            with a flag.
 
     Returns:
         The findings, and the homes as JSON data: how many tests have

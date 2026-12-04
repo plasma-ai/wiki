@@ -145,6 +145,20 @@ jobs:
         run: uv run --no-sync python -m parity oracle ensure --side oracle
       - name: Build the binary
         run: cargo build --release --locked
+      - name: Install the zone files the runner's image leaves out
+        if: runner.os == 'Linux'
+        run: |
+          missing() {
+            while read -r key; do
+              [[ -f "/usr/share/zoneinfo/$key" ]] || echo "  $key"
+            done < parity/zones.txt
+          }
+          echo "keys of parity/zones.txt with no zone file, before:"
+          missing
+          sudo apt-get update
+          sudo apt-get install --yes tzdata-legacy
+          echo "keys of parity/zones.txt with no zone file, after:"
+          missing
       - name: Run v1's CLI tests against the binary
         run: >-
           uv run --no-sync python -m parity suite --engine rust
@@ -246,6 +260,19 @@ jobs:
         run: uv run --no-sync python -m parity oracle ensure --side oracle
       - name: Build the binary
         run: cargo build --release --locked
+      - name: Install the zone files the runner's image leaves out
+        run: |
+          missing() {
+            while read -r key; do
+              [[ -f "/usr/share/zoneinfo/$key" ]] || echo "  $key"
+            done < parity/zones.txt
+          }
+          echo "keys of parity/zones.txt with no zone file, before:"
+          missing
+          sudo apt-get update
+          sudo apt-get install --yes tzdata-legacy
+          echo "keys of parity/zones.txt with no zone file, after:"
+          missing
       - name: Compare the binary's functions with v1's on fresh cases
         timeout-minutes: 330
         run: >-

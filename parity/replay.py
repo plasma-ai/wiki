@@ -26,8 +26,18 @@ import threading
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, doctor, manifest, side, snapshot, suite
-from .cache import CACHE, View
+from . import (
+    cache,
+    classify,
+    compare,
+    doctor,
+    manifest,
+    ported,
+    side,
+    snapshot,
+    suite,
+)
+from .cache import CACHE, Names, View
 from .classify import Excused, Judge
 from .compare import Difference, Record, Run
 from .manifest import Entry
@@ -189,6 +199,7 @@ class _Pass:
             the command found it.
         files: The bytes of every settings file the command found in the
             trees, whether or not a wiki's caches lie beside it.
+        names: The names of the cache files the side keeps.
 
     """
 
@@ -200,6 +211,7 @@ class _Pass:
     views: Mapping[str, tuple[View, View]]
     settings: Mapping[str, Optional[bytes]]
     files: tuple[bytes, ...]
+    names: Names = dataclasses.field(default_factory=Names)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -250,7 +262,8 @@ def run(
         recording: The calls, from :func:`parity.record.run`.
         sides: The sides; the first is v1, the reference the others are
             compared against and the one held to the tests' own calls.
-        commands: The commands whose calls are replayed; ``None`` replays
+        commands: The ported commands, as :func:`parity.ported.load` reads
+            them: the calls an entry takes are replayed. ``None`` replays
             every call.
         routed: The ids of the tests that another check holds. A call of
             such a test is replayed and compared like any other, and is
@@ -276,7 +289,7 @@ def run(
     chosen = [
         call
         for call in recording.calls
-        if (commands is None) or (call.command in commands)
+        if (commands is None) or _is_ported(call, commands)
     ]
     played = _play(chosen, sides, work=recording.store.parent, jobs=jobs)
     # gather what is not the expected result
@@ -573,6 +586,17 @@ def threaded(engine: Side) -> Side:
 # ------ helper functions
 
 
+def _is_ported(call: Call, commands: Sequence[str]) -> bool:
+    """Return whether an entry of the ported commands takes ``call``.
+
+    A call with no command line has no arguments to read a flag from: it
+    counts for its command, so that it stays a finding of the replay.
+    """
+    if call.unformed:
+        return call.command in {ported.command(entry) for entry in commands}
+    return ported.takes(commands, call.argv) is not None
+
+
 def _unrecorded(recording: Recording) -> dict[str, int]:
     """Return how many commands of each test reached a side and left no record.
 
@@ -652,7 +676,8 @@ def _play_one(
     notice = None
     try:
         for runner in sides:
-            done = _pass(call, runner, notice=notice)
+            declared = [item.caches for item in sides]
+            done = _pass(call, runner, notice=notice, declared=declared)
             # the reference's command says whether the clock was read
             if notice is None:
                 notice = done.outcome.notice
@@ -707,7 +732,13 @@ def _play_one(
     )
 
 
-def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
+def _pass(
+    call: Call,
+    runner: Side,
+    *,
+    notice: Optional[bool],
+    declared: Sequence[Names] = (),
+) -> _Pass:
     """Run the command line of ``call`` on ``runner``, on the call's own trees.
 
     Args:
@@ -715,6 +746,9 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
         runner: The side.
         notice: Whether the command reads the clock; ``None`` for the
             reference, whose stderr says so.
+        declared: The names of the cache files of every side. The trees
+            hold the caches v1 left in the test, and a side with names of
+            its own is handed them under those.
 
     """
     _place(call.before, call.base)
@@ -723,7 +757,25 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
     known = set(_roots(before))
     if (call.root is not None) and pathlib.Path(call.root).is_relative_to(call.base):
         known.add(pathlib.Path(call.root).relative_to(call.base).as_posix())
-    first = {name: cache.view(call.base / name, _below(before, name)) for name in known}
+    # hand the side the caches the trees came with, and read the trees again
+    # where that added a file
+    others = cache.foreign(runner.caches, declared)
+    seeded = [cache.seed(call.base / name, runner.caches, declared) for name in known]
+    if any(seeded):
+        before = manifest.scan(call.base)
+
+    def read(name: str, entries: Mapping[str, Entry], previous: Optional[View]) -> View:
+        """Return the caches of the wiki at ``name`` as the side keeps them."""
+        held = _below(entries, name) if entries else {}
+        return cache.view(
+            wiki=call.base / name,
+            entries=held,
+            names=runner.caches,
+            others=others,
+            previous=previous,
+        )
+
+    first = {name: read(name, before, None) for name in known}
     settings = {name: _settings(call.base / name) for name in known}
     files = _declared(call.base, before)
     # run the command under the call's own environment
@@ -739,8 +791,8 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
     after = manifest.scan(call.base, previous=before)
     views = {}
     for name in sorted({*known, *_roots(after)}):
-        start = first.get(name) or cache.view(call.base / name, {})
-        end = cache.view(call.base / name, _below(after, name), previous=start)
+        start = first.get(name) or read(name, {}, None)
+        end = read(name, after, start)
         views[name] = (start, end)
     # hash every file again: the scan above trusts a file's stat
     final = {
@@ -755,6 +807,7 @@ def _pass(call: Call, runner: Side, *, notice: Optional[bool]) -> _Pass:
         views=views,
         settings=settings,
         files=files,
+        names=runner.caches,
     )
 
 
@@ -795,6 +848,7 @@ def _as_run(done: _Pass, root: Optional[str], others: Sequence[str]) -> Run:
         final={
             relpath: content for relpath, content in done.final.items() if kept(relpath)
         },
+        names=done.names,
     )
 
 

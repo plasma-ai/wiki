@@ -5,8 +5,9 @@
 //! environment, so these tests pin the rest: how the search path is read
 //! from its variable, which directive a format that v1 does not take names,
 //! the offsets and the keys at their edges, the first and the last instant
-//! Python holds, how `zoneinfo` reads a zone file no IANA key names, both
-//! sides of the size limit of a format's pattern, that no format and no
+//! Python holds, how `zoneinfo` reads a zone file no IANA key names and
+//! which of v1's reasons refuses one, both sides of the size limit of a
+//! format's pattern, that no format and no
 //! text panics, and what the Rust shape adds, a format shared between
 //! threads. Each answer of Python's is CPython 3.14.6's.
 
@@ -27,6 +28,7 @@ use wiki_pytext::time::InvalidFormatError;
 use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
+use wiki_pytext::time::tzif::UnusableError;
 
 use crate::support;
 use crate::support::TestResult;
@@ -152,9 +154,8 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 /// change comes just over
 /// four days after the last transition; a transition at the last instant
 /// the engine reads one at, 400 years before jiff's last instant, with an
-/// instant past jiff's last; a first transition a second past where
-/// `zoneinfo`'s sums in 64 bits wrap; and an offset of a day, which `%z`
-/// does not write.
+/// instant past jiff's last; and a first transition a second past where
+/// `zoneinfo`'s sums in 64 bits wrap.
 #[test_case(&[], &[(20_700, false)], None, FIRST_INSTANT, STAMP, Some("0001-01-01T05:45:00+0545"); "east at the first instant")]
 #[test_case(&[], &[(20_700, false)], None, LAST_INSTANT, STAMP, None; "east at the last instant")]
 #[test_case(&[], &[(-3_600, false)], None, FIRST_INSTANT, STAMP, None; "west at the first instant")]
@@ -179,8 +180,6 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
 #[test_case(&[(SUMMER_END - 345_601, 1)], &[(7_200, false), (3_600, true)], Some(SUMMER_RULE), SUMMER_END + 1_800, STAMP, Some("2001-07-18T23:30:00+0000"); "a rule that changes the clock just over four days after the last transition")]
 #[test_case(&[(LAST_TRANSITION, 1)], &[(0, false), (-3_600, false)], Some(""), LAST_INSTANT, STAMP, Some("9999-12-31T22:59:59-0100"); "a transition 400 years before jiff's last instant")]
 #[test_case(&[(FIRST_TRANSITION, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], Some(""), TRANSITION - 1_800, STAMP, Some("2001-09-09T03:16:40+0200"); "a first transition i64::MAX seconds before the last instant")]
-#[test_case(&[], &[(86_400, false)], None, 0, "%Y-%m-%d %H", Some("1970-01-02 00"); "a day without the offset")]
-#[test_case(&[], &[(86_400, false)], None, 0, STAMP, None; "a day with the offset")]
 fn a_zone_file_reads_as_zoneinfo_reads_it(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],
@@ -200,8 +199,11 @@ fn a_zone_file_reads_as_zoneinfo_reads_it(
     Ok(())
 }
 
-/// Checks that a zone is refused where `zoneinfo` finds none: a key it
-/// refuses, a key no folder holds a file of, and a file that does not read.
+/// Checks that a zone is refused where `zoneinfo` finds no zone file: a key
+/// it refuses, and a key no folder holds a file of, a folder or a name too
+/// long for a file among them, each a zone v1 does not know and so with no
+/// reason; and that a file that does not read is refused with v1's reason,
+/// the platform's text for the error.
 #[test]
 fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -213,11 +215,14 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
             "{key:?}: {zone:?}"
         );
     }
-    let zone = TzInfo::zoneinfo("../_/x", &tzpath);
-    assert!(
-        matches!(zone, Err(ZoneInfoError::NotFound { .. })),
-        "{zone:?}"
-    );
+    fs::create_dir(folder.path().join("Folder"))?;
+    for key in ["../_/x", "Folder", &"A".repeat(300)] {
+        let zone = TzInfo::zoneinfo(key, &tzpath);
+        let Err(error @ ZoneInfoError::NotFound { .. }) = zone else {
+            panic!("{key:?} should name no zone file: {zone:?}");
+        };
+        assert_eq!(error.reason(), None);
+    }
     let closed = folder.path().join("Closed");
     fs::write(&closed, tzif(&[], &[(0, false)], None))?;
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
@@ -225,55 +230,58 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
     // user alone.
     if fs::read(&closed).is_err() {
         let zone = TzInfo::zoneinfo("Closed", &tzpath);
-        assert!(
-            matches!(zone, Err(ZoneInfoError::Unreadable { .. })),
-            "{zone:?}"
+        let Err(error @ ZoneInfoError::Unreadable { .. }) = zone else {
+            panic!("a file of no permission should not read: {zone:?}");
+        };
+        assert_eq!(
+            error.reason().as_deref(),
+            Some("it cannot be read: Permission denied")
         );
     }
     Ok(())
 }
 
-/// Checks that a zone file `zoneinfo` reads otherwise than RFC 8536, in a
-/// way the engine does not follow, is refused: one whose first type is
-/// daylight time before a type that is not, at another offset; one that
-/// sets the clock back by more than the time since the transition before;
-/// two that set it back in a row, where the local times the first repeats
-/// reach or pass the smaller wall-clock time of the second; one whose
-/// daylight type is a day from the standard time before it; one whose
-/// transition is at an instant below the one before it; and one whose rule
-/// of daylight time has a zero-based day, which `zoneinfo` reads a day
-/// early, with no transition and after one, or `J59`, which it reads as 29
-/// February in a leap year, or daylight time a day from standard time, or
-/// dates next to the end of a year or that change order between years; one
-/// whose rule changes the clock within four days of the last transition,
-/// where `zoneinfo` writes some local times by its table of transitions; one
-/// with a transition in the last 400 years jiff holds, where an instant past
-/// them is read 400 years before; and one with a transition more than
-/// `i64::MAX` seconds before the last instant Python holds, where `zoneinfo`
-/// adds an offset to it, or subtracts it from an instant, in 64 bits, which
-/// wrap.
-#[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], ""; "daylight time before the first transition")]
-#[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)], ""; "a clock set back past the transition before")]
-#[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours meet")]
-#[test_case(&[(TRANSITION, 1), (TRANSITION + 5_400, 2)], &[(7_200, false), (3_600, false), (0, false)], ""; "two clocks set back whose repeated hours overlap")]
-#[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(46_800, false), (-46_800, true)], ""; "daylight time a day from standard time")]
-#[test_case(&[(TRANSITION, 1), (TRANSITION - 1_800, 2)], &[(0, false), (3_600, false), (7_200, false)], ""; "a transition below the one before it")]
-#[test_case(&[], &[(0, false)], "ABC0XYZ,100/0,200/0"; "a zero-based day in the rule")]
-#[test_case(&[(TRANSITION, 0)], &[(0, false), (3_600, true)], "ABC0XYZ,100/0,200/0"; "a zero-based day in the rule after a transition")]
-#[test_case(&[], &[(0, false)], "ABC0XYZ,J59/0,J300/0"; "the day J59 in the rule")]
-#[test_case(&[], &[(0, false)], "ABC12XYZ-13,M3.2.0,M11.1.0"; "daylight time a day from standard time in the rule")]
-#[test_case(&[], &[(0, false)], "ABC0XYZ,M12.5.0/48,M12.2.0"; "dates of the rule next to the end of the year")]
-#[test_case(&[], &[(0, false)], "ABC0XYZ,J56/-1,M2.5.3"; "dates of the rule that change order between years")]
-#[test_case(&[(SUMMER_END - 1_800, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock half an hour after the last transition")]
-#[test_case(&[(SUMMER_END - 345_600, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE; "a rule that changes the clock four days after the last transition")]
-#[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], ""; "a transition in 9700")]
-#[test_case(&[(LAST_TRANSITION + 1, 1)], &[(0, false), (-3_600, false)], ""; "a transition a second past 400 years before jiff's last instant")]
-#[test_case(&[(i64::MIN, 1)], &[(-18_000, false), (-14_400, false)], ""; "a transition at the first instant of 64 bits")]
-#[test_case(&[(FIRST_TRANSITION - 1, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], ""; "a first transition a second more than i64::MAX seconds before the last instant")]
+/// Checks that a zone file `zoneinfo` reads otherwise than RFC 8536 is
+/// refused for the reason v1 gives: one whose first type is daylight time
+/// before a type that is not, at another offset; one that sets the clock
+/// back by more than the time since the transition before; two that set it
+/// back in a row, where the local times the first repeats reach or pass the
+/// smaller wall-clock time of the second; one whose daylight type is a day
+/// from the standard time before it; one whose transition is at an instant
+/// below the one before it; and one whose rule of daylight time has a
+/// zero-based day, which `zoneinfo` reads a day early, with no transition
+/// and after one, or `J59`, which it reads as 29 February in a leap year, or
+/// daylight time a day from standard time, or dates next to the end of a
+/// year or that change order between years; one whose rule changes the
+/// clock within four days of the last transition, where `zoneinfo` writes
+/// some local times by its table of transitions; one with a transition in
+/// the last 400 years jiff holds, where an instant past them is read 400
+/// years before; and one with a transition more than `i64::MAX` seconds
+/// before the last instant Python holds, where `zoneinfo` adds an offset to
+/// it, or subtracts it from an instant, in 64 bits, which wrap.
+#[test_case(&[(TRANSITION, 1)], &[(3_600, true), (0, false)], "", UnusableError::DaylightFirst; "daylight time before the first transition")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 600, 1)], &[(7_200, false), (-18_000, false)], "", UnusableError::SetBack; "a clock set back past the transition before")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 3_600, 2)], &[(7_200, false), (3_600, false), (0, false)], "", UnusableError::SetBacks; "two clocks set back whose repeated hours meet")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION + 5_400, 2)], &[(7_200, false), (3_600, false), (0, false)], "", UnusableError::SetBacks; "two clocks set back whose repeated hours overlap")]
+#[test_case(&[(TRANSITION, 0), (TRANSITION + 1_000_000, 1), (TRANSITION + 2_000_000, 0)], &[(46_800, false), (-46_800, true)], "", UnusableError::DaylightDay; "daylight time a day from standard time")]
+#[test_case(&[(TRANSITION, 1), (TRANSITION - 1_800, 2)], &[(0, false), (3_600, false), (7_200, false)], "", UnusableError::Descending; "a transition below the one before it")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,100/0,200/0", UnusableError::RuleDay; "a zero-based day in the rule")]
+#[test_case(&[(TRANSITION, 0)], &[(0, false), (3_600, true)], "ABC0XYZ,100/0,200/0", UnusableError::RuleDay; "a zero-based day in the rule after a transition")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,J59/0,J300/0", UnusableError::RuleJ59; "the day J59 in the rule")]
+#[test_case(&[], &[(0, false)], "ABC12XYZ-13,M3.2.0,M11.1.0", UnusableError::RuleApart; "daylight time a day from standard time in the rule")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,M12.5.0/48,M12.2.0", UnusableError::RuleMargin; "dates of the rule next to the end of the year")]
+#[test_case(&[], &[(0, false)], "ABC0XYZ,J56/-1,M2.5.3", UnusableError::RuleMargin; "dates of the rule that change order between years")]
+#[test_case(&[(SUMMER_END - 1_800, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE, UnusableError::RuleNear; "a rule that changes the clock half an hour after the last transition")]
+#[test_case(&[(SUMMER_END - 345_600, 1)], &[(7_200, false), (3_600, true)], SUMMER_RULE, UnusableError::RuleNear; "a rule that changes the clock four days after the last transition")]
+#[test_case(&[(243_948_326_400, 1)], &[(0, false), (3_600, false)], "", UnusableError::Late; "a transition in 9700")]
+#[test_case(&[(LAST_TRANSITION + 1, 1)], &[(0, false), (-3_600, false)], "", UnusableError::Late; "a transition a second past 400 years before jiff's last instant")]
+#[test_case(&[(i64::MIN, 1)], &[(-18_000, false), (-14_400, false)], "", UnusableError::Early; "a transition at the first instant of 64 bits")]
+#[test_case(&[(FIRST_TRANSITION - 1, 1), (TRANSITION, 2)], &[(0, false), (7_200, false), (3_600, false)], "", UnusableError::Early; "a first transition a second more than i64::MAX seconds before the last instant")]
 fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     transitions: &[(i64, u8)],
     types: &[(i32, bool)],
     footer: &str,
+    expected: UnusableError,
 ) -> TestResult {
     let folder = tempfile::tempdir()?;
     fs::write(
@@ -281,10 +289,10 @@ fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
         tzif(transitions, types, Some(footer)),
     )?;
     let zone = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]);
-    assert!(
-        matches!(zone, Err(ZoneInfoError::Unsupported { .. })),
-        "{zone:?}"
-    );
+    let Err(error @ ZoneInfoError::Unusable { .. }) = zone else {
+        panic!("the zone file should not be one to use: {zone:?}");
+    };
+    assert_eq!(error.reason(), Some(expected.to_string()));
     Ok(())
 }
 
@@ -298,25 +306,22 @@ const RULE: &str = "ABC-5XYZ-6,J100,J200";
 enum Read {
     /// A zone, which writes the instant of the test as the stamp.
     Stamp(&'static str),
-    /// No zone: `zoneinfo` raises a `ValueError`.
-    NoZone,
-    /// A zone `zoneinfo` reads otherwise than jiff, which the engine
-    /// refuses.
-    Refused,
+    /// No zone the engine uses, for v1's reason.
+    Refused(UnusableError),
 }
 
 /// Checks that a zone file is read by the versions of its headers as
 /// `zoneinfo` reads them: a version byte that is no digit, in either header,
-/// gives no zone; a first header of version 1 by its digit, where `zoneinfo`
-/// reads the first block, and a second header of a version below 2 over a
-/// rule, which `zoneinfo` does not read, are refused; and the other digits
-/// read as `zoneinfo` reads them.
-#[test_case(b'A', b'2', "", Read::NoZone; "a letter in the first header")]
-#[test_case(b'2', b'A', "", Read::NoZone; "a letter in the second header")]
-#[test_case(b'1', b'2', RULE, Read::Refused; "the digit 1 in the first header")]
-#[test_case(b'2', 0, RULE, Read::Refused; "NUL in the second header over a rule")]
-#[test_case(b'2', b'0', RULE, Read::Refused; "the digit 0 in the second header over a rule")]
-#[test_case(b'2', b'1', RULE, Read::Refused; "the digit 1 in the second header over a rule")]
+/// holds no TZif data; a first header of version 1 by its digit, where
+/// `zoneinfo` reads the first block, and a second header of a version below
+/// 2 over a rule, which `zoneinfo` does not read, are refused for v1's
+/// reasons; and the other digits read as `zoneinfo` reads them.
+#[test_case(b'A', b'2', "", Read::Refused(UnusableError::NoData); "a letter in the first header")]
+#[test_case(b'2', b'A', "", Read::Refused(UnusableError::NoData); "a letter in the second header")]
+#[test_case(b'1', b'2', RULE, Read::Refused(UnusableError::VersionOne); "the digit 1 in the first header")]
+#[test_case(b'2', 0, RULE, Read::Refused(UnusableError::VersionBelow); "NUL in the second header over a rule")]
+#[test_case(b'2', b'0', RULE, Read::Refused(UnusableError::VersionBelow); "the digit 0 in the second header over a rule")]
+#[test_case(b'2', b'1', RULE, Read::Refused(UnusableError::VersionBelow); "the digit 1 in the second header over a rule")]
 #[test_case(b'0', b'2', RULE, Read::Stamp("2033-05-18T09:33:20+0600"); "the digit 0 in the first header")]
 #[test_case(b'9', b'1', "", Read::Stamp("2033-05-18T08:33:20+0500"); "the digit 1 in the second header over no rule")]
 fn a_zone_file_is_read_by_the_versions_zoneinfo_reads(
@@ -343,8 +348,7 @@ fn a_zone_file_is_read_by_the_versions_zoneinfo_reads(
             let moment = DateTime::fromtimestamp(2 * TRANSITION, &tz)?;
             Read::Stamp(moment.strftime(&Format::new(STAMP)?)?.leak())
         }
-        Err(ZoneInfoError::InvalidFile { .. }) => Read::NoZone,
-        Err(ZoneInfoError::Unsupported { .. }) => Read::Refused,
+        Err(ZoneInfoError::Unusable { reason, .. }) => Read::Refused(reason),
         Err(error) => return Err(error.into()),
     };
     assert_eq!(read, expected);
@@ -439,9 +443,9 @@ proptest! {
             .into_iter()
             .map(|(instant, index)| (i64::from(instant), index))
             .collect();
-        // NOTE: jiff refuses a rule that disagrees with the last transition,
-        // so a drawn rule reaches the engine's own reader of it mostly on a
-        // file with no transition.
+        // NOTE: A rule that disagrees with the last transition is refused
+        // before the checks of the rule itself, so a drawn rule reaches them
+        // mostly on a file with no transition.
         if bare && matches!(footer, Some(Some(_))) {
             transitions.clear();
         }

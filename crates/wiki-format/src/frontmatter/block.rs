@@ -422,8 +422,9 @@ impl<'b> Lines<'b> {
 /// whatever spells the collections. The line is the one the collection past the
 /// bound starts on, at its anchor or its tag where it states one. The count
 /// ends where v1's does: at a text the reader rejects before the bound, which
-/// is the composer's to report, and at a tag or a prefix of a tag directive
-/// that is no UTF-8.
+/// is the composer's to report, and at a tag that is no UTF-8. It goes on past
+/// a tag directive whose prefix is no UTF-8, which the composer reads the
+/// block behind.
 pub fn nested_too_deep(body: &str) -> Option<usize> {
     // Each collection opens at a character of its own, so a body with no
     // more of them than the root and the bound nests no deeper.
@@ -431,11 +432,25 @@ pub fn nested_too_deep(body: &str) -> Option<usize> {
         return None;
     }
     let mut open: usize = 0;
+    let mut boundary = false;
     for event in Reader::new(body) {
         let event = event.ok()?;
         if !decodes(&event.kind) {
+            // NOTE: v1's loader fails to make only the event whose text is no
+            // UTF-8, and its parser is past it. After the stream's start or a
+            // document's end that event opens a document, whose directives the
+            // composer never decodes, so the count goes on. Any other is a
+            // node whose tag the composer fails on before it nests further.
+            if boundary {
+                boundary = false;
+                continue;
+            }
             return None;
         }
+        boundary = matches!(
+            event.kind,
+            EventKind::StreamStart | EventKind::DocumentEnd { .. }
+        );
         match event.kind {
             EventKind::SequenceStart { .. } | EventKind::MappingStart { .. } => {
                 open += 1;
@@ -459,9 +474,9 @@ pub fn nested_too_deep(body: &str) -> Option<usize> {
 
 /// Returns whether the loader v1 reads with makes an event of `kind` where it
 /// reads the events one by one: it decodes the tag of a node and the prefix of
-/// each tag directive as it makes the event, and fails on one that is no UTF-8,
-/// which ends the count of [`nested_too_deep`] as a text the reader rejects
-/// does.
+/// each tag directive as it makes the event, and fails on one that is no UTF-8.
+/// The parser has read the event all the same, so [`nested_too_deep`] decides
+/// whether its count goes on past it.
 fn decodes(kind: &EventKind) -> bool {
     let decoded = |text: &TagText| matches!(text, TagText::Text(_));
     match kind {
