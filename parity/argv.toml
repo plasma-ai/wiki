@@ -219,11 +219,12 @@ exit = 0
 args = ["--", "install", "--help"]
 exit = 0
 
-# read: the page whole and each slice option, in each spelling; a negative
-# bound and a value that opens with a dash; an empty slice, two slice options
-# together and a repeated one; a short option's value after an `=`, which
-# v1 reads with the `=`; an empty `--path`, a `--path` whose value opens with
-# a dash, and a name that opens with a dash
+# read: the page whole and each slice option, in each spelling; a slice with
+# neither bound, which v1 reads as no slice; a negative bound and a value that
+# opens with a dash; an empty slice, two slice options together and a repeated
+# one; a short option's value after an `=`, which v1 reads with the `=`; an
+# empty `--path`, a `--path` whose value opens with a dash, and a name that
+# opens with a dash
 [[case]]
 args = ["read", "page"]
 exit = 0
@@ -250,6 +251,10 @@ exit = 0
 
 [[case]]
 args = ["read", "page", "-c", ":0"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-l", ":"]
 exit = 0
 
 [[case]]

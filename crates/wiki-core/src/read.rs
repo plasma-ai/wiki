@@ -187,7 +187,8 @@ pub fn current_text(
 ///
 /// A slice keeps a Markdown file's frontmatter: the block, an empty line and
 /// the slice, then a line break. The body is cut out of the text without
-/// the white space around it, so the bounds count from its first unit.
+/// the white space around it, so the bounds count from its first unit. A
+/// slice with neither bound returns the file whole, as no slice does.
 ///
 /// # Errors
 ///
@@ -233,7 +234,7 @@ fn read_entry(
         }
     };
     let content = read_text(root, &relative)?;
-    let Some(slice) = slice else {
+    let Some(slice) = slice.filter(|slice| slice.start.is_some() || slice.stop.is_some()) else {
         return Ok(content);
     };
     context.check_interrupt()?;

@@ -329,6 +329,7 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         query.append(_case(['read', page, '--lines', '2:']))
         query.append(_case(['read', page, '--words', '3:40']))
         query.append(_case(['read', page, '--chars', '10:200']))
+        query.append(_case(['read', page, '--lines', ':']))
     # build the commands on cold caches, then the writes
     new = ['--desc', _NEW_DESC, '--content', _NEW_CONTENT]
     write = [
