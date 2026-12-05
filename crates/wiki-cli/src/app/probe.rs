@@ -288,6 +288,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(cli::PATTERNS)
         .chain(glob::PATTERNS)
         .chain(settings::PATTERNS)
+        .chain(walk::PATTERNS)
         .chain(plan::PATTERNS)
 }
 

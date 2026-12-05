@@ -210,6 +210,15 @@ jobs:
         run: >-
           uv run --no-sync python -m parity probe --engine rust --every
           --work "$RUNNER_TEMP/probe-work" --out "$RUNNER_TEMP/probe-out"
+      - name: Replay the calls of v1's tests on the binary
+        run: >-
+          uv run --no-sync python -m parity replay --engine rust
+          --work "$RUNNER_TEMP/replay-work" --out "$RUNNER_TEMP/replay-out"
+      - name: Run the fixture families on the binary
+        run: >-
+          uv run --no-sync python -m parity fixtures --engine rust
+          ${{ runner.os == 'Linux' && '--every' || '' }}
+          --work "$RUNNER_TEMP/fixtures-work" --out "$RUNNER_TEMP/fixtures-out"
       - name: Keep the output of a failed run of the harness
         if: failure()
         uses: actions/upload-artifact@v7
@@ -219,6 +228,8 @@ jobs:
             ${{ runner.temp }}/suite-out
             ${{ runner.temp }}/argv-out
             ${{ runner.temp }}/probe-out
+            ${{ runner.temp }}/replay-out
+            ${{ runner.temp }}/fixtures-out
           if-no-files-found: ignore
   miri:
     name: miri
@@ -292,14 +303,18 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
+      - name: Install Rust toolchain
+        run: rustup toolchain install
       - name: Install harness test dependencies
         run: uv sync --only-group parity
       - name: Build the oracle checkout
         run: uv run --no-sync python -m parity oracle ensure --side oracle
-      - name: Replay the calls of v1's tests in every output mode
+      - name: Build the binary
+        run: cargo build --release --locked
+      - name: Replay the calls of v1's tests on the binary in every output mode
         timeout-minutes: 330
         run: >-
-          uv run --no-sync python -m parity replay --every-mode
+          uv run --no-sync python -m parity replay --engine rust --every-mode
           --work "$RUNNER_TEMP/replay-work" --out "$RUNNER_TEMP/replay-out"
       - name: Keep the output of a failed run of the harness
         if: failure()

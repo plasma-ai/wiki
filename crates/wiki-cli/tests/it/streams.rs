@@ -122,6 +122,35 @@ fn a_failed_write_to_stdout_is_an_error() -> TestResult {
     Ok(())
 }
 
+/// Checks that a write to a stdout open for reading alone is the run's
+/// failure, as v1 reports it, where std's own handle would report it done,
+/// and that the failed line stops the command before its next step, as v1's
+/// flushed lines do: `install` places the skill for one agent, fails to name
+/// it, and places none for the other. The run prints an `Error:` line and
+/// exits 2, where v1's own status is 120.
+#[test]
+fn a_stdout_open_for_reading_fails_the_first_line_and_stops_the_command() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let readable = sandbox.work().join("readable");
+    fs::write(&readable, "")?;
+    let mut command = sandbox.command(&["install", "--project"]);
+    command.stdout(fs::File::open(&readable)?);
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "Error: [Errno 9] Bad file descriptor\n"
+    );
+    assert!(
+        sandbox
+            .work()
+            .join(".claude/skills/wiki/SKILL.md")
+            .is_file()
+    );
+    assert!(!sandbox.work().join(".agents").exists());
+    Ok(())
+}
+
 /// Checks that the bytes a command prints reach a pipe as they are, escape
 /// sequences and control characters included, whatever the environment says
 /// of color and of the terminal.

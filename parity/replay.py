@@ -268,6 +268,7 @@ def run(
     second: bool = False,
     modes: bool = False,
     jobs: Optional[int] = None,
+    versions: Optional[Mapping[str, str]] = None,
 ) -> Result:
     """Replay the recorded calls on every side and compare the sides.
 
@@ -297,11 +298,15 @@ def run(
             not what it does.
         jobs: How many calls are replayed at once; ``None`` takes one per
             process of the recording.
+        versions: The version each side states, by its name. A stdout
+            that is the side's version line, and nothing else, is compared
+            as any version.
 
     Returns:
         The findings, the differences and the report.
 
     """
+    versions = dict(versions or {})
     routed = frozenset(routed)
     explained = dict(explained or {})
     chosen = [
@@ -309,11 +314,12 @@ def run(
         for call in recording.calls
         if (commands is None) or _is_ported(call, commands)
     ]
-    played = _play(chosen, sides, work=recording.store.parent, jobs=jobs)
+    work = recording.store.parent
+    played = _play(chosen, sides, work=work, jobs=jobs, versions=versions)
     # replay each call of an engine method in the other modes of its command
     moded: list[tuple[str, _Played]] = []
     if modes:
-        moded = _moded(played, sides, work=recording.store.parent, jobs=jobs)
+        moded = _moded(played, sides, work=work, jobs=jobs, versions=versions)
     # gather what is not the expected result
     findings = [
         Finding(finding.kind, finding.subject)
@@ -508,7 +514,7 @@ def control(
             and (_CHECK in _options(call.argv))
             and call.outcome.get('returned')
         ]
-        played = _play(chosen, [reference], work=work, jobs=jobs)
+        played = _play(chosen, [reference], work=work, jobs=jobs, versions={})
         doctored = len(chosen)
         reported = sum(1 for item in played if item.problems)
     else:
@@ -517,7 +523,7 @@ def control(
         for call in formed:
             if not _writes(call):
                 continue
-            (clean,) = _play([call], [reference], work=work, jobs=jobs)
+            (clean,) = _play([call], [reference], work=work, jobs=jobs, versions={})
             if clean.unformed or clean.problems:
                 continue
             spare = _spare(clean.passes[0])
@@ -529,7 +535,7 @@ def control(
                 relpath = {'stdout': '', 'extra': extra}.get(kind, spare)
                 changed = _doctored(reference, kind, call, call.base / relpath)
                 sides = [reference, changed]
-                (played,) = _play([call], sides, work=work, jobs=jobs)
+                (played,) = _play([call], sides, work=work, jobs=jobs, versions={})
                 found = [(item.aspect, item.detail) for item in played.differences]
                 doctored += 1
                 if sorted(found) == sorted((aspect, relpath) for aspect in aspects):
@@ -652,6 +658,7 @@ def _moded(
     *,
     work: pathlib.Path,
     jobs: Optional[int],
+    versions: Mapping[str, str],
 ) -> list[tuple[str, _Played]]:
     """Replay each call of an engine method in the other output modes of its command.
 
@@ -683,7 +690,15 @@ def _moded(
             grouped[other or _DEFAULT].append(dataclasses.replace(call, argv=argv))
     result = []
     for mode, calls in grouped.items():
-        for item in _play(calls, sides, work=work, jobs=jobs, mode=mode):
+        replayed = _play(
+            calls,
+            sides,
+            work=work,
+            jobs=jobs,
+            versions=versions,
+            mode=mode,
+        )
+        for item in replayed:
             code = codes.get((item.call.worker, item.call.index))
             if item.passes and (item.passes[0].outcome.code != code):
                 ended = item.passes[0].outcome.code
@@ -699,6 +714,7 @@ def _play(
     *,
     work: pathlib.Path,
     jobs: Optional[int],
+    versions: Mapping[str, str],
     mode: str = '',
 ) -> list[_Played]:
     """Replay ``calls`` on every side, the calls of one process in order.
@@ -709,6 +725,7 @@ def _play(
     placed below it, and it holds the scratch home the reference side's
     judge runs under. A call replayed in another ``mode`` than its own is
     compared and not held to its test, and its case carries the mode.
+    ``versions`` names the version each side states (:func:`run`).
     """
     judge = None
     if (len(sides) > 1) and sides[0].judge:
@@ -723,7 +740,15 @@ def _play(
     def play(group: Sequence[Call]) -> list[_Played]:
         """Replay the calls of one process."""
         return [
-            _play_one(call, sides, work=work, judge=judge, lock=lock, mode=mode)
+            _play_one(
+                call,
+                sides,
+                work=work,
+                judge=judge,
+                lock=lock,
+                versions=versions,
+                mode=mode,
+            )
             for call in group
         ]
 
@@ -742,12 +767,14 @@ def _play_one(
     work: pathlib.Path,
     judge: Optional[Judge],
     lock: threading.Lock,
+    versions: Mapping[str, str],
     mode: str = '',
 ) -> _Played:
     """Replay one call on every side, and judge the replay.
 
     A call replayed in another ``mode`` than its own is not held to its
-    test: the test's call printed in its own mode.
+    test: the test's call printed in its own mode. A side's version line
+    is compared as any version (:func:`run`).
     """
     if call.unformed:
         return _Played(call=call, unformed=call.unformed)
@@ -799,7 +826,7 @@ def _play_one(
     for root in roots or [None]:
         folder = '' if root is None else f'{root}/{CACHE}'
         others = [other for other in folders if other != folder]
-        runs = [_as_run(done, root, others) for done in passes]
+        runs = [_as_run(_versioned(done, versions), root, others) for done in passes]
         found = compare.stage(stage, runs, folder=folder)
         with lock:
             found, explained = classify.apply(stage, runs, found, judge=judge)
@@ -902,6 +929,13 @@ def _pass(
         files=files,
         names=runner.caches,
     )
+
+
+def _versioned(done: _Pass, versions: Mapping[str, str]) -> _Pass:
+    """Return ``done`` with its stdout as the sides are compared on it."""
+    stdout = side.shown(done.outcome.stdout, versions.get(done.name, ''))
+    outcome = dataclasses.replace(done.outcome, stdout=stdout)
+    return dataclasses.replace(done, outcome=outcome)
 
 
 def _as_run(done: _Pass, root: Optional[str], others: Sequence[str]) -> Run:
@@ -1305,14 +1339,19 @@ def _is_about(entry: str, item: _Played) -> bool:
 
     A row that cites an entry routes its tests for the entry's difference
     alone, so it covers the calls that can show it: for D1 a command of
-    v1 that ends in a library's text, for D3 one that v1 ran on input
-    outside the supported set, for D6 one on a wiki with a hook file or
-    the command that trusts one, and for D10 the command that installs
-    the skills. No call is about another entry.
+    v1 that ends in a library's text, for D2 one that asks for a help page,
+    for D3 one that v1 ran on input outside the supported set, for D6 one
+    on a wiki with a hook file or the command that trusts one, and for D10
+    the command that installs the skills. No call is about another entry.
     """
     if not item.passes:
         return False
     first = item.passes[0]
+    if entry == 'D2':
+        # behind `--` every argument is a value
+        argv = list(item.call.argv)
+        head = argv[: argv.index(_END)] if _END in argv else argv
+        return any(classify._asks(arg) for arg in head)
     if entry == 'D1':
         stderr = first.outcome.stderr
         # v1 refuses some settings text in words of its own behind the

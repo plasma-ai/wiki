@@ -1,11 +1,16 @@
 //! What a command returns: its own answer, or the failure the binary reports.
 
+use std::ffi::OsString;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
+use wiki_core::read::ReadEntryError;
 use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
+use wiki_pytext::codec;
+use wiki_pytext::repr;
 
 use crate::app::clock::PinnedClockError;
 use crate::app::output::WriteError;
@@ -48,15 +53,33 @@ pub(crate) enum CommandError {
     LinkSkills(#[from] LinkSkillsError),
     /// `--path` is given an empty value, which v1 refuses as a value its
     /// parser takes and its command does not, in its parser's words.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no command of the binary takes `--path` yet")
-    )]
     #[error("Invalid value: --path must not be empty.")]
     EmptyPath,
+    /// Two options that exclude each other are given together, which v1
+    /// refuses in its parser's words.
+    #[error("Invalid value: {first} and {second} are mutually exclusive.")]
+    ExclusiveOptions {
+        /// The option v1 checks first.
+        first: &'static str,
+        /// The other.
+        second: &'static str,
+    },
+    /// A slice option is given a value that is no slice, which v1 refuses in
+    /// its parser's words.
+    #[error(
+        "Invalid value: Invalid slice format: {} (expected n:m, n:, or :m).",
+        repr::py_repr_code_points(codec::decode_surrogateescape(.value.as_bytes()))
+    )]
+    InvalidSlice {
+        /// The value, as given.
+        value: OsString,
+    },
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
+    /// The entry `read` is given is not found, or cannot be read.
+    #[error(transparent)]
+    ReadEntry(ReadEntryError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
@@ -86,6 +109,16 @@ impl From<ResolveWikiError> for CommandError {
         match error {
             ResolveWikiError::Interrupted(_) => Self::Interrupted,
             error => Self::ResolveWiki(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ReadEntryError> for CommandError {
+    fn from(error: ReadEntryError) -> Self {
+        match error {
+            ReadEntryError::Interrupted(_) => Self::Interrupted,
+            error => Self::ReadEntry(error),
         }
     }
 }

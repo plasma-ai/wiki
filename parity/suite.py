@@ -18,7 +18,7 @@ import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import dispatch, oracle
+from . import dispatch, oracle, routing
 from .dispatch import Dispatcher
 from .oracle import Oracle
 from .runner import WIKI_SETTINGS
@@ -185,6 +185,7 @@ def run(
     only: Sequence[str] = (),
     jobs: Optional[int] = None,
     options: Sequence[str] = (),
+    explained: Optional[Mapping[str, str]] = None,
 ) -> Result:
     """Run v1's CLI tests with every call sent through ``dispatcher``.
 
@@ -199,6 +200,11 @@ def run(
             to v1's own pytest settings.
         options: Further options for pytest, which load another plugin of
             the harness beside this one.
+        explained: The tests the routing table drops under a registry
+            entry, each with the entry's id: a test of these that called
+            the second engine and does not pass is excused, and listed
+            with the entry. The replay holds every call of such a test
+            that the entry is not about.
 
     Returns:
         The findings and the report.
@@ -273,10 +279,17 @@ def run(
     untraced = 0
     if dispatcher.untraced.is_file():
         untraced = len(dispatcher.untraced.read_bytes().splitlines())
-    findings = _findings(items, dispatcher, untraced=untraced)
+    explained = dict(explained or {})
+    excused = {
+        item.id: _cited(item.id, explained)
+        for item in items
+        if (item.outcome != 'passed') and item.commands and _cited(item.id, explained)
+    }
+    findings = _findings(items, dispatcher, untraced=untraced, excused=excused)
     report = {
         'only': list(only),
         'tests': [dataclasses.asdict(item) for item in items],
+        'excused': excused,
         'deselected': data['deselected'],
         'counts': _counts(items, dispatcher, untraced=untraced),
         'findings': [dataclasses.asdict(finding) for finding in findings],
@@ -292,18 +305,19 @@ def _findings(
     dispatcher: Dispatcher,
     *,
     untraced: int,
+    excused: Mapping[str, str],
 ) -> list[Finding]:
     """Return every way a run of the tests is not the expected one.
 
-    A test that does not pass is one, whatever its outcome: a skipped test
-    and an expected failure ran nothing against the engine. So is a call
-    that did not prove its side, and a call no test owns. And a run in
-    which a side, or a ported command, took no call proved nothing about
-    it.
+    A test that does not pass is one, whatever its outcome, unless it is
+    ``excused``: a skipped test and an expected failure ran nothing
+    against the engine. So is a call that did not prove its side, and a
+    call no test owns. And a run in which a side, or a ported command,
+    took no call proved nothing about it.
     """
     findings = []
     for item in items:
-        if item.outcome != 'passed':
+        if (item.outcome != 'passed') and (item.id not in excused):
             findings.append(Finding(item.outcome, item.id))
         if not item.identified:
             findings.append(Finding('identity', item.id))
@@ -319,6 +333,11 @@ def _findings(
         if not commands[command]:
             findings.append(Finding('unused', f'command {command}'))
     return findings
+
+
+def _cited(test: str, explained: Mapping[str, str]) -> str:
+    """Return the registry entry the row of ``test`` rests on; empty for none."""
+    return explained.get(test) or explained.get(routing.function(test), '')
 
 
 def _counts(

@@ -43,14 +43,19 @@ _FIELDS = ('args', 'exit', 'entry')
 # the wiki and the home every command runs in, below the folder of a run
 _ROOT = pathlib.PurePath('tree', 'wiki')
 _HOME = 'home'
+# the wiki's one page: lines, words and characters for a slice to count,
+# with white space around the body and between its words
+_PAGE = 'page.md'
+_PAGE_TEXT = (
+    b'---\nname: page\ndesc: A page.\n---\n\n# page\n\n'
+    b'one two  three\nfour\tfive\n\nsix\n\n'
+)
 # the folders of the trees, below the work folder: the wiki as v1 made it,
 # and the one path every command runs at
 _PRISTINE = 'pristine'
 _SLOT = 'slot'
 # the streams the sides are compared on
 _STREAMS = ('stdout', 'stderr')
-# what a stdout that is a side's version, and nothing else, is compared as
-_VERSION = b'<version>\n'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -331,10 +336,12 @@ def _case(row: Any, where: str, *, entries: Mapping[str, Entry]) -> Case:
 
 
 def _make(reference: Side, folder: pathlib.Path) -> None:
-    """Make the table's wiki with ``init`` on ``reference``, and a home beside it.
+    """Make the table's wiki on ``reference``, and a home beside it.
+
+    ``init`` makes the wiki, and ``update`` takes its page in.
 
     Raises:
-        RuntimeError: If ``init`` fails.
+        RuntimeError: If ``init`` or ``update`` fails.
 
     """
     home = folder / _HOME
@@ -347,6 +354,11 @@ def _make(reference: Side, folder: pathlib.Path) -> None:
     if made.code != 0:
         error = made.stderr.decode('utf-8', 'replace').strip()
         raise RuntimeError(f'init failed (exit {made.code}): {error!r}')
+    (root / _PAGE).write_bytes(_PAGE_TEXT)
+    made = side.run(reference, ['update', '--path', f'{root}'], cwd=home, env=env)
+    if made.code != 0:
+        error = made.stderr.decode('utf-8', 'replace').strip()
+        raise RuntimeError(f'update failed (exit {made.code}): {error!r}')
 
 
 def _play(
@@ -383,9 +395,7 @@ def _play(
             notice = outcome.notice
             outcome = dataclasses.replace(outcome, notice=True)
         after = manifest.scan(slot)
-        version = versions.get(runner.name, '')
-        line = f'{version}\n'.encode()
-        shown = _VERSION if outcome.stdout == line else outcome.stdout
+        shown = side.shown(outcome.stdout, versions.get(runner.name, ''))
         passes.append(_Pass(runner.name, outcome, shown, before, after))
     shutil.rmtree(slot)
     return passes

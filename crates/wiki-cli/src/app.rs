@@ -6,7 +6,8 @@
 //! and v1's other stderr text on stderr, and a failure as `Error:` and v1's
 //! message.
 
-use clap::Parser as _;
+use std::env;
+
 use clap::error::ErrorKind;
 use wiki_core::timing::Timings;
 
@@ -23,6 +24,7 @@ mod install;
 pub(crate) mod outcome;
 pub(crate) mod output;
 mod probe;
+mod read;
 mod root;
 mod threads;
 
@@ -49,7 +51,7 @@ pub(crate) fn run(
     interrupt: &Interrupt,
     timings: Option<&Timings>,
 ) -> Result<CommandOutcome, CommandError> {
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse_args(env::args_os()) {
         Ok(cli) => cli,
         Err(error) => return answer(output, error),
     };

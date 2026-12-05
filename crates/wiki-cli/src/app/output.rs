@@ -1,12 +1,13 @@
 //! The one path from a command to stdout and stderr.
 
 use std::error::Error as _;
+use std::fs::File;
 use std::io;
 use std::io::BufWriter;
 use std::io::IsTerminal as _;
 use std::io::Stderr;
-use std::io::StdoutLock;
-use std::io::Write as _;
+use std::io::Write;
+use std::os::fd::AsFd as _;
 
 use wiki_pytext::codec;
 
@@ -21,9 +22,11 @@ use crate::app::outcome::CommandError;
 /// pipe or a file, whatever the environment asks. stdout is buffered,
 /// flushed before each notice and once when the command ends, before the
 /// line that reports how the run ended, so the two streams keep the order of
-/// v1's writes, each of which it flushes.
+/// v1's writes, each of which it flushes. A line of narration is flushed as
+/// it is written, as v1 flushes each, so a stdout that fails stops the
+/// command before what it does next.
 pub(crate) struct Output {
-    stdout: BufWriter<StdoutLock<'static>>,
+    stdout: BufWriter<Box<dyn Write>>,
     stderr: Stderr,
     /// Whether stdout is a terminal, where each write is flushed as written.
     interactive: bool,
@@ -31,15 +34,25 @@ pub(crate) struct Output {
 
 impl Output {
     /// Opens both streams.
+    ///
+    /// stdout is written through a copy of its descriptor, since std's own
+    /// handle reports a write to a descriptor opened for reading as done,
+    /// where v1 reports it as a failure. Where no copy can be made, the run
+    /// writes through std's handle.
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the one place that opens stdout and stderr"
     )]
     pub(crate) fn new() -> Self {
         let stdout = io::stdout();
+        let interactive = stdout.is_terminal();
+        let stdout: Box<dyn Write> = match stdout.as_fd().try_clone_to_owned() {
+            Ok(descriptor) => Box::new(File::from(descriptor)),
+            Err(_) => Box::new(stdout),
+        };
         Self {
-            interactive: stdout.is_terminal(),
-            stdout: BufWriter::new(stdout.lock()),
+            interactive,
+            stdout: BufWriter::new(stdout),
             stderr: io::stderr(),
         }
     }
@@ -56,9 +69,10 @@ impl Output {
     }
 
     /// Writes one line of narration, what a command says it did, to stdout,
-    /// where v1 prints it.
+    /// where v1 prints it, and flushes it.
     pub(crate) fn status(&mut self, line: &str) -> Result<(), WriteError> {
-        self.write_stdout(line, "\n")
+        self.write_stdout(line, "\n")?;
+        self.flush()
     }
 
     /// Writes one line to stderr, once stdout is flushed: a notice, or other

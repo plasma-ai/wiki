@@ -827,26 +827,37 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`install.rs`,
-  `probe.rs`). The parser takes what v1's takes wherever a script could notice:
-  each option overrides itself, `-h` and `--help` print one page, a run with no
-  command prints it on stderr with exit 2, and `--version` prints the bare
-  version; every help text is v1's, given as an attribute, since clap drops the
-  period of a doc comment's summary, and an unknown argument gets clap's own
-  message (D2). A valued option a command adds takes `allow_hyphen_values`, as
-  click reads a value that opens with a dash. The writer has three paths: `data`
-  (and `data_text`, which adds no newline) for a command's product and `status`
-  for its narration, both on stdout, where v1 prints them, and `notice` for what
-  v1 prints on stderr. stdout is buffered and flushed before each notice and
-  once after the command, so the streams keep v1's order; the line that reports
-  how the run ended is written without a second flush, since a failed write
-  keeps its bytes in the buffer. Nothing is stripped from either stream: v1
-  writes with color on. A failure prints `Error: <message>`, with v1's message
-  and the message of each cause after it, and exits 2; a closed stdout or stderr
-  in a command ends the run with exit 0, and help, the version or the line of a
-  failure that meets a failed write exits 1, as in v1. A command watches for
-  SIGINT and SIGTERM from its start (`src/interrupt.rs`): the first sets a flag
-  that `wiki_core::Context` carries into the engine, which returns `Interrupted`
-  at its next check, and a second ends the process at once. The error of an
+  `read.rs`, `probe.rs`). The parser takes what v1's takes wherever a script
+  could notice: each option overrides itself, `-h` and `--help` print one page,
+  a run with no command prints it on stderr with exit 2, a short option's value
+  given after an `=` in its own argument (`-l=1:2`) keeps the `=`, as click
+  reads it, since the command line is split there before clap reads it, and
+  `--version` prints the bare version; every help text is v1's, given as an
+  attribute, since clap drops the period of a doc comment's summary, and an
+  unknown argument gets clap's own message (D2). A valued option a command adds
+  takes `allow_hyphen_values`, as click reads a value that opens with a dash,
+  and an option whose empty value the command refuses in v1's words takes it as
+  an `OsString` (`--path ""`). A parameter error that v1's command raises is a
+  `CommandError` whose message opens with `Invalid value: `, printed with no
+  usage lines (D2 excuses them). The writer has three paths: `data` (and
+  `data_text`, which adds no newline) for a command's product and `status` for
+  its narration, both on stdout, where v1 prints them, and `notice` for what v1
+  prints on stderr. stdout is written through a copy of its descriptor, since
+  std's own handle reports a write to a descriptor opened for reading as done.
+  It is buffered, and flushed after each line of narration, before each notice
+  and once after the command: the streams keep v1's order, and a failing stdout
+  stops a command before its next step, as v1 flushes each line. The line that
+  reports how the run ended is written without a second flush, since a failed
+  write keeps its bytes in the buffer. Nothing is stripped from either stream:
+  v1 writes with color on. A command that narrates each thing it does as it does
+  it hands the engine a callback that writes the line (`skill::install`). A
+  failure prints `Error: <message>`, with v1's message and the message of each
+  cause after it, and exits 2; a closed stdout or stderr in a command ends the
+  run with exit 0, and help, the version or the line of a failure that meets a
+  failed write exits 1, as in v1. A command watches for SIGINT and SIGTERM from
+  its start (`src/interrupt.rs`): the first sets a flag that
+  `wiki_core::Context` carries into the engine, which returns `Interrupted` at
+  its next check, and a second ends the process at once. The error of an
   operation that checks the context has an `Interrupted(#[from] Interrupted)`
   variant of its own; where it wraps a lower error that has one, its conversion
   from that error is written by hand and lifts the interrupt to its own variant,
@@ -938,7 +949,13 @@ full-text table, so a binary whose C code does not work leaves none.
   `python -m parity suite --engine rust` runs v1's CLI tests, unedited, from the
   oracle checkout, with every call of a command that `parity/ported.toml` lists
   sent to the binary, in the `suite` job of every pull request. It stays until
-  the Rust CLI tests hold the same contract.
+  the Rust CLI tests hold the same contract. The same job, on Ubuntu and macOS,
+  runs the replay and the fixture families with `--engine rust` (every family on
+  Linux alone, since macOS cannot hold names that are not UTF-8), and the
+  `replay` job builds the binary and replays every mode with it. The
+  perturbation loop takes `--engine rust` in CI once the binary holds `lint` or
+  `update --check`: before that no case it runs shows a kind, and the loop fails
+  on each kind its operators name.
 - **The Miri job names the components of its toolchain.** Every other
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
@@ -1654,9 +1671,11 @@ from, so build again after each edit and each commit. A run against a binary
 built over uncommitted changes prints and records the paths that differ from
 `HEAD`, and a gate refuses it. The tests' own assertions are the verdict; a
 skipped test and an expected failure are findings, and so is a call that does
-not leave the identity record of the side it went to. `parity/plugins/` holds
-only what the oracle's interpreter loads, so nothing else may be added to that
-folder.
+not leave the identity record of the side it went to. A test the routing table
+drops, which called the engine and fails, is excused and printed with its row's
+citation, so a test that holds v1's side of a registered difference (the help
+layout of D2, the hook of D6) is routed there. `parity/plugins/` holds only what
+the oracle's interpreter loads, so nothing else may be added to that folder.
 
 `python -m parity argv` runs the argv table, `parity/argv.toml`, on v1 and on
 the side `--engine` names (`parity/argv.py`): command lines that put the parser
