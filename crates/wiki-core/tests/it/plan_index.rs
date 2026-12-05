@@ -608,6 +608,57 @@ fn a_row_whose_index_leads_out_of_the_root_keeps_its_desc() -> TestResult {
     Ok(())
 }
 
+/// Checks that a plan from a folder below a link out of the root keeps a
+/// row's own desc, as v1 resolves the row's page whole and finds it outside
+/// the root, though no file on the way but the folder above the walk is a
+/// link.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files outside the wiki that a link leads to"
+)]
+fn a_plan_below_a_link_out_of_the_root_keeps_its_rows_descs() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let outside = sandbox
+        .root
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("the root is in a folder"))?
+        .join("outside");
+    fs::create_dir_all(outside.join("area"))?;
+    fs::write(
+        outside.join("area/page.md"),
+        "---\nname: page\ndesc: Outside.\n---\n",
+    )?;
+    fs::write(
+        outside.join("area/_index.md"),
+        "---\nname: area\n---\n\n# area\n\n[[out/area/page|page]]: Kept.\n\n***\n",
+    )?;
+    symlink(&outside, sandbox.path("out"))?;
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let mut listing = sandbox.listing(&settings);
+    let context = Context::new(&RUNNING);
+    let scope = RelativePath::new("out/area")?;
+    let tree = listing.walk(&scope, context).result?;
+    let plan = plan::plan(
+        &mut listing,
+        &settings,
+        tree,
+        NOW.to_owned(),
+        false,
+        &Listed::default(),
+        context,
+    )
+    .result?;
+    assert!(lines(&plan).is_empty(), "{:?}", lines(&plan));
+    let index = plan
+        .changes()
+        .find(|(path, _)| path.as_str() == "out/area/_index.md")
+        .map(|(_, kept)| kept.text().to_owned())
+        .ok_or_else(|| anyhow::anyhow!("the index below the link changes"))?;
+    assert!(index.contains("[[out/area/page|page]]: Kept.\n"), "{index}");
+    Ok(())
+}
+
 /// Checks that where titles are required an index with an authored title
 /// keeps it, and takes it for its heading, while one with none is given the
 /// placeholder.
