@@ -1416,7 +1416,7 @@ def _argv(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             reference=reference,
             cases=cases,
             work=work / 'control',
-            version=versions[reference.name],
+            version=_versions(header, [reference])[reference.name],
         )
     options.out.mkdir(parents=True, exist_ok=True)
     path = options.out / f'{_ARGV}.json'

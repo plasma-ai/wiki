@@ -934,10 +934,8 @@ def _pass(
 def _versioned(done: _Pass, versions: Mapping[str, str]) -> _Pass:
     """Return ``done`` with its stdout as the sides are compared on it."""
     stdout = side.shown(done.outcome.stdout, versions.get(done.name, ''))
-    return dataclasses.replace(
-        done,
-        outcome=dataclasses.replace(done.outcome, stdout=stdout),
-    )
+    outcome = dataclasses.replace(done.outcome, stdout=stdout)
+    return dataclasses.replace(done, outcome=outcome)
 
 
 def _as_run(done: _Pass, root: Optional[str], others: Sequence[str]) -> Run:
