@@ -190,6 +190,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"pathlib_with_name","rust":"wiki_pytext::path::PurePath::with_name"}
     {"name":"pathlib_with_suffix","rust":"wiki_pytext::path::PurePath::with_suffix"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
+    {"name":"notice","rust":"wiki_core::notice::Notice::row"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -1442,6 +1443,101 @@ fn a_request_the_probe_does_not_take_is_answered_and_the_next_one_read() -> Test
     {"invalid":"the line is no JSON text: unexpected end of hex escape at line 1 column 41"}
     {"invalid":"the argument for `last` is not a code point"}
     {"returned":"a"}
+    "#);
+    Ok(())
+}
+
+/// Checks that a notice of each kind answers its line, its row of
+/// `lint --json` and its level as v1's event does: an empty title seeds
+/// nothing and stays in the row, a page left unset is named from the target,
+/// a reason left out is v1's default, and a resolver's text is its row's one
+/// `text`. A kind, a field or a value the kind does not take is refused.
+#[test]
+fn a_notice_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "notice", "args": {"kind": "index_create", "fields": {"~": "map", "items": [["path", "a/_index.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "page_adopt", "fields": {"~": "map", "items": [["path", "a.md"], ["title", "A"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "restamp", "fields": {"~": "map", "items": [["path", "a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "link_add", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "link_prune", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "desc_overwrite", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"], ["page", "b/a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "name_skip", "fields": {"~": "map", "items": [["path", "a b.md"], ["reason", "contains a space"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "symlink_skip", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "exclude_skip", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"], ["pattern", "it's"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "gitignore_skip", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "git_fence_unavailable", "fields": {"~": "map", "items": []}}}"#,
+        r#"{"name": "notice", "args": {"kind": "path_untrackable", "fields": {"~": "map", "items": [["path", "a.md"], ["source", ".gitignore"], ["line", 3], ["pattern", "*.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "merge_driver_unconfigured", "fields": {"~": "map", "items": []}}}"#,
+        r#"{"name": "notice", "args": {"kind": "page_merge_unmapped", "fields": {"~": "map", "items": []}}}"#,
+        r#"{"name": "notice", "args": {"kind": "write_skip", "fields": {"~": "map", "items": [["path", "a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "read_skip", "fields": {"~": "map", "items": [["path", "a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "frontmatter_malformed", "fields": {"~": "map", "items": [["path", "a.md"], ["reason", "no closing ---"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "index_truncated", "fields": {"~": "map", "items": [["path", "_index.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "index_markerless", "fields": {"~": "map", "items": [["path", "_index.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "settings_restore", "fields": {"~": "map", "items": [["path", ".wiki/settings.json"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "settings_warning", "fields": {"~": "map", "items": [["path", ".wiki/settings.json"], ["key", "k"], ["reason", "unknown key 'k'"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "cache_restore", "fields": {"~": "map", "items": [["path", ".wiki/cache"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "desc_missing", "fields": {"~": "map", "items": [["path", "a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "desc_long", "fields": {"~": "map", "items": [["path", "a.md"], ["length", 501]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "content_empty", "fields": {"~": "map", "items": [["path", "a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "crlf_notice", "fields": {"~": "map", "items": [["path", "a.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "content_control_character", "fields": {"~": "map", "items": [["path", "a.md"], ["line", 2], ["character", "U+0007"], ["count", 1]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "link_stale", "fields": {"~": "map", "items": [["path", "a.md"], ["target", "x"], ["canonical", "y/x"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "link_folder_missing", "fields": {"~": "map", "items": [["folder", "../ext"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "resolver_notice", "fields": {"~": "map", "items": [["text", "/w/a: inside the wiki at /w; using that root"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "page_adopt", "fields": {"~": "map", "items": [["path", "a.md"], ["title", ""]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "desc_overwrite", "fields": {"~": "map", "items": [["path", "_index.md"], ["target", "a"], ["label", "A"], ["page", null]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "frontmatter_malformed", "fields": {"~": "map", "items": [["path", "b.md"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "issue", "fields": {"~": "map", "items": []}}}"#,
+        r#"{"name": "notice", "args": {"kind": "restamp", "fields": {"~": "map", "items": []}}}"#,
+        r#"{"name": "notice", "args": {"kind": "restamp", "fields": {"~": "map", "items": [["path", "f.md"], ["line", 1]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "page_adopt", "fields": {"~": "map", "items": [["path", "a.md"], ["title", 1]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "desc_long", "fields": {"~": "map", "items": [["path", "a.md"], ["length", -1]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "restamp", "fields": {"~": "map", "items": [["path"]]}}}"#,
+        r#"{"name": "notice", "args": {"kind": "restamp", "fields": [["path", "f.md"]]}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":{"~": "tuple", "items": ["New index: a/_index.md (fill in its desc)", {"~": "map", "items": [["severity", "note"], ["kind", "index_create"], ["path", "a/_index.md"], ["text", "New index: a/_index.md (fill in its desc)"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["Adopted bare page: a.md (frontmatter added; title: seeded from its H1)", {"~": "map", "items": [["severity", "note"], ["kind", "page_adopt"], ["path", "a.md"], ["title", "A"], ["text", "Adopted bare page: a.md (frontmatter added; title: seeded from its H1)"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["Restamped a.md: edited since its updated: stamp", {"~": "map", "items": [["severity", "note"], ["kind", "restamp"], ["path", "a.md"], ["text", "Restamped a.md: edited since its updated: stamp"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["New link: [[a|A]] in _index.md", {"~": "map", "items": [["severity", "note"], ["kind", "link_add"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["text", "New link: [[a|A]] in _index.md"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["Pruned link: [[a|A]] from _index.md", {"~": "map", "items": [["severity", "note"], ["kind", "link_prune"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["text", "Pruned link: [[a|A]] from _index.md"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["Overwrote desc: [[a|A]] in _index.md (the page frontmatter desc wins; edit it in b/a.md)", {"~": "map", "items": [["severity", "note"], ["kind", "desc_overwrite"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["page", "b/a.md"], ["text", "Overwrote desc: [[a|A]] in _index.md (the page frontmatter desc wins; edit it in b/a.md)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Skipping a b.md: invalid name (contains a space)", {"~": "map", "items": [["severity", "note"], ["kind", "name_skip"], ["path", "a b.md"], ["reason", "contains a space"], ["text", "Skipping a b.md: invalid name (contains a space)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Link targets a symlink: [[a|A]] in _index.md (symlinked files are not indexed)", {"~": "map", "items": [["severity", "note"], ["kind", "symlink_skip"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["text", "Link targets a symlink: [[a|A]] in _index.md (symlinked files are not indexed)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Link targets an excluded path: [[a|A]] in _index.md (excluded by exclude.patterns \"it's\"; excluded paths are not indexed)", {"~": "map", "items": [["severity", "note"], ["kind", "exclude_skip"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["pattern", "it's"], ["text", "Link targets an excluded path: [[a|A]] in _index.md (excluded by exclude.patterns \"it's\"; excluded paths are not indexed)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Link targets a gitignored path: [[a|A]] in _index.md (gitignored paths are not indexed)", {"~": "map", "items": [["severity", "note"], ["kind", "gitignore_skip"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["text", "Link targets a gitignored path: [[a|A]] in _index.md (gitignored paths are not indexed)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Gitignore fence unavailable: `git check-ignore` failed inside the enclosing repository (is git installed?); indexing proceeds unfenced, so paths the repository ignores are adopted", {"~": "map", "items": [["severity", "note"], ["kind", "git_fence_unavailable"], ["text", "Gitignore fence unavailable: `git check-ignore` failed inside the enclosing repository (is git installed?); indexing proceeds unfenced, so paths the repository ignores are adopted"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: indexed, but this machine's git ignores it (.gitignore:3 '*.md'); its generated row ships where the file cannot, so every other clone reds on a broken link", {"~": "map", "items": [["severity", "note"], ["kind", "path_untrackable"], ["path", "a.md"], ["source", ".gitignore"], ["line", 3], ["pattern", "*.md"], ["text", "a.md: indexed, but this machine's git ignores it (.gitignore:3 '*.md'); its generated row ships where the file cannot, so every other clone reds on a broken link"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": [".gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)", {"~": "map", "items": [["severity", "note"], ["kind", "merge_driver_unconfigured"], ["text", ".gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": [".gitattributes maps _index.md files to merge=wiki but not the wiki's pages; run `wiki config` to map them (pages merge as plain text, and conflict on their updated: lines, until then)", {"~": "map", "items": [["severity", "note"], ["kind", "page_merge_unmapped"], ["text", ".gitattributes maps _index.md files to merge=wiki but not the wiki's pages; run `wiki config` to map them (pages merge as plain text, and conflict on their updated: lines, until then)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Skipping a.md: changed during update; re-run `wiki update`", {"~": "map", "items": [["severity", "note"], ["kind", "write_skip"], ["path", "a.md"], ["text", "Skipping a.md: changed during update; re-run `wiki update`"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Skipping a.md: unreadable, or not valid UTF-8", {"~": "map", "items": [["severity", "note"], ["kind", "read_skip"], ["path", "a.md"], ["text", "Skipping a.md: unreadable, or not valid UTF-8"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Malformed frontmatter (no closing ---) in a.md", {"~": "map", "items": [["severity", "note"], ["kind", "frontmatter_malformed"], ["path", "a.md"], ["reason", "no closing ---"], ["text", "Malformed frontmatter (no closing ---) in a.md"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Empty or truncated index (no frontmatter) in _index.md; restore it from git or delete it to rebuild", {"~": "map", "items": [["severity", "note"], ["kind", "index_truncated"], ["path", "_index.md"], ["text", "Empty or truncated index (no frontmatter) in _index.md; restore it from git or delete it to rebuild"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["_index.md is missing its *** delimiter; run `wiki update`", {"~": "map", "items": [["severity", "note"], ["kind", "index_markerless"], ["path", "_index.md"], ["text", "_index.md is missing its *** delimiter; run `wiki update`"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Restored missing .wiki/settings.json ({} -- all defaults)", {"~": "map", "items": [["severity", "note"], ["kind", "settings_restore"], ["path", ".wiki/settings.json"], ["text", "Restored missing .wiki/settings.json ({} -- all defaults)"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": [".wiki/settings.json: unknown key 'k'", {"~": "map", "items": [["severity", "note"], ["kind", "settings_warning"], ["path", ".wiki/settings.json"], ["key", "k"], ["reason", "unknown key 'k'"], ["text", ".wiki/settings.json: unknown key 'k'"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Recreated .wiki/cache/ (derived counts cache)", {"~": "map", "items": [["severity", "note"], ["kind", "cache_restore"], ["path", ".wiki/cache"], ["text", "Recreated .wiki/cache/ (derived counts cache)"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: Needs desc", {"~": "map", "items": [["severity", "note"], ["kind", "desc_missing"], ["path", "a.md"], ["text", "a.md: Needs desc"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: Desc is 501 chars; keep descs under 500", {"~": "map", "items": [["severity", "note"], ["kind", "desc_long"], ["path", "a.md"], ["length", 501], ["text", "a.md: Desc is 501 chars; keep descs under 500"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: Empty content", {"~": "map", "items": [["severity", "note"], ["kind", "content_empty"], ["path", "a.md"], ["text", "a.md: Empty content"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: CRLF line endings; update will normalize", {"~": "map", "items": [["severity", "note"], ["kind", "crlf_notice"], ["path", "a.md"], ["text", "a.md: CRLF line endings; update will normalize"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: Control character in content (line 2): U+0007", {"~": "map", "items": [["severity", "note"], ["kind", "content_control_character"], ["path", "a.md"], ["line", 2], ["character", "U+0007"], ["count", 1], ["text", "a.md: Control character in content (line 2): U+0007"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["a.md: Stale link [[x]] (use [[y/x]])", {"~": "map", "items": [["severity", "note"], ["kind", "link_stale"], ["path", "a.md"], ["target", "x"], ["canonical", "y/x"], ["text", "a.md: Stale link [[x]] (use [[y/x]])"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["links.external entry '../ext' names no folder on this machine; links into it are not checked", {"~": "map", "items": [["severity", "note"], ["kind", "link_folder_missing"], ["folder", "../ext"], ["text", "links.external entry '../ext' names no folder on this machine; links into it are not checked"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["/w/a: inside the wiki at /w; using that root", {"~": "map", "items": [["severity", "note"], ["kind", "resolver_notice"], ["text", "/w/a: inside the wiki at /w; using that root"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Adopted bare page: a.md (frontmatter added)", {"~": "map", "items": [["severity", "note"], ["kind", "page_adopt"], ["path", "a.md"], ["title", ""], ["text", "Adopted bare page: a.md (frontmatter added)"]]}, "INFO"]}}
+    {"returned":{"~": "tuple", "items": ["Overwrote desc: [[a|A]] in _index.md (the page frontmatter desc wins; edit it in a.md)", {"~": "map", "items": [["severity", "note"], ["kind", "desc_overwrite"], ["path", "_index.md"], ["target", "a"], ["label", "A"], ["text", "Overwrote desc: [[a|A]] in _index.md (the page frontmatter desc wins; edit it in a.md)"]]}, "WARNING"]}}
+    {"returned":{"~": "tuple", "items": ["Malformed frontmatter (no closing ---) in b.md", {"~": "map", "items": [["severity", "note"], ["kind", "frontmatter_malformed"], ["path", "b.md"], ["reason", "no closing ---"], ["text", "Malformed frontmatter (no closing ---) in b.md"]]}, "WARNING"]}}
+    {"invalid":"the argument for `kind` is not a kind of notice"}
+    {"invalid":"the argument for `path` is not a string"}
+    {"invalid":"the argument for `fields` is not the fields of the kind"}
+    {"invalid":"the argument for `title` is not a string or null"}
+    {"invalid":"the argument for `length` is not a count"}
+    {"invalid":"the argument for `fields` is not a mapping of strings"}
+    {"invalid":"the argument for `fields` is not a mapping of strings"}
     "#);
     Ok(())
 }

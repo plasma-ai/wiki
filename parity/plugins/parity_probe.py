@@ -53,6 +53,7 @@ import importlib
 import inspect
 import io
 import json
+import logging
 import os
 import pathlib
 import re
@@ -581,6 +582,43 @@ def yaml_constructs(value: str) -> Optional[str]:
     return None
 
 
+def notice(kind: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """Return the line, the row and the level v1 gives a notice of ``kind``.
+
+    The event of v1's class for the kind is made with the fields, as its
+    emitter makes it. The line is the event's description, the row the note
+    ``lint --json`` writes for it, and the level the name of the level v1
+    logs it at: the default of the kind's hook, or the event's own where the
+    kind has no hook, as the resolver's notice has none.
+
+    Raises:
+        ValueError: If ``kind`` names no kind of v1's.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    utils = importlib.import_module('wiki.cli.utils')
+    commands = importlib.import_module('wiki.cli.cmd.wiki')
+    classes = [*engine._NOTICE_HOOKS, utils.ResolverNoticeEvent]
+    # NOTE: an event's name is its class's, so an event made with no fields
+    #   names the kind
+    named: dict[str, Any] = {}
+    for cls in classes:
+        named[cls.__new__(cls).name.removesuffix('_EVENT').lower()] = cls
+    if kind not in named:
+        raise ValueError(f'{kind!r} names no kind of notice.')
+    event = named[kind](**fields)
+    hook = engine._NOTICE_HOOKS.get(named[kind])
+    if hook is None:
+        level = event.logging_level
+    else:
+        parameters = inspect.signature(getattr(engine.Wiki, hook)).parameters
+        level = parameters['logging_level'].default
+    row = commands._lint_document([], [event])['notes'][0]
+    return event.description, row, logging.getLevelName(level)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -633,6 +671,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'yaml_events': yaml_events,
     'yaml_resolve': yaml_resolve,
     'yaml_constructs': yaml_constructs,
+    'notice': notice,
 }
 
 

@@ -145,6 +145,14 @@ impl Int {
     }
 }
 
+impl From<usize> for Int {
+    fn from(value: usize) -> Self {
+        Self {
+            decimal: value.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for Int {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.decimal)

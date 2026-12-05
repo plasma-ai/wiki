@@ -769,6 +769,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "thiserror",
+ "wiki-pytext",
 ]
 
 [[package]]
