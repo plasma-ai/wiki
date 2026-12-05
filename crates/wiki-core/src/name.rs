@@ -18,6 +18,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::str;
 
+use wiki_format::Frontmatter;
 use wiki_format::ReadFieldError;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
@@ -301,12 +302,31 @@ pub fn root_name(root: &Path) -> Result<String, ReadRootNameError> {
         let index =
             RelativePath::new(INDEX).expect("an index's name should be a path below a root");
         let text = read::read_text(root, &index)?;
-        if let Some(frontmatter) = wiki_format::parse_index(&text, DELIMITER).frontmatter
-            && let Some(name) = frontmatter.name()?
-            && !name.is_empty()
-        {
-            return Ok(name);
-        }
+        let frontmatter = wiki_format::parse_index(&text, DELIMITER).frontmatter;
+        return root_name_from(root, frontmatter.as_ref());
+    }
+    root_name_from(root, None)
+}
+
+/// Returns the name of the wiki at `root` given `frontmatter`, the block of
+/// its index as read, or `None` where the index is not there or holds no
+/// block: the `name` the block gives, or else the name of its folder, as
+/// [`root_name`] reads it.
+///
+/// # Errors
+///
+/// Returns [`ReadRootNameError::Field`] where the block's `name` cannot be
+/// read, and [`ReadRootNameError::NotUtf8`] for a folder whose name is not
+/// UTF-8 where it is the name.
+pub(crate) fn root_name_from(
+    root: &Path,
+    frontmatter: Option<&Frontmatter>,
+) -> Result<String, ReadRootNameError> {
+    if let Some(frontmatter) = frontmatter
+        && let Some(name) = frontmatter.name()?
+        && !name.is_empty()
+    {
+        return Ok(name);
     }
     let folder = root.file_name().unwrap_or_default().as_bytes();
     str::from_utf8(folder)

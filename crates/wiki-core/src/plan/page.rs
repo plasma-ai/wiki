@@ -166,11 +166,11 @@ pub fn plan_page(
     let planned = finished(
         name,
         content,
+        Some(&read),
         repaired,
         Some(restamped),
         now,
         titles_required,
-        Vec::new(),
     )?;
     Ok(PagePlan {
         block: Some(read),
@@ -212,13 +212,7 @@ pub fn stage_pages(
     listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<Option<PageStage>>, PlanError> {
-    let pages: Vec<&RelativePath> = tree
-        .folders
-        .iter()
-        .flat_map(|folder| &folder.files)
-        .filter(|file| PurePath::new(file.as_str()).suffix() == PAGE_SUFFIX)
-        .collect();
-    let numbered: Vec<(usize, &RelativePath)> = pages.into_iter().enumerate().collect();
+    let numbered: Vec<(usize, &RelativePath)> = pages(tree).into_iter().enumerate().collect();
     parallel::map(&numbered, context, |&(number, path)| {
         stage_page(
             root,
@@ -229,6 +223,16 @@ pub fn stage_pages(
             listed,
         )
     })
+}
+
+/// Returns the pages of `tree`, the files whose suffix is `.md`, folder by
+/// folder in the walk's order: the n-th stands at `Position::Page(n)`.
+pub(super) fn pages(tree: &Tree) -> Vec<&RelativePath> {
+    tree.folders
+        .iter()
+        .flat_map(|folder| &folder.files)
+        .filter(|file| PurePath::new(file.as_str()).suffix() == PAGE_SUFFIX)
+        .collect()
 }
 
 /// Reads and plans the page `path` below `root`, which stands at
@@ -344,27 +348,31 @@ fn adopted(
         // The heading the page gains is not authored, so it seeds no title.
         None => content = format!("\n# {name}\n{content}"),
     }
-    let notices = vec![Notice::PageAdopt {
-        path: path.as_str().to_owned(),
-        title,
-    }];
-    finished(
+    let planned = finished(
         name,
         &content,
+        None,
         frontmatter,
         None,
         now,
         titles_required,
-        notices,
-    )
+    )?;
+    Ok(PagePlan {
+        notices: vec![Notice::PageAdopt {
+            path: path.as_str().to_owned(),
+            title,
+        }],
+        ..planned
+    })
 }
 
 /// Returns the plan of a page whose block `frontmatter` is planned and whose
 /// content is `content`: the placeholder title seeded where `titles_required`
 /// asks, and the first heading written from the title or the name.
 ///
-/// `restamped` is `frontmatter` with its `updated` stamp written as `now`,
-/// where the caller has written it.
+/// `read` is the block as read, where the page has one, and `restamped` is
+/// `frontmatter` with its `updated` stamp written as `now`, where the caller
+/// has written it.
 ///
 /// # Errors
 ///
@@ -373,17 +381,16 @@ fn adopted(
 fn finished(
     name: &str,
     content: &str,
+    read: Option<&Frontmatter>,
     mut frontmatter: Frontmatter,
     mut restamped: Option<Frontmatter>,
     now: &str,
     titles_required: bool,
-    notices: Vec<Notice>,
 ) -> Result<PagePlan, PlanPageError> {
     // The placeholder lands under the first name, and a write orders the
     // block, so the plan orders it too.
     if titles_required {
-        let seeded = frontmatter
-            .seed_title_placeholder()
+        let seeded = reused(read, frontmatter.seed_title_placeholder())
             .order()
             .strip_blank_lines();
         if seeded != frontmatter {
@@ -407,17 +414,27 @@ fn finished(
     let fields = child_fields(&text, Some(&frontmatter), Some(&written), now);
     Ok(PagePlan {
         text,
-        notices,
+        notices: Vec::new(),
         fields,
         block: None,
     })
+}
+
+/// Returns `seeded`, or `read` where that is the same text: a repair drops
+/// an unset title, which the seed of the placeholder writes back, and the
+/// block as read is composed already.
+pub(super) fn reused(read: Option<&Frontmatter>, seeded: Frontmatter) -> Frontmatter {
+    match read {
+        Some(read) if *read == seeded => read.clone(),
+        _ => seeded,
+    }
 }
 
 /// Returns the block `frontmatter` as a write leaves it, given `restamped`,
 /// the block with its `updated` stamp written: `restamped` where the strict
 /// reader accepts it, and else the block as it is written, which a write
 /// leaves so too. v1's `_as_written`.
-fn as_written(frontmatter: &Frontmatter, restamped: Frontmatter) -> Frontmatter {
+pub(super) fn as_written(frontmatter: &Frontmatter, restamped: Frontmatter) -> Frontmatter {
     if restamped.issues().is_empty() {
         restamped
     } else {
@@ -425,15 +442,15 @@ fn as_written(frontmatter: &Frontmatter, restamped: Frontmatter) -> Frontmatter 
     }
 }
 
-/// Returns what the index of a page's folder reads of the block of the
-/// page's planned text `text`, as v1's `_read_child_labels`, its desc
-/// propagation and `lint` read it.
+/// Returns what the index of a file's folder reads of the block of the
+/// file's planned text `text`, a page's or an index's, as v1's
+/// `_read_child_labels`, its desc propagation and `lint` read it.
 ///
 /// `planned` is the block the plan wrote, and `written` that block as a
 /// write leaves it, where the plan read it. Both are passed on, and nothing
 /// is composed again, where the block cut from `text` is the planned one,
 /// as it is but where a repair wrote a fence inside the block.
-fn child_fields(
+pub(super) fn child_fields(
     text: &str,
     planned: Option<&Frontmatter>,
     written: Option<&Frontmatter>,

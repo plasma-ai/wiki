@@ -42,15 +42,19 @@ _parser: Any = importlib.import_module('re._parser')
 #: the pools of a corpus: the frontmatter block of every Markdown file, the
 #: text of every index, and the text of every page, which a run reads only
 #: where it is asked to; the wiki's exclude patterns beside each path of its
-#: tree, in runs of :data:`TREE_RUN` paths; and the wiki's root on disk
-#: beside each folder a walk starts from, which a run snapshots, and writes
-#: for the fixture families, where a function walks a tree
+#: tree, in runs of :data:`TREE_RUN` paths; the wiki's root on disk beside
+#: each folder a walk starts from, which a run snapshots, and writes for the
+#: fixture families, where a function walks a tree; and, where a function
+#: plans a tree, those roots again beside a copy of each with no index
 BLOCKS = 'blocks'
 INDEXES = 'indexes'
 PAGES = 'pages'
 TREES = 'trees'
 ROOTS = 'roots'
-POOLS = (BLOCKS, INDEXES, PAGES, TREES, ROOTS)
+PLAN_ROOTS = 'plan roots'
+POOLS = (BLOCKS, INDEXES, PAGES, TREES, ROOTS, PLAN_ROOTS)
+#: the pools whose values are roots on disk, which a run snapshots
+ROOT_POOLS = (ROOTS, PLAN_ROOTS)
 #: the pools whose values are texts, which a pattern's draws may change
 TEXT_POOLS = (BLOCKS, INDEXES, PAGES)
 #: how many paths of a tree one value of :data:`TREES` holds
@@ -4012,6 +4016,9 @@ STAMP = Kind(name='stamp', draw=stamp, beside='format')
 PLANNED_PAGE = Kind(name='planned page', draw=planned_page, pool=BLOCKS, wider=PAGES)
 PAGE_PATH = Kind(name='page path', draw=page_path, fixed='page.md')
 PINNED = Kind(name='pinned instant', draw=pinned_instant, beside='zone')
+#: an instant ``WIKI_FREEZE_TIME`` may pin, for a run under the zone its
+#: wiki's settings name, which no draw knows
+RUN_INSTANT = Kind(name='run instant', draw=pinned_instant)
 PLAN_ZONE = Kind(
     name='plan zone',
     draw=plan_zone,
@@ -4078,6 +4085,15 @@ SCOPE = Kind(name='scope', draw=undrawn, beside='root')
 #: beside it, drawn from the tree on disk, a name a user types for an entry,
 #: the path of an entry as a walk spells it, and the target of a link row
 WIKI_ROOT = Kind(name='wiki root', draw=wiki_root, pool=ROOTS, cut=cut_wiki_root)
+#: a wiki's root on disk as :data:`ROOT` gives one, and a copy of each with
+#: every index deleted, which a plan builds again from the tree
+PLAN_ROOT = Kind(
+    name='plan root',
+    draw=undrawn,
+    pool=PLAN_ROOTS,
+    cut=cut_root,
+    whole=True,
+)
 ENTRY_NAME = Kind(name='entry name', draw=entry_name, beside='root')
 ENTRY_PATH = Kind(name='entry path', draw=entry_path, beside='root')
 LINK_TARGET = Kind(name='link target', draw=link_target, beside='root')
@@ -4372,6 +4388,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'zone': PLAN_ZONE,
         'titles_required': BOOLEAN,
     },
+    'plan': {'root': PLAN_ROOT, 'scope': SCOPE, 'instant': RUN_INSTANT},
     'conflict_marker_lines': {'text': CONFLICTED_PAGE},
     'conflicted': {'text': CONFLICTED_PAGE},
     'updated_stamp': {'text': PLANNED_PAGE},
@@ -4476,7 +4493,7 @@ UNPOOLED = frozenset({
 #: the functions that walk a tree on disk, each put to the cases of its pool
 #: alone: a drawn case would walk a tree the pool walks already, at the cost
 #: of a walk and a run of git each time
-UNDRAWN = frozenset({'walk', 'floor'})
+UNDRAWN = frozenset({'walk', 'floor', 'plan'})
 #: the functions that read a tree on disk and take drawn cases, each with
 #: how many a run draws at most: each case builds a wiki, and may walk its
 #: tree and run git

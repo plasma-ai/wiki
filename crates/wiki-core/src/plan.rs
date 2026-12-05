@@ -43,12 +43,23 @@ use wiki_format::RepairError;
 use wiki_pytext::unicode;
 
 use crate::context::Interrupted;
+use crate::name::ReadRootNameError;
 use crate::notice::Notice;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
+use crate::settings::ValidateNameError;
+use crate::walk::WalkError;
 
+mod index;
 mod page;
 
+pub use crate::plan::index::IndexDraft;
+pub use crate::plan::index::IndexStage;
+pub use crate::plan::index::finish;
+pub use crate::plan::index::judge;
+pub use crate::plan::index::plan;
+pub use crate::plan::index::stage_index_blocks;
+pub use crate::plan::index::stage_index_rows;
 pub use crate::plan::page::NONMAPPING;
 pub use crate::plan::page::PagePlan;
 pub use crate::plan::page::PageStage;
@@ -442,7 +453,34 @@ pub enum PlanError {
     /// The plan of a page failed.
     #[error(transparent)]
     Page(#[from] PlanPageError),
+    /// The plan of an index met a field whose first line holds no colon, in
+    /// its own block or in a block of a file it reads, where v1 raises
+    /// `IndexError`.
+    #[error(transparent)]
+    Index(PlanPageError),
+    /// The root's index gives no name, and the name of the root's folder is
+    /// not UTF-8.
+    #[error(transparent)]
+    RootName(ReadRootNameError),
+    /// The naming policy cannot judge the name of an entry.
+    #[error(transparent)]
+    Name(#[from] ValidateNameError),
+    /// The cause of a pruned row cannot be asked: the exclude block fails its
+    /// check, or git cannot be run.
+    #[error(transparent)]
+    Walk(WalkError),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<WalkError> for PlanError {
+    fn from(error: WalkError) -> Self {
+        match error {
+            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Walk(error),
+        }
+    }
 }
