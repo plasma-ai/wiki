@@ -796,10 +796,13 @@ full-text table, so a binary whose C code does not work leaves none.
   function that walks a tree on disk takes a root of the pool `roots`, which
   every run that compares it fills with the fixture families and the corpora's
   snapshots, and is named in `UNDRAWN`: it takes no drawn case, since each would
-  walk a tree and run git again. The harness compares two answers by their JSON
-  text, so an adapter writes a float with a float's spelling and an integer with
-  an integer's. A function that ports Python's own behavior, with no function of
-  v1 behind it, also gets its function in `OWN` of
+  walk a tree and run git again. A function that resolves a name below such a
+  root takes that root once and drawn cases besides, each a name drawn from the
+  tree on disk, and `DRAWN_ON_DISK` caps how many, since each may walk a tree
+  and run git too. The harness compares two answers by their JSON text, so an
+  adapter writes a float with a float's spelling and an integer with an
+  integer's. A function that ports Python's own behavior, with no function of v1
+  behind it, also gets its function in `OWN` of
   `parity/plugins/parity_probe.py`. `ProbeOutcome` holds three of the spec's
   four answers: a value returned, as a JSON value or, as `Written`, as the
   engine's own JSON text where a JSON value does not hold it; an exception
@@ -1177,6 +1180,36 @@ full-text table, so a binary whose C code does not work leaves none.
   as empty, as v1 walks it. The reads of a file (`wiki_core::read`) give v1's
   text, v1's line for bytes that are no UTF-8, and a file that is gone as gone
   where v1 tolerates it. The probe's `walk` and `page_text` hold both to v1's.
+  The listing takes the exclude patterns or the error of the block that holds
+  them, and the walk returns that error where it first tests an entry against a
+  pattern, which is where v1 first reads them, so a command that runs no
+  settings check, such as `read`, fails on a broken block only where v1 does.
+- **A path below a root is a `RelativePath`.** `wiki_core::RelativePath` is a
+  path as the walk spells it: names joined with `/`, none empty, `.` or `..`,
+  empty for the root. The walk takes its scope as one and gives its folders and
+  files as ones, a read takes its file as one, and a typed scope becomes one
+  where it is resolved, so every join onto a root joins a checked path.
+- **A typed name resolves through `wiki_core::name`.** `resolve_path` (what
+  `read` is given) and `resolve_folder` (a scope) port v1's resolution step for
+  step: the name is joined onto the root as `pathlib` joins it and resolved by
+  `realpath`, never `canonicalize`, and the file system is asked v1's `is_dir`,
+  `is_file`, `exists` and link questions in v1's order, since the answers follow
+  the volume's rules of case and normal form. A scope's names take the disk's
+  spelling where only the case differs, from the listing, and each folder on its
+  way down is tested as the walk tests one, by the same listing and fence. The
+  `.md` that `read` adds is added to the name as typed, never to the resolved
+  path, which may lead through a link of the same stem elsewhere. A scope whose
+  folder is not UTF-8, which only a link leads to, is refused as the walk
+  refuses such a name (D4). Where v1 catches a `ValueError` (`_is_scope`), the
+  engine treats each of its errors v1 raises as one alike, a broken exclude
+  block among them. `refuse_enclosing_wiki` and `refuse_enclosed_wiki` are v1's
+  two refusals of a scope inside or around another declared wiki, and
+  `path_to_name`, `link_target`, `target_page`, `links_by_stem`, `inside_root`
+  and `relpath` the names and links of a path. The probe's `resolve_path`,
+  `resolve_folder`, `path_to_name` and `target_page` hold them to v1's on every
+  root of the pool and on names drawn from each tree, on each host's own file
+  system; the Rust tests of `tests/it/name.rs` hold what those trees do not
+  show.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
