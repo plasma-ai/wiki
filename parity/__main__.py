@@ -2275,7 +2275,7 @@ def _probe(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         print(
             f'{_PROBE}: {label}: {count["files"]:,} files, {count["blocks"]:,}'
             f' blocks, {count["indexes"]:,} indexes{pages}, {count["unread"]:,}'
-            ' no text'
+            f' no text, {count["trees"]:,} paths of its tree'
         )
     for key in ('unheld', 'excused', 'unasked'):
         count = sum(tally[key] for tally in functions.values())

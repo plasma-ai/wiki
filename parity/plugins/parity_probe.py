@@ -10,9 +10,10 @@ names stands behind a second name, with the check of v1 that a repair
 breaks a block put to what it writes, and the repair stands behind the name
 :data:`REPAIRED` gives it a second time, as v1's planners check and write
 it. A function :data:`LOADED` names stands behind its name with the loader
-v1 composes a block with in the place of the parameter that takes one, and
+v1 composes a block with in the place of the parameter that takes one,
 one :data:`BYTED` names with the bytes of the list a request holds in the
-place of the parameter that takes bytes.
+place of the parameter that takes bytes, and one :data:`MATCHED` names as
+whether the regex it writes matches a text a request adds.
 
 With no option the script answers requests as a second engine's probe
 does. Each line of stdin is one request: an object of ``name`` and ``args``,
@@ -581,6 +582,40 @@ def yaml_constructs(value: str) -> Optional[str]:
     return None
 
 
+def exclusion_verdict(patterns: list[str], paths: list[str]) -> list[Optional[str]]:
+    """Return the pattern v1 names as excluding each path of ``paths``, or ``None``.
+
+    ``patterns`` are a wiki's ``exclude.patterns`` in their order, and each
+    path is relative to the wiki's root, as v1's walk spells it. v1's
+    lookups and its test of a path and its ancestors run on the patterns as
+    v1 compiles them, each with the regex ``translate`` writes, and with no
+    check of their form, which the settings check makes before.
+
+    Raises:
+        ValueError: If a path is not one a walk spells: v1 would read
+            another.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    translate = importlib.import_module('wiki.util.glob').translate
+    wiki = engine.Wiki(pathlib.Path('/'))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', FutureWarning)
+        compiled = [(pattern, re.compile(translate(pattern))) for pattern in patterns]
+    # NOTE: the policy is a cached property, which the instance holds under
+    #   its name once read; holding it there skips the settings it reads
+    wiki.__dict__['_exclude_policy'] = compiled
+    verdicts = []
+    for path in paths:
+        joined = wiki._root / path
+        if wiki._relpath(joined) != path:
+            raise ValueError(f'{path!r} is no path a walk spells.')
+        verdicts.append(wiki._excluded_by(joined))
+    return verdicts
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -633,6 +668,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'yaml_events': yaml_events,
     'yaml_resolve': yaml_resolve,
     'yaml_constructs': yaml_constructs,
+    'exclusion_verdict': exclusion_verdict,
 }
 
 
@@ -645,6 +681,11 @@ LOADED: Mapping[str, str] = {'_nested_too_deep': 'loader'}
 #: request states the bytes as a list of integers, which JSON holds, and a call
 #: is given the bytes
 BYTED: Mapping[str, str] = {'refusal': 'data'}
+
+#: v1's functions that return the text of a regex, each with the parameter a
+#: request adds: a call answers whether the regex matches the text that
+#: parameter gives from its start, as v1 matches a path with it (``re.match``)
+MATCHED: Mapping[str, str] = {'translate': 'path'}
 
 #: v1's writers of a block, each by the second name that stands for it with
 #: the check of what it writes: a call answers a list of the block written and
@@ -797,11 +838,12 @@ def _zone(key: str) -> Optional[dt.tzinfo]:
 def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
     """Return the function behind each name: Python's own, then v1's, then v1's writers checked.
 
-    A function of :data:`LOADED` is given its loader, and one of
-    :data:`BYTED` its bytes, where the file gives
-    the function. A writer of :data:`CHECKED` is checked where the file
-    gives it and the check, and the repair of :data:`REPAIRED` is planned
-    where the file gives it and every function of :data:`_PLANNED`.
+    A function of :data:`LOADED` is given its loader, one of :data:`BYTED`
+    its bytes, and one of :data:`MATCHED` answers whether the regex it
+    writes matches, where the file gives the function. A writer of
+    :data:`CHECKED` is checked where the file gives it and the check, and
+    the repair of :data:`REPAIRED` is planned where the file gives it and
+    every function of :data:`_PLANNED`.
 
     Raises:
         ValueError: If the file at ``path`` gives a name of :data:`OWN`, of
@@ -822,6 +864,9 @@ def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
     for name, parameter in BYTED.items():
         if name in functions:
             functions[name] = _byted(functions[name], parameter)
+    for name, parameter in MATCHED.items():
+        if name in functions:
+            functions[name] = _matched(functions[name], parameter)
     for name, writer in CHECKED.items():
         if (writer in functions) and (_CHECK in functions):
             functions[name] = _checked(functions[writer], functions[_CHECK])
@@ -874,6 +919,33 @@ def _byted(function: Callable[..., Any], parameter: str) -> Callable[..., Any]:
         return function(**{**bound.arguments, parameter: stated})
 
     return byted
+
+
+def _matched(function: Callable[..., str], parameter: str) -> Callable[..., bool]:
+    """Return whether the regex ``function`` writes matches the text of ``parameter``.
+
+    The function returned has the parameters of ``function`` and then
+    ``parameter``, and answers whether ``re.match`` finds the regex at the
+    start of that text.
+    """
+    signature = _signature(function)
+    added = inspect.Parameter(parameter, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    stated = signature.replace(parameters=[*signature.parameters.values(), added])
+
+    @functools.wraps(function)
+    def matched(*args: Any, **kwargs: Any) -> bool:
+        bound = stated.bind(*args, **kwargs)
+        given = dict(bound.arguments)
+        text = given.pop(parameter)
+        inner = inspect.BoundArguments(signature, given)  # type: ignore[arg-type]
+        regex = function(*inner.args, **inner.kwargs)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', FutureWarning)
+            return re.match(regex, text) is not None
+
+    # NOTE: `inspect` reads the signature set here ahead of the wrapped one
+    matched.__signature__ = stated  # type: ignore[attr-defined]
+    return matched
 
 
 def _checked(
