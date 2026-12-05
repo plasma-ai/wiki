@@ -42,8 +42,28 @@ _USAGE = re.compile(
     re.DOTALL,
 )
 _PARAMETER = b'Invalid value: '
+# the usage errors v1's parser prints with no frame: a value an option lacks,
+# and a value given to a flag
+_UNFRAMED = re.compile(
+    rb"\AError: (?P<message>Option '[^'\n]+' "
+    rb'(?:requires (?:an argument|[0-9]+ arguments)|does not take a value)\.)\n\Z'
+)
 # the lines that frame a usage error, in either layout
 _FRAMING = (b'Usage:', b"Try '", b'For more information')
+# the options that ask for a help page, the root's option that asks for the
+# version, and the argument that ends the options of a command line
+_HELP = ('--help', '-h')
+_VERSION = '--version'
+_END = '--'
+# the message of a usage error that names an option v1's parser refuses: one
+# it does not know, and a flag given a value
+_REFUSED_OPTION = re.compile(
+    rb'\ANo such option: (?P<unknown>\S+)(?: \(Possible options: [^\n]*\))?\Z'
+    rb"|\AOption '(?P<flag>[^'\n]+)' does not take a value\.\Z"
+)
+# the first line of a command's help page as v1 prints it: the command, and
+# the metavar of each argument it takes
+_USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.*)')
 # a refusal: one error line
 _REFUSAL = re.compile(rb'\AError: [^\n]+\n\Z')
 # the options of `match` that take a value
@@ -150,23 +170,31 @@ def library_text(command: Command, judge: Optional[Judge]) -> bool:
 
 
 def usage(command: Command, judge: Optional[Judge]) -> bool:
-    """Return whether the sides differ only in the parser's layout (D2).
+    """Return whether the sides differ only in the parser's layout or order (D2).
 
-    A help page keeps its exit code and its stream. A usage error keeps
+    A help page keeps its exit code and its stream, and so does the page a
+    run with no command prints as its usage error. A usage error keeps
     exit code 2, its stream and an empty stdout; a message wiki's own code
     raised keeps its line, and one the parser detected is the parser's.
+    Where the sides differ in the exit code too, the parsers read one
+    command line in another order (:func:`_reordered`).
     """
     first, second = command.first.outcome, command.second.outcome
+    if 'exit' in command.aspects:
+        return _reordered(command)
     if command.aspects == {'stdout'}:
-        shown = ('--help' in command.args) and (first.code == second.code == 0)
+        asked = any(option in command.args for option in _HELP)
+        shown = asked and (first.code == second.code == 0)
         return shown and first.stdout.startswith(b'Usage: ') and bool(second.stdout)
     if (command.aspects != {'stderr'}) or not (first.code == second.code == 2):
         return False
     if first.stdout or second.stdout:
         return False
-    error = _USAGE.match(first.stderr)
+    error = _USAGE.match(first.stderr) or _UNFRAMED.match(first.stderr)
+    # a run with no command prints the help page as its usage error
     if error is None:
-        return False
+        bare = command.args in ((), (_END,))
+        return bare and first.stderr.startswith(b'Usage: ') and bool(second.stderr)
     # leave the parser's own message to the second side's parser
     if not error['message'].startswith(_PARAMETER):
         return bool(second.stderr)
@@ -176,6 +204,43 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
         if line.strip() and not line.startswith(_FRAMING)
     ]
     return b''.join(lines) == _ERROR + error['message'] + b'\n'
+
+
+def _reordered(command: Command) -> bool:
+    """Return whether the two parsers read one command line in another order (D2).
+
+    v1's parser reads a whole command line before it acts on a help or the
+    version option, and checks for arguments a command does not take after
+    that; a second engine's acts on each argument as it reaches it. Three
+    shapes part the two, and the sides may differ there in the exit code
+    and both streams, and in nothing else:
+
+    - a help or the version option before an option v1 refuses, unknown
+      or a flag given a value, at one level of the command line: v1 exits
+      2 with the usage error, and the other side prints the page or the
+      version;
+    - an argument more than a command takes before its help option: v1
+      prints the help page, and the other side refuses the argument;
+    - ``--`` first, where v1 prints a help page or the version: v1 reads
+      the next argument as the command or as a root option, and the
+      other side refuses it.
+    """
+    if command.aspects - {'stdout', 'stderr', 'exit'}:
+        return False
+    first, second = command.first.outcome, command.second.outcome
+    args = list(command.args)
+    head = args[: args.index(_END)] if _END in args else args
+    if (first.code, second.code) == (2, 0):
+        if first.stdout or second.stderr or not second.stdout:
+            return False
+        return _answered(head, first.stderr, second.stdout)
+    if (first.code, second.code) != (0, 2):
+        return False
+    if first.stderr or second.stdout or not second.stderr:
+        return False
+    if args[:1] == [_END]:
+        return _separated(args[1:], first.stdout)
+    return _extra(head, first.stdout)
 
 
 def refusal(command: Command, judge: Optional[Judge]) -> bool:
@@ -449,3 +514,88 @@ def _tails(first: bytes, second: bytes, prefix: bytes) -> Optional[tuple[bytes, 
     if any((len(tail) < 2) or (tail.find(b'\n') != len(tail) - 1) for tail in tails):
         return None
     return tails[0][:-1], tails[1][:-1]
+
+
+def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
+    """Return whether a help or the version option comes before the option v1 refuses.
+
+    Args:
+        head: The arguments before any ``--``.
+        error: v1's stderr, a usage error.
+        shown: What the other side printed on stdout.
+
+    """
+    usage = _USAGE.match(error) or _UNFRAMED.match(error)
+    if usage is None:
+        return False
+    refused = _REFUSED_OPTION.match(usage['message'])
+    if refused is None:
+        return False
+    option = (refused['unknown'] or refused['flag']).decode('utf-8', 'surrogateescape')
+    # the argument that spells the refused option, alone or with its value
+    spelled = [
+        index
+        for index, arg in enumerate(head)
+        if (arg == option) or arg.startswith(f'{option}=')
+    ]
+    # the version is the root's option: no command stands before it
+    asked = [
+        index
+        for index, arg in enumerate(head)
+        if (arg in _HELP) or ((arg == _VERSION) and not _commanded(head[:index]))
+    ]
+    if (not spelled) or (not asked) or (asked[0] > spelled[0]):
+        return False
+    if _commanded(head[: asked[0]]) != _commanded(head[: spelled[0]]):
+        return False
+    if head[asked[0]] == _VERSION:
+        return _one_line(shown)
+    return True
+
+
+def _extra(head: Sequence[str], page: bytes) -> bool:
+    """Return whether a command is given more arguments than it takes before its help.
+
+    The arguments it takes are those the usage line of v1's help page
+    ``page`` names; one that takes any number takes no argument too many.
+    """
+    usage = _USAGE_LINE.match(page)
+    if (usage is None) or (not head):
+        return False
+    if usage['command'] != head[0].encode('utf-8', 'surrogateescape'):
+        return False
+    asked = [index for index, arg in enumerate(head) if arg in _HELP]
+    if not asked:
+        return False
+    given = head[1 : asked[0]]
+    if any(arg.startswith('-') for arg in given):
+        return False
+    taken = usage['taken'].split()
+    if any(name.endswith(b'...') for name in taken):
+        return False
+    return len(given) > len(taken)
+
+
+def _separated(rest: Sequence[str], shown: bytes) -> bool:
+    """Return whether v1 printed a help page or the version behind a first ``--``.
+
+    Args:
+        rest: The arguments behind the ``--``.
+        shown: What v1 printed on stdout.
+
+    """
+    if list(rest[:1]) == [_VERSION]:
+        return _one_line(shown)
+    head = rest[: rest.index(_END)] if _END in rest else rest
+    asked = any(arg in _HELP for arg in head)
+    return asked and shown.startswith(b'Usage: ')
+
+
+def _commanded(args: Sequence[str]) -> bool:
+    """Return whether ``args`` hold a command, as an argument that is no option."""
+    return any(not arg.startswith('-') for arg in args)
+
+
+def _one_line(text: bytes) -> bool:
+    """Return whether ``text`` is one line of text, as a version is."""
+    return (len(text) > 1) and (text.find(b'\n') == len(text) - 1)

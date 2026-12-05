@@ -682,6 +682,9 @@ def test_registry_command_proves_the_classifiers(
     assert reported == {
         'changed prefix',
         'changed parameter message',
+        'unknown option before help',
+        'help before an extra argument',
+        'separator before a command',
         'commented name',
         'rejected pattern',
         'supported construct',
