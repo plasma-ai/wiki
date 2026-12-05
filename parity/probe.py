@@ -51,7 +51,8 @@ CORPUS = 'corpus'
 TABLES = 'tables'
 GIVEN = 'given'
 UNSET = 'unset'
-SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN, UNSET)
+TZDATA = 'tzdata'
+SOURCES = (SUITE, GENERATED, CORPUS, TABLES, GIVEN, UNSET, TZDATA)
 
 # the hash seeds the reference side answers under: the first gives what is
 # expected, and with no second engine the second is compared with it
@@ -142,6 +143,12 @@ _ZONES = 'zones'
 # how many of the first drawn cases of a function that takes a zone are
 # asked again where `PYTHONTZPATH` is not set
 _UNSET = 1_000
+# how many cases of a function that takes a zone, at most, give the zone the
+# keys of the IANA database in turn on the zone files of the `tzdata` package,
+# which gives every key one case at least
+_TZDATA = 10_000
+# what prints the folder of the zone files of the `tzdata` package
+_PACKAGED = 'import importlib.resources as r; print(r.files("tzdata") / "zoneinfo")'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -875,7 +882,12 @@ def run(
     first drawn cases of a function that takes a zone and name no drawn
     file are asked again of two probes where ``PYTHONTZPATH`` is not set,
     as cases of :data:`UNSET`, which hold an engine's own search path to
-    the folders the interpreter is built with.
+    the folders the interpreter is built with. Then each key of the IANA
+    database is asked in turn, with the other arguments drawn, of two
+    probes where the variable names the zone files of the ``tzdata``
+    package the reference interpreter imports, as cases of
+    :data:`TZDATA`: that package holds slim files, whose transitions end
+    where the rule of the footer takes over.
 
     Args:
         reference: The v1 side.
@@ -928,6 +940,7 @@ def run(
     zones = work / _ZONES
     zones.mkdir()
     tzpath = os.pathsep.join((f'{zones}', _search_path(python)))
+    packaged = _packaged(python) if engine is not None else ''
     folder = work / reference.name
     scripted = {
         'python': python,
@@ -1125,6 +1138,40 @@ def run(
                     text=True,
                     kinds=kinds,
                     judge=judge,
+                    tally=tally,
+                )
+                found.extend(again)
+                shown.extend(shown_again)
+                # ask each key of the IANA database on the zone files of the
+                # tzdata package, which the judge then searches too
+                keyed = work / TZDATA / name
+                expecting_keyed = Probe(
+                    reference,
+                    work=keyed / reference.name,
+                    python=python,
+                    counterparts=behind,
+                    temp=temp,
+                    seed=_SEEDS[0],
+                    tzpath=packaged,
+                )
+                judge_keyed = None
+                if reference.judge:
+                    judge_keyed = Judge(reference.judge, env=expecting_keyed.env)
+                count = min(cases, _TZDATA)
+                cases_keyed = _keyed(name, kinds, seeds, count=count, seed=seed)
+                answering_keyed = Probe(
+                    engine,
+                    work=keyed / engine.name,
+                    temp=temp,
+                    tzpath=packaged,
+                )
+                again, shown_again = _compare(
+                    cases=cases_keyed,
+                    expecting=expecting_keyed,
+                    answering=answering_keyed,
+                    text=True,
+                    kinds=kinds,
+                    judge=judge_keyed,
                     tally=tally,
                 )
                 found.extend(again)
@@ -1717,6 +1764,28 @@ def _unset(
             yield dataclasses.replace(case, source=UNSET)
 
 
+def _keyed(
+    name: str,
+    kinds: Mapping[str, Kind],
+    known: Mapping[str, Sequence[Any]],
+    *,
+    count: int,
+    seed: int,
+) -> Iterator[Case]:
+    """Yield cases of ``name`` whose zone takes each key of the IANA database in turn, as cases of :data:`TZDATA`.
+
+    The other arguments are drawn, and there are ``count`` cases, or one
+    for each key where the keys are more.
+    """
+    generator = random.Random(f'{seed}/{name}/{TZDATA}')
+    keys = inputs.zone_keys()
+    zoned = [parameter for parameter, kind in kinds.items() if kind.zone_file]
+    for number in range(max(count, len(keys))):
+        given = dict.fromkeys(zoned, keys[number % len(keys)])
+        args = _drawn(generator, kinds, known, given)
+        yield Case(name=name, args=args, source=TZDATA, origin=f'draw {number}')
+
+
 def _pooled(
     name: str,
     kinds: Mapping[str, Kind],
@@ -1939,6 +2008,13 @@ def _search_path(python: pathlib.Path) -> str:
         encoding='utf-8',
         check=True,
     )
+    return found.stdout.strip()
+
+
+def _packaged(python: pathlib.Path) -> str:
+    """Return the folder of the zone files of the ``tzdata`` package the interpreter ``python`` imports."""
+    cmd = [f'{python}', '-c', _PACKAGED]
+    found = subprocess.run(cmd, capture_output=True, encoding='utf-8', check=True)
     return found.stdout.strip()
 
 

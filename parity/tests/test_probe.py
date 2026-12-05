@@ -101,8 +101,9 @@ __all__ = [
 # `TMPDIR` it answers under to, `zones` how it reads a zone file otherwise
 # (`footless`, a drawn one v1 reads with the rule of its footer cut; `refused`,
 # a drawn one not at all; `pathless`, any where `PYTHONTZPATH` is not set, on a
-# search path that holds none), and `exit` the code it ends with once it has
-# answered every request
+# search path that holds none; `early`, one of a key of the IANA database with
+# the rule of its footer cut before 2038), and `exit` the code it ends with
+# once it has answered every request
 _STANDIN = """
 import datetime, io, json, os, pathlib, sys, unicodedata, zoneinfo
 sys.path.insert(0, {plugins!r})
@@ -153,6 +154,20 @@ for line in sys.stdin.buffer:
         if settings['zones'] == 'refused':
             answer = {{'refused': f'the file {{zone!r}} is no zone the engine reads'}}
         elif 'returned' in answer:
+            if (data[4:5] != b'\\x00') and data.endswith(b'\\n'):
+                data = data[: data.rindex(b'\\n', 0, len(data) - 1)] + b'\\n\\n'
+            try:
+                tz = zoneinfo.ZoneInfo.from_file(io.BytesIO(data))
+                moment = datetime.datetime.fromtimestamp(request['args']['instant'], tz)
+                answer = {{'returned': moment.strftime(request['args']['format'])}}
+            except Exception:
+                pass
+    elif (settings['zones'] == 'early') and isinstance(zone, str) and not zone.startswith('Drawn/') and (request['args']['instant'] < 2 ** 31):
+        answer = parity_probe._answer(functions, request)
+        found = [pathlib.Path(folder, zone) for folder in zoneinfo.TZPATH]
+        found = [path for path in found if path.is_file()]
+        if found and (answer.get('returned') is not None):
+            data = found[0].read_bytes()
             if (data[4:5] != b'\\x00') and data.endswith(b'\\n'):
                 data = data[: data.rindex(b'\\n', 0, len(data) - 1)] + b'\\n\\n'
             try:
@@ -306,7 +321,10 @@ def _engine(
             cut, as a reader of zone files with a seeded bug would; ``refused``, a
             drawn one not at all; ``pathless``, any where ``PYTHONTZPATH``
             is not set, on a search path that holds none, as an engine whose
-            own search path is wrong would; empty for as v1 reads it.
+            own search path is wrong would; ``early``, one of a key of the
+            IANA database with the rule of its footer cut before 2038, as a
+            reader that takes every file to list its transitions to 2037
+            would; empty for as v1 reads it.
         code: The exit code of a run that answered every request.
 
     """
@@ -765,8 +783,13 @@ def test_refusal_is_excused_only_outside_the_supported_set(
 
 @_needs_git
 @pytest.mark.parametrize(
-    ('zones', 'shown'),
-    [('', ''), ('footless', probe.GENERATED), ('pathless', probe.UNSET)],
+    argnames=('zones', 'shown'),
+    argvalues=[
+        ('', ''),
+        ('footless', probe.GENERATED),
+        ('pathless', probe.UNSET),
+        ('early', probe.TZDATA),
+    ],
 )
 def test_zone_files_show_an_engine_that_reads_them_otherwise(
     tmp_path: pathlib.Path,
@@ -781,10 +804,13 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     from one folder, so an engine that reads them as v1 does, and refuses
     the ones v1 refuses for v1's reason, shows nothing;
     one that misses the rule after the last transition shows the drawn
-    cases of the files whose rule it misses; and one whose own search path
+    cases of the files whose rule it misses; one whose own search path
     holds no zone shows the cases asked again where ``PYTHONTZPATH`` is not
-    set, and no other. Each case that names a drawn file is counted under
-    the classes of the file, with whether v1 refuses it.
+    set, and no other; and one that misses the rule of a zone of the IANA
+    database before 2038 shows the cases asked on the slim files of the
+    ``tzdata`` package, since the host's files list each transition to
+    2037. Each case that names a drawn file is counted under the classes
+    of the file, with whether v1 refuses it.
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones=zones)
     result = probe.run(
@@ -803,6 +829,7 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     assert refused < sum(counts['cases'] for counts in files)
     assert tally['zone_files'][tzif.CLEAN]['refused'] == 0
     assert tally['cases'][probe.UNSET]
+    assert tally['cases'][probe.TZDATA] == len(inputs.zone_keys())
     assert {item.case.source for item in result.differences} == ({shown} - {''})
     for item in result.differences:
         if shown == probe.GENERATED:
