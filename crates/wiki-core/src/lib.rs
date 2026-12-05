@@ -13,6 +13,7 @@ pub mod git;
 pub mod glob;
 pub mod link;
 pub mod lint;
+pub mod matching;
 pub mod name;
 pub mod notice;
 pub mod parallel;
