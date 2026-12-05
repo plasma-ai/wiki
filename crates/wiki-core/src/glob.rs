@@ -341,17 +341,11 @@ impl Class {
         let mut chars = text.chars().peekable();
         let mut members = Vec::new();
         while let Some(first) = unescaped(&mut chars) {
-            if chars.next_if_eq(&'-').is_none() {
-                members.push(Member::Char(first));
-                continue;
-            }
-            match unescaped(&mut chars) {
-                Some(second) => members.push(Member::Range(first, second)),
-                None => {
-                    members.push(Member::Char(first));
-                    members.push(Member::Char('-'));
-                }
-            }
+            let last = chars.next_if_eq(&'-').and_then(|_| unescaped(&mut chars));
+            members.push(match last {
+                Some(last) => Member::Range(first, last),
+                None => Member::Char(first),
+            });
         }
         Self {
             negated,
@@ -600,17 +594,16 @@ fn skipped(text: &str, from: usize, count: usize) -> usize {
 /// Returns whether `atoms`, which open and end with [`Atom::Star`], match all
 /// of `text`.
 ///
-/// A mismatch goes back only to the last star, which takes one character
-/// more. A segment of a path holds no `/`, so a star takes any character
-/// there.
+/// A mismatch goes back to the last star, which takes one character more;
+/// the first atom is a star, so there is always one. A segment of a path
+/// holds no `/`, so a star takes any character there.
 fn starred(atoms: &[Atom], text: &str) -> bool {
-    let mut atom = 0;
-    let mut at = 0;
-    let mut star: Option<(usize, usize)> = None;
+    let mut star = (1, 0);
+    let (mut atom, mut at) = star;
     loop {
         match atoms.get(atom) {
             Some(Atom::Star) => {
-                star = Some((atom + 1, at));
+                star = (atom + 1, at);
                 atom += 1;
                 continue;
             }
@@ -626,14 +619,11 @@ fn starred(atoms: &[Atom], text: &str) -> bool {
             None if at == text.len() => return true,
             None => {}
         }
-        let Some((after, from)) = star else {
-            return false;
-        };
+        let (after, from) = star;
         let Some(c) = text[from..].chars().next() else {
             return false;
         };
-        star = Some((after, from + c.len_utf8()));
-        atom = after;
-        at = from + c.len_utf8();
+        star = (after, from + c.len_utf8());
+        (atom, at) = star;
     }
 }

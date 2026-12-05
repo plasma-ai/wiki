@@ -1475,6 +1475,9 @@ fn a_glob_answers_as_python_does() -> TestResult {
         r#"{"name": "translate", "args": {"pattern": "x", "path": "a\nb/x"}}"#,
         r#"{"name": "translate", "args": {"pattern": "[z-a]", "path": "q"}}"#,
         r#"{"name": "translate", "args": {"pattern": "[!]", "path": "[!]"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[ab-]", "path": "-"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "x[!z-a]", "path": "xq"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "a*b*c", "path": "ab"}}"#,
         r#"{"name": "literal", "args": {"pattern": "/a/b/"}}"#,
         r#"{"name": "literal", "args": {"pattern": "vendor/"}}"#,
         r#"{"name": "literal", "args": {"pattern": "*.tmp"}}"#,
@@ -1493,6 +1496,9 @@ fn a_glob_answers_as_python_does() -> TestResult {
     {"returned":false}
     {"returned":false}
     {"returned":true}
+    {"returned":true}
+    {"returned":true}
+    {"returned":false}
     {"returned":{"items":["a/b",false],"~":"tuple"}}
     {"returned":{"items":["vendor",true],"~":"tuple"}}
     {"returned":null}
