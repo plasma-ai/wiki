@@ -2891,9 +2891,11 @@ turns on something its arguments do not hold shows as a difference.
   so the function is listed without the parameter and a request states the other
   arguments alone. A function of v1 that takes bytes (`refusal`) stands behind
   its name given the bytes of the list of integers a request states them as,
-  which JSON holds. The script lists each name with its function and that
-  function's parameters, binds a recorded call to the request that makes it, and
-  cuts the frontmatter block from a file as v1 reads and splits it.
+  which JSON holds. A function of v1 that writes the text of a regex
+  (`translate`) stands behind its name as whether that regex matches a text a
+  request adds (Globs, below). The script lists each name with its function and
+  that function's parameters, binds a recorded call to the request that makes
+  it, and cuts the frontmatter block from a file as v1 reads and splits it.
 
 - **Patterns.** Python's `re` stands behind eight names of the reference side.
   `re_search`, `re_match`, `re_fullmatch`, `re_finditer`, `re_findall` and
@@ -3423,6 +3425,29 @@ turns on something its arguments do not hold shows as a difference.
   resolves to depends on the host's file system, which may fold case and normal
   forms, so on each host the engine is held to the interpreter there.
 
+- **Globs.** v1's globs of a wiki's exclude patterns stand behind three names.
+  An engine builds a glob as it likes, so no text of a regex is compared:
+  `translate` takes `pattern`, a glob, and `path`, and returns whether the regex
+  v1's `translate` writes for the glob matches the path, as `re.match` finds it,
+  which is how v1 matches a path with it. `literal` takes `pattern` and returns
+  v1's tuple of the text of a glob that holds no wildcard and whether it floats,
+  or null. `exclusion_verdict` takes `patterns`, a wiki's exclude patterns in
+  their order, and `paths`, paths relative to the wiki's root as a walk spells
+  them, and returns for each path the pattern v1's `_excluded_by` names, or
+  null: v1's lookups by text and its test of the path and each ancestor run on
+  the patterns as v1 compiles them, with no check of their form, which the
+  settings check makes before. A path that is no path a walk spells, with an
+  empty part or a `.` part, is a `ValueError`. A drawn glob holds segments,
+  `**`, wildcards, classes with `!`, a `]` first, ranges in order and reversed,
+  set operators and a `/`, a `[` with no `]`, the `[^` form v1 refuses, escapes,
+  names `re` reads as syntax, and white space at either end. A path drawn beside
+  a glob most often fills it: a few characters for each wildcard, a character a
+  class names and folders for a `**`, below folders where the glob floats; it
+  may also hold a newline, which `.` does not match, and, for `translate`, open
+  or end with a separator. A drawn list of patterns holds globs, globs with no
+  wildcard, now and then one listed twice, or some of the patterns a corpus
+  lists, and its paths fill them or are paths a corpus holds.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of
@@ -3499,16 +3524,22 @@ turns on something its arguments do not hold shows as a difference.
   the masks and the scans of `lint` do, or the lines of a file, as
   `extract_frontmatter` does, takes it in place of `indexes`; the full gate
   passes it (Gates), and any other run reads the indexes alone, a pool a
-  fraction the size. `--pages` with no `--corpora` exits 2. A kind may cut each
-  value of its pool into the parts its parameter takes, such as the lines of a
-  block or its fields: the parameter is then given every distinct part of the
-  pool once, with the file of the first value that holds it as its origin, and
-  the values a draw changes are the parts of the sample. A file that is no UTF-8
-  text is counted and gives nothing. The pools are read only when a function of
-  the run has such a parameter. A function with a row that is given no value of
-  a pool is a finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py`
-  names it as one that takes no block and no index: a row that states a block as
-  plain text fails the run and does not pass with no corpus case.
+  fraction the size. `trees` holds a case for each run of 1,000 paths below the
+  wiki root, folders, links and files below a folder whose name opens with a dot
+  among them, but none in a folder git keeps its own data in, in the order of a
+  walk that sorts each folder: the wiki's exclude patterns, as its settings list
+  them, beside the run. Such a value is a whole case, which gives every
+  parameter its argument (`whole`), so each corpus's patterns meet every path of
+  its tree. `--pages` with no `--corpora` exits 2. A kind may cut each value of
+  its pool into the parts its parameter takes, such as the lines of a block or
+  its fields: the parameter is then given every distinct part of the pool once,
+  with the file of the first value that holds it as its origin, and the values a
+  draw changes are the parts of the sample. A file that is no UTF-8 text is
+  counted and gives nothing. The pools are read only when a function of the run
+  has such a parameter. A function with a row that is given no value of a pool
+  is a finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as
+  one that takes no block and no index: a row that states a block as plain text
+  fails the run and does not pass with no corpus case.
 
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
   an object of a `name` and its `args`, and puts each request to both sides as a

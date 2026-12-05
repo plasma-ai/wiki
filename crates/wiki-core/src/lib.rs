@@ -4,6 +4,8 @@
 
 pub mod asset;
 mod context;
+pub mod exclusion;
+pub mod glob;
 mod path_error;
 pub mod search;
 pub mod skill;

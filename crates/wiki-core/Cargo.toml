@@ -13,7 +13,9 @@ workspace = true
 include_dir.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 thiserror.workspace = true
+wiki-pytext.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
