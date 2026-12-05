@@ -582,7 +582,6 @@ def yaml_constructs(value: str) -> Optional[str]:
     return None
 
 
-#: Python's own behavior, under the names a second engine's probe answers
 def exclusion_verdict(patterns: list[str], paths: list[str]) -> list[Optional[str]]:
     """Return the pattern v1 names as excluding each path of ``paths``, or ``None``.
 
@@ -617,6 +616,7 @@ def exclusion_verdict(patterns: list[str], paths: list[str]) -> list[Optional[st
     return verdicts
 
 
+#: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
     're_search': re_search,
