@@ -8,6 +8,11 @@
 //! file's text, a page's in the stage that plans the page and an index's in
 //! the stage that builds its rows, so `lint` reads no file a second time,
 //! and it reads the block the planner read, so it composes no text again.
+//! A guest wiki of `links.external` is judged once a run, and v1 emits its
+//! notices and raises its settings failure at the first file that reaches
+//! it, so a check returns the guests it reached beside its run, and the
+//! pass places each guest's notices and failure at the first file in v1's
+//! order that reached it.
 //! The command line renders the issues: an engine operation prints nothing.
 
 use wiki_format::Frontmatter;

@@ -82,7 +82,12 @@ impl Plan {
     /// The files are put in v1's order, the order of their positions,
     /// whatever order `files` gives them in, and their notices are joined in
     /// that order: every page's, then every index's, deepest folder first. A
-    /// page that is gone since the walk has no entry.
+    /// page that is gone since the walk has no entry. Each file has a
+    /// position of its own, since [`Self::kept`] finds a file by it.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, panics where two files of `files` share a position.
     pub fn new(now: String, mut files: Vec<Staged>) -> Self {
         files.sort_by_key(|file| file.position);
         debug_assert!(
@@ -147,7 +152,9 @@ impl Plan {
     }
 
     /// Returns each file whose text holds a merge conflict marker outside a
-    /// `no-lint` region, in v1's order. `update` refuses to write over one.
+    /// `no-lint` region, in the plan's order. `update` refuses to write over
+    /// one, and v1's refusal names the files sorted by code point, so its
+    /// caller sorts them.
     pub fn conflicted(&self) -> impl Iterator<Item = &RelativePath> {
         self.files
             .iter()
