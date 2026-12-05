@@ -72,6 +72,9 @@ python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR -
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
 
+# hold the narration table to v1 at the oracle commit
+python -m parity narration
+
 # hold the character tables of the Rust engine to the oracle's interpreter
 python -m parity tables [--write]
 
@@ -2677,6 +2680,48 @@ piece = true
   Each finding is one line that says what the map must state, with a text
   spelled as a row spells it. The command exits 0 when there is none, 1 when
   there is one, and 2 on a map it refuses.
+
+## Narration Table
+
+From the 2.0 switch a second engine writes only a command's product on stdout,
+and its narration (`Updated 3 files.`, `Installed wiki -> <path>.`) on stderr.
+`parity/narration.toml` is the narration table: each call site of v1 that writes
+to stdout, marked `product` or `narration`. The comparison of the switch maps
+v1's own streams by it, so the switch changes one route and no call site. A
+change that ports a command adds a row for each of its call sites.
+
+```toml
+[[site]]
+function = "wiki.cli.cmd.wiki.install._install"
+text = "f'Installed {skill.name} -> {dest}.'"
+command = "install"
+route = "narration"
+```
+
+- **Call sites.** `python -m parity narration` walks v1's sources as git holds
+  them at the oracle commit, as `formatmap` does. A call writes to stdout when
+  it is an `echo` or a `secho` (of `typer`, of `click`, or by its bare name)
+  that is not given `err=True`, a `print` given no `file` but `sys.stdout`, or a
+  `write` or `writelines` of `sys.stdout` or its buffer. An `err` that is not
+  plainly true may write to stdout, so it counts. The help page and the usage
+  errors that the parser prints are its own, not v1's call sites.
+- **Rows.** A row names the function that holds the call, as its qualified name;
+  the text it writes, as `ast.unparse` spells its positional arguments; the
+  command it writes for; and its route. Where one function writes one text at
+  several call sites, `occurrence` numbers them in source order, from 1.
+- **Commands.** A call site writes for the command its function, or a function
+  it is nested in, registers with the `command` decorator, or for the root
+  option whose `callback` its function is: `--version`. A call site of no
+  command has none.
+- **Checks.** Every call site of a ported command (Ported Commands) has a row,
+  and every row names a call site of v1, of the command the row names. A row of
+  a command that is not ported yet is held to its call site too. The command
+  exits 1 on a finding.
+- **Refusals.** A table is refused, with exit 2, when it holds a key other than
+  `site`, a row that is no table, a row that lacks a field or holds one other
+  than those above, a field of the wrong shape (`occurrence` is a whole number
+  from 1, and every other field a string), a route other than `product` and
+  `narration`, or one call site twice.
 
 ## Character Tables
 

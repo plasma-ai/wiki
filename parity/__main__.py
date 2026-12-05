@@ -16,6 +16,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity oracle ensure [--side NAME]
        python -m parity oracle check [--skip NAME]
        python -m parity formatmap
+       python -m parity narration
        python -m parity tables [--write]
        python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--requests FILE] [--every] --work DIR --out DIR
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
@@ -165,6 +166,12 @@ of the modules the format crate ports has a row, and so has every pattern
 text any module of v1 hands to ``re``. It exits 0 when the map covers v1, 1
 when it does not, and 2 on a map that breaks its rules.
 
+``narration`` holds the narration table to v1 at the oracle commit: every
+call site of v1 that writes to stdout for a ported command has a row that
+marks it as product or narration, and every row names such a call site. It
+exits 0 when the table holds, 1 when it does not, and 2 on a table that
+breaks its rules.
+
 ``tables`` holds the character tables of the Rust engine to the interpreter
 of the oracle side: the source file the engine compiles, and the file its
 tests hold its lookups to. It asks the interpreter what it makes of every
@@ -240,6 +247,7 @@ from . import (
     interpreters,
     kinds,
     merges,
+    narration,
     oracle,
     perturb,
     points,
@@ -286,8 +294,9 @@ interpreters, merges, gate, probe and contracts exit 0 when every result is the
 expected one, and 1 otherwise. A run that would compare nothing exits 2 with a
 message, before it snapshots anything or runs a test. oracle ensure exits 2 when it
 refuses a checkout or a venv, and oracle check exits 1 when a check fails.
-formatmap exits 1 when the format map does not cover v1, and tables exits 1
-when a character table is not what the oracle's interpreter answers. An error
+formatmap exits 1 when the format map does not cover v1, narration exits 1 when
+the narration table does not, and tables exits 1 when a character table is not
+what the oracle's interpreter answers. An error
 of the harness itself prints its traceback and exits 2.
 """
 # the folder of the CLI suite below the work folder, and its result file
@@ -318,6 +327,8 @@ _AT = 'at'
 _GATE = 'gate'
 # the command that holds the format map to v1
 _FORMATMAP = 'formatmap'
+# the command that holds the narration table to v1
+_NARRATION = 'narration'
 # the command that holds the character tables to the oracle's interpreter
 _TABLES = 'tables'
 # the command that compares single functions, its folder below the work
@@ -716,6 +727,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     summary = 'Hold the format map to v1 at the oracle commit.'
     commands.add_parser(_FORMATMAP, help=summary, description=summary)
+    summary = 'Hold the narration table to v1 at the oracle commit.'
+    commands.add_parser(_NARRATION, help=summary, description=summary)
     summary = "Hold the character tables to the oracle's interpreter."
     command = commands.add_parser(_TABLES, help=summary, description=summary)
     # write flag
@@ -892,6 +905,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _gate(parser, options)
     if options.command == _FORMATMAP:
         return _formatmap(parser)
+    if options.command == _NARRATION:
+        return _narration(parser)
     if options.command == _TABLES:
         return _tables(parser, options)
     if options.command == _PROBE:
@@ -2223,6 +2238,26 @@ def _formatmap(parser: argparse.ArgumentParser) -> int:
         print(f'{formatmap.PATH.name}: {len(findings)} findings on {account}')
         return 1
     print(f'{formatmap.PATH.name}: covers the {account} at {named.commit[:7]}')
+    return 0
+
+
+def _narration(parser: argparse.ArgumentParser) -> int:
+    """Hold the narration table to v1 and return the exit code."""
+    named = oracle.load()
+    try:
+        rows = narration.load()
+        commands = [ported.command(entry) for entry in ported.load()]
+    except ValueError as e:
+        parser.error(f'{e}')
+    sites = narration.walk(formatmap.sources(named))
+    findings = narration.check(sites, rows, commands=commands)
+    for finding in findings:
+        print(finding)
+    account = f'{len(rows)} rows for the {len(sites)} writes of v1 to stdout'
+    if findings:
+        print(f'{narration.PATH.name}: {len(findings)} findings on {account}')
+        return 1
+    print(f'{narration.PATH.name}: holds {account} at {named.commit[:7]}')
     return 0
 
 

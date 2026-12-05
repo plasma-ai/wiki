@@ -123,6 +123,9 @@ uv run --no-sync python -m parity oracle check
 # hold the format map (parity/format_map.toml) to v1 at the oracle commit
 uv run --no-sync python -m parity formatmap
 
+# hold the narration table (parity/narration.toml) to v1 at the oracle commit
+uv run --no-sync python -m parity narration
+
 # hold the character tables of wiki-pytext to the oracle's interpreter
 uv run --no-sync python -m parity tables
 
@@ -1206,6 +1209,14 @@ expression that hands it over, and so does a pattern that a method takes: no
 call on an instance is resolved by name, so the walk does not follow a method to
 its callers. Where a template hides a pattern the engine ports, extend the walk
 to follow it instead of giving the template a row.
+
+`python -m parity narration` holds `parity/narration.toml` to v1
+(`parity/narration.py`): each call site of v1 that writes to stdout, marked as a
+command's product or as narration, which 2.0 writes on stderr from the switch.
+It walks v1's sources at the oracle commit as `formatmap` does, and fails for a
+call site of a ported command with no row and for a row with no call site. A
+change that ports a command adds a row for each of its call sites, and a sync
+that moves or rewords one changes its row. The `suite` job runs it.
 
 `python -m parity tables` holds the character tables of the Rust engine to the
 oracle's interpreter (`parity/tables.py`, and Character Tables in the spec). It

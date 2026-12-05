@@ -163,6 +163,8 @@ jobs:
         run: >-
           uv run --no-sync python -m parity suite --engine rust
           --work "$RUNNER_TEMP/suite-work" --out "$RUNNER_TEMP/suite-out"
+      - name: Hold the narration table to v1
+        run: uv run --no-sync python -m parity narration
       - name: Run the command lines of the argv table against the binary
         run: >-
           uv run --no-sync python -m parity argv --engine rust
