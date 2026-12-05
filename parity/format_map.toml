@@ -1099,7 +1099,7 @@ note = "The pattern an exclude entry translates to, which the entry's glob stand
 [[pattern]]
 literal = '^\[\[.+?\|.+?\]\](?::\s*.*)?$'
 sites = ["wiki.core.wiki.Wiki._index_mangled_marker"]
-rust = "wiki_core"
+rust = "wiki_core::marker::LINK_ROW_SHAPE"
 probe = "LINK_ROW_SHAPE"
 operations = ["match"]
 
@@ -1113,7 +1113,7 @@ operations = ["finditer"]
 [[pattern]]
 literal = '^\[([^\]]+)\] (.+)$'
 sites = ["wiki.core.wiki.Wiki._parse_category"]
-rust = "wiki_core"
+rust = "wiki_core::map::CATEGORY_LABEL"
 probe = "CATEGORY_LABEL"
 operations = ["match"]
 

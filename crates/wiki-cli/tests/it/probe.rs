@@ -275,6 +275,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
     {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
     {"flags":"","name":"WORD","operations":["finditer"],"pattern":"\\S+","rust":"wiki_core::read::WORD"}
+    {"flags":"","name":"LINK_ROW_SHAPE","operations":["match"],"pattern":"^\\[\\[.+?\\|.+?\\]\\](?::\\s*.*)?$","rust":"wiki_core::marker::LINK_ROW_SHAPE"}
+    {"flags":"","name":"CATEGORY_LABEL","operations":["match"],"pattern":"^\\[([^\\]]+)\\] (.+)$","rust":"wiki_core::map::CATEGORY_LABEL"}
     "#);
     Ok(())
 }

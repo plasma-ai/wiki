@@ -27,6 +27,7 @@ mod cli;
 mod format;
 mod glob;
 mod link;
+mod map;
 mod name;
 mod notice;
 mod pytext;
@@ -285,6 +286,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(glob::PATTERNS)
         .chain(settings::PATTERNS)
         .chain(walk::PATTERNS)
+        .chain(map::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a

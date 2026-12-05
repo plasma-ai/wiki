@@ -9,6 +9,7 @@ mod git;
 mod glob;
 mod link;
 mod lint;
+mod map;
 mod name;
 mod notice;
 mod parallel;
