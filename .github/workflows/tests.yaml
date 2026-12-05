@@ -71,10 +71,49 @@ jobs:
         run: uv run --no-sync python -m parity oracle ensure
       - name: Run harness tests
         run: uv run --no-sync pytest parity
+  parity-replay:
+    name: parity-replay
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install harness test dependencies
+        run: uv sync --only-group parity
+      - name: Build the oracle checkout
+        run: uv run --no-sync python -m parity oracle ensure
       - name: Replay the calls of v1's tests through the harness
         run: >-
           uv run --no-sync python -m parity replay
           --work "$RUNNER_TEMP/replay-work" --out "$RUNNER_TEMP/replay-out"
+      - name: Keep the output of a failed run of the harness
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: parity-replay-out
+          path: ${{ runner.temp }}/replay-out
+          if-no-files-found: ignore
+  parity-fixtures:
+    name: parity-fixtures
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install harness test dependencies
+        run: uv sync --only-group parity
+      - name: Build the oracle checkout
+        run: uv run --no-sync python -m parity oracle ensure
       - name: Run the fixture families through the harness
         run: >-
           uv run --no-sync python -m parity fixtures --every
@@ -83,10 +122,8 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: parity-out
-          path: |
-            ${{ runner.temp }}/replay-out
-            ${{ runner.temp }}/fixtures-out
+          name: parity-fixtures-out
+          path: ${{ runner.temp }}/fixtures-out
           if-no-files-found: ignore
   perturbation:
     name: perturbation

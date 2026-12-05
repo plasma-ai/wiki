@@ -537,11 +537,12 @@ repository's to change, and it seeds two crates, `wiki-core` and `wiki-cli`.
 this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
-`on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `perturbation`,
-`suite`, `miri`, `nightly`, `differential`, `fuzz` and `issue` in `tests.yaml`;
-`contracts` and the build-id step of the `wheels` job in `build.yaml`; one block
-of entries after the template's in `clippy.toml`; its hooks and the top-level
-`exclude` in `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `parity-replay`,
+`parity-fixtures`, `perturbation`, `suite`, `miri`, `nightly`, `replay`,
+`differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and the build-id
+step of the `wheels` job in `build.yaml`; one block of entries after the
+template's in `clippy.toml`; its hooks and the top-level `exclude` in
+`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `needs` line of the `publish` job in `build.yaml`, which names
 `contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the
@@ -550,12 +551,12 @@ one: the `needs` line of the `publish` job in `build.yaml`, which names
 the seed renders after the core crate's line, so a table of more crates is
 sorted by name; and the stylesheet and icon-link settings of `docs/conf.py`. In
 `tests.yaml` each of the added jobs that runs on a pull request carries a guard
-that keeps it off the schedule and a dispatch, and the `nightly`, `differential`
-and `fuzz` jobs carry the opposite guard; no added job carries a YAML comment.
-The three other crates are the repository's own files. A seed file takes a
-change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. Wiki's own command line
-(below) changes these seed files besides: the module lists of `wiki-cli`'s
+that keeps it off the schedule and a dispatch, and the `nightly`, `replay`,
+`differential` and `fuzz` jobs carry the opposite guard; no added job carries a
+YAML comment. The three other crates are the repository's own files. A seed file
+takes a change only where no file of the repository's own can hold it, such as a
+`mod` line, an `#[expect]` or a field of the configuration. Wiki's own command
+line (below) changes these seed files besides: the module lists of `wiki-cli`'s
 `src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
 which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
 `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
@@ -1581,8 +1582,8 @@ the engine has one home in `parity/kinds.toml` (`parity/kinds.py`): a test whose
 replayed call shows the kind, or the perturbation. And a call that v1 runs on
 input outside the supported set is a finding unless the table drops its test
 under D3. A new v1 test or kind, and new input of a recorded call, therefore
-fails the `parity` job until the table or the list accounts for it. The inputs
-of a test that records no call are not judged.
+fails the `parity-replay` job until the table or the list accounts for it. The
+inputs of a test that records no call are not judged.
 
 `python -m parity fixtures` writes the fixture families (`parity/fixtures.py`)
 and runs each as a corpus: the stages of the matrix, then the family's own,
