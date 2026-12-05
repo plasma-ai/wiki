@@ -2767,12 +2767,8 @@ def test_corpus_case_checks_a_file_at_its_own_path() -> None:
     known = probe._seeds((), kinds, held, seed=0)
     pooled = list(probe._pooled('lint_file', kinds, known, held, seed=0))
     assert [(case.args['text'], case.origin) for case in pooled] == pool
-    assert [case.args['path'] for case in pooled] == [
-        '_index.md',
-        'a/_index.md',
-        'a/b.md',
-        'notes: c.md',
-    ]
+    paths = ['_index.md', 'a/_index.md', 'a/b.md', 'notes: c.md']
+    assert [case.args['path'] for case in pooled] == paths
     assert all(case.args['planned'] == case.args['text'] for case in pooled)
     assert all(case.args['format'] == inputs._DEFAULT_FORMAT for case in pooled)
     drawn = probe._generated('lint_file', kinds, known, count=200, seed=0)
