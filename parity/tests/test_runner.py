@@ -29,10 +29,13 @@ __all__ = [
     'test_continued_stage_runs_each_side_on_each_tree',
     'test_engine_takes_the_cases_of_the_ported_commands',
     'test_engine_with_cache_files_of_its_own_is_compared_in_them',
+    'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_write_outside_the_tree_is_reported',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
 ]
 
+# the names a second side keeps its two caches under
+_OWN = cache.Names(counts='word_counts.own.json', search='search.own.db')
 # a side that runs no wiki command and succeeds, for the tests that read
 # what the runner does around a command
 _IDLE = (sys.executable, '-c', 'pass')
@@ -43,6 +46,15 @@ result = subprocess.run(sys.argv[1:], capture_output=True)
 sys.stdout.buffer.write(result.stdout + b'more\\n')
 sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
+"""
+# a side that runs no wiki command and prints, on the stream its first argument
+# names, an error that names the path below its slot its second argument names
+_NAMING = """
+import os, pathlib, sys
+stream, relpath = sys.argv[1:3]
+path = pathlib.Path(os.environ['HOME']).parent / relpath
+line = f"Error: [Errno 13] Permission denied: '{path}'\\n"
+getattr(sys, stream).write(line)
 """
 # a side that writes one file into its home on every command
 _STRAY = 'stray'
@@ -247,6 +259,47 @@ def test_engine_with_cache_files_of_its_own_is_compared_in_them(
     assert held == ['.gitignore', 'search.own.db', 'word_counts.own.json']
     warm = set(os.listdir(plan.kept / 'query' / 'second' / folder))
     assert {'word_counts.json', 'word_counts.own.json'} <= warm
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('stream', 'folder', 'aspects'),
+    argvalues=[
+        ('stderr', '{root}/.wiki/cache', set()),
+        ('stdout', '{root}/.wiki/cache', {'stdout'}),
+        ('stderr', 'home/.wiki/cache', {'stderr'}),
+    ],
+    ids=['stderr', 'stdout', 'another folder'],
+)
+def test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    stream: str,
+    folder: str,
+    aspects: set[str],
+) -> None:
+    """An error that names the engine's own cache file reads as v1's that names v1's.
+
+    Each side prints the path of its write-ahead file of the search index
+    on every command, under its own name. On stderr, below the cache
+    folder of the wiki the command runs on, the engine's name reads as
+    v1's and the two agree. stdout is compared as printed, and so is a
+    path below another folder.
+    """
+    relpath = folder.format(root=f'tree/{corpus.root}')
+    sides = []
+    for name, caches in (('v1', cache.Names()), ('own', _OWN)):
+        printed = f'{relpath}/{caches.search}-wal'
+        argv = (sys.executable, '-c', _NAMING, stream, printed)
+        sides.append(side.Side(name=name, argv=argv, notice=False, caches=caches))
+    plan = runner.prepare(corpus, work=tmp_path / 'work')
+    result = runner.run(plan, sides, now=NOW, only=['full'])
+    found = {
+        difference.aspect
+        for difference in result.differences
+        if (difference.run == 'own') and (difference.aspect in ('stdout', 'stderr'))
+    }
+    assert found == aspects
 
 
 @_needs_git

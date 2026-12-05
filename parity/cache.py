@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import stat
 import tempfile
@@ -39,6 +40,9 @@ _SUFFIXES = ('', '-wal', '-shm')
 _ASIDE = '.parity-aside'
 # stands for a recorded mtime that equals the file's mtime on its own side
 _CURRENT = 'current'
+# the bytes a printed path stands between in a line: white space, quotes,
+# brackets and the marks that end a clause, as a class of a bytes pattern
+_EDGES = rb'\s\'"`()\[\]{}<>,;:'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,6 +127,44 @@ def foreign(names: Names, declared: Iterable[Names]) -> frozenset[str]:
     """
     others = {name for other in (Names(), *declared) for name in labels(other)}
     return frozenset(others - set(labels(names)))
+
+
+def printed(stream: bytes, names: Names, roots: Iterable[pathlib.Path]) -> bytes:
+    """Return ``stream`` with each cache file of a side named as v1 names it.
+
+    A side that keeps a cache under another name prints that name where v1
+    prints its own, as in an error that names the file. A name is replaced
+    where the stream prints the whole path of the file: the cache folder of
+    one of ``roots``, as given or with its links resolved, then the name,
+    with the start or end of the stream, or a byte a printed path stands
+    between, on either side of it. Any other text is left as it is, so a
+    path outside those folders, or one that names another file, still
+    differs from what v1 prints.
+
+    Args:
+        stream: The bytes the side printed.
+        names: The names of the side's two cache files.
+        roots: The roots of the wikis whose caches the command may name.
+
+    """
+    own = {
+        os.fsencode(name): os.fsencode(label)
+        for name, label in labels(names).items()
+        if name != label
+    }
+    folders = {
+        os.fsencode(folder / CACHE)
+        for root in roots
+        for folder in (root, pathlib.Path(os.path.realpath(root)))
+    }
+    if (not own) or (not folders):
+        return stream
+    places = b'|'.join(re.escape(folder) for folder in sorted(folders))
+    files = b'|'.join(re.escape(name) for name in sorted(own))
+    # a path that a byte other than an edge goes on from is another path
+    inner = b'[^' + _EDGES + b']'
+    text = b'(?<!' + inner + b')(' + places + b')/(' + files + b')(?!' + inner + b')'
+    return re.sub(text, lambda match: match[1] + b'/' + own[match[2]], stream)
 
 
 def seed(wiki: pathlib.Path, names: Names, declared: Iterable[Names]) -> bool:

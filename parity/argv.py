@@ -368,6 +368,7 @@ def _play(
             cwd=slot / _ROOT,
             env=env,
             notice=notice,
+            roots=[slot / _ROOT],
         )
         # the first side's stderr says whether the command read the clock
         if index == 0:
