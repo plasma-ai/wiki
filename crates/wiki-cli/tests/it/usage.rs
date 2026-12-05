@@ -20,6 +20,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Commands:
       install  Install the wiki skill for Claude Code and Codex.
+      map      Print a compact tree overview of the wiki.
       read     Return content for a named wiki entry.
 
     Options:
@@ -43,6 +44,54 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
       -h, --help
               Show this message and exit.
     ");
+    assert_snapshot!(sandbox.run(&["map", "--help"])?, @r#"
+    Print a compact tree overview of the wiki.
+
+    --stat sizes the dump instead of printing it -- the cheap probe before dumping a large wiki.
+
+    Usage: wiki map [OPTIONS] [NAME]
+
+    Arguments:
+      [NAME]
+              Restrict scope to named subtree (relative path).
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+
+          --depth <INTEGER>
+              Maximum tree depth (0 means top-level only).
+
+          --desc
+              Show descriptions from parent index.
+
+          --no-desc
+              Show descriptions from parent index.
+
+          --desc-limit <INTEGER>
+              Max characters per description (defaults to the map.desc_limit setting, else untruncated); -1 disables truncation.
+
+          --category <CATEGORY>
+              Comma-separated categories (empty string for uncategorized only).
+
+          --markdown
+              Show only markdown or non-markdown entries (folders always shown).
+
+          --no-markdown
+              Show only markdown or non-markdown entries (folders always shown).
+
+          --words
+              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.
+
+          --no-words
+              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.
+
+          --stat
+              Print a one-line size summary of the rendered tree (lines, chars, words) instead of the tree itself.
+
+      -h, --help
+              Show this message and exit.
+    "#);
     assert_snapshot!(sandbox.run(&["read", "--help"])?, @"
     Return content for a named wiki entry.
 
@@ -78,7 +127,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 #[test]
 fn short_help_prints_the_long_help_page() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for command in [&[][..], &["install"], &["read"], &["_probe"]] {
+    for command in [&[][..], &["install"], &["map"], &["read"], &["_probe"]] {
         let short = sandbox.run(&[command, &["-h"]].concat())?;
         let long = sandbox.run(&[command, &["--help"]].concat())?;
         assert_eq!(short.to_string(), long.to_string(), "{command:?}");
