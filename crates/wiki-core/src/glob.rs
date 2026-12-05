@@ -328,11 +328,14 @@ impl Class {
     ///
     /// The text is one v1 writes: a `]` in it can only open it, after a `^`
     /// where it opens with one, which `re` reads as a member while the set
-    /// is empty; it holds no unescaped `-` but between the ends of a range,
-    /// whose ends are in order; and each escape is a backslash before a
-    /// character that is no letter or digit, which `re` reads as that
-    /// character. So it holds no syntax `re` would refuse, and its end
-    /// stands where `re` meets the `]` that closes the class.
+    /// is empty; an unescaped `-` in it never ends it, and stands either
+    /// between the ends of a range, whose ends are in order, or right after
+    /// the `^` of a class that opened with `!` once a reversed range was
+    /// dropped from before it (`[b-a!-z]`), which `re` reads as a member;
+    /// and each escape is a backslash before a character that is no letter
+    /// or digit, which `re` reads as that character. So it holds no syntax
+    /// `re` would refuse, and its end stands where `re` meets the `]` that
+    /// closes the class.
     fn parse(text: &str, guarded: bool) -> Self {
         let (negated, text) = match text.strip_prefix('^') {
             Some(rest) => (true, rest),
