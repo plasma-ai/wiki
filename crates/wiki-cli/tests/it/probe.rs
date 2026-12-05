@@ -216,6 +216,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"stamp_instant","rust":"wiki_core::stamp::stamp_instant"}
     {"name":"settle_stamps","rust":"wiki_core::stamp::settle_stamps"}
     {"name":"last_write_stamped","rust":"wiki_core::stamp::last_write_stamped"}
+    {"name":"lint_file","rust":"wiki_core::lint::CheckedFile<'_>"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -2453,6 +2454,41 @@ fn a_conflict_scan_answers_as_v1_does() -> TestResult {
     {"returned":true}
     {"returned":{"match":[[[0,8],[0,7],[7,8]],[]]}}
     {"returned":{"match":null}}
+    "##);
+    Ok(())
+}
+
+/// Checks that the checks of one file answer as v1's do, under CPython
+/// 3.14.6: a page with a nested and a dangling region, a diff, a desc a
+/// comment cut, a missing title, a stamp that does not read and the two
+/// wrap mangles, one in the desc's lines; an index whose rows lack a period
+/// and whose content below the delimiter holds controls; a quoted LaTeX
+/// desc, a title that is a list and a stamp that is one; a block a strict
+/// reader rejects; a block a line of byte order marks opens, which raises
+/// v1's `IndexError`; a text whose carriage returns alone differ from the
+/// planned text; a final newline alone; and a block the planner refuses.
+#[test]
+fn a_file_lint_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "lint_file", "args": {"text": "---\nname: a\ndesc: a well-\n  known # cut\ncreated: soon\n---\n\n# A\n\nText\n- wrapped\n<!-- start: no-lint -->\n<!-- start: no-lint -->\n", "path": "notes/a.md", "planned": "---\nname: a\ndesc: a well-\n  known # cut\ncreated: soon\n---\n\n# A\n\nText\n- wrapped\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": true}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\nname: b\ndesc: ...\n---\n\n# B\n\n[[../_index|..]]: Up\n[[c|c]]: No period\n[[d|d]]: ...\n***\n\nNote \f here and \u0001 there.\n", "path": "b/_index.md", "planned": "---\nname: b\ndesc: ...\n---\n\n# B\n\n[[../_index|..]]: Up\n[[c|c]]: No period\n[[d|d]]: ...\n***\n\nNote \f here and \u0001 there.\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\nname: c\ndesc: \"\\frac{a}{b}.\"\ntitle: [x, y]\nupdated:\n  - 2026\n---\n\n# \u0001C\n\nA \u000b.\n", "path": "c.md", "planned": "---\nname: c\ndesc: \"\\frac{a}{b}.\"\ntitle: [x, y]\nupdated:\n  - 2026\n---\n\n# \u0001C\n\nA \u000b.\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\nname: d\ndesc: a: b\n---\n", "path": "d.md", "planned": "---\nname: d\ndesc: a: b\n---\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\n\ufeff\ufeff\ufeff\ndesc:\n  - a\n---\n", "path": "e.md", "planned": "---\n\ufeff\ufeff\ufeff\ndesc:\n  - a\n---\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\r\nname: f\r\ndesc: F.\r\n---\r\n", "path": "f.md", "planned": "---\nname: f\ndesc: F.\n---\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\nname: g\ndesc: G.\n---", "path": "g.md", "planned": "---\nname: g\ndesc: G.\n---\n", "refusal": null, "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+        r##"{"name": "lint_file", "args": {"text": "---\nname: h\ndesc: H.\ntags: [a,\n---\n", "path": "h.md", "planned": "---\nname: h\ndesc: H.\ntags: [a,\n---\n", "refusal": "its repair would break the YAML", "format": "%Y-%m-%dT%H:%M:%SZ", "titles_required": false}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "region_marker"], ["path", "notes/a.md"], ["text", "notes/a.md: Nested '<!-- start: no-lint -->' (line 13)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "region_marker"], ["path", "notes/a.md"], ["text", "notes/a.md: Dangling '<!-- start: no-lint -->' (line 12)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "requires_update"], ["path", "notes/a.md"], ["text", "notes/a.md: Requires update\n    @@ -9,5 +9,3 @@\n\n     Text\n     - wrapped\n    -<!-- start: no-lint -->\n    -<!-- start: no-lint -->"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "missing_period"], ["path", "notes/a.md"], ["text", "notes/a.md: Missing period in desc (the text after ' #' is a YAML comment; quote the value if it was meant as text)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "missing_title"], ["path", "notes/a.md"], ["text", "notes/a.md: Missing title (author a value)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "unparseable_stamp"], ["path", "notes/a.md"], ["field", "created"], ["value", "soon"], ["text", "notes/a.md: Unparseable created: stamp 'soon' (expected timestamp format '%Y-%m-%dT%H:%M:%SZ'; a changed timestamp.format needs existing stamps rewritten by hand)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "hyphen_dangle"], ["path", "notes/a.md"], ["line", 3], ["text", "notes/a.md: Hyphen dangle (line 3): the line break splits a hyphenated word; rejoin the wrapped line"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "wrapped_marker"], ["path", "notes/a.md"], ["line", 11], ["text", "notes/a.md: Wrapped list marker (line 11): the line reads as a list item; rejoin the wrapped line or open a real list after a blank line"]]}], []]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "missing_period"], ["path", "b/_index.md"], ["target", "c"], ["label", "c"], ["text", "b/_index.md: Missing period in [[c|c]]"]]}], [{"~": "map", "items": [["severity", "note"], ["kind", "desc_missing"], ["path", "b/_index.md"], ["text", "b/_index.md: Needs desc"]]}, {"~": "map", "items": [["severity", "note"], ["kind", "content_control_character"], ["path", "b/_index.md"], ["line", 13], ["character", "U+000C"], ["count", 2], ["text", "b/_index.md: Control character in content (line 13): U+000C, the first of 2"]]}]]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "unparseable_stamp"], ["path", "c.md"], ["field", "updated"], ["value", "- 2026"], ["text", "c.md: Unparseable updated: stamp '- 2026' (expected timestamp format '%Y-%m-%dT%H:%M:%SZ'; a changed timestamp.format needs existing stamps rewritten by hand)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "control_character"], ["path", "c.md"], ["field", "desc"], ["line", 3], ["characters", ["U+000C"]], ["text", "c.md: Control character in desc (line 3): U+000C (\\f); a backslash starts an escape inside double quotes, so write LaTeX in single quotes or a block scalar, or double each backslash"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "nonscalar_field"], ["path", "c.md"], ["field", "title"], ["line", 4], ["text", "c.md: Mapping or list in title (line 4): a strict reader finds no text there, so quote the value or write it as a >- block"]]}], [{"~": "map", "items": [["severity", "note"], ["kind", "content_control_character"], ["path", "c.md"], ["line", 11], ["character", "U+000B"], ["count", 1], ["text", "c.md: Control character in content (line 11): U+000B"]]}]]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "missing_period"], ["path", "d.md"], ["text", "d.md: Missing period in desc"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "invalid_yaml"], ["path", "d.md"], ["line", 3], ["reason", "mapping values are not allowed in this context"], ["text", "d.md: Invalid YAML frontmatter (line 3): mapping values are not allowed in this context; a strict reader drops the whole block, so quote or rewrite the value"]]}], []]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":[[], []]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "requires_update"], ["path", "g.md"], ["text", "g.md: Requires update (final newline differs)"]]}], []]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "malformed_frontmatter"], ["path", "h.md"], ["text", "h.md: Malformed frontmatter (its repair would break the YAML)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "invalid_yaml"], ["path", "h.md"], ["line", 4], ["reason", "did not find expected node content"], ["text", "h.md: Invalid YAML frontmatter (line 4): did not find expected node content; a strict reader drops the whole block, so quote or rewrite the value"]]}], []]}
     "##);
     Ok(())
 }

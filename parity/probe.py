@@ -1964,9 +1964,10 @@ def _pool_values(
     """Yield the arguments each value of a pool gives a case, with the file the value comes from.
 
     The parameter whose kind names the pool takes the value or its part,
-    every other parameter whose kind fixes its value takes that one, and one
-    whose kind copies the parameter it is drawn beside takes the value too.
-    A part that is a whole case gives every parameter its argument.
+    every other parameter whose kind fixes its value takes that one, one
+    whose kind copies the parameter it is drawn beside takes the value too,
+    and the one the kind locates the value by takes the path of its file. A
+    part that is a whole case gives every parameter its argument.
     """
     for taking, kind in kinds.items():
         fixed = {
@@ -1989,8 +1990,13 @@ def _pool_values(
                     given.add(spelled)
                 if kind.whole:
                     yield dict(part), origin
-                else:
-                    yield {**fixed, **dict.fromkeys(copied, part), taking: part}, origin
+                    continue
+                args = {**fixed, **dict.fromkeys(copied, part), taking: part}
+                if kind.located:
+                    # a text's origin is its corpus's label and its file's path
+                    # below the wiki's root, as `pools` writes it
+                    _, _, args[kind.located] = origin.partition(': ')
+                yield args, origin
 
 
 def _joined(

@@ -27,6 +27,7 @@ mod cli;
 mod format;
 mod glob;
 mod link;
+mod lint;
 mod map;
 mod name;
 mod notice;
@@ -278,6 +279,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(link::ENTRIES)
         .chain(plan::ENTRIES)
         .chain(stamp::ENTRIES)
+        .chain(lint::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints

@@ -1301,6 +1301,99 @@ def last_write_stamped(
         shutil.rmtree(root)
 
 
+def lint_file(
+    text: str,
+    path: str,
+    planned: str,
+    refusal: Optional[str],
+    format: str,
+    *,
+    titles_required: bool,
+) -> list[Any]:
+    """Return the issues and the notes of v1's checks of one file, as the rows ``lint --json`` writes.
+
+    ``text`` is written as the file at ``path`` below a wiki's root of its
+    own, which is removed once the file is checked, and read back as
+    ``lint`` reads it. The file is an index where its name is ``_index.md``
+    and a page otherwise. ``planned`` is the text ``update`` would write to
+    it, ``refusal`` the reason the planner keeps its block as written, or
+    ``None``, and the wiki's timestamp format is ``format`` and its titles
+    policy ``titles_required``, each given to the wiki as its settings
+    would give it. v1's helpers run in the order ``lint`` runs them on a
+    file: ``_lint_regions``, ``_diff``, ``_lint_unrepairable`` where the
+    file holds a block, the six checks of the block, ``_lint_link_desc`` on
+    each row of an index but its parent's, ``_lint_wrap_mangles`` and
+    ``_lint_content_controls``. The value lists the issues and then the
+    notes, each as ``_lint_document`` writes its row.
+
+    Raises:
+        IndexError: If a check meets a field whose first line holds no
+            colon.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    pages = importlib.import_module('wiki.core.format')
+    markdown = importlib.import_module('wiki.util.markdown')
+    commands = importlib.import_module('wiki.cli.cmd.wiki')
+    root = tempfile.mkdtemp()
+    try:
+        written = pathlib.Path(root, path)
+        written.parent.mkdir(parents=True, exist_ok=True)
+        written.write_bytes(text.encode('utf-8'))
+        wiki = engine.Wiki(root)
+        # NOTE: both policies are cached properties, so the wiki reads these
+        #   values where it would read its settings
+        wiki.__dict__['_timestamp_policy'] = {'format': format, 'zone': dt.UTC}
+        wiki.__dict__['_titles_required'] = titles_required
+        events: list[Any] = []
+        wiki.on_notice = lambda event, **fields: events.append(event)
+        # read the file and its masks as lint does
+        file = wiki._root / path
+        read = wiki._read_text(file)
+        masked = markdown.mask_code(read)
+        # check the regions and the diff
+        suppressed, issues = wiki._lint_regions(file, masked)
+        diff = wiki._diff(file, {file: planned}, current=read)
+        if diff:
+            issues.append(diff)
+        # check the block: lint checks an index's fields whatever it holds,
+        # and a page's only where it holds a block
+        index = file.name == engine.WIKI_INDEX
+        if index:
+            frontmatter, links, _ = pages.parse_index(
+                read,
+                delimiter=wiki.index_delimiter,
+            )
+        else:
+            frontmatter, _ = pages.parse_page(read)
+            links = []
+        if frontmatter:
+            malformed = {} if refusal is None else {file: refusal}
+            issues.extend(wiki._lint_unrepairable(file, malformed))
+        if index or frontmatter:
+            issues.extend(wiki._lint_desc(file, frontmatter))
+            issues.extend(wiki._lint_title(file, frontmatter))
+            issues.extend(wiki._lint_timestamps(file, frontmatter))
+            issues.extend(wiki._lint_frontmatter_yaml(file, frontmatter))
+            issues.extend(wiki._lint_field_controls(file, frontmatter))
+            issues.extend(wiki._lint_field_types(file, frontmatter))
+        # check the rows, the wrap and the content
+        for target, label, link_desc in links:
+            if label == '..':
+                continue
+            issues.extend(wiki._lint_link_desc(file, target, label, link_desc))
+        issues.extend(
+            wiki._lint_wrap_mangles(file, read, masked, suppressed, frontmatter)
+        )
+        wiki._lint_content_controls(file, read, frontmatter, suppressed)
+        document = commands._lint_document(issues, events)
+        return [document['issues'], document['notes']]
+    finally:
+        shutil.rmtree(root)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -1375,6 +1468,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'stamp_instant': stamp_instant,
     'settle_stamps': settle_stamps,
     'last_write_stamped': last_write_stamped,
+    'lint_file': lint_file,
 }
 
 

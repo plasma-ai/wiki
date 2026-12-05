@@ -3750,6 +3750,29 @@ turns on something its arguments do not hold shows as a difference.
   inside the years a file system holds; its nanoseconds are most often ones a
   read to the microsecond rounds at an edge.
 
+- **File checks.** v1's checks of one file stand behind `lint_file`, which takes
+  `text`, the text of a file; `path`, where the file is below a wiki's root, an
+  index where its name is `_index.md` and a page otherwise; `planned`, the text
+  `update` would write to it; `refusal`, the reason a planner keeps its block as
+  written, or null; and `format` and `titles_required`, the timestamp format and
+  the titles policy. Each side writes `text` as the file at `path` below a
+  wiki's root of its own, which it removes once the file is checked, reads it
+  back as `lint` reads a file, and gives the wiki the two policies as its
+  settings would. v1's helpers then run in the order `lint` runs them on a file:
+  `_lint_regions`, `_diff`, `_lint_unrepairable` where the file holds a block,
+  the six checks of the block, `_lint_link_desc` on each row of an index but its
+  parent's, `_lint_wrap_mangles` and `_lint_content_controls`. It returns the
+  issues and then the notes, each as `_lint_document` writes its row, or v1's
+  `IndexError` where a check meets a key line with no colon. `text` takes every
+  index of the corpora, and every page where the run reads them, with `path` the
+  file's own (`located`), `planned` the text itself and `format` v1's default; a
+  drawn one opens most often with a block of the fields each check tells apart,
+  a long desc now and then among them, above the rows of an index or a page's
+  heading, and ends with lines drawn as the masks read a page. A drawn `planned`
+  is the text, the text with its final newline or blank lines at its end
+  changed, or the text with its lines changed as the second sequence of a diff
+  is.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of
@@ -3834,16 +3857,18 @@ turns on something its arguments do not hold shows as a difference.
   parameter its argument (`whole`), so each corpus's patterns meet every path of
   its tree. `roots` holds a wiki's root beside each folder a walk starts from,
   as the Walk paragraph above states, and keeps the snapshot until the run ends.
-  `--pages` with no `--corpora` exits 2. A kind may cut each value of its pool
-  into the parts its parameter takes, such as the lines of a block or its
-  fields: the parameter is then given every distinct part of the pool once, with
-  the file of the first value that holds it as its origin, and the values a draw
-  changes are the parts of the sample. A file that is no UTF-8 text is counted
-  and gives nothing. The pools are read only when a function of the run has such
-  a parameter. A function with a row that is given no value of a pool is a
-  finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one
-  that takes no block and no index: a row that states a block as plain text
-  fails the run and does not pass with no corpus case.
+  `--pages` with no `--corpora` exits 2. A kind that takes a file's text may
+  name the parameter that takes the file's path below its wiki's root in such a
+  case (`located`). A kind may cut each value of its pool into the parts its
+  parameter takes, such as the lines of a block or its fields: the parameter is
+  then given every distinct part of the pool once, with the file of the first
+  value that holds it as its origin, and the values a draw changes are the parts
+  of the sample. A file that is no UTF-8 text is counted and gives nothing. The
+  pools are read only when a function of the run has such a parameter. A
+  function with a row that is given no value of a pool is a finding
+  (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
+  takes no block and no index: a row that states a block as plain text fails the
+  run and does not pass with no corpus case.
 
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
   an object of a `name` and its `args`, and puts each request to both sides as a
