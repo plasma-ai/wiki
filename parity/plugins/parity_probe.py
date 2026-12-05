@@ -768,13 +768,7 @@ def walk(root: str, scope: str) -> list[Any]:
     # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
     #   collects this module for its doctests without it
     engine = importlib.import_module('wiki.core.wiki')
-    wiki = engine.Wiki(root)
-    notices: list[str] = []
-
-    def unavailable(**fields: Any) -> None:
-        notices.append('git_fence_unavailable')
-
-    wiki.on_git_fence_unavailable = unavailable
+    wiki, notices = _noticed(engine, root)
     folders = []
     excluded = []
     for folder, pages in wiki._walk(wiki._root / scope):
@@ -816,6 +810,98 @@ def page_text(data: list[int]) -> list[Any]:
         return [wiki._current_text(page), wiki._has_crlf(page)]
     finally:
         shutil.rmtree(root)
+
+
+def resolve_path(root: str, name: str) -> list[Any]:
+    """Return the file v1's ``_resolve_path`` resolves ``name`` to below the wiki at ``root``.
+
+    The value lists the file, relative to the root, as v1's ``_relpath``
+    spells it, and the kind of each notice v1 emits, in its order: a miss
+    walks the tree, which may ask git for its fence. A path that is no UTF-8
+    is the list of its bytes.
+
+    Raises:
+        FileNotFoundError: If no entry answers to the name, with v1's text.
+        ValueError: If the name resolves outside the root, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki, notices = _noticed(engine, root)
+    path = wiki._resolve_path(name)
+    return [_spelled(wiki._relpath(path)), notices]
+
+
+def resolve_folder(root: str, name: str) -> list[Any]:
+    """Return the folder v1's ``_resolve_folder`` resolves the scope ``name`` to below the wiki at ``root``.
+
+    The value lists the folder, relative to the root, as v1's ``_relpath``
+    spells it; the text of the error ``_refuse_enclosing_wiki`` raises for
+    it, or ``None``, as ``update`` and ``lint`` refuse a scope next; and the
+    kind of each notice v1 emits, in its order. A path that is no UTF-8 is
+    the list of its bytes.
+
+    Raises:
+        FileNotFoundError: If no folder answers to the scope, with v1's text.
+        ValueError: If the scope resolves outside the root or into a folder
+            the walk takes out, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki, notices = _noticed(engine, root)
+    folder = wiki._resolve_folder(name)
+    try:
+        wiki._refuse_enclosing_wiki(folder)
+    except ValueError as error:
+        refusal = f'{error}'
+    else:
+        refusal = None
+    return [_spelled(wiki._relpath(folder)), refusal, notices]
+
+
+def path_to_name(root: str, path: str) -> list[Any]:
+    """Return v1's name of the entry ``path`` below the wiki at ``root``, its link target and whether it links by its stem.
+
+    ``path`` is spelled as a walk spells it, empty for the root. The value
+    lists what ``_path_to_name``, ``_link_target`` and ``_links_by_stem``
+    give for the entry; the root, which no row links, has the last two as
+    ``None``.
+
+    Raises:
+        PageDecodeError: If the root's index is no UTF-8, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki = engine.Wiki(root)
+    entry = wiki._root / path
+    if entry == wiki._root:
+        return [wiki._path_to_name(entry), None, None]
+    return [
+        wiki._path_to_name(entry),
+        wiki._link_target(entry),
+        wiki._links_by_stem(entry),
+    ]
+
+
+def target_page(root: str, target: str) -> Optional[str]:
+    """Return the page v1's ``_target_page`` finds for the link target ``target`` below the wiki at ``root``, or ``None``.
+
+    The page is written with ``<root>`` in place of the root, where the
+    path opens with it.
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki = engine.Wiki(root)
+    page = wiki._target_page(target)
+    if page is None:
+        return None
+    return _rooted(f'{page}', f'{wiki._root}')
 
 
 #: Python's own behavior, under the names a second engine's probe answers
@@ -876,6 +962,10 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'name_violation': name_violation,
     'walk': walk,
     'page_text': page_text,
+    'resolve_path': resolve_path,
+    'resolve_folder': resolve_folder,
+    'path_to_name': path_to_name,
+    'target_page': target_page,
 }
 
 
@@ -1331,6 +1421,18 @@ def _cause(engine: Any, wiki: Any, path: pathlib.Path) -> Optional[list[Any]]:
     if wiki._is_gitignored(path):
         return ['gitignore', None]
     raise ValueError(f'v1 takes out {path!r}, and no cause names why.')
+
+
+def _noticed(engine: Any, root: str) -> tuple[Any, list[str]]:
+    """Return v1's wiki at ``root``, and the list the kind of each fence notice it emits is added to."""
+    wiki = engine.Wiki(root)
+    notices: list[str] = []
+
+    def unavailable(**fields: Any) -> None:
+        notices.append('git_fence_unavailable')
+
+    wiki.on_git_fence_unavailable = unavailable
+    return wiki, notices
 
 
 def _rooted(resolved: str, real: str) -> str:

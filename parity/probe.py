@@ -33,7 +33,7 @@ import shutil
 import string
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from . import fixtures, formatmap, inputs, replay, side, snapshot, tables, tzif
 from .classify import Judge
@@ -154,17 +154,45 @@ _PACKAGED = 'import importlib.resources as r; print(r.files("tzdata") / "zoneinf
 _FAMILIES = 'families'
 # the folder of a run that holds the walk's own trees
 _TREES = 'trees'
-# the walk's own trees, each the files below a wiki's root by path, which no
-# fixture family holds: a folder whose index is spelled in another case,
-# which a file system that folds case reads as its index and one that keeps
-# case as a page. v1's commands on it differ under two hash seeds where case
-# folds, so it is no family
-_WALKED: Mapping[str, Mapping[str, bytes]] = {
+# the probe's own trees, each the files and links below a wiki's root by
+# path, which no fixture family holds. One has a folder whose index is
+# spelled in another case, which a file system that folds case reads as its
+# index and one that keeps case as a page; v1's commands on it differ under
+# two hash seeds where case folds, so it is no family. The other has the
+# names a typed name resolves among: pages whose names hold a dot, a page
+# beside a folder of its stem, the same leaf in two folders and in one, a
+# link of a page's stem to another folder, to a file and to nothing, a
+# folder an exclude pattern takes out, a folder that opens with a dot, and
+# a wiki declared below the root
+_WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
     'folded': {
         '.wiki/settings.json': b'{}\n',
         '_index.md': b'',
         'area/_Index.md': b'',
         'area/page.md': b'',
+    },
+    'named': {
+        '.wiki/settings.json': b'{"exclude": {"patterns": ["drafts/"]}}\n',
+        '_index.md': b'---\nname: Named\n---\n',
+        'app.config.md': b'',
+        'v1.2.md': b'',
+        'team.md': b'',
+        'team/_index.md': b'',
+        'team/eng/oncall.md': b'',
+        'team/eng/Guide.md': b'',
+        'docs/guide.md': b'',
+        'docs/oncall.md.md': b'',
+        'same/real/_index.md': b'',
+        'same/note.md': b'',
+        'same/note': fixtures.Link('real'),
+        'same/file.md': b'',
+        'same/file': fixtures.Link('../app.config.md'),
+        'same/gone.md': b'',
+        'same/gone': fixtures.Link('missing'),
+        'drafts/page.md': b'',
+        '.hidden/page.md': b'',
+        'inner/.wiki/settings.json': b'{}\n',
+        'inner/area/page.md': b'',
     },
 }
 # the folder below a root that a walk is put to as one that is not there
@@ -1094,7 +1122,10 @@ def run(
             root = work / _TREES / label
             for relative, data in files.items():
                 (root / relative).parent.mkdir(parents=True, exist_ok=True)
-                (root / relative).write_bytes(data)
+                if isinstance(data, fixtures.Link):
+                    (root / relative).symlink_to(data.target)
+                else:
+                    (root / relative).write_bytes(data)
             held[inputs.ROOTS].extend(_roots(label, root, levels=None))
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
@@ -1167,6 +1198,7 @@ def run(
         elif name in known:
             seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
             drawn_count = 0 if name in inputs.UNDRAWN else cases
+            drawn_count = min(drawn_count, inputs.DRAWN_ON_DISK.get(name, drawn_count))
             stream = itertools.chain(
                 recorded.get(name, ()),
                 _generated(

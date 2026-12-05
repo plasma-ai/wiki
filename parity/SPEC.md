@@ -3508,17 +3508,47 @@ turns on something its arguments do not hold shows as a difference.
   reads a tree and runs git, so `walk` is put to the cases of its pool alone
   (`UNDRAWN` of `parity/inputs.py`): `roots`, which every run that compares it
   fills with the fixture families the file system holds (Fixture Families) and
-  with a tree of the walk's own, a folder whose index is spelled `_Index.md`,
-  which a file system that folds case reads as its index (v1's commands on it
-  differ under two hash seeds there, so it is no family), each root beside each
-  folder of it and a folder that is not there, and with `--corpora` with each
-  corpus's snapshot, its root beside each folder of the first level. Those trees
-  are removed when the run ends. An engine refuses a tree that holds a name it
-  would manage that is no UTF-8 (D4), which no tree of the pool holds.
-  `page_text` takes `data`, bytes, which each side writes as a page below a
-  wiki's root of its own, and returns the page's text as v1's `_current_text`
-  reads it and whether its bytes hold a carriage return (`_has_crlf`), or v1's
-  `PageDecodeError` with its text.
+  with the probe's own trees (the next paragraph names the second): a folder
+  whose index is spelled `_Index.md`, which a file system that folds case reads
+  as its index (v1's commands on it differ under two hash seeds there, so it is
+  no family), each root beside each folder of it and a folder that is not there,
+  and with `--corpora` with each corpus's snapshot, its root beside each folder
+  of the first level. Those trees are removed when the run ends. An engine
+  refuses a tree that holds a name it would manage that is no UTF-8 (D4), which
+  no tree of the pool holds. `page_text` takes `data`, bytes, which each side
+  writes as a page below a wiki's root of its own, and returns the page's text
+  as v1's `_current_text` reads it and whether its bytes hold a carriage return
+  (`_has_crlf`), or v1's `PageDecodeError` with its text.
+
+- **Names.** v1's resolution of a typed name stands behind four functions, each
+  of which takes `root`, a wiki's root on disk from the pool `roots`, and a
+  second argument drawn beside it from the tree on disk below that root, which
+  the draw lists once, links unfollowed and git's own folder left out.
+  `resolve_path` takes `name`, a name `read` is given, and returns the file
+  `_resolve_path` resolves it to, relative to the root as `_relpath` spells it,
+  and the kind of each notice v1 emits; `resolve_folder` takes `name`, a scope,
+  and returns the folder `_resolve_folder` resolves it to, the text of the error
+  `_refuse_enclosing_wiki` then raises for it or null, and the notices' kinds.
+  Either fails with v1's `FileNotFoundError` or `ValueError` and its text. A
+  drawn `name` is most often an entry of the tree, a link and one a dot, a
+  pattern or the fence takes out among them, changed up to twice as a user types
+  one: another case, the decomposed form, a `/` at its end, `./` before it, a
+  `..` part, `.md` added or taken off, its last name alone, the root's folder
+  name before it, a missing name, or the root's path before it; the rest name no
+  entry. `path_to_name` takes `path`, an entry as a walk spells it or the root,
+  and returns `_path_to_name`, `_link_target` and `_links_by_stem` of it, the
+  last two null for the root; `target_page` takes `target`, most often an entry
+  with `.md` taken off, as a row spells a page, and returns the page
+  `_target_page` finds, with `<root>` for the root, or null. Each case builds a
+  wiki and may walk its tree and run git, so a run draws at most `DRAWN_ON_DISK`
+  of `parity/inputs.py` of each, and takes each root of its pool once besides.
+  The probe's second tree of its own holds the names these resolve among: pages
+  whose names hold a dot, a page beside a folder of its stem, one leaf in two
+  folders, links of a page's stem to a folder, to a file and to nothing, a
+  folder an exclude pattern takes out, one that opens with a dot, and a wiki
+  declared below the root. The answers follow the file system's rules of case
+  and normal form, so a run on macOS and one on Linux each hold the engine to v1
+  on their own host.
 
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package

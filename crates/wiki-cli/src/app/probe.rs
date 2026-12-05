@@ -25,6 +25,7 @@ use crate::config::Config;
 mod cli;
 mod format;
 mod glob;
+mod name;
 mod notice;
 mod pytext;
 mod request;
@@ -141,6 +142,9 @@ enum PythonException {
     /// `OSError` itself, for an error of the system that Python gives no
     /// subclass of its own, such as a loop of links.
     OSError,
+    /// `FileNotFoundError`, which v1 raises for a name no entry or no
+    /// folder of a wiki answers to.
+    FileNotFoundError,
 }
 
 impl PythonException {
@@ -156,6 +160,7 @@ impl PythonException {
             Self::PermissionError => "PermissionError",
             Self::NotADirectoryError => "NotADirectoryError",
             Self::OSError => "OSError",
+            Self::FileNotFoundError => "FileNotFoundError",
         }
     }
 
@@ -259,6 +264,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(notice::ENTRIES)
         .chain(settings::ENTRIES)
         .chain(walk::ENTRIES)
+        .chain(name::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints

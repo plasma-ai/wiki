@@ -183,7 +183,7 @@ fn texts(paths: &[RelativePath]) -> Vec<&str> {
 
 /// Returns a path as an answer spells it: its text, or the list of its
 /// bytes where it is not UTF-8.
-fn spelled(path: &[u8]) -> Value {
+pub(in crate::app::probe) fn spelled(path: &[u8]) -> Value {
     str::from_utf8(path).map_or_else(|_| json!(path), Value::from)
 }
 

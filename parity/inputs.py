@@ -20,10 +20,12 @@ import functools
 import importlib
 import json
 import math
+import os
 import pathlib
 import random
 import re
 import struct
+import unicodedata
 import warnings
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from typing import Any, Optional
@@ -469,6 +471,13 @@ _TREE_MISSING = ('missing', 'c', 'a.md')
 _TREE_ENTRIES = 7
 _TARGET_PARTS = 3
 _TREE_PATH_PARTS = 5
+# the names a user types that name no entry of a tree: blank ones, the root
+# by a dot, folders above it, and absolute paths; the name that replaces an
+# entry's last part, or goes below it, where the name is to be missing; and
+# how many changes a drawn name takes at most
+_ENTRY_ODD = ('', ' ', '\t', '.', './', '..', '../', '/', '//', '/usr', '../outside.md')
+_ENTRY_MISSING = 'no such entry'
+_ENTRY_CHANGES = 2
 # the pieces of a drawn glob: its wildcards; classes of fnmatch's form, with
 # `!`, a `]` first, ranges in order and reversed, set operators, a `/`, a `[`
 # with no `]` and the `[^` form v1 refuses; the characters a drawn class
@@ -2692,6 +2701,70 @@ def cut_root(value: str) -> list[dict[str, Any]]:
     return [json.loads(value)]
 
 
+def cut_wiki_root(value: str) -> list[str]:
+    """Return the part a value of :data:`ROOTS` gives a function that takes a wiki's root alone: the root."""
+    return [json.loads(value)['root']]
+
+
+def wiki_root(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a wiki's root on disk: one of those the pool of roots holds."""
+    return generator.choice(known)
+
+
+def entry_name(generator: random.Random, known: Sequence[Any], root: str) -> str:
+    """Draw a name a user types for an entry below the wiki's root ``root``, written beside it.
+
+    Most name an entry of the tree on disk, a link among them and one a
+    dot, a pattern or the fence takes out, and change it up to twice: a
+    name of it in another case, the decomposed normal form, a ``/`` at its
+    end, ``./`` before it, a ``..`` part inside or before it, ``.md`` added
+    or taken off, its last name alone, the name of the root's own folder
+    before it, a missing name in place of its last or below it, or the
+    root's path before it. The rest name no entry: a blank name, the root
+    by a dot, the folder above it, or an absolute path.
+    """
+    entries = _entries(root)
+    if (not entries) or (generator.random() < 0.06):
+        return generator.choice(_ENTRY_ODD)
+    name, _ = generator.choice(entries)
+    for _ in range(generator.randint(0, _ENTRY_CHANGES)):
+        name = _changed_entry(generator, name, root)
+    return name
+
+
+def entry_path(generator: random.Random, known: Sequence[Any], root: str) -> str:
+    """Draw the path of an entry below the wiki's root ``root``, as a walk spells it, written beside it.
+
+    Each is an entry of the tree on disk, a link among them and one a dot,
+    a pattern or the fence takes out, or now and then the root itself.
+    """
+    entries = _entries(root)
+    if (not entries) or (generator.random() < 0.05):
+        return ''
+    return generator.choice(entries)[0]
+
+
+def link_target(generator: random.Random, known: Sequence[Any], root: str) -> str:
+    """Draw the target of a link row below the wiki's root ``root``, written beside it.
+
+    Most are an entry of the tree on disk with ``.md`` taken off, as a row
+    spells a page; the rest are an entry as it is, with ``.md`` added, or
+    changed as a typed name is (:func:`entry_name`).
+    """
+    entries = _entries(root)
+    drawn = generator.random()
+    if (not entries) or (drawn < 0.05):
+        return generator.choice(_ENTRY_ODD)
+    target, _ = generator.choice(entries)
+    if drawn < 0.6:
+        return target.removesuffix('.md')
+    if drawn < 0.75:
+        return target
+    if drawn < 0.85:
+        return f'{target}.md'
+    return _changed_entry(generator, target, root)
+
+
 def undrawn(generator: random.Random, known: Sequence[Any], *beside: Any) -> Any:
     """Refuse to draw a value of a function :data:`UNDRAWN` names.
 
@@ -3560,6 +3633,13 @@ ROOT_PATHS = Kind(name='root paths', draw=root_paths, beside='patterns')
 #: beside each folder a walk starts from, and that folder
 ROOT = Kind(name='root', draw=undrawn, pool=ROOTS, cut=cut_root, whole=True)
 SCOPE = Kind(name='scope', draw=undrawn, beside='root')
+#: a wiki's root on disk, each root of a corpus and of a fixture family; and
+#: beside it, drawn from the tree on disk, a name a user types for an entry,
+#: the path of an entry as a walk spells it, and the target of a link row
+WIKI_ROOT = Kind(name='wiki root', draw=wiki_root, pool=ROOTS, cut=cut_wiki_root)
+ENTRY_NAME = Kind(name='entry name', draw=entry_name, beside='root')
+ENTRY_PATH = Kind(name='entry path', draw=entry_path, beside='root')
+LINK_TARGET = Kind(name='link target', draw=link_target, beside='root')
 #: the value of a scalar
 SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
@@ -3810,6 +3890,10 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'name_violation': {'data': NAMING_FILE, 'names': POLICY_NAMES},
     'walk': {'root': ROOT, 'scope': SCOPE},
     'page_text': {'data': BYTES},
+    'resolve_path': {'root': WIKI_ROOT, 'name': ENTRY_NAME},
+    'resolve_folder': {'root': WIKI_ROOT, 'name': ENTRY_NAME},
+    'path_to_name': {'root': WIKI_ROOT, 'path': ENTRY_PATH},
+    'target_page': {'root': WIKI_ROOT, 'target': LINK_TARGET},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3886,6 +3970,15 @@ UNPOOLED = frozenset({
 #: alone: a drawn case would walk a tree the pool walks already, at the cost
 #: of a walk and a run of git each time
 UNDRAWN = frozenset({'walk'})
+#: the functions that read a tree on disk and take drawn cases, each with
+#: how many a run draws at most: each case builds a wiki, and may walk its
+#: tree and run git
+DRAWN_ON_DISK: Mapping[str, int] = {
+    'resolve_path': 2_000,
+    'resolve_folder': 2_000,
+    'path_to_name': 2_000,
+    'target_page': 2_000,
+}
 
 
 def held(value: Any) -> bool:
@@ -4948,6 +5041,66 @@ def _target(generator: random.Random, folder: str, taken: Sequence[str]) -> str:
         parts.append(_tree_part(generator))
     # NOTE: no link holds an empty target
     return '/'.join(parts) or '.'
+
+
+@functools.cache
+def _entries(root: str) -> tuple[tuple[str, str], ...]:
+    """Return every entry below the folder ``root`` with what it is: ``dir``, ``file`` or ``link``.
+
+    A path is spelled as a walk spells it. A link is not followed, and the
+    folders git keeps its own data in are left out; an entry a walk takes
+    out by a dot, a pattern or the fence is kept. A name that is no
+    UTF-8 is left out: a name is a text a user typed.
+    """
+    entries = []
+    for folder, folders, files in os.walk(root):
+        below = os.path.relpath(folder, root)
+        folders[:] = sorted(name for name in folders if name != '.git')
+        for name in sorted([*folders, *files]):
+            path = name if below == '.' else f'{below}/{name}'
+            full = os.path.join(folder, name)
+            if os.path.islink(full):
+                kind = 'link'
+            elif os.path.isdir(full):
+                kind = 'dir'
+            else:
+                kind = 'file'
+            if held(path):
+                entries.append((path, kind))
+    return tuple(entries)
+
+
+def _changed_entry(generator: random.Random, name: str, root: str) -> str:
+    """Return ``name``, the name of an entry below the wiki's root ``root``, changed once as :func:`entry_name` changes it."""
+    parts = name.split('/')
+    drawn = generator.randrange(12)
+    if drawn == 0:
+        at = generator.randrange(len(parts))
+        respell = generator.choice((str.upper, str.lower, str.swapcase, str.title))
+        parts[at] = respell(parts[at])
+        return '/'.join(parts)
+    if drawn == 1:
+        return unicodedata.normalize('NFD', name)
+    if drawn == 2:
+        return f'{name}/'
+    if drawn == 3:
+        return f'./{name}'
+    if drawn == 4:
+        at = generator.randrange(len(parts))
+        return '/'.join([*parts[:at], generator.choice(('..', 'x/..')), *parts[at:]])
+    if drawn == 5:
+        return f'{name}.md'
+    if drawn == 6:
+        return name.removesuffix('.md')
+    if drawn == 7:
+        return parts[-1]
+    if drawn == 8:
+        return f'{os.path.basename(root)}/{name}'
+    if drawn == 9:
+        return '/'.join([*parts[:-1], _ENTRY_MISSING])
+    if drawn == 10:
+        return f'{name}/{_ENTRY_MISSING}'
+    return f'{root}/{name}'
 
 
 def _glob_class(generator: random.Random) -> str:

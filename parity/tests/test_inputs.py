@@ -1014,6 +1014,73 @@ def test_starts_share_a_beginning_with_their_path() -> None:
     assert verdicts == {True, False, 'case'}
 
 
+def test_names_are_drawn_from_the_tree_on_disk_and_changed_as_typed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A name of an entry is drawn from the tree below the root it is drawn beside.
+
+    The root is one the pool holds. A typed name is an entry of the tree,
+    a link and a dot folder's among them but never git's own folder or
+    what it holds, as it is or changed in each of the ways a user types one: a
+    case, a form, a separator at its end or before it, ``..``, ``.md`` added
+    or taken off, its last name alone, the root's folder name before it, a
+    missing name and the root's path before it; or a name of no entry. A
+    walked path is an entry as the walk spells it, or the root; a link
+    target is most often an entry with ``.md`` taken off.
+    """
+    root = tmp_path / 'w'
+    for relative in (
+        'team/eng/oncall.md',
+        'caf\xe9.md',
+        '.hidden/page.md',
+        '.git/HEAD',
+    ):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(b'')
+    (root / 'link').symlink_to('team')
+    entries = {
+        'team', 'team/eng', 'team/eng/oncall.md', 'caf\xe9.md', '.hidden',
+        '.hidden/page.md', 'link',
+    }  # fmt: skip
+    generator = random.Random('0/names')
+    known = {'root': [f'{root}'], 'name': [], 'path': [], 'target': []}
+    names = []
+    for _ in range(_DRAWS):
+        args = probe._drawn(generator, inputs.PARAMETERS['resolve_path'], known, {})
+        assert args['root'] == f'{root}'
+        names.append(args['name'])
+    assert entries <= set(names)
+    assert not any(name.startswith('.git') for name in names)
+    changes = {
+        'case': lambda name: name in {'TEAM/eng', 'team/ENG', 'Team'},
+        'form': lambda name: (
+            unicodedata.is_normalized('NFD', name) and ('e\u0301' in name)
+        ),
+        'end': lambda name: name.endswith('/') and (name.rstrip('/') in entries),
+        'here': lambda name: name.startswith('./'),
+        'climb': lambda name: '..' in name.split('/'),
+        'added': lambda name: name.endswith('.md.md') or name == 'team.md',
+        'dropped': lambda name: name in {'team/eng/oncall', 'caf\xe9'},
+        'leaf': lambda name: name == 'oncall.md',
+        'rooted': lambda name: name.startswith('w/'),
+        'missing': lambda name: name.endswith('no such entry'),
+        'absolute': lambda name: name.startswith(f'{root}/'),
+        'odd': lambda name: name in {'', ' ', '..', '/'},
+    }
+    for change, holds in changes.items():
+        assert any(holds(name) for name in names), change
+    paths = {
+        probe._drawn(generator, inputs.PARAMETERS['path_to_name'], known, {})['path']
+        for _ in range(_DRAWS)
+    }
+    assert paths == entries | {''}
+    targets = [
+        probe._drawn(generator, inputs.PARAMETERS['target_page'], known, {})['target']
+        for _ in range(_DRAWS)
+    ]
+    assert targets.count('team/eng/oncall') > targets.count('team/eng/oncall.md')
+
+
 def test_trees_meet_loops_missing_names_and_another_case(
     tmp_path: pathlib.Path,
 ) -> None:
