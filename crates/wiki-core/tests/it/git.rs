@@ -13,6 +13,7 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::fs::FileTimes;
+use std::io;
 use std::os::unix;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -450,6 +451,29 @@ fn a_direct_probe_fences_a_folder_through_its_index(
     Ok(())
 }
 
+/// Checks that a direct probe git gives no answer to fences no folder, and
+/// is reported as unavailable only where a repository encloses the root.
+#[test_case(false; "outside a repository")]
+#[test_case(true; "in a repository")]
+fn a_direct_probe_without_an_answer_fences_nothing(repository: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    if repository {
+        fs::create_dir(sandbox.path(".git"))?;
+    }
+    let git = sandbox.stand_in("exit 128\n", &[])?;
+
+    let probe = git::probe_gitignore_fence(&git, &sandbox.top, b"scratch", running())?;
+
+    assert_eq!(
+        probe,
+        FolderFence {
+            fenced: false,
+            unavailable: repository
+        }
+    );
+    Ok(())
+}
+
 /// Checks that a repository is found as v1 finds it: at the root whatever
 /// the ceiling, and above it up to the nearest folder of
 /// `GIT_CEILING_DIRECTORIES`, which is resolved unless an empty entry comes
@@ -547,14 +571,25 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text() -> TestResult {
     Ok(())
 }
 
-/// Checks that an interrupt while git runs stops it: the run fails as
-/// interrupted, and the child is gone.
+/// Checks that a failed pipe or wait reads as the `OSError` Python raises
+/// for it, which names no file.
 #[test]
-fn an_interrupt_stops_a_running_git_and_leaves_no_process() -> TestResult {
+fn a_failed_pipe_reads_as_pythons_os_error() {
+    let error = RunChildError::Io(io::Error::from_raw_os_error(5));
+
+    assert_eq!(error.to_string(), "[Errno 5] Input/output error");
+}
+
+/// Checks that an interrupt while git runs stops it, whether it still
+/// holds its pipes or has closed them: the run fails as interrupted, and the
+/// child is gone.
+#[test_case(""; "with its pipes")]
+#[test_case("exec >&- 2>&-\n"; "with its pipes closed")]
+fn an_interrupt_stops_a_running_git_and_leaves_no_process(closing: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let pid = sandbox.path("pid");
     let script = format!(
-        "echo $$ > '{pid}.tmp' && mv '{pid}.tmp' '{pid}'\nexec /bin/sleep 600\n",
+        "{closing}echo $$ > '{pid}.tmp' && mv '{pid}.tmp' '{pid}'\nexec /bin/sleep 600\n",
         pid = pid.display()
     );
     let git = sandbox.stand_in(&script, &[])?;

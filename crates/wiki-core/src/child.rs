@@ -1,6 +1,6 @@
 //! A child process, run to its end while the run can still stop it.
 //!
-//! [`run`] is the one function of the engine that starts a process: git
+//! `run` is the one function of the engine that starts a process: git
 //! goes through it, and so does every program the engine runs. It feeds the
 //! child's stdin and reads its stdout and stderr on threads of their own, and
 //! the run's thread waits on the child by checking the run's interrupt, so
@@ -50,7 +50,7 @@ pub struct Finished {
     pub stderr: Vec<u8>,
 }
 
-/// The failure of [`run`].
+/// The failure of a child process the engine runs.
 ///
 /// Each message is the text of the `OSError` Python's `subprocess` raises
 /// for the same failure.

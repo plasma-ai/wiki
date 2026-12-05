@@ -376,9 +376,7 @@ fn ceilings(value: &OsStr) -> Vec<PathBuf> {
         if resolve {
             // An absolute path is resolved from no working folder, and the
             // environment holds no NUL.
-            if let Ok(resolved) = path::realpath(ceiling, Path::new("/")) {
-                ceilings.push(resolved);
-            }
+            ceilings.extend(path::realpath(ceiling, Path::new("/")).ok());
         } else if !opens_with_two_separators(ceiling) {
             ceilings.push(ceiling.to_path_buf());
         }
