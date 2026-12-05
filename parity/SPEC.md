@@ -3691,6 +3691,65 @@ turns on something its arguments do not hold shows as a difference.
   and a link beside the root that leads back into it, the one path of the
   probe's trees that climbs out of a root.
 
+- **Page plan.** v1's plan of a page stands behind `plan_page`, which takes
+  `text`, the text of a page; `path`, where the page is below a wiki's root;
+  `instant`, an instant `WIKI_FREEZE_TIME` may pin, in seconds since the epoch;
+  `format` and `zone`, the timestamp policy, as `strftime` takes them; and
+  `titles_required`. Each side writes an empty file at `path` below a wiki's
+  root of its own, which it removes once the page is planned, so v1's
+  `_path_to_name` finds a file there, and gives the wiki the two policies as its
+  settings would. v1's `_utc_now` writes the stamp under the pinned instant, and
+  `_plan_page` plans the page from `text` under it. It returns the stamp, the
+  planned text, each notice as its kind and its line, and what an index reads of
+  the planned block: its category and its desc as a write leaves the block, and
+  its desc as it stands, each a list of `returned` and the value or of `raised`,
+  `IndexError` and its text. A plan that meets a key line with no colon fails
+  with v1's `IndexError`. `text` takes every block of the corpora as a page, and
+  every page where the run reads them (`--pages`); a drawn one is a known page
+  changed, a block a repair meets above a body, a page drawn as a page is, or a
+  body with no block, which byte order marks or an unclosed fence may open.
+  `path` is `page.md` in a corpus case, and a drawn one holds names a normal
+  form, a case, a dot or markup tells apart below up to two folders, the last
+  most often with `.md`. `zone` is UTC most often, and the database's `UTC` in a
+  corpus case, so every page of a corpus is planned. A key no zone file is found
+  for, or a file v1 refuses, is answered as `strftime` answers it. v1's scan of
+  a page for merge conflict markers stands behind two names, each of which takes
+  `text`, every index of the corpora or every page where the run reads them, or
+  a page drawn as the masks read one with the lines of a conflict, git's markers
+  in their sizes and lines only shaped like one put anywhere among its lines.
+  `conflict_marker_lines` returns the lines `_conflict_marker_lines` finds, and
+  `conflicted` whether `_refuse_conflicted` refuses a plan of one page that
+  holds the text.
+
+- **Stamps.** v1's readers of the stamps a block holds stand behind four names,
+  each of which takes `format` and `zone` as a timestamp policy, but
+  `updated_stamp`, which takes `text`, a page as `plan_page` takes one, and
+  returns the `updated` stamp `_updated_stamp` reads of it. `stamp_instant`
+  takes `stamp`, drawn beside the format as `strptime`'s, and returns the moment
+  `_stamp_instant` reads of it: its date and time of day, its offset and its
+  instant in microseconds, and whether its zone is the policy's, which Python
+  compares by date and time of day; or null where the stamp does not read.
+  `settle_stamps` takes `base`, `ours` and `theirs`, the three sides of a merge
+  of a page, and returns the two sides `_settle_stamps` restamps. A side's block
+  most often holds a `created` and an `updated` stamp, each written in the
+  format of one of a few instants an hour or a day apart at an offset, so sides
+  tie now and then, or drawn as a stamp in the format is; now and then quoted,
+  valueless or missing, and now and then a side has no block. A policy's format
+  names no directive twice, as the settings check refuses such a format, and its
+  zone is drawn as `plan_page`'s or, for `stamp_instant`, as `strftime`'s.
+  `last_write_stamped` takes `stamp`, a file's `updated` stamp, and `seconds`
+  and `nanoseconds`, the time of the file's last write since the epoch, and
+  returns whether `_edited_since_stamp` counts that write as the one that
+  stamped the file: the reference side sets the time on a scratch file and runs
+  the check's own lines on its `st_mtime`, and either side returns null where
+  the time, or the stamp's moment with the grace after it, falls outside the
+  years `datetime` holds, where v1 raises. The stamp is most often one of the
+  instants of a merge's sides written at an offset, and the write falls near
+  that instant, at it, within the grace, past it, or an hour or a day away, now
+  and then moved by the offset, or is drawn beside the zone as an instant is,
+  inside the years a file system holds; its nanoseconds are most often ones a
+  read to the microsecond rounds at an edge.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of

@@ -4,6 +4,8 @@
 
 pub mod asset;
 pub mod child;
+pub mod clock;
+pub mod conflict;
 mod context;
 pub mod counts;
 pub mod exclusion;
@@ -27,6 +29,7 @@ mod run;
 pub mod search;
 pub mod settings;
 pub mod skill;
+pub mod stamp;
 pub mod timing;
 pub mod walk;
 

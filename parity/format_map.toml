@@ -1058,7 +1058,7 @@ sites = [
     "wiki.core.wiki._CONFLICT_MARKER",
     "wiki.core.wiki._conflict_marker_lines",
 ]
-rust = "wiki_core"
+rust = "wiki_core::conflict::CONFLICT_MARKER"
 probe = "CONFLICT_MARKER"
 operations = ["match"]
 

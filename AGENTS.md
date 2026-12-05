@@ -1360,6 +1360,33 @@ full-text table, so a binary whose C code does not work leaves none.
   walk plans as absent and has no row. The stages are functions a caller runs
   one after the other, so a test changes a tree between the walk, each stage and
   the write.
+- **A page's plan is the one stage that reads it.** `plan::stage_pages` judges
+  each `.md` file of the walk again, as v1 judges it, reads it once, and in the
+  one worker plans it (`plan::plan_page`), scans it for merge conflict markers
+  (`wiki_core::conflict`) and reads the three fields its index reads, so
+  `Staged` and `ChildFields` are all that outlive the worker but the texts
+  `Kept::admit` keeps. Its tree is the walk after the folders are judged again:
+  the stage judges a page, not the folders above it. A page's name is
+  `name::entry_name`, which asks the file system as v1's `_path_to_name` does. A
+  field the plan reads or writes has a key of the schema, so no pattern is built
+  for a key a page holds. A key line with no colon ends the plan as
+  `PlanPageError::NoKeyLine`, whose message is Python's
+  `list index out of range`, as v1's `IndexError` ends the command.
+- **The clock is read once, through `wiki_core::clock`.** `clock::now` is v1's
+  `_now`, the one read of the wall clock: it takes the instant
+  `WIKI_FREEZE_TIME` pins, which the command line judges (`src/app/clock.rs`),
+  or the clock's second, and `clock::utc_now` writes it in the policy's format
+  and zone, as v1's `_utc_now` does. `clippy.toml` disallows `SystemTime::now`
+  and `jiff::Timestamp::now`, so a call elsewhere carries an `#[expect]` that
+  says why no stamp reads it.
+- **A stamp compares as Python compares it.** `wiki_core::stamp` reads a stamp
+  back in the policy's format. A stamp with no offset takes the policy's zone,
+  at the offset in force before a change of the clock that skips or repeats its
+  time (Python's `fold` 0), and Python compares two datetimes that share a zone
+  by their dates and times of day, so such a stamp compares with another, or
+  with a file's time in that zone, as the zone's clock reads them; across a
+  change of the clock that differs from the order of their instants. A stamp
+  with an offset of its own compares as an instant.
 - **`lint` reports issues as data.** `wiki_core::lint::Issue` is v1's `Issue`:
   the line v1 prints, the kind, the path, and the other fields in v1's order,
   with the row `lint --json` writes; `IssueKind` holds every issue kind of

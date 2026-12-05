@@ -30,9 +30,11 @@ mod link;
 mod map;
 mod name;
 mod notice;
+mod plan;
 mod pytext;
 mod request;
 mod settings;
+mod stamp;
 mod walk;
 mod yaml;
 
@@ -274,6 +276,8 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(walk::ENTRIES)
         .chain(name::ENTRIES)
         .chain(link::ENTRIES)
+        .chain(plan::ENTRIES)
+        .chain(stamp::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints
@@ -287,6 +291,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(settings::PATTERNS)
         .chain(walk::PATTERNS)
         .chain(map::PATTERNS)
+        .chain(plan::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a

@@ -1048,6 +1048,259 @@ def canonical_link_target(root: str, path: str, target: str) -> list[Any]:
     return [form, canonical, notices]
 
 
+def plan_page(
+    text: str,
+    path: str,
+    instant: int,
+    format: str,
+    zone: Optional[str],
+    *,
+    titles_required: bool,
+) -> Optional[list[Any]]:
+    """Return v1's plan of the page ``path`` whose text is ``text``, stamped at ``instant``.
+
+    The page is an empty file at ``path`` below a wiki's root of its own,
+    which is removed once v1 has planned it, so v1's ``_path_to_name``
+    finds it a file. The wiki's timestamp policy is ``format`` in ``zone``,
+    the key of a ``timestamp.timezone`` or ``None`` for UTC, and its titles
+    policy ``titles_required``, each given to the wiki as its settings would
+    give it. ``WIKI_FREEZE_TIME`` pins ``instant``, in seconds since the
+    epoch, while v1's ``_utc_now`` writes the stamp. The value lists the
+    stamp, the text v1's ``_plan_page`` plans from ``text`` under it, each
+    notice as its kind and its line, and what an index reads of the planned
+    block: its category and its desc as a write leaves the block, and its
+    desc as it stands, each as ``['returned', value]`` or, where v1 raises
+    ``IndexError``, ``['raised', type, text]``. ``None`` where v1 knows no
+    zone of the key.
+
+    Raises:
+        ValueError: If v1 finds that the zone file of the key cannot be
+            used, with the reason alone, as ``strftime`` raises it.
+        IndexError: If v1's plan meets a field whose first line holds no
+            colon.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    pages = importlib.import_module('wiki.core.format')
+    pinned = importlib.import_module('wiki.constants').WIKI_FREEZE_TIME
+    tz = dt.UTC
+    if zone is not None:
+        tz = _zone(zone)
+        if tz is None:
+            return None
+    root = tempfile.mkdtemp()
+    held = os.environ.get(pinned)
+    try:
+        page = pathlib.Path(root, path)
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_bytes(b'')
+        wiki = engine.Wiki(root)
+        # NOTE: both policies are cached properties, so the wiki reads these
+        #   values where it would read its settings
+        wiki.__dict__['_timestamp_policy'] = {'format': format, 'zone': tz}
+        wiki.__dict__['_titles_required'] = titles_required
+        moment = dt.datetime.fromtimestamp(instant, dt.UTC)
+        os.environ[pinned] = moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+        now = wiki._utc_now()
+        content, events = wiki._plan_page(wiki._root / path, now, text=text)
+        block, _ = pages.parse_page(content)
+        written = functools.partial(engine._as_written, block, now)
+        fields = [
+            _field(lambda: pages.read_frontmatter_category(written())),
+            _field(lambda: pages.read_frontmatter_desc(written())),
+            _field(lambda: pages.read_frontmatter_desc(block)),
+        ]
+        notices = [
+            [event.name.removesuffix('_EVENT').lower(), event.description]
+            for event in events
+        ]
+        return [now, content, notices, fields]
+    finally:
+        if held is None:
+            os.environ.pop(pinned, None)
+        else:
+            os.environ[pinned] = held
+        shutil.rmtree(root)
+
+
+def conflict_marker_lines(text: str) -> list[int]:
+    """Return the lines of ``text`` v1's ``_conflict_marker_lines`` finds a merge conflict marker on."""
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    return engine._conflict_marker_lines(text)
+
+
+def conflicted(text: str) -> bool:
+    """Return whether v1's ``_refuse_conflicted`` refuses a plan whose one page holds ``text``.
+
+    The page is named below a wiki's root of its own, which is removed once
+    v1 has judged it; v1 reads nothing of it from the disk.
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    root = tempfile.mkdtemp()
+    try:
+        wiki = engine.Wiki(root)
+        try:
+            wiki._refuse_conflicted({wiki._root / 'page.md': text})
+        except ValueError:
+            return True
+        return False
+    finally:
+        shutil.rmtree(root)
+
+
+def updated_stamp(text: Optional[str]) -> Optional[str]:
+    """Return the ``updated`` stamp v1's ``_updated_stamp`` reads of ``text``.
+
+    Raises:
+        IndexError: If v1's read of the field meets a key line with no
+            colon.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    return engine._updated_stamp(text)
+
+
+def stamp_instant(stamp: str, format: str, zone: Optional[str]) -> Optional[list[Any]]:
+    """Return the moment v1's ``_stamp_instant`` reads of ``stamp`` under the policy of ``format`` in ``zone``.
+
+    ``zone`` is the key of a ``timestamp.timezone``, or ``None`` for UTC.
+    The value lists the year, the month, the day, the hour, the minute and
+    the second; the offset from UTC in microseconds; the instant in
+    microseconds since the epoch; and whether the moment's zone is the
+    policy's, which Python compares by its date and time of day. ``None``
+    where the stamp does not read, or where v1 knows no zone of the key.
+
+    Raises:
+        ValueError: If v1 finds that the zone file of the key cannot be
+            used, with the reason alone, as ``strftime`` raises it.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    tz = dt.UTC
+    if zone is not None:
+        tz = _zone(zone)
+        if tz is None:
+            return None
+    moment = engine._stamp_instant(stamp, {'format': format, 'zone': tz})
+    if moment is None:
+        return None
+    micro = dt.timedelta(microseconds=1)
+    fields = [
+        moment.year,
+        moment.month,
+        moment.day,
+        moment.hour,
+        moment.minute,
+        moment.second,
+    ]
+    since = moment - dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+    return [fields, moment.utcoffset() // micro, since // micro, moment.tzinfo is tz]
+
+
+def settle_stamps(
+    base: str,
+    ours: str,
+    theirs: str,
+    format: str,
+    zone: Optional[str],
+) -> Optional[list[str]]:
+    """Return the two sides of a merge as v1's ``_settle_stamps`` restamps them under the policy of ``format`` in ``zone``.
+
+    The texts are the common ancestor's, the current branch's and the other
+    branch's, and ``zone`` is the key of a ``timestamp.timezone``, or
+    ``None`` for UTC, as v1's settings would give the wiki. ``None`` where
+    v1 knows no zone of the key.
+
+    Raises:
+        ValueError: If v1 finds that the zone file of the key cannot be
+            used, with the reason alone, as ``strftime`` raises it.
+        IndexError: If v1 meets a key line with no colon.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    tz = dt.UTC
+    if zone is not None:
+        tz = _zone(zone)
+        if tz is None:
+            return None
+    root = tempfile.mkdtemp()
+    try:
+        wiki = engine.Wiki(root)
+        # NOTE: the policy is a cached property, so the wiki reads this value
+        #   where it would read its settings
+        wiki.__dict__['_timestamp_policy'] = {'format': format, 'zone': tz}
+        return list(wiki._settle_stamps(base, ours, theirs))
+    finally:
+        shutil.rmtree(root)
+
+
+def last_write_stamped(
+    stamp: str,
+    seconds: int,
+    nanoseconds: int,
+    format: str,
+    zone: Optional[str],
+) -> Optional[bool]:
+    """Return whether v1's check of a file edited since its stamp counts the file's last write as the write that stamped it.
+
+    The file is a scratch file whose time of last write is set to
+    ``seconds`` and ``nanoseconds`` since the epoch, and whose ``updated``
+    stamp, on both sides of the check, is ``stamp``. The judgement is the
+    one of ``_edited_since_stamp`` once it has HEAD's text, line for line:
+    the file's ``st_mtime`` read in the zone of the policy of ``format`` in
+    ``zone`` writes the stamp, or falls within ``_STAMP_GRACE`` after the
+    moment ``_stamp_instant`` reads of it. ``zone`` is the key of a
+    ``timestamp.timezone``, or ``None`` for UTC. ``None`` where v1 knows no
+    zone of the key, or where the time, or the stamp's moment with the
+    grace after it, falls outside the years ``datetime`` holds: v1 raises
+    there.
+
+    Raises:
+        ValueError: If v1 finds that the zone file of the key cannot be
+            used, with the reason alone, as ``strftime`` raises it.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    tz = dt.UTC
+    if zone is not None:
+        tz = _zone(zone)
+        if tz is None:
+            return None
+    policy = {'format': format, 'zone': tz}
+    root = tempfile.mkdtemp()
+    try:
+        path = pathlib.Path(root, 'page.md')
+        path.write_bytes(b'')
+        written = seconds * 1_000_000_000 + nanoseconds
+        os.utime(path, ns=(written, written))
+        mtime = path.stat().st_mtime
+        try:
+            modified = dt.datetime.fromtimestamp(mtime, policy['zone'])
+            if modified.strftime(policy['format']) == stamp:
+                return True
+            start = engine._stamp_instant(stamp, policy)
+            grace = engine._STAMP_GRACE
+            return (start is not None) and (start <= modified < start + grace)
+        except (ValueError, OverflowError, OSError):
+            return None
+    finally:
+        shutil.rmtree(root)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -1115,6 +1368,13 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'external_target': external_target,
     'skip_cause': skip_cause,
     'canonical_link_target': canonical_link_target,
+    'plan_page': plan_page,
+    'conflict_marker_lines': conflict_marker_lines,
+    'conflicted': conflicted,
+    'updated_stamp': updated_stamp,
+    'stamp_instant': stamp_instant,
+    'settle_stamps': settle_stamps,
+    'last_write_stamped': last_write_stamped,
 }
 
 
@@ -1599,6 +1859,14 @@ def _funneled(engine: Any, root: str) -> tuple[Any, list[str]]:
 
     wiki.on_notice = noticed
     return wiki, notices
+
+
+def _field(read: Callable[[], Any]) -> list[Any]:
+    """Return what ``read`` returns as ``['returned', value]``, or the ``IndexError`` it raises as ``['raised', type, text]``."""
+    try:
+        return ['returned', read()]
+    except IndexError as error:
+        return ['raised', type(error).__name__, f'{error}']
 
 
 def _rooted(resolved: str, real: str) -> str:

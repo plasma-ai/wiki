@@ -42,8 +42,21 @@ use wiki_format::ReadFieldError;
 use wiki_format::RepairError;
 use wiki_pytext::unicode;
 
+use crate::context::Interrupted;
 use crate::notice::Notice;
+use crate::read::ReadError;
 use crate::relative::RelativePath;
+
+mod page;
+
+pub use crate::plan::page::NONMAPPING;
+pub use crate::plan::page::PagePlan;
+pub use crate::plan::page::PageStage;
+pub use crate::plan::page::PlanPageError;
+pub use crate::plan::page::UNADDRESSABLE;
+pub use crate::plan::page::UNREPAIRABLE;
+pub use crate::plan::page::plan_page;
+pub use crate::plan::page::stage_pages;
 
 /// What a run would write: the files it planned, in v1's order, the texts
 /// it keeps of them, and the notices of the plan.
@@ -418,4 +431,18 @@ impl Children {
     pub fn get(&self, file: &RelativePath) -> Option<&ChildFields> {
         self.files.get(file).map(|(_, fields)| fields)
     }
+}
+
+/// The failure of a stage of the plan, where v1's `_plan` raises.
+#[derive(Debug, thiserror::Error)]
+pub enum PlanError {
+    /// A file the plan reads cannot be read as text.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// The plan of a page failed.
+    #[error(transparent)]
+    Page(#[from] PlanPageError),
+    /// The run was asked to stop.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
 }

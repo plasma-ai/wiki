@@ -182,6 +182,10 @@ fn optional_lock_setting_reaches_git(optional_locks: Option<&str>) -> TestResult
     )]
     fs::write(&page, "# Page\n")?;
     succeed(&sandbox.git(&[]), &repository, &["add", "page.md"])?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test dates a file an hour before the clock, which no stamp reads"
+    )]
     let stale = SystemTime::now() - Duration::from_secs(3600);
     let times = FileTimes::new().set_accessed(stale).set_modified(stale);
     fs::File::options()
