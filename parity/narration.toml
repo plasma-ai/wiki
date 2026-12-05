@@ -35,6 +35,26 @@ text = "content"
 command = "read"
 route = "product"
 
+# match: each matching line with its number, each such line's number, or each
+# file that holds one
+[[site]]
+function = "wiki.cli.cmd.wiki.match._match"
+text = "f'{relpath}:{line_number}: {line_text}'"
+command = "match"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.match._match"
+text = "f'{relpath}:{line_number}'"
+command = "match"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.match._match"
+text = "relpath"
+command = "match"
+route = "product"
+
 # map: the tree, or its size summary, and the line that says why it is empty
 [[site]]
 function = "wiki.cli.cmd.wiki.map._map"

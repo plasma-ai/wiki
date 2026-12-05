@@ -20,8 +20,9 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Commands:
       install  Install the wiki skill for Claude Code and Codex.
-      map      Print a compact tree overview of the wiki.
       read     Return content for a named wiki entry.
+      match    Match wiki content lines against a regex pattern.
+      map      Print a compact tree overview of the wiki.
 
     Options:
           --version  Show the version and exit.
@@ -115,6 +116,42 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
       -c, --chars <CHARS>
               Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m).
+
+      -h, --help
+              Show this message and exit.
+    ");
+    assert_snapshot!(sandbox.run(&["match", "--help"])?, @"
+    Match wiki content lines against a regex pattern.
+
+    Follows the grep convention: a match exits 0, no match prints a notice on stderr and exits 1, and an error (invalid regex, no resolvable wiki) exits 2, so scripts should branch on the exit code rather than parse the output.
+
+    Usage: wiki match [OPTIONS] <PATTERN> [NAME]
+
+    Arguments:
+      <PATTERN>
+              Regex pattern to match.
+
+      [NAME]
+              Restrict scope to named subtree (relative path).
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+
+      -f, --field <FIELD>
+              Comma-separated frontmatter fields to match.
+
+      -i, --ignore-case
+              Case-insensitive matching.
+
+      -a, --all
+              Include non-markdown files in the match.
+
+          --lines
+              Show matching lines with line numbers.
+
+          --lineno
+              Show file paths with line numbers (no content).
 
       -h, --help
               Show this message and exit.

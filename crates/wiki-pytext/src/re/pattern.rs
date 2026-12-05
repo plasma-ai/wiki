@@ -496,6 +496,30 @@ impl Pattern {
         .ok()
     }
 
+    /// Returns the compiled form a search of `text` runs. One on the
+    /// backtracking engine is the form for any text, the one
+    /// [`Self::bounded`] compiles: a form fitted to a text runs on the
+    /// automaton, since a pattern with a lookaround or a backreference is
+    /// fitted to no text.
+    pub(super) fn search_engine(&self, text: &str) -> &Engine {
+        self.engine(Anchor::Search, text)
+    }
+
+    /// Compiles the form a search of any text runs, on the backtracking
+    /// engine, which gives up a search past `backtrack_limit` backtracks.
+    pub(super) fn bounded(&self, backtrack_limit: usize) -> Engine {
+        let native = translate::translate(&self.tree, Form::EXACT.boundary, Form::EXACT.dollar);
+        compile(
+            &native,
+            Native::Backtracking {
+                not_empty: false,
+                backtrack_limit,
+            },
+            SIZE_LIMIT,
+        )
+        .expect("the form for any text should compile again as it compiled for the pattern")
+    }
+
     fn compile(&self, form: Form, size_limit: usize) -> Result<Engine, NativeError> {
         let native = translate::translate(&self.tree, form.boundary, form.dollar);
         if form.backtracks(&self.tree) {
@@ -505,7 +529,10 @@ impl Pattern {
             };
             compile(
                 &native,
-                Native::Backtracking { not_empty: false },
+                Native::Backtracking {
+                    not_empty: false,
+                    backtrack_limit: usize::MAX,
+                },
                 size_limit,
             )
         } else {
@@ -655,6 +682,17 @@ pub struct LineColumn {
 #[error("the backtracking engine ran out of its stack")]
 pub struct SearchError(#[source] fancy_regex::Error);
 
+impl SearchError {
+    /// Returns whether the search gave up past the backtracks its engine was
+    /// compiled to take, rather than running out of its stack.
+    pub(super) fn gave_up(&self) -> bool {
+        matches!(
+            self.0,
+            fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::BacktrackLimitExceeded)
+        )
+    }
+}
+
 /// The reason a native engine does not compile a translated pattern.
 #[derive(Debug, thiserror::Error)]
 enum NativeError {
@@ -732,8 +770,12 @@ enum Native {
     /// The automaton of the `regex` crate.
     Automaton,
     /// The backtracking engine of the `fancy-regex` crate, which under
-    /// `not_empty` passes over each match of the empty text.
-    Backtracking { not_empty: bool },
+    /// `not_empty` passes over each match of the empty text, and gives up a
+    /// search past `backtrack_limit` backtracks.
+    Backtracking {
+        not_empty: bool,
+        backtrack_limit: usize,
+    },
 }
 
 /// A compiled native pattern.
@@ -820,7 +862,10 @@ fn advancing(tree: &Tree) -> Result<Option<Engine>, CompileError> {
     let native = translate::translate(tree, Boundary::Spelled, Dollar::Spelled);
     match compile(
         &native,
-        Native::Backtracking { not_empty: true },
+        Native::Backtracking {
+            not_empty: true,
+            backtrack_limit: usize::MAX,
+        },
         SIZE_LIMIT,
     ) {
         Ok(engine) => Ok(Some(engine)),
@@ -839,8 +884,9 @@ fn never_matches(error: &NativeError) -> bool {
     )
 }
 
-/// Compiles a native pattern. Python has no limit on backtracking, so the
-/// backtracking engine is given none. Nor does that engine rewrite the
+/// Compiles a native pattern. Python has no limit on backtracking, so a
+/// pattern's own forms are given none; a line search gives one only to stop
+/// between rounds (see [`LineSearch`](super::LineSearch)). Nor does that engine rewrite the
 /// pattern before it runs it: its rewrites keep its own reading of a
 /// pattern, and two of them change what a pattern matches by Python's
 /// reading. One takes `(a+?)*a` for `(a+?)?a`, which matches `aa` where
@@ -862,9 +908,12 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
                 .dfa_size_limit(SIZE_LIMIT)
                 .build()?,
         )),
-        Native::Backtracking { not_empty } => Ok(Engine::Backtracking(
+        Native::Backtracking {
+            not_empty,
+            backtrack_limit,
+        } => Ok(Engine::Backtracking(
             fancy_regex::RegexBuilder::new(native)
-                .backtrack_limit(usize::MAX)
+                .backtrack_limit(backtrack_limit)
                 .delegate_size_limit(size_limit)
                 .delegate_dfa_size_limit(SIZE_LIMIT)
                 .find_not_empty(not_empty)
@@ -1153,7 +1202,10 @@ mod tests {
         assert!(
             compile(
                 &native,
-                Native::Backtracking { not_empty: false },
+                Native::Backtracking {
+                    not_empty: false,
+                    backtrack_limit: usize::MAX,
+                },
                 SIZE_LIMIT
             )
             .is_err()

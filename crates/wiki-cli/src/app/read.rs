@@ -58,7 +58,7 @@ const PART: usize = 1 << 16;
 )]
 pub(crate) struct ReadArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
-    // that is not is a usage error where v1 resolves it.
+    // that is not is a usage error where v1 resolves it (D16).
     #[arg(help = "File or directory path to read (relative to wiki root).")]
     name: String,
     // An empty value is taken, so the command refuses it in v1's words.

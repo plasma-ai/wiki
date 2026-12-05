@@ -22,6 +22,7 @@ mod args;
 mod clock;
 mod install;
 mod map;
+mod matching;
 pub(crate) mod outcome;
 pub(crate) mod output;
 mod probe;

@@ -10,6 +10,7 @@ mod glob;
 mod link;
 mod lint;
 mod map;
+mod matching;
 mod name;
 mod notice;
 mod parallel;
