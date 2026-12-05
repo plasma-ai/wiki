@@ -2750,6 +2750,35 @@ def test_corpus_case_gives_the_value_v1_callers_give(
     assert any(case.args[parameter] != value for case in drawn)
 
 
+def test_corpus_case_checks_a_file_at_its_own_path() -> None:
+    """A corpus case gives the parameter a kind locates its text by the path of the file the text comes from, and a drawn case draws it.
+
+    So each index of a pool is checked as an index and each page as a
+    page, a path that holds a colon and a space among them.
+    """
+    kinds = inputs.PARAMETERS['lint_file']
+    pool = [
+        ('# A\n\n[[b|b]]: The b.\n\n***\n', 'small: _index.md'),
+        ('# A\n\n[[c|c]]: The c\n\n***\n', 'small: a/_index.md'),
+        ('---\nname: b\ndesc: A b.\n---\n\n# B\n', 'small: a/b.md'),
+        ('---\nname: c\n---\n\n# C\n', 'small: notes: c.md'),
+    ]
+    held = {inputs.INDEXES: pool}
+    known = probe._seeds((), kinds, held, seed=0)
+    pooled = list(probe._pooled('lint_file', kinds, known, held, seed=0))
+    assert [(case.args['text'], case.origin) for case in pooled] == pool
+    assert [case.args['path'] for case in pooled] == [
+        '_index.md',
+        'a/_index.md',
+        'a/b.md',
+        'notes: c.md',
+    ]
+    assert all(case.args['planned'] == case.args['text'] for case in pooled)
+    assert all(case.args['format'] == inputs._DEFAULT_FORMAT for case in pooled)
+    drawn = probe._generated('lint_file', kinds, known, count=200, seed=0)
+    assert all(case.args['path'] in inputs._LINTED_PATHS for case in drawn)
+
+
 @pytest.mark.parametrize(
     ('name', 'parameter', 'chain'),
     [
