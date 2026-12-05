@@ -37,6 +37,9 @@ python -m parity suite [--engine NAME] [--sides SIDES] --work DIR --out DIR
 # record the calls of v1's tests and replay them as command lines
 python -m parity replay [--engine NAME] [--sides SIDES] --work DIR --out DIR
 
+# run the command lines of the argv table on v1 and on a second engine
+python -m parity argv [--engine NAME] [--sides SIDES] --work DIR --out DIR
+
 # write the fixture families and run the matrix on each
 python -m parity fixtures [--engine NAME] [--sides SIDES] [--every] --work DIR --out DIR
 
@@ -198,6 +201,18 @@ run passed. It writes `<out>/replay.json`, what pytest printed as
 `<out>/replay/formats.jsonl`, and both streams of every run of each call that
 differs or is unfaithful under `<out>/replay/`.
 
+`argv` takes no corpus: it makes one small wiki (Argv Table, below). It exits 0
+when no case differs and, with no `--engine`, its control is reported, and 1
+otherwise. It exits 2 with a message, before it runs a case: on an `--engine`
+that is the v1 side itself or that no file declares, on a table that breaks a
+rule of Argv Table, on a side that cannot be started or does not prove its
+identity, and on a work folder it refuses as `suite` does. It makes
+`<work>/argv`, which must not exist beforehand, and removes it when the run
+passed. It writes `<out>/argv.json`: the sides, each case with every side's exit
+code and the size and sha256 of both streams, the differences, the excused
+commands and the control; and both streams of every side on each case that
+differs or is excused, under `<out>/argv/`, by the case's number in the table.
+
 `fixtures` takes no corpus: it writes its own (Fixture Families, below) and runs
 each as `matrix` runs a corpus. It exits 0 when no family shows a difference,
 and 1 otherwise. It exits 2 with a message, before it writes a family: on an
@@ -319,9 +334,9 @@ under `<out>/contracts/<check>/`.
 The sections below are the rules of the harness, one part each: the oracle,
 sides, snapshots, comparison, caches, the matrix, the partial engine, the
 fixture families, the perturbation, the merge history, the interpreters run, the
-registry, the self-check, the CLI suite, the replay, with the account a whole
-replay gives of v1's tests and kinds, the gates, the container, and the
-contracts.
+registry, the self-check, the CLI suite, the argv table, the replay, with the
+account a whole replay gives of v1's tests and kinds, the gates, the container,
+and the contracts.
 
 ## Oracle
 
@@ -1842,6 +1857,82 @@ checks itself.
 
 A difference names the table as `terminal`, the run (`dispatcher`, or the v1
 side's name) and the case.
+
+## Argv Table
+
+Two argument parsers can read one command line two ways and still both answer
+something plausible. `parity/argv.toml` is the argv table: command lines that
+put the parser to work, which `python -m parity argv` runs on every side. It
+holds the root's options and, for each ported command, the shapes in which a
+parser shows how it reads a command line: each paired flag, a negative number,
+an empty value, a value that starts with a dash, an option given twice. A change
+that ports a command adds its rows. The CLI suite routes a call by its first
+argument, so it cannot send a command line that opens with an option, or with a
+command no entry ports, to a second engine; the table sends every row there.
+
+```toml
+[[case]]
+args = ["install", "--help", "--bogus"]
+exit = 2
+
+[[case]]
+args = ["--install-completion"]
+entry = "D2"
+```
+
+- **Rows.** `args` holds the arguments exactly as the command line holds them,
+  with no `--path`: every command runs from the wiki's root. `exit` is the exit
+  code v1 ends with. A row that pins a clause of a registry entry that no
+  classifier holds names the entry in `entry` in place of `exit`, since v1's
+  answer there may turn on the host: typer finds the shell it installs
+  completion for from the processes above the command.
+- **Refusals.** A table is refused when it holds a key other than `case`, a row
+  that is no table, a field other than those above, arguments that are no list
+  of strings or hold a null character, an exit code that is no whole number from
+  0 to 255, a row with neither or both of `exit` and `entry`, an entry the
+  registry does not hold, or one command line twice.
+- **Wiki.** The v1 side makes one wiki with `init`, once, with an empty home
+  beside it. Each command of each side runs on a fresh copy of the two at one
+  path, from the wiki's root, under the fixed clock, so no command finds what
+  another left.
+- **Sides.** With no second engine the table runs every case on v1 twice, under
+  `PYTHONHASHSEED=1` and `PYTHONHASHSEED=2`. With one it runs every case on v1,
+  on the engine, and on the engine with `WIKI_THREADS=1`.
+- **Compared.** Each later side against v1: both streams, the exit code, and the
+  manifest content of the wiki and the home after the command, with the cache
+  folder left out, since each side keeps caches of its own. Each side by itself:
+  the exit code the row states (`unexpected`), the clock's notice exactly where
+  v1 printed it (`notice`), and its identity record (`identity`).
+- **Versions.** A stdout that is a side's own version, as its `--version` prints
+  it, and nothing else, is compared as any version: a second engine states a
+  version of its own. The identity record holds each side to its version.
+- **Registry.** The classifiers judge each later side's command whole, as in a
+  stage of the matrix, with v1's judge. Against a second engine an excused
+  command is listed; between two builds of v1 it fails the run.
+- **A row with an entry.** Against a second engine the row holds the engine to
+  the entry's refusal, not to v1: exit code 2, nothing on stdout, something on
+  stderr, and the tree as it was. A side that answers otherwise is a `refusal`
+  difference, which names the entry. Between two builds of v1 the row is
+  compared as any other.
+- **Control.** A run with no second engine ends with a control: the table runs
+  again against v1 behind a wrapper that runs the first case that states an exit
+  code as the first case that ends with another. The table must report that
+  case, with the exit code it does not allow, and no other case; a control that
+  is not reported fails the run.
+
+| Aspect       | Meaning                                                                  |
+| ------------ | ------------------------------------------------------------------------ |
+| `stdout`     | the stdout streams differ, a side's own version read as any version      |
+| `stderr`     | the stderr streams differ                                                |
+| `exit`       | the exit codes differ                                                    |
+| `tree`       | the manifest content of a path differs after the command; the path       |
+| `unexpected` | a side ended with another exit code than the row states                  |
+| `notice`     | a side printed the clock's notice where v1 did not, or none where v1 did |
+| `identity`   | a side did not leave the identity record it owes                         |
+| `refusal`    | a second engine did not refuse a row that names an entry; the entry      |
+
+A difference names the table as `argv`, the side, and the case as the command
+line, `wiki` and its arguments as a shell spells them.
 
 ## Replay
 
