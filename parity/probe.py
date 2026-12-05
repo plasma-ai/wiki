@@ -179,6 +179,7 @@ _WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
         'team/_index.md': b'',
         'team/eng/oncall.md': b'',
         'team/eng/Guide.md': b'',
+        'team/guide.md': b'',
         'docs/guide.md': b'',
         'docs/oncall.md.md': b'',
         'same/real/_index.md': b'',

@@ -139,6 +139,9 @@ enum PythonException {
     /// `NotADirectoryError`, the `OSError` of a folder's call on a path
     /// that is no folder.
     NotADirectoryError,
+    /// `IsADirectoryError`, the `OSError` of a file's call on a path that
+    /// is a folder.
+    IsADirectoryError,
     /// `OSError` itself, for an error of the system that Python gives no
     /// subclass of its own, such as a loop of links.
     OSError,
@@ -159,6 +162,7 @@ impl PythonException {
             Self::PageDecodeError => "PageDecodeError",
             Self::PermissionError => "PermissionError",
             Self::NotADirectoryError => "NotADirectoryError",
+            Self::IsADirectoryError => "IsADirectoryError",
             Self::OSError => "OSError",
             Self::FileNotFoundError => "FileNotFoundError",
         }
@@ -172,6 +176,7 @@ impl PythonException {
         match error.kind() {
             io::ErrorKind::PermissionDenied => Self::PermissionError,
             io::ErrorKind::NotADirectory => Self::NotADirectoryError,
+            io::ErrorKind::IsADirectory => Self::IsADirectoryError,
             _ => Self::OSError,
         }
     }

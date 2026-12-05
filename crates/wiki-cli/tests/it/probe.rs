@@ -1671,8 +1671,9 @@ fn a_walk_that_cannot_run_answers_why() -> TestResult {
 
 /// Checks that a typed name resolves as v1 resolves it, to a page, a folder's
 /// index or the page the name names with `.md` added, past a link of the
-/// page's stem, or fails with v1's line and the key it suggests; that a scope
-/// resolves to a folder or fails with v1's line and the fix it names; and
+/// page's stem, or fails with v1's line and the key it suggests, none where
+/// two pages share the name's last part; that a scope resolves to a folder
+/// or fails with v1's line and the fix it names; and
 /// that a path's name, link target and page are v1's. v1's answers to the
 /// same requests on the same tree, from the reference side, are the ones
 /// below.
@@ -1708,6 +1709,8 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
         "same/gone.md",
         "drafts/page.md",
         "ignored/page.md",
+        "docs/faq.md",
+        "team/eng/faq.md",
     ] {
         fs::write(root.join(page), "")?;
     }
@@ -1719,10 +1722,14 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
         ("resolve_path", "name", "same/gone"),
         ("resolve_path", "name", "same/note"),
         ("resolve_path", "name", "oncall"),
+        ("resolve_path", "name", "faq"),
         ("resolve_path", "name", "guide/"),
+        ("resolve_path", "name", "docs"),
         ("resolve_path", "name", "../x"),
         ("resolve_path", "name", " "),
         ("resolve_folder", "name", "w/team"),
+        ("resolve_folder", "name", "team/eng"),
+        ("resolve_folder", "name", "/nosuch"),
         ("resolve_folder", "name", "team/eng/oncall"),
         ("resolve_folder", "name", "app.config.md"),
         ("resolve_folder", "name", "drafts/x/.."),
@@ -1733,6 +1740,7 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
         ("path_to_name", "path", "app.config.md"),
         ("path_to_name", "path", "same/note"),
         ("target_page", "target", "../w/app.config"),
+        ("target_page", "target", "app.config.md"),
         ("target_page", "target", "same/note"),
         ("target_page", "target", "missing"),
     ];
@@ -1750,10 +1758,14 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     {"returned":["same/gone.md",[]]}
     {"returned":["team/_index.md",[]]}
     {"raised":"FileNotFoundError","text":"Wiki entry not found: 'oncall' (did you mean team/eng/oncall?)"}
+    {"raised":"FileNotFoundError","text":"Wiki entry not found: 'faq'"}
     {"raised":"FileNotFoundError","text":"Wiki entry not found: 'guide/' (did you mean docs/guide?)"}
+    {"raised":"FileNotFoundError","text":"Wiki entry not found: 'docs'"}
     {"raised":"ValueError","text":"Path is outside wiki root: '../x'"}
     {"raised":"FileNotFoundError","text":"Wiki entry not found: ' '"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'w/team' (did you mean team?)"}
+    {"returned":["team/eng",null,[]]}
+    {"raised":"FileNotFoundError","text":"Wiki folder not found: '/nosuch'"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'team/eng/oncall' (a scope is a folder and this is a page; did you mean team/eng?)"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'app.config.md' (a scope is a folder and this is a page in the wiki root)"}
     {"raised":"ValueError","text":"Path is inside an excluded directory: 'drafts/x/..' (excluded by exclude.patterns 'drafts/' in .wiki/settings.json)"}
@@ -1764,6 +1776,7 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     {"returned":["app.config","app.config",true]}
     {"returned":["same/note","same/note",false]}
     {"returned":"<root>/../w/app.config.md"}
+    {"returned":"<root>/app.config.md"}
     {"returned":"<root>/same/note.md"}
     {"returned":null}
     "#);
@@ -1807,6 +1820,8 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     fs::create_dir(work.join("broken/sub"))?;
     fs::create_dir(work.join("locked/shut"))?;
     fs::create_dir(work.join("badindex"))?;
+    fs::create_dir_all(work.join("dirindex/_index.md"))?;
+    fs::create_dir(work.join("w/inner/area/deep"))?;
     fs::write(work.join("badindex/_index.md"), b"---\nname: \xe9\n---\n")?;
     fs::set_permissions(work.join("locked/shut"), fs::Permissions::from_mode(0o000))?;
     fs::set_permissions(
@@ -1820,12 +1835,14 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
         ("resolve_path", "locked", "name", "missing"),
         ("path_to_name", "badindex", "path", ""),
         ("path_to_name", "closed", "path", ""),
+        ("path_to_name", "dirindex", "path", ""),
         ("path_to_name", "w", "path", "../x"),
         ("target_page", "w", "target", "/etc/hosts"),
         ("target_page", "w", "target", "notes.txt"),
         ("resolve_path", "w", "name", "app.config.md"),
         ("resolve_path", "w", "name", "team"),
         ("resolve_folder", "w", "name", "inner/area"),
+        ("resolve_folder", "w", "name", "inner/area/deep"),
         ("resolve_folder", "w", "name", ".hidden"),
         ("resolve_folder", "w", "name", "drafts/page"),
         ("resolve_folder", "w", "name", "w/drafts"),
@@ -1855,12 +1872,14 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}
     {"raised":"PageDecodeError","text":"_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/_index.md'"}
+    {"raised":"IsADirectoryError","text":"[Errno 21] Is a directory: '[ROOT]/work/dirindex/_index.md'"}
     {"invalid":"the argument for `path` is not a path below a wiki's root"}
     {"returned":null}
     {"returned":null}
     {"returned":["app.config.md",[]]}
     {"returned":["team/_index.md",[]]}
     {"returned":["inner/area","Path is inside the wiki at: [ROOT]/work/w/inner; nested wikis are not supported.",[]]}
+    {"returned":["inner/area/deep","Path is inside the wiki at: [ROOT]/work/w/inner; nested wikis are not supported.",[]]}
     {"raised":"ValueError","text":"Path is inside an excluded directory: '.hidden'"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'drafts/page'"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'w/drafts'"}
