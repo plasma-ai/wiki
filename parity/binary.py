@@ -21,6 +21,7 @@ import tomllib
 from typing import Optional
 
 from . import oracle
+from .cache import Names
 from .side import Side
 
 __all__ = []
@@ -32,6 +33,8 @@ ENGINE = 'rust'
 
 # the binary of a release build, relative to the checkout
 _BINARY = pathlib.PurePath('target', 'release', 'wiki')
+# the names of the binary's two cache files, below a wiki's cache folder
+_CACHES = Names(counts='word_counts.v2.json', search='search.v2.db')
 # the workspace's manifest, which states the version the binary prints
 _MANIFEST = 'Cargo.toml'
 # the paths of the checkout that a build of the binary reads
@@ -80,6 +83,7 @@ def side(repo: pathlib.Path) -> Side:
             'version': manifest['workspace']['package']['version'],
             'build': oracle._git(['rev-parse', 'HEAD'], cwd=repo),
         },
+        caches=_CACHES,
     )
 
 
