@@ -325,7 +325,7 @@ impl Settings {
     /// as v1's `_validate_settings` does before a command that reads policy
     /// resolves a scope, walks, emits a notice or writes. The one check that
     /// follows a path in the checkout, of a link folder reached through an
-    /// alias, is [`Settings::refuse_aliased_link_folders`].
+    /// alias, is no part of it: `lint` and `init` make it.
     ///
     /// # Errors
     ///
@@ -865,7 +865,7 @@ impl fmt::Display for LinkReason {
 }
 
 /// Returns a wrong value as an error prints it, v1's `_as_json`: as JSON,
-/// in the file's own notation, cut at [`VALUE_CHARS`] characters.
+/// in the file's own notation, cut at 80 characters.
 pub fn as_json(value: &Value) -> String {
     let mut text = json::dumps(value, DumpOptions::default());
     // NOTE: The text escapes every character past ASCII, so a byte is a
