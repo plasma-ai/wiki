@@ -454,6 +454,86 @@ impl<'a> Listing<'a> {
         }
     }
 
+    /// Returns whether the walk reaches the folder `relative` below the root,
+    /// as v1's `_is_indexed_dir` decides: whether no folder on its path, it
+    /// included, is one the walk takes out. The fence's notices are pushed
+    /// onto `notices`.
+    ///
+    /// The walk descends from the root, so a folder below one it takes out
+    /// is never reached, whatever the folder itself is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::Settings`] where the exclude block fails its
+    /// check, and the errors of the fence's probe.
+    pub fn is_indexed_dir(
+        &mut self,
+        relative: &RelativePath,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<bool, WalkError> {
+        if relative.is_root() {
+            return Ok(true);
+        }
+        let mut current = Vec::new();
+        for part in relative.as_str().split('/') {
+            current = joined(&current, part.as_bytes());
+            if self.is_excluded_dir(&current, context, notices)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Returns whether the walk takes out the folder `relative` below the
+    /// root, as v1's `_is_excluded_dir` decides: by a dot, a link, a pattern
+    /// or the fence, in that order. The fence's notices are pushed onto
+    /// `notices`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::Settings`] where the exclude block fails its
+    /// check, and the errors of the fence's probe.
+    pub(crate) fn is_excluded_dir(
+        &mut self,
+        relative: &[u8],
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<bool, WalkError> {
+        let name = relative
+            .rsplit(|&byte| byte == b'/')
+            .next()
+            .unwrap_or_default();
+        if name.starts_with(b".") || self.absolute(relative).is_symlink() {
+            return Ok(true);
+        }
+        if self.excluded_by(relative)?.is_some() {
+            return Ok(true);
+        }
+        self.is_gitignored(relative, context, notices)
+    }
+
+    /// Returns the pattern, as written, that takes out `relative` or a
+    /// folder above it below the root, as v1's `_excluded_by` does.
+    ///
+    /// A path that is not UTF-8 is tested by the nearest folder above it
+    /// that is, as the walk tests such a name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::Settings`] where the exclude block fails its
+    /// check.
+    pub(crate) fn excluded_by(&self, relative: &[u8]) -> Result<Option<&'a str>, WalkError> {
+        let exclusions = self.exclusions()?;
+        let mut tested = relative;
+        loop {
+            if let Ok(text) = str::from_utf8(tested) {
+                return Ok(exclusions.excluded_by(text));
+            }
+            tested = parent(tested);
+        }
+    }
+
     /// Returns whether the fence holds `relative` or a folder above it below
     /// the root, as v1's `_is_gitignored` does, and pushes the notice of a
     /// fence git cannot draw onto `notices`.

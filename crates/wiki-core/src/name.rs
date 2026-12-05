@@ -481,13 +481,13 @@ fn resolved_folder(
     // then by a dot, a link, the patterns and the fence.
     let mut ancestor = relative.as_slice();
     while !ancestor.is_empty() {
-        if let Some(pattern) = excluded_by(listing, ancestor)? {
+        if let Some(pattern) = listing.excluded_by(ancestor)? {
             return Err(ResolveNameError::ExcludedByPattern {
                 name: name.to_owned(),
-                pattern,
+                pattern: pattern.to_owned(),
             });
         }
-        if is_excluded_dir(listing, ancestor, context, notices)? {
+        if listing.is_excluded_dir(ancestor, context, notices)? {
             return Err(ResolveNameError::Excluded {
                 name: name.to_owned(),
             });
@@ -645,46 +645,6 @@ fn casefolded(name: &[u8]) -> Vec<u32> {
     folded
 }
 
-/// Returns the pattern, as written, that takes out the folder `relative`
-/// or one above it, as v1's `_excluded_by` does.
-///
-/// A path that is not UTF-8 is tested by the nearest folder above it that
-/// is, as the walk tests such a name.
-fn excluded_by(listing: &Listing<'_>, relative: &[u8]) -> Result<Option<String>, ResolveNameError> {
-    let exclusions = listing.exclusions()?;
-    let mut tested = relative;
-    loop {
-        if let Ok(text) = str::from_utf8(tested) {
-            return Ok(exclusions.excluded_by(text).map(str::to_owned));
-        }
-        tested = walk::parent(tested);
-    }
-}
-
-/// Returns whether the walk takes out the folder `relative` below the
-/// listing's root, as v1's `_is_excluded_dir` decides: by a dot, a link, a
-/// pattern or the fence, in that order. The fence's notices are pushed onto
-/// `notices`.
-fn is_excluded_dir(
-    listing: &mut Listing<'_>,
-    relative: &[u8],
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<bool, ResolveNameError> {
-    let name = relative
-        .rsplit(|&byte| byte == b'/')
-        .next()
-        .unwrap_or_default();
-    let path = listing.root().join(OsStr::from_bytes(relative));
-    if name.starts_with(b".") || path.is_symlink() {
-        return Ok(true);
-    }
-    if excluded_by(listing, relative)?.is_some() {
-        return Ok(true);
-    }
-    Ok(listing.is_gitignored(relative, context, notices)?)
-}
-
 /// Returns the name of `path`, a folder or page below the wiki's root
 /// `root`, as [`path_to_name`] gives it for any path but the root's.
 fn entry_name(root: &Path, path: &RelativePath) -> String {
@@ -732,7 +692,7 @@ fn joined(root: &Path, name: &str) -> PathBuf {
 /// `path`, as `pathlib` parses its parts: two separators that open it are
 /// an anchor of their own, one or three or more are `/`, and an empty name
 /// or `.` is no name.
-fn parts(path: &[u8]) -> (&[u8], Vec<&[u8]>) {
+pub(crate) fn parts(path: &[u8]) -> (&[u8], Vec<&[u8]>) {
     let anchor = if path.starts_with(b"//") && !path.starts_with(b"///") {
         &path[..2]
     } else if path.starts_with(b"/") {
