@@ -14,6 +14,7 @@ use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::matching;
 use wiki_core::matching::MatchError;
+use wiki_core::notice::Level;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
@@ -90,8 +91,9 @@ pub(crate) struct MatchArgs {
 /// a hint line for each risky construct of the pattern prints on stderr,
 /// before the pattern is refused or run; a number in it too long for `int`
 /// is the error in their place, as in v1. A pattern the engine does not run
-/// prints no hint line: its refusal stands for v1's lines (D3). Every
-/// notice prints on stderr as v1 streams it.
+/// prints no hint line: its refusal stands for v1's lines (D3). A notice of
+/// a warning's level prints on stderr as v1's logging prints it where no
+/// handler is set.
 pub(crate) fn run(
     output: &mut Output,
     args: &MatchArgs,
@@ -140,7 +142,9 @@ pub(crate) fn run(
         context,
     );
     for notice in notices {
-        output.notice(&notice.description())?;
+        if notice.level() == Level::Warning {
+            output.notice(&notice.description())?;
+        }
     }
     let hits = result?;
     // grep's convention: no match is the answer no, told on stderr.
