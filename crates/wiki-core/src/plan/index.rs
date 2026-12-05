@@ -484,7 +484,7 @@ fn draft_index(
     let conflicted = source.text.as_deref().is_some_and(conflict::is_conflicted);
     // Keep a block no writer can edit as it is written, repair any other,
     // and build one where the index is absent.
-    let (frontmatter, restamped, links, user_content) = match parsed {
+    let (read, frontmatter, restamped, links, user_content) = match parsed {
         Some(index) => {
             let Some(read) = index.frontmatter else {
                 let notice = Notice::IndexTruncated {
@@ -532,16 +532,23 @@ fn draft_index(
                     notice,
                 ));
             }
-            (repaired, Some(restamped), index.links, index.user_content)
+            (
+                Some(read),
+                repaired,
+                Some(restamped),
+                index.links,
+                index.user_content,
+            )
         }
         None => {
             let fresh = wiki_format::build_frontmatter(&name, now, now, PLACEHOLDER_DESC);
-            (fresh, None, Vec::new(), String::new())
+            (None, fresh, None, Vec::new(), String::new())
         }
     };
     // Seed the title, and read the heading and the fields the parent's index
     // reads from the block as a write leaves it.
-    let (frontmatter, written) = settled(frontmatter, restamped, now, titles_required);
+    let (frontmatter, written) =
+        settled(read.as_ref(), frontmatter, restamped, now, titles_required);
     let heading = written
         .as_ref()
         .map_err(Clone::clone)
@@ -574,9 +581,11 @@ fn draft_index(
 
 /// Returns the block `frontmatter` with the placeholder title seeded where
 /// `titles_required` asks, and that block as a write leaves it, given
-/// `restamped`, the block with its stamp written where the caller has
-/// written it, or the error v1 raises as it writes the stamp.
+/// `read`, the block as read where the index has one, and `restamped`, the
+/// block with its stamp written where the caller has written it, or the
+/// error v1 raises as it writes the stamp.
 fn settled(
+    read: Option<&Frontmatter>,
     frontmatter: Frontmatter,
     restamped: Option<Frontmatter>,
     now: &str,
@@ -585,8 +594,7 @@ fn settled(
     // The placeholder lands under the first name, and a write orders the
     // block, so the plan orders it too.
     let (frontmatter, restamped) = if titles_required {
-        let seeded = frontmatter
-            .seed_title_placeholder()
+        let seeded = page::reused(read, frontmatter.seed_title_placeholder())
             .order()
             .strip_blank_lines();
         if seeded == frontmatter {

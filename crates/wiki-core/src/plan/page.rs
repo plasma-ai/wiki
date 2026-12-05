@@ -166,11 +166,11 @@ pub fn plan_page(
     let planned = finished(
         name,
         content,
+        Some(&read),
         repaired,
         Some(restamped),
         now,
         titles_required,
-        Vec::new(),
     )?;
     Ok(PagePlan {
         block: Some(read),
@@ -348,27 +348,31 @@ fn adopted(
         // The heading the page gains is not authored, so it seeds no title.
         None => content = format!("\n# {name}\n{content}"),
     }
-    let notices = vec![Notice::PageAdopt {
-        path: path.as_str().to_owned(),
-        title,
-    }];
-    finished(
+    let planned = finished(
         name,
         &content,
+        None,
         frontmatter,
         None,
         now,
         titles_required,
-        notices,
-    )
+    )?;
+    Ok(PagePlan {
+        notices: vec![Notice::PageAdopt {
+            path: path.as_str().to_owned(),
+            title,
+        }],
+        ..planned
+    })
 }
 
 /// Returns the plan of a page whose block `frontmatter` is planned and whose
 /// content is `content`: the placeholder title seeded where `titles_required`
 /// asks, and the first heading written from the title or the name.
 ///
-/// `restamped` is `frontmatter` with its `updated` stamp written as `now`,
-/// where the caller has written it.
+/// `read` is the block as read, where the page has one, and `restamped` is
+/// `frontmatter` with its `updated` stamp written as `now`, where the caller
+/// has written it.
 ///
 /// # Errors
 ///
@@ -377,17 +381,16 @@ fn adopted(
 fn finished(
     name: &str,
     content: &str,
+    read: Option<&Frontmatter>,
     mut frontmatter: Frontmatter,
     mut restamped: Option<Frontmatter>,
     now: &str,
     titles_required: bool,
-    notices: Vec<Notice>,
 ) -> Result<PagePlan, PlanPageError> {
     // The placeholder lands under the first name, and a write orders the
     // block, so the plan orders it too.
     if titles_required {
-        let seeded = frontmatter
-            .seed_title_placeholder()
+        let seeded = reused(read, frontmatter.seed_title_placeholder())
             .order()
             .strip_blank_lines();
         if seeded != frontmatter {
@@ -411,10 +414,20 @@ fn finished(
     let fields = child_fields(&text, Some(&frontmatter), Some(&written), now);
     Ok(PagePlan {
         text,
-        notices,
+        notices: Vec::new(),
         fields,
         block: None,
     })
+}
+
+/// Returns `seeded`, or `read` where that is the same text: a repair drops
+/// an unset title, which the seed of the placeholder writes back, and the
+/// block as read is composed already.
+pub(super) fn reused(read: Option<&Frontmatter>, seeded: Frontmatter) -> Frontmatter {
+    match read {
+        Some(read) if *read == seeded => read.clone(),
+        _ => seeded,
+    }
 }
 
 /// Returns the block `frontmatter` as a write leaves it, given `restamped`,
