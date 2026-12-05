@@ -1215,6 +1215,7 @@ def test_call_on_input_outside_the_supported_set_is_a_finding(
     ``init`` is given. Each such call is a finding, unless the test's row
     rests on the registry entry for refused input. A shared fixture's call
     has no row, so it stays one. A call on input inside the set is none.
+    A call replayed in the other modes of its command is reported once.
 
     The row hides nothing else: the entry's classifier says call by call
     what it explains, so a side that runs such a call and prints another
@@ -1241,6 +1242,10 @@ def test_call_on_input_outside_the_supported_set_is_a_finding(
         ('unsupported', shared, naming),
         ('unsupported', shared, naming),
     ]
+    # each other mode a call replays in leaves the finding to the call's own
+    moded = replay.run(recording, seeded, modes=True)
+    assert {row['command'] for row in moded.report['modes']} >= {'match', 'update'}
+    assert moded.findings == result.findings
     listed = [(row['test'], row['command']) for row in result.report['outside']]
     assert sorted(listed) == [
         (bare, 'update'),

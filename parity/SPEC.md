@@ -2757,9 +2757,10 @@ route = "narration"
   option whose `callback` its function is: `--version`. A call site of no
   command has none.
 - **Checks.** Every call site of a ported command (Ported Commands) has a row,
-  and every row names a call site of v1, of the command the row names. A row of
-  a command that is not ported yet is held to its call site too. The command
-  exits 1 on a finding.
+  and so does every call site of no command, which a ported command may reach
+  through a helper. Every row names a call site of v1, of the command the row
+  names. A row of a command that is not ported yet is held to its call site too.
+  The command exits 1 on a finding.
 - **Refusals.** A table is refused, with exit 2, when it holds a key other than
   `site`, a row that is no table, a row that lacks a field or holds one other
   than those above, a field of the wrong shape (`occurrence` is a whole number

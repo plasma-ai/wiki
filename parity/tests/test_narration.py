@@ -9,10 +9,11 @@ rules.
 from __future__ import annotations
 
 import pathlib
+from typing import Optional
 
 import pytest
 
-from parity import formatmap, narration, oracle, ported
+from parity import __main__ as cli, formatmap, narration, oracle, ported
 from parity.narration import Row, Site
 
 from .conftest import _needs_git
@@ -22,6 +23,7 @@ __all__ = [
     'test_walk_finds_every_form_of_a_write_to_stdout',
     'test_check_holds_the_table_to_the_call_sites',
     'test_loader_refuses_a_table_that_breaks_a_rule',
+    'test_narration_command_holds_the_committed_table_to_v1',
 ]
 
 # a module of a command line: a command whose writes go to stdout or to
@@ -64,13 +66,20 @@ class Writer:
 # the module's name, and the qualified name of each function that writes
 _MODULE = 'wiki.cli.fake'
 _SHOW = f'{_MODULE}.show._show'
+# the qualified names of the helper's and the class's functions, which write
+# for no command
+_INNER = f'{_MODULE}.helper.inner'
+_WRITE = f'{_MODULE}.Writer.write'
 # rows of the table: for the text `show` writes twice, for a text it never
-# writes, for its first text under another command, and for the helper's text
+# writes, for its first text under another command, and for the texts of the
+# helper and the class, which a table holds together
 _FIRST = Row(Site(_SHOW, "'a'", 1, 'show'), 'product')
 _SECOND = Row(Site(_SHOW, "'a'", 2, 'show'), 'narration')
 _ABSENT = Row(Site(_SHOW, "'z'", 1, 'show'), 'product')
 _OTHER = Row(Site(_SHOW, "'a'", 2, 'other'), 'narration')
-_HELPER = Row(Site(f'{_MODULE}.helper.inner', "'i'", 1, ''), 'narration')
+_HELPER = Row(Site(_INNER, "'i'", 1, ''), 'narration')
+_WRITER = Row(Site(_WRITE, 'self', 1, ''), 'product')
+_NOWHERE = [_HELPER, _WRITER]
 # one row of a table file
 _ROW = '[[site]]\nfunction = "f"\ntext = "t"\ncommand = "c"\nroute = "product"\n'
 
@@ -122,15 +131,25 @@ def test_walk_finds_every_form_of_a_write_to_stdout() -> None:
 @pytest.mark.parametrize(
     argnames=('rows', 'findings'),
     argvalues=[
-        ([_FIRST], [f"{_SHOW}: 'a' (the call numbered 2): no row"]),
-        ([_FIRST, _SECOND, _ABSENT], [f"{_SHOW}: 'z': no such write of v1 to stdout"]),
+        ([_FIRST, *_NOWHERE], [f"{_SHOW}: 'a' (the call numbered 2): no row"]),
         (
-            [_FIRST, _OTHER],
+            [_FIRST, _SECOND, _ABSENT, *_NOWHERE],
+            [f"{_SHOW}: 'z': no such write of v1 to stdout"],
+        ),
+        (
+            [_FIRST, _OTHER, *_NOWHERE],
             [f"{_SHOW}: 'a' (the call numbered 2): writes for 'show', not 'other'"],
         ),
-        ([_FIRST, _SECOND, _HELPER], []),
+        ([_FIRST, _SECOND], [f'{_WRITE}: self: no row', f"{_INNER}: 'i': no row"]),
+        ([_FIRST, _SECOND, *_NOWHERE], []),
     ],
-    ids=['site with no row', 'row with no site', 'row of another command', 'held'],
+    ids=[
+        'site with no row',
+        'row with no site',
+        'row of another command',
+        'site of no command with no row',
+        'held',
+    ],
 )
 def test_check_holds_the_table_to_the_call_sites(
     rows: list[Row],
@@ -138,9 +157,10 @@ def test_check_holds_the_table_to_the_call_sites(
 ) -> None:
     """A write of a ported command needs a row, and a row needs its write.
 
-    Only ``show`` is ported, so the writes of the root option and of no
-    command need no row, and a row may name one of them all the same. A
-    row that names another command than its site's is a finding too.
+    Only ``show`` is ported, so the root option's write needs no row. A
+    write of no command needs one, since a ported command may reach it
+    through a helper. A row that names another command than its site's is
+    a finding too.
     """
     sites = [
         site
@@ -199,3 +219,57 @@ def test_loader_refuses_a_table_that_breaks_a_rule(
     path.write_text(text, encoding='utf-8')
     with pytest.raises(ValueError, match=message):
         narration.load(path)
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('broken', 'code', 'message'),
+    argvalues=[
+        (None, 0, 'narration.toml: holds'),
+        (
+            'row',
+            1,
+            'wiki.cli.cmd.wiki.version._version_callback: wiki.__version__: no row',
+        ),
+        ('rule', 2, "the route 'both'"),
+    ],
+    ids=['committed', 'row', 'rule'],
+)
+def test_narration_command_holds_the_committed_table_to_v1(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    broken: Optional[str],
+    code: int,
+    message: str,
+) -> None:
+    """The committed table holds v1 at the oracle commit, and the command says so.
+
+    A table that lacks the row of a ported command's write is exit 1 with
+    the finding printed, which is what a sync meets when v1 gains a write.
+    A table that breaks a rule cannot be held to anything, so the command
+    refuses it with exit 2.
+    """
+    text = narration.PATH.read_text(encoding='utf-8')
+    row = (
+        '[[site]]\n'
+        'function = "wiki.cli.cmd.wiki.version._version_callback"\n'
+        'text = "wiki.__version__"\n'
+        'command = "--version"\n'
+        'route = "product"\n'
+    )
+    assert row in text
+    changes = {'row': '', 'rule': row.replace('"product"', '"both"')}
+    if broken is not None:
+        changed = tmp_path / narration.PATH.name
+        changed.write_text(text.replace(row, changes[broken]), encoding='utf-8')
+        monkeypatch.setattr(narration, 'PATH', changed)
+    # the command as a sync runs it
+    if code == 2:
+        with pytest.raises(SystemExit) as refused:
+            cli.main(['narration'])
+        assert refused.value.code == 2
+    else:
+        assert cli.main(['narration']) == code
+    printed = capsys.readouterr()
+    assert message in (printed.err if code == 2 else printed.out)

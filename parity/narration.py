@@ -148,9 +148,10 @@ def check(
 ) -> list[str]:
     """Hold the table to v1's call sites, and return each finding.
 
-    Every call site of a ported command needs a row, and every row needs
-    the call site it names, of the command it names. A row of a command
-    that is not ported yet is held to its site too.
+    Every call site of a ported command needs a row, and so does one of no
+    command, which a ported command may reach through a helper. Every row
+    needs the call site it names, of the command it names. A row of a
+    command that is not ported yet is held to its site too.
 
     Args:
         sites: The call sites, from :func:`walk`.
@@ -171,7 +172,8 @@ def check(
     listed = {(row.site.function, row.site.text, row.site.occurrence) for row in rows}
     ported = set(commands)
     for key, site in sorted(held.items()):
-        if (site.command in ported) and (key not in listed):
+        owed = (site.command in ported) or not site.command
+        if owed and (key not in listed):
             findings.append(f'{_named(site)}: no row')
     return findings
 

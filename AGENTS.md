@@ -1216,9 +1216,10 @@ to follow it instead of giving the template a row.
 (`parity/narration.py`): each call site of v1 that writes to stdout, marked as a
 command's product or as narration, which 2.0 writes on stderr from the switch.
 It walks v1's sources at the oracle commit as `formatmap` does, and fails for a
-call site of a ported command with no row and for a row with no call site. A
-change that ports a command adds a row for each of its call sites, and a sync
-that moves or rewords one changes its row. The `suite` job runs it.
+call site of a ported command or of no command with no row, and for a row with
+no call site. A change that ports a command adds a row for each of its call
+sites, and a sync that moves or rewords one changes its row. The `suite` job
+runs it.
 
 `python -m parity tables` holds the character tables of the Rust engine to the
 oracle's interpreter (`parity/tables.py`, and Character Tables in the spec). It
