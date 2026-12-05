@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde_json::Map;
 use serde_json::Value;
+use wiki_core::Context;
+use wiki_core::git::Git;
 
 use crate::app::probe::MAP;
 use crate::app::probe::TAG;
@@ -51,6 +53,8 @@ impl Request {
         tzpath: &'a [PathBuf],
         temp: &'a Path,
         cwd: Option<&'a Path>,
+        git: &'a Git,
+        context: Context<'a>,
     ) -> Arguments<'a> {
         Arguments {
             given: &self.arguments,
@@ -58,6 +62,8 @@ impl Request {
             tzpath,
             temp,
             cwd,
+            git,
+            context,
         }
     }
 }
@@ -77,6 +83,10 @@ pub(super) struct Arguments<'a> {
     /// The working folder, where it can be read, for a function of the file
     /// system.
     cwd: Option<&'a Path>,
+    /// How the run runs git, for a function that asks it.
+    git: &'a Git,
+    /// Whether the run has been asked to stop, for a function that checks.
+    context: Context<'a>,
 }
 
 impl<'a> Arguments<'a> {
@@ -318,6 +328,16 @@ impl<'a> Arguments<'a> {
     /// Returns the working folder, where it can be read.
     pub(super) fn cwd(&self) -> Option<&'a Path> {
         self.cwd
+    }
+
+    /// Returns how the run runs git.
+    pub(super) fn git(&self) -> &'a Git {
+        self.git
+    }
+
+    /// Returns whether the run has been asked to stop.
+    pub(super) fn context(&self) -> Context<'a> {
+        self.context
     }
 
     /// Checks that the function read every argument the request gives.

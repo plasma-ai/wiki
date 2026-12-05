@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 
+use wiki_core::git::Git;
 use wiki_pytext::time;
 
 /// The environment, read once at startup.
@@ -36,6 +37,9 @@ pub(crate) struct Config {
     /// The value of `WIKI_FREEZE_TIME`, which `app::clock::pinned_now` judges
     /// as each command starts, as v1 does.
     pub(crate) freeze_time: Option<OsString>,
+    /// How the engine runs git: in this environment, less the variables
+    /// that would point git at another repository.
+    pub(crate) git: Git,
 }
 
 impl Config {
@@ -64,6 +68,7 @@ impl Config {
             temp: env::temp_dir(),
             cwd: env::current_dir(),
             freeze_time: env::var_os("WIKI_FREEZE_TIME"),
+            git: Git::new(env::vars_os()),
         }
     }
 }

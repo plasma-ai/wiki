@@ -746,6 +746,78 @@ def name_violation(data: list[int], names: list[str]) -> list[Optional[str]]:
         shutil.rmtree(root)
 
 
+def walk(root: str, scope: str) -> list[Any]:
+    """Return v1's walk of the wiki at ``root`` from its folder ``scope``, and its fence.
+
+    The value lists each folder ``_walk`` reaches, in its order, as its
+    path, whether it holds its index, its folders and its files, as
+    ``_find_entries`` lists them; then each entry of those folders that
+    v1's ``_is_excluded_dir`` or ``_is_excluded_file`` takes out, as its
+    path, its cause and the pattern that names it, or ``None``; then the
+    paths ``_gitignore_fence`` holds, in the order of their bytes; then the
+    kind of each notice v1 emits, in its order. A cause is the first test
+    of v1's that holds: ``index``, ``dot``, ``link``, ``pattern`` or
+    ``gitignore``. A path is relative to the root, as v1's walk spells it,
+    and one that is no UTF-8 is the list of its bytes.
+
+    Raises:
+        ValueError: If a test of v1's takes an entry out that no cause
+            names: the causes would not be v1's.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki = engine.Wiki(root)
+    notices: list[str] = []
+
+    def unavailable(**fields: Any) -> None:
+        notices.append('git_fence_unavailable')
+
+    wiki.on_git_fence_unavailable = unavailable
+    folders = []
+    excluded = []
+    for folder, pages in wiki._walk(wiki._root / scope):
+        children, _ = wiki._find_entries(folder)
+        listed = [
+            _spelled(wiki._relpath(folder)),
+            (folder / engine.WIKI_INDEX).is_file(),
+            [_spelled(wiki._relpath(child)) for child in children],
+            [_spelled(wiki._relpath(page)) for page in pages],
+        ]
+        folders.append(listed)
+        for path in sorted(folder.iterdir()):
+            cause = _cause(engine, wiki, path)
+            if cause is not None:
+                excluded.append([_spelled(wiki._relpath(path)), *cause])
+    fence = sorted(wiki._gitignore_fence, key=os.fsencode)
+    return [folders, excluded, [_spelled(path) for path in fence], notices]
+
+
+def page_text(data: list[int]) -> list[Any]:
+    """Return the text v1 reads of a page whose file holds the bytes ``data``, and whether they hold a carriage return.
+
+    The bytes are written as a page below a wiki's root of its own, which
+    is removed once v1 has read it with ``_current_text`` and
+    ``_has_crlf``.
+
+    Raises:
+        PageDecodeError: If the bytes are no UTF-8, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    root = tempfile.mkdtemp()
+    try:
+        (pathlib.Path(root) / 'page.md').write_bytes(bytes(data))
+        wiki = engine.Wiki(root)
+        page = wiki._root / 'page.md'
+        return [wiki._current_text(page), wiki._has_crlf(page)]
+    finally:
+        shutil.rmtree(root)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -802,6 +874,8 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'notice': notice,
     'settings': settings,
     'name_violation': name_violation,
+    'walk': walk,
+    'page_text': page_text,
 }
 
 
@@ -1235,11 +1309,44 @@ def _settled(engine: Any, root: str, data: list[int]) -> Any:
     return engine.Wiki(root)
 
 
+def _cause(engine: Any, wiki: Any, path: pathlib.Path) -> Optional[list[Any]]:
+    """Return why v1's walk takes out the entry ``path``, with the pattern that names it, or ``None`` where it keeps it or never judges it."""
+    if path.is_dir():
+        taken = wiki._is_excluded_dir(path)
+    elif path.is_file():
+        taken = wiki._is_excluded_file(path)
+    else:
+        return None
+    if not taken:
+        return None
+    if path.is_file() and (path.name == engine.WIKI_INDEX):
+        return ['index', None]
+    if path.name.startswith('.'):
+        return ['dot', None]
+    if path.is_symlink():
+        return ['link', None]
+    pattern = wiki._excluded_by(path)
+    if pattern is not None:
+        return ['pattern', pattern]
+    if wiki._is_gitignored(path):
+        return ['gitignore', None]
+    raise ValueError(f'v1 takes out {path!r}, and no cause names why.')
+
+
 def _rooted(resolved: str, real: str) -> str:
     """Return ``resolved`` with ``<root>`` in place of the folder ``real`` where it opens with it."""
     if (resolved == real) or resolved.startswith(f'{real}/'):
         return f'<root>{resolved[len(real) :]}'
     return resolved
+
+
+def _spelled(path: str) -> Any:
+    """Return a path as an answer spells it: its text, or the list of its bytes where it is no UTF-8."""
+    try:
+        path.encode('utf-8')
+    except UnicodeEncodeError:
+        return list(os.fsencode(path))
+    return path
 
 
 @functools.cache

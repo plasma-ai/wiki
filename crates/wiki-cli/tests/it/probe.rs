@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::fs::File;
+use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
 
 use insta::assert_snapshot;
 
@@ -196,6 +198,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"notice","rust":"wiki_core::notice::Notice::row"}
     {"name":"settings","rust":"wiki_core::settings::Settings::validate"}
     {"name":"name_violation","rust":"wiki_core::settings::Settings::name_violation"}
+    {"name":"walk","rust":"wiki_core::walk::Listing<'_>::walk"}
+    {"name":"page_text","rust":"wiki_core::read::current_text"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -1558,6 +1562,107 @@ fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
     let mut command = sandbox.command(&["_probe"]);
     command.stdin(File::open(path)?);
     sandbox.observe(command)
+}
+
+/// Checks that a walk answers as v1's does: the folders it reaches with what
+/// each keeps, the entries it takes out for each cause, the fence and the
+/// notices, from the root, from a folder and from a folder that is not
+/// there; and that a page reads as v1 reads it, or fails with v1's line.
+#[test]
+fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    fs::write(sandbox.work().join(".gitignore"), "*.log\n")?;
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::create_dir_all(root.join("a"))?;
+    fs::create_dir_all(root.join("skip"))?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        r#"{"exclude": {"patterns": ["skip"]}}"#,
+    )?;
+    for page in ["_index.md", "a/p.md", "a-b.md", "skip/q.md", "run.log"] {
+        fs::write(root.join(page), "")?;
+    }
+    unix::fs::symlink("a/p.md", root.join("link.md"))?;
+    let root = root.to_string_lossy();
+    let walks: Vec<String> = ["", "a", "gone"]
+        .iter()
+        .map(|scope| {
+            format!(r#"{{"name": "walk", "args": {{"root": "{root}", "scope": "{scope}"}}}}"#)
+        })
+        .collect();
+    let mut requests: Vec<&str> = walks.iter().map(String::as_str).collect();
+    requests.push(r#"{"name": "page_text", "args": {"data": [104, 105, 13, 10]}}"#);
+    requests.push(r#"{"name": "page_text", "args": {"data": [104, 255]}}"#);
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[[["",true,["a"],["a-b.md"]],["a",false,[],["a/p.md"]]],[[".wiki","dot",null],["_index.md","index",null],["link.md","link",null],["run.log","gitignore",null],["skip","pattern","skip"]],["run.log"],[]]}
+    {"returned":[[["a",false,[],["a/p.md"]]],[],["run.log"],[]]}
+    {"returned":[[],[],["run.log"],[]]}
+    {"returned":["hi\n",true]}
+    {"raised":"PageDecodeError","text":"page.md: not valid UTF-8 at byte 1; re-save the file as UTF-8"}
+    "#);
+    Ok(())
+}
+
+/// Checks the walk's answers that are no walk: a root whose settings fail
+/// is v1's `ValueError`, a root that holds a NUL is no request, and a
+/// folder the walk cannot list raises Python's `OSError` of the listing, as
+/// v1's does: a folder it may not read, a scope that is a file and a scope
+/// that is a loop of links, with Python's words and the sandbox's root
+/// written as `[ROOT]`.
+#[test]
+fn a_walk_that_cannot_run_answers_why() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let broken = sandbox.work().join("broken");
+    fs::create_dir_all(broken.join(".wiki"))?;
+    fs::write(broken.join(".wiki/settings.json"), r#"{"exclude": 1}"#)?;
+    fs::write(broken.join("page.md"), "")?;
+    let locked = sandbox.work().join("locked");
+    fs::create_dir_all(locked.join("shut"))?;
+    fs::write(locked.join("page.md"), "")?;
+    unix::fs::symlink("loop", locked.join("loop"))?;
+    fs::set_permissions(locked.join("shut"), fs::Permissions::from_mode(0o000))?;
+    let requests: Vec<String> = [
+        (broken.to_string_lossy(), ""),
+        ("a\\u0000b".into(), ""),
+        (locked.to_string_lossy(), ""),
+        (locked.to_string_lossy(), "page.md"),
+        (locked.to_string_lossy(), "loop"),
+    ]
+    .iter()
+    .map(|(root, scope)| {
+        format!(r#"{{"name": "walk", "args": {{"root": "{root}", "scope": "{scope}"}}}}"#)
+    })
+    .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let answered = probe(&sandbox, &requests);
+    fs::set_permissions(locked.join("shut"), fs::Permissions::from_mode(0o755))?;
+    let answered = answered?.stdout;
+    let lines: Vec<&str> = answered.split('\n').collect();
+    assert_eq!(
+        lines[0],
+        r#"{"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}"#
+    );
+    assert!(
+        lines[1].starts_with(r#"{"invalid":"the tree of the request cannot be built"#),
+        "{answered}"
+    );
+    assert_eq!(
+        lines[2],
+        r#"{"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}"#
+    );
+    assert_eq!(
+        lines[3],
+        r#"{"raised":"NotADirectoryError","text":"[Errno 20] Not a directory: '[ROOT]/work/locked/page.md'"}"#
+    );
+    let looped = format!(
+        r#"{{"raised":"OSError","text":"[Errno {}] {}: '[ROOT]/work/locked/loop'"}}"#,
+        if cfg!(target_os = "linux") { 40 } else { 62 },
+        "Too many levels of symbolic links",
+    );
+    assert_eq!(lines[4], looped);
+    Ok(())
 }
 
 /// Checks that a glob answers as v1's regex for it does: whether it matches a

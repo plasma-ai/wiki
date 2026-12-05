@@ -39,13 +39,16 @@ _parser: Any = importlib.import_module('re._parser')
 
 #: the pools of a corpus: the frontmatter block of every Markdown file, the
 #: text of every index, and the text of every page, which a run reads only
-#: where it is asked to; and the wiki's exclude patterns beside each path of
-#: its tree, in runs of :data:`TREE_RUN` paths
+#: where it is asked to; the wiki's exclude patterns beside each path of its
+#: tree, in runs of :data:`TREE_RUN` paths; and the wiki's root on disk
+#: beside each folder a walk starts from, which a run snapshots, and writes
+#: for the fixture families, where a function walks a tree
 BLOCKS = 'blocks'
 INDEXES = 'indexes'
 PAGES = 'pages'
 TREES = 'trees'
-POOLS = (BLOCKS, INDEXES, PAGES, TREES)
+ROOTS = 'roots'
+POOLS = (BLOCKS, INDEXES, PAGES, TREES, ROOTS)
 #: the pools whose values are texts, which a pattern's draws may change
 TEXT_POOLS = (BLOCKS, INDEXES, PAGES)
 #: how many paths of a tree one value of :data:`TREES` holds
@@ -2684,6 +2687,22 @@ def cut_tree(value: str) -> list[dict[str, Any]]:
     return [json.loads(value)]
 
 
+def cut_root(value: str) -> list[dict[str, Any]]:
+    """Return the case a value of :data:`ROOTS` gives: a wiki's root and the folder a walk starts from."""
+    return [json.loads(value)]
+
+
+def undrawn(generator: random.Random, known: Sequence[Any], *beside: Any) -> Any:
+    """Refuse to draw a value of a function :data:`UNDRAWN` names.
+
+    Raises:
+        ValueError: Always: such a function takes the cases of its pool
+            alone.
+
+    """
+    raise ValueError('A walk is put to the cases of its pool alone.')
+
+
 def scalar(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw the value of a scalar, as the resolver, the constructor and a writer take it.
 
@@ -3537,6 +3556,10 @@ GLOB = Kind(name='glob', draw=glob)
 ROOT_PATH = Kind(name='root path', draw=root_path, beside='pattern')
 GLOBS = Kind(name='globs', draw=globs, pool=TREES, cut=cut_tree, whole=True)
 ROOT_PATHS = Kind(name='root paths', draw=root_paths, beside='patterns')
+#: a wiki's root on disk, each root of a corpus and of a fixture family
+#: beside each folder a walk starts from, and that folder
+ROOT = Kind(name='root', draw=undrawn, pool=ROOTS, cut=cut_root, whole=True)
+SCOPE = Kind(name='scope', draw=undrawn, beside='root')
 #: the value of a scalar
 SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
@@ -3785,6 +3808,8 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'notice': {'kind': NOTICE_KIND, 'fields': NOTICE_FIELDS},
     'settings': {'data': SETTINGS_FILE},
     'name_violation': {'data': NAMING_FILE, 'names': POLICY_NAMES},
+    'walk': {'root': ROOT, 'scope': SCOPE},
+    'page_text': {'data': BYTES},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3855,7 +3880,12 @@ UNPOOLED = frozenset({
     'notice',
     'settings',
     'name_violation',
+    'page_text',
 })  # fmt: skip
+#: the functions that walk a tree on disk, each put to the cases of its pool
+#: alone: a drawn case would walk a tree the pool walks already, at the cost
+#: of a walk and a run of git each time
+UNDRAWN = frozenset({'walk'})
 
 
 def held(value: Any) -> bool:

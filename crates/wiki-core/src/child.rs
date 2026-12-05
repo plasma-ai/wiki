@@ -26,11 +26,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
-use wiki_pytext::codec;
 use wiki_pytext::codec::OSError;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::path_error::os_error_text;
 
 /// The longest the run waits on a child between two checks of its
 /// interrupt.
@@ -262,15 +262,5 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
             }
             .to_string()
         },
-    )
-}
-
-/// Returns the text Python gives the `OSError` of `error`, without a file:
-/// `[Errno 5] Input/output error`, or the error's own text where it has no
-/// number.
-fn os_error_text(error: &io::Error) -> String {
-    error.raw_os_error().map_or_else(
-        || error.to_string(),
-        |errno| format!("[Errno {errno}] {}", codec::strerror(errno)),
     )
 }
