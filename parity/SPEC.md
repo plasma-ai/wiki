@@ -2292,7 +2292,7 @@ reason = "<why the replay cannot hold the tests>"
 | Entry | A call the entry is about                                                     |
 | ----- | ----------------------------------------------------------------------------- |
 | D1    | v1's command ends in a library's text behind a wiki-written prefix            |
-| D2    | the command line asks for a help page                                         |
+| D2    | the command line asks for a help page, or v1 answers it with a usage error    |
 | D3    | v1 ran the command on input outside the supported set (Supported Sets, below) |
 | D6    | the call's trees hold a hook file, or the command is `trust`                  |
 | D10   | the command is `install`                                                      |

@@ -546,6 +546,12 @@ def test_trust(tmp_path):
     root = str(tmp_path / 'w')
     assert _wiki(tmp_path, 'init', 'root', '--path', root).returncode == 0
     assert _wiki(tmp_path, 'trust', '--path', root).returncode == 0
+
+
+def test_usage(tmp_path):
+    root = str(tmp_path / 'w')
+    assert _wiki(tmp_path, 'init', 'root', '--path', root).returncode == 0
+    assert _wiki(tmp_path, 'map', '--depth', 'x', '--path', root).returncode == 2
 """
 
 # a fixture that two tests share, which makes a call that shows a kind and a
@@ -1134,18 +1140,21 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     refuses, and not about the ``init`` before it. It is not about a
     settings file that ``json`` reads and v1 refuses in its own words,
     so that row is not needed. The entry of the skill install is about
-    ``install``, and the entry of hooked wikis about ``trust`` on a wiki
-    with no hook file. Under any other entry the same calls are about
-    nothing, and each row is not needed.
+    ``install``, the entry of hooked wikis about ``trust`` on a wiki with
+    no hook file, and the entry of the parser about a command line v1
+    answers with a usage error, and not about the ``init`` before it.
+    Under any other entry the same calls are about nothing, and each row
+    is not needed.
     """
     recording = _record(tmp_path, engine, cli=_CLI_ABOUT, jobs=0)
     cli = 'tests/test_cli/test_commands.py'
-    library, malformed, refused, install, trust = (
+    library, malformed, refused, install, trust, usage = (
         f'{cli}::test_library',
         f'{cli}::test_malformed',
         f'{cli}::test_refused',
         f'{cli}::test_install',
         f'{cli}::test_trust',
+        f'{cli}::test_usage',
     )
     seeded = selfcheck._seeded(engine)
     explained = {
@@ -1154,6 +1163,7 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
         refused: 'D1',
         install: 'D10',
         trust: 'D6',
+        usage: 'D2',
     }
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert result.findings == ()
@@ -1165,10 +1175,11 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
         (malformed, 'lint'),
         (install, 'install'),
         (trust, 'trust'),
+        (usage, 'map'),
     ]
     unneeded = replay.unneeded(explained, result.report)
     assert [finding.subject for finding in unneeded] == [refused]
-    explained = {library: 'D10', install: 'D6', trust: 'D1'}
+    explained = {library: 'D10', install: 'D6', trust: 'D1', usage: 'D6'}
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert not any(row['about'] for row in result.report['calls'])
     unneeded = replay.unneeded(explained, result.report)

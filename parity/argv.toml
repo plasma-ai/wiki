@@ -439,6 +439,14 @@ args = ["map", "--depth", "9223372036854775808"]
 exit = 2
 
 [[case]]
+args = ["map", "--depth", " 1_0"]
+exit = 2
+
+[[case]]
+args = ["map", "--desc-limit", "1.0"]
+exit = 2
+
+[[case]]
 args = ["map", "--desc-limit", "-1"]
 exit = 0
 
@@ -504,6 +512,10 @@ exit = 2
 
 [[case]]
 args = ["map", "-x"]
+exit = 2
+
+[[case]]
+args = ["map", "-c", "guides"]
 exit = 2
 
 [[case]]

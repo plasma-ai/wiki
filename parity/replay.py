@@ -1339,8 +1339,9 @@ def _is_about(entry: str, item: _Played) -> bool:
 
     A row that cites an entry routes its tests for the entry's difference
     alone, so it covers the calls that can show it: for D1 a command of
-    v1 that ends in a library's text, for D2 one that asks for a help page,
-    for D3 one that v1 ran on input outside the supported set, for D6 one
+    v1 that ends in a library's text, for D2 one that asks for a help page
+    or that v1 answers with a usage error, for D3 one that v1 ran on input
+    outside the supported set, for D6 one
     on a wiki with a hook file or the command that trusts one, and for D10
     the command that installs the skills. No call is about another entry.
     """
@@ -1351,7 +1352,11 @@ def _is_about(entry: str, item: _Played) -> bool:
         # behind `--` every argument is a value
         argv = list(item.call.argv)
         head = argv[: argv.index(_END)] if _END in argv else argv
-        return any(classify._asks(arg) for arg in head)
+        stderr = first.outcome.stderr
+        refused = (first.outcome.code == 2) and bool(
+            classify._USAGE.match(stderr) or classify._UNFRAMED.match(stderr)
+        )
+        return refused or any(classify._asks(arg) for arg in head)
     if entry == 'D1':
         stderr = first.outcome.stderr
         # v1 refuses some settings text in words of its own behind the

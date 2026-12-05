@@ -204,6 +204,22 @@ to = "dropped"
 cite = "D2"
 reason = "The test holds the help page to click's layout, which opens with the usage line. A second engine's page opens with the command's summary, in clap's layout. That `-h` prints what `--help` prints is held by a test of the engine."
 
+# a test holds a usage error or a help page to click's words and layout
+[[route]]
+tests = [
+    "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[map-category]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_are_labeled_integer[map]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[decimal-point]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[empty]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[non-ascii-digit]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[padded-and-underscored]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[past-64-bits]",
+    "tests/test_cli/test_wiki_commands.py::test_usage_error_points_at_the_long_help_flag",
+]
+to = "dropped"
+cite = "D2"
+reason = "The test holds a usage error to click's frame or its message line (`No such option`, `Invalid value for`, the `Try` line), or a help page to click's layout of a value (`--depth INTEGER`). A second engine's parser answers in clap's words and layout, with exit 2 and an empty stdout, as D2 states. The argv table holds command lines of each shape on both sides."
+
 # a test's command copies files over the copies it made before
 [[route]]
 tests = [
