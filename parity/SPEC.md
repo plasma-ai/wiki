@@ -572,8 +572,9 @@ Every tree a side runs on is a clone of that snapshot, placed at one path:
 The harness scans the whole slot (the clone outside its top-level `.git`, the
 home and the neutral folder) before the first command and after each one.
 
-- **Streams and exit code.** stdout, stderr (after the notice rule) and the exit
-  code are compared as they are.
+- **Streams and exit code.** stdout, stderr (after the notice rule of Sides and
+  the rule of printed names of Caches) and the exit code are compared as they
+  are.
 - **Manifest.** Each path has a type (`file`, `dir`, `link`, `other`), its
   permission bits, and for a file its size and sha256, for a symlink its target.
   After each command the two sides must hold the same manifest for every path
@@ -636,8 +637,7 @@ v1's are `word_counts.json` and `search.db`, which every side has unless it
 declares others (Sides, Caches). SQLite keeps its write-ahead files beside a
 database, under the database's name with `-wal` and `-shm`, and they go with it
 in every rule below. A difference names a cache by v1's name for it, whichever
-side's file it was read from. The streams are compared as printed: a line that
-names a side's own cache file differs from v1's line that names v1's.
+side's file it was read from.
 
 The caches are compared before the first command and after every command in
 which either side wrote anything.
@@ -669,6 +669,19 @@ which either side wrote anything.
   both back when the command has ended, with what it wrote. A cache then has one
   history on a clone, whichever side runs each command, and what v1 wrote there
   is compared in the engine's files.
+- **Printed names.** An error may print the path of a cache file, and a side
+  with names of its own prints its name where v1 prints v1's. On stderr each of
+  a side's own files is read under v1's name where the stream prints the file's
+  whole path: the cache folder of a wiki the command ran on, as given or with
+  its links resolved, then the file's name, with the start or end of the stream,
+  white space, a quote, a bracket, `,`, `;` or `:` on either side. The wiki is
+  the case's in the matrix, each wiki the trees of a call declare before its
+  command in the replay, and the command's in the merge history. Nothing else is
+  renamed, so these still differ from v1's line: a path outside those folders or
+  below another wiki, a path that ends in a folder's path, a relative path, a
+  path below the file, and another file's name, such as the side's own name with
+  a suffix. stdout is compared as printed, and the streams kept for a difference
+  are the ones compared.
 - **File list.** The paths below `<root>/.wiki/cache`, their types and their
   modes must be equal, and so must the bytes of its `.gitignore`. A side's own
   cache files are listed under v1's names.
@@ -3058,9 +3071,16 @@ turns on something its arguments do not hold shows as a difference.
   that name no drawn zone file are asked again of two probes where the variable
   is not set, as cases of the source `unset`, so an engine's own search path is
   held to the folders the interpreter is built with, as a user who does not set
-  the variable meets it. An engine may also refuse a format whose pattern is
-  past its regex engine's size limit. The judge excuses no such refusal: no
-  drawn format is such.
+  the variable meets it. Then each key of `parity/zones.txt` is asked in turn,
+  with the other arguments drawn, of two probes where the variable names the
+  folder of zone files of the `tzdata` package the reference side's interpreter
+  imports, and the judge searches that folder: these are cases of the source
+  `tzdata`, as many as the run draws, up to 10,000, and at least one a key. The
+  package holds slim files, whose transitions end where the rule of the footer
+  takes over, where a host's zone files may list each transition to 2037, so a
+  reader that misses the rule before 2038 shows there. An engine may also refuse
+  a format whose pattern is past its regex engine's size limit. The judge
+  excuses no such refusal: no drawn format is such.
 
 - **Zone judge.** v1's judge of a zone file stands behind `refusal`, which takes
   `data`, the bytes of a file, and returns the reason the file cannot write
@@ -3331,14 +3351,14 @@ turns on something its arguments do not hold shows as a difference.
   (`exit`), and a format test of v1 that does not pass.
 
 - **Result.** `<out>/probe.json` holds the sides, the seed, and for each
-  function its two paths, its cases by source (`unset` among them, Timestamps),
-  and how many were unheld, excused, not asked and different, the cases that
-  name a drawn zone file under each set of its classes (`zone_files`), with how
-  many of them v1 refuses the file in, and for a pattern also its operations and
-  how many cases held a match; what waits; the corpora read; the findings; and
-  up to twenty differences of each function, each with its case and both
-  answers. `--name NAME` (repeatable) compares those functions alone. The
-  command exits 0 when there is no difference and no finding and then removes
-  its work folder, 1 when there is one, and 2 on a function `--name` gives that
-  the second side does not answer for, on `--every` with no engine, and where
-  `replay` does.
+  function its two paths, its cases by source (`unset` and `tzdata` among them,
+  Timestamps), and how many were unheld, excused, not asked and different, the
+  cases that name a drawn zone file under each set of its classes
+  (`zone_files`), with how many of them v1 refuses the file in, and for a
+  pattern also its operations and how many cases held a match; what waits; the
+  corpora read; the findings; and up to twenty differences of each function,
+  each with its case and both answers. `--name NAME` (repeatable) compares those
+  functions alone. The command exits 0 when there is no difference and no
+  finding and then removes its work folder, 1 when there is one, and 2 on a
+  function `--name` gives that the second side does not answer for, on `--every`
+  with no engine, and where `replay` does.

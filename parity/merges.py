@@ -942,7 +942,13 @@ def _pass(
             taker = _taker(item, reference, commands, case.args)
             spent = _spent()
             with cache.lent(tree / root, item.caches, taker.caches):
-                outcome = side.run(taker, args, cwd=slot / _CWD, env=envs[taker.name])
+                outcome = side.run(
+                    side=taker,
+                    args=args,
+                    cwd=slot / _CWD,
+                    env=envs[taker.name],
+                    roots=[tree / root],
+                )
             cpu += _spent() - spent
             # scan where the command may write: its wiki, the home and the
             # neutral folder

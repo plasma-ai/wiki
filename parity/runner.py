@@ -510,6 +510,7 @@ def _run_stage(
                 cwd=cwd,
                 env=envs[taker.name],
                 notice=case.notice,
+                roots=[plan.root],
             )
         after = manifest.scan(slot, skip=skip, previous=before)
         touched = manifest.touched(before, after)

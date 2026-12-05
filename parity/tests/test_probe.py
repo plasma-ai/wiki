@@ -51,6 +51,7 @@ __all__ = [
     'test_text_an_engine_cannot_hold_is_not_asked',
     'test_engine_without_its_identity_record_is_a_finding',
     'test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding',
+    'test_probe_that_fails_on_a_pass_of_its_own_is_a_finding',
     'test_stated_parameters_are_held_to_v1',
     'test_listing_is_held_to_the_format_map',
     'test_method_is_held_to_its_row_by_its_type',
@@ -101,8 +102,11 @@ __all__ = [
 # `TMPDIR` it answers under to, `zones` how it reads a zone file otherwise
 # (`footless`, a drawn one v1 reads with the rule of its footer cut; `refused`,
 # a drawn one not at all; `pathless`, any where `PYTHONTZPATH` is not set, on a
-# search path that holds none), and `exit` the code it ends with once it has
-# answered every request
+# search path that holds none; `early`, one of a key of the IANA database with
+# the rule of its footer cut before 2038), `exit` the code it ends with once
+# it has answered every request, and `failing` the pass it ends with that code
+# on alone (`unset`, where `PYTHONTZPATH` is not set; `tzdata`, where it names
+# the zone files of the tzdata package)
 _STANDIN = """
 import datetime, io, json, os, pathlib, sys, unicodedata, zoneinfo
 sys.path.insert(0, {plugins!r})
@@ -161,6 +165,20 @@ for line in sys.stdin.buffer:
                 answer = {{'returned': moment.strftime(request['args']['format'])}}
             except Exception:
                 pass
+    elif (settings['zones'] == 'early') and isinstance(zone, str) and not zone.startswith('Drawn/') and (request['args']['instant'] < 2 ** 31):
+        answer = parity_probe._answer(functions, request)
+        found = [pathlib.Path(folder, zone) for folder in zoneinfo.TZPATH]
+        found = [path for path in found if path.is_file()]
+        if found and (answer.get('returned') is not None):
+            data = found[0].read_bytes()
+            if (data[4:5] != b'\\x00') and data.endswith(b'\\n'):
+                data = data[: data.rindex(b'\\n', 0, len(data) - 1)] + b'\\n\\n'
+            try:
+                tz = zoneinfo.ZoneInfo.from_file(io.BytesIO(data))
+                moment = datetime.datetime.fromtimestamp(request['args']['instant'], tz)
+                answer = {{'returned': moment.strftime(request['args']['format'])}}
+            except Exception:
+                pass
     elif request['name'] in held:
         left = settings['tables'][request['name']]
         entries = []
@@ -194,7 +212,13 @@ for line in sys.stdin.buffer:
     else:
         answer = parity_probe._answer(functions, request)
     print(json.dumps(answer, sort_keys=True), flush=True)
-sys.exit(settings['exit'])
+tzpath = os.environ.get('PYTHONTZPATH')
+source = ''
+if tzpath is None:
+    source = 'unset'
+elif tzpath.endswith(os.path.join('tzdata', 'zoneinfo')):
+    source = 'tzdata'
+sys.exit(settings['exit'] if settings['failing'] in ('', source) else 0)
 """
 # what v1 builds for a key after the pattern of the key's line, for the
 # stand-in's template test: the extent of a field with a value, and the body
@@ -274,6 +298,7 @@ def _engine(
     tmpdir: Optional[pathlib.Path] = None,
     zones: str = '',
     code: int = 0,
+    failing: str = '',
 ) -> side.Side:
     """Return a stand-in engine that answers for the functions ``listed``.
 
@@ -306,8 +331,14 @@ def _engine(
             cut, as a reader of zone files with a seeded bug would; ``refused``, a
             drawn one not at all; ``pathless``, any where ``PYTHONTZPATH``
             is not set, on a search path that holds none, as an engine whose
-            own search path is wrong would; empty for as v1 reads it.
+            own search path is wrong would; ``early``, one of a key of the
+            IANA database with the rule of its footer cut before 2038, as a
+            reader that takes every file to list its transitions to 2037
+            would; empty for as v1 reads it.
         code: The exit code of a run that answered every request.
+        failing: The pass whose runs alone end in ``code``: ``unset``, the
+            one where ``PYTHONTZPATH`` is not set, or ``tzdata``, the one on
+            the zone files of the ``tzdata`` package; empty for every run.
 
     """
     homes = {
@@ -356,6 +387,7 @@ def _engine(
         'tmpdir': f'{tmpdir}' if tmpdir else '',
         'zones': zones,
         'exit': code,
+        'failing': failing,
     }
     path = tmp_path / 'standin.json'
     path.write_text(json.dumps(settings), encoding='utf-8')
@@ -765,8 +797,13 @@ def test_refusal_is_excused_only_outside_the_supported_set(
 
 @_needs_git
 @pytest.mark.parametrize(
-    ('zones', 'shown'),
-    [('', ''), ('footless', probe.GENERATED), ('pathless', probe.UNSET)],
+    argnames=('zones', 'shown'),
+    argvalues=[
+        ('', ''),
+        ('footless', probe.GENERATED),
+        ('pathless', probe.UNSET),
+        ('early', probe.TZDATA),
+    ],
 )
 def test_zone_files_show_an_engine_that_reads_them_otherwise(
     tmp_path: pathlib.Path,
@@ -781,10 +818,13 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     from one folder, so an engine that reads them as v1 does, and refuses
     the ones v1 refuses for v1's reason, shows nothing;
     one that misses the rule after the last transition shows the drawn
-    cases of the files whose rule it misses; and one whose own search path
+    cases of the files whose rule it misses; one whose own search path
     holds no zone shows the cases asked again where ``PYTHONTZPATH`` is not
-    set, and no other. Each case that names a drawn file is counted under
-    the classes of the file, with whether v1 refuses it.
+    set, and no other; and one that misses the rule of a zone of the IANA
+    database before 2038 shows the cases asked on the slim files of the
+    ``tzdata`` package, since the host's files list each transition to
+    2037. Each case that names a drawn file is counted under the classes
+    of the file, with whether v1 refuses it.
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones=zones)
     result = probe.run(
@@ -803,6 +843,7 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     assert refused < sum(counts['cases'] for counts in files)
     assert tally['zone_files'][tzif.CLEAN]['refused'] == 0
     assert tally['cases'][probe.UNSET]
+    assert tally['cases'][probe.TZDATA] == len(inputs.zone_keys())
     assert {item.case.source for item in result.differences} == ({shown} - {''})
     for item in result.differences:
         if shown == probe.GENERATED:
@@ -1151,6 +1192,41 @@ def test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding(
         probe.Finding('exit', 'quote', 'exit 1: '),
         probe.Finding('listing', 'quote', 'listed twice'),
     )
+
+
+@_needs_git
+@pytest.mark.parametrize(argnames='failing', argvalues=[probe.UNSET, probe.TZDATA])
+def test_probe_that_fails_on_a_pass_of_its_own_is_a_finding(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    failing: str,
+) -> None:
+    """A failure after the last answer is a finding on each pass of the zones.
+
+    The engine answers every case of ``strftime`` as v1 does, and exits 1
+    on one pass alone: the one asked again where ``PYTHONTZPATH`` is not
+    set, or the one on the zone files of the ``tzdata`` package. No answer
+    differs, and the run still is not the expected one.
+    """
+    second = _engine(
+        tmp_path=tmp_path,
+        reference=engine,
+        named=named,
+        listed=['strftime'],
+        code=1,
+        failing=failing,
+    )
+    result = probe.run(
+        reference=engine,
+        engine=second,
+        python=_python(engine),
+        named=named,
+        cases=30,
+        work=tmp_path / 'work',
+    )
+    assert result.differences == ()
+    assert result.findings == (probe.Finding('exit', 'strftime', 'exit 1: '),)
 
 
 @_needs_git

@@ -18,6 +18,7 @@ import pytest
 
 from parity import (
     __main__ as cli,
+    cache,
     compare,
     merges,
     oracle,
@@ -38,6 +39,7 @@ __all__ = [
     'test_cache_follows_the_engine_files_and_not_the_version',
     'test_cache_follows_the_harness_files_of_a_pass',
     'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
+    'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_merges_command_replays_a_history',
     'test_merge_that_ends_in_an_error_costs_no_other_result',
     'test_merges_run_that_would_compare_nothing_is_refused',
@@ -81,6 +83,20 @@ if '--version' not in command:
     os.unlink(link)
 sys.exit(result.returncode)
 """
+# a side that runs its command and, on `update --check`, ends stderr with an
+# error that names the file of its wiki's cache folder its first argument names
+NAMING = """
+import pathlib, subprocess, sys
+name, *command = sys.argv[1:]
+result = subprocess.run(command)
+if ('update' in command) and ('--check' in command):
+    root = pathlib.Path(command[command.index('--path') + 1])
+    path = root / '.wiki' / 'cache' / name
+    sys.stderr.write(f"Error: [Errno 13] Permission denied: '{path}'\\n")
+sys.exit(result.returncode)
+"""
+# the names the doctored side keeps its two caches under
+_OWN = cache.Names(counts='word_counts.own.json', search='search.own.db')
 # the index both branches of the second merge add a row to, as a manifest path
 _INDEX = 'tree/hello/guides/_index.md'
 # how many merges the long history holds: more than two workers take in one
@@ -277,6 +293,54 @@ def test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged(
     )
     index = merges.Difference(merges.MERGE, 'doctored', merges.MERGE, 'tree', _INDEX)
     assert index in {difference for item in replayed for difference in item.differences}
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('printed', 'aspects'),
+    argvalues=[('search.own.db', set()), ('search.own.db.tmp', {'stderr'})],
+    ids=['own file', 'another file'],
+)
+def test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its(
+    history: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+    printed: str,
+    aspects: set[str],
+) -> None:
+    """An error that names the engine's own cache file reads as v1's that names v1's.
+
+    The second side keeps its caches under names of its own and holds
+    ``update --check`` alone. On that command each side ends stderr with
+    an error that names a file of the cache folder of the wiki it runs
+    on: v1 its search index, and the engine its index under its own name,
+    which reads as v1's, or another file, which differs on stderr.
+    """
+    (told,) = merges.histories([history])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    script = tmp_path / 'naming.py'
+    script.write_text(NAMING, encoding='utf-8')
+    printing = [(engine.name, cache.Names(), 'search.db'), ('doctored', _OWN, printed)]
+    sides = []
+    for name, caches, file in printing:
+        argv = (sys.executable, '-P', f'{script}', file, *engine.argv)
+        sides.append(dataclasses.replace(engine, name=name, argv=argv, caches=caches))
+    replayed = merges.run(
+        plan=plan,
+        merges=plan.merges,
+        sides=sides,
+        now=NOW,
+        second=True,
+        commands=['update --check'],
+    )
+    done = list(replayed)
+    found = {
+        difference.aspect
+        for item in done
+        for difference in item.differences
+        if difference.run == 'doctored'
+    }
+    assert found == aspects
 
 
 @_needs_git
