@@ -2049,7 +2049,8 @@ def _roots(
     values = []
     for scope in scopes:
         value = json.dumps({'root': f'{absolute}', 'scope': scope})
-        values.append((value, f'{label}: {scope or "."}'))
+        shown = scope or '.'
+        values.append((value, f'{label}: {shown}'))
     return values
 
 
