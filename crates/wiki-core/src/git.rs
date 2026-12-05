@@ -24,6 +24,7 @@ use crate::child;
 use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
+use crate::timing::Stage;
 
 /// The variables a caller sets to restrict git around the wiki, a discovery
 /// ceiling and a lock-free read, which pass the scrub of git's variables.
@@ -98,7 +99,16 @@ impl Git {
         // folder that is gone fails the start, as a missing git does.
         let mut argv: Vec<&OsStr> = vec![OsStr::new("-C"), cwd.as_os_str()];
         argv.extend(args.iter().map(AsRef::as_ref));
-        match child::run("git", &argv, &self.env, input, context) {
+        let ran = context.time(
+            || Stage::Git {
+                args: args
+                    .iter()
+                    .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+                    .collect(),
+            },
+            || child::run("git", &argv, &self.env, input, context),
+        );
+        match ran {
             Err(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
                 Ok(None)
             }

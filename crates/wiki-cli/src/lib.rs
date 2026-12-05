@@ -12,6 +12,7 @@ use std::panic;
 use std::process::ExitCode;
 
 use signal_hook::consts::SIGINT;
+use wiki_core::timing::Timings;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -22,6 +23,7 @@ use crate::interrupt::Interrupt;
 mod app;
 mod config;
 mod interrupt;
+mod timings;
 mod trace;
 
 /// Where a bug in the program is reported.
@@ -44,11 +46,15 @@ pub fn main() -> ExitCode {
     }
     let interrupt = Interrupt::new();
     let mut output = Output::new();
-    let result = app::run(&mut output, &config, &interrupt);
+    let timings = config.timings.as_ref().map(|_| Timings::default());
+    let result = app::run(&mut output, &config, &interrupt, timings.as_ref());
     // The one flush after the command: a failed write keeps its bytes in the
     // buffer, so the line that reports how the run ended is written without
     // another.
     let flushed = output.flush();
+    if let (Some(path), Some(timings)) = (&config.timings, timings) {
+        timings::append(path, &timings.into_timings());
+    }
     if let Some(signal) = interrupt.signal() {
         return interrupted(&mut output, signal);
     }

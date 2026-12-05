@@ -20,6 +20,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity tables [--write]
        python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--requests FILE] [--every] --work DIR --out DIR
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
+       python -m parity scale --files N [--seed N] --work DIR
 
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
 against itself, clean and doctored; ``registry`` runs one side against a
@@ -205,6 +206,11 @@ repository at ``HEAD``, or at the commit ``--commit`` names, on a file system
 that keeps case and bytes. It exits with the exit code of the command, and
 with 2 when Docker does not answer or the commit is none.
 
+``scale`` writes a scale fixture, a converged wiki of ``--files`` managed
+files drawn from ``--seed`` with invented text and committed, for timing an
+engine at sizes no corpus reaches. It compares nothing, and exits 0 once the
+checkout is written and 2 on a work folder the harness refuses.
+
 An error of the harness itself prints its traceback and exits 2 as well, so
 exit 1 always means that a result is not the expected one.
 """
@@ -260,6 +266,7 @@ from . import (
     replay,
     routing,
     runner,
+    scale,
     selfcheck,
     side,
     snapshot,
@@ -297,9 +304,9 @@ expected one, and 1 otherwise. A run that would compare nothing exits 2 with a
 message, before it snapshots anything or runs a test. oracle ensure exits 2 when it
 refuses a checkout or a venv, and oracle check exits 1 when a check fails.
 formatmap exits 1 when the format map does not cover v1, narration exits 1 when
-the narration table does not, and tables exits 1 when a character table is not
-what the oracle's interpreter answers. An error
-of the harness itself prints its traceback and exits 2.
+the narration table does not, tables exits 1 when a character table is not what
+the oracle's interpreter answers, and scale exits 0 once it has written its
+wiki. An error of the harness itself prints its traceback and exits 2.
 """
 # the folder of the CLI suite below the work folder, and its result file
 _SUITE = 'suite'
@@ -347,6 +354,8 @@ _CONTAINER = 'container'
 # the command that checks the contracts of the built files, and its folder
 # below the work folder
 _CONTRACTS = 'contracts'
+# the command that writes a scale fixture
+_SCALE = 'scale'
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -833,6 +842,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # output folder option
     out_help = "Folder for the result file and the installers' output."
     command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
+    summary = 'Write a converged wiki of a given size, for timing an engine.'
+    command = commands.add_parser(_SCALE, help=summary, description=summary)
+    # file count option
+    files_help = 'How many managed files the wiki holds, its indexes among them.'
+    command.add_argument('--files', type=_seed, required=True, help=files_help)
+    # seed option
+    seed_help = 'Seed the wiki is drawn from (default: 0).'
+    command.add_argument('--seed', type=_seed, default=0, help=seed_help)
+    # work folder option
+    work_help = 'Folder the harness makes one new folder in.'
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
     # parse arguments
     options = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -928,6 +948,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _container(parser, options)
     if options.command == _CONTRACTS:
         return _contracts(parser, options)
+    if options.command == _SCALE:
+        return _scale(parser, options)
     # read the registry
     try:
         entries = registry.load()
@@ -2280,6 +2302,17 @@ def _narration(parser: argparse.ArgumentParser) -> int:
         print(f'{narration.PATH.name}: {len(findings)} findings on {account}')
         return 1
     print(f'{narration.PATH.name}: holds {account} at {named.commit[:7]}')
+    return 0
+
+
+def _scale(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Write a scale fixture and return the exit code."""
+    checkout = options.work.resolve() / f'{_SCALE}-{options.files}-{options.seed}'
+    try:
+        corpus = scale.generate(checkout, files=options.files, seed=options.seed)
+    except ValueError as e:
+        parser.error(f'{e}')
+    print(f'{corpus.label}: wrote {corpus.checkout / corpus.root}')
     return 0
 
 

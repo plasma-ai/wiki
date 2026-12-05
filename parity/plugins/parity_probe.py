@@ -818,6 +818,41 @@ def page_text(data: list[int]) -> list[Any]:
         shutil.rmtree(root)
 
 
+def floor(root: str, scope: str) -> list[Any]:
+    """Return what v1's walk and reads find of the wiki at ``root`` from its folder ``scope``.
+
+    The value lists how many folders ``_find_dirs`` reaches, how many files
+    ``_search_files`` lists, how many of those ``_read_text`` reads and
+    ``parse_page`` splits a frontmatter block from, and how many it cannot
+    read, then the kind of each notice v1 emits, in its order.
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    pages = importlib.import_module('wiki.core.format')
+    wiki = engine.Wiki(root)
+    notices: list[str] = []
+
+    def unavailable(**fields: Any) -> None:
+        notices.append('git_fence_unavailable')
+
+    wiki.on_git_fence_unavailable = unavailable
+    folder = wiki._root / scope
+    folders = wiki._find_dirs(folder)
+    files = wiki._search_files(folder)
+    blocks = 0
+    unread = 0
+    for path in files:
+        try:
+            text = wiki._read_text(path)
+        except (UnicodeDecodeError, OSError):
+            unread += 1
+            continue
+        frontmatter, _ = pages.parse_page(text)
+        blocks += bool(frontmatter)
+    return [len(folders), len(files), blocks, unread, notices]
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -876,6 +911,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'name_violation': name_violation,
     'walk': walk,
     'page_text': page_text,
+    'floor': floor,
 }
 
 

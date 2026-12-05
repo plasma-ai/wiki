@@ -2,9 +2,14 @@
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use crate::timing::Stage;
+use crate::timing::Timings;
 
 /// What an operation takes from the run that calls it, rather than from the
-/// wiki: whether the run has been asked to stop.
+/// wiki: whether the run has been asked to stop, and where the wall time of
+/// each stage is recorded, if anywhere.
 ///
 /// An operation checks it between units of work and returns [`Interrupted`]
 /// once it is set, so the run unwinds and every destructor cleans up.
@@ -12,12 +17,40 @@ use std::sync::atomic::Ordering;
 pub struct Context<'a> {
     /// Set once the run has been asked to stop.
     interrupted: &'a AtomicBool,
+    /// Where each stage's wall time is recorded, when the run records them.
+    timings: Option<&'a Timings>,
 }
 
 impl<'a> Context<'a> {
-    /// Creates the context of a run that `interrupted` marks as asked to stop.
+    /// Creates the context of a run that `interrupted` marks as asked to stop,
+    /// which records no timings.
     pub fn new(interrupted: &'a AtomicBool) -> Self {
-        Self { interrupted }
+        Self {
+            interrupted,
+            timings: None,
+        }
+    }
+
+    /// Returns this context, recording the wall time of each stage in
+    /// `timings`.
+    #[must_use]
+    pub fn with_timings(self, timings: &'a Timings) -> Self {
+        Self {
+            timings: Some(timings),
+            ..self
+        }
+    }
+
+    /// Runs `work` as the stage `stage` names, and records its wall time
+    /// where the run records timings; `stage` is called only then.
+    pub fn time<T>(&self, stage: impl FnOnce() -> Stage, work: impl FnOnce() -> T) -> T {
+        let Some(timings) = self.timings else {
+            return work();
+        };
+        let started = Instant::now();
+        let done = work();
+        timings.record(stage(), started.elapsed());
+        done
     }
 
     /// Checks whether the run has been asked to stop.
