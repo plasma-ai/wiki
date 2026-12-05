@@ -3,10 +3,12 @@
 //! mangles and the control characters of the content, each as v1's helper
 //! of the same name makes it.
 //!
-//! Each check reads the [`CheckedFile`] the plan hands on, so it reads no
-//! file and composes no block. The checks keep v1's order inside each
-//! helper; the pass that runs them in v1's order of a file places the
-//! checks of other modules between them.
+//! These are the parts of a file's check, v1's helpers: each takes what it
+//! reads of the [`CheckedFile`] the plan hands on, or of the caller's mask
+//! of its text, so it reads no file and composes no block. The checks keep
+//! v1's order inside each helper; the pass that runs them in v1's order of
+//! a file places the checks of other modules between them and returns the
+//! file's [`Run`].
 
 use std::collections::BTreeSet;
 
@@ -55,7 +57,8 @@ const ESCAPE_ADVICE: &str = "a backslash starts an escape inside double quotes, 
 pub enum CheckFileError {
     /// A reader of the block met a field whose first line holds no colon,
     /// where v1 raises `IndexError`, with Python's words: a closed block
-    /// whose body a line of three byte order marks or more opens.
+    /// whose body opens with a line of two or three byte order marks, where
+    /// each key line is placed on the line above it.
     #[error("list index out of range")]
     NoKeyLine {
         /// The key of the field.

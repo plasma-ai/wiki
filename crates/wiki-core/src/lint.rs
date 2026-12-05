@@ -1,13 +1,15 @@
 //! What `lint` reports of a wiki: its issues, each as v1's `Issue`, and
 //! what the checks of one file read.
 //!
-//! A check of one file is a function of a [`CheckedFile`] and the wiki's
-//! settings that returns a [`Run`](crate::Run) of the file's issues: the
-//! issues and the notices each in the order v1 emits them, the notices kept
-//! where the check fails. It runs in the stage of the plan that holds the
-//! file's text, a page's in the stage that plans the page and an index's in
-//! the stage that builds its rows, so `lint` reads no file a second time,
-//! and it reads the block the planner read, so it composes no text again.
+//! The check of one file is made of parts, v1's helpers, each taking what
+//! it reads of a [`CheckedFile`], of the caller's mask of its text or of
+//! the wiki's settings. The pass that composes them returns a
+//! [`Run`](crate::Run) of the file's issues: the issues and the notices
+//! each in the order v1 emits them, the notices kept where a part fails.
+//! The check runs in the stage of the plan that holds the file's text, a
+//! page's in the stage that plans the page and an index's in the stage
+//! that builds its rows, so `lint` reads no file a second time, and it
+//! reads the block the planner read, so it composes no text again.
 //! A guest wiki of `links.external` is judged once a run, and v1 emits its
 //! notices and raises its settings failure at the first file that reaches
 //! it, so a check returns the guests it reached beside its run, and the
