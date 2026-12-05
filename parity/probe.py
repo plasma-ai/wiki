@@ -769,14 +769,18 @@ def pools(
     work: pathlib.Path,
     pages: bool = False,
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, dict[str, int]]]:
-    """Read the pools of the corpora: every block and every index, and every page if asked.
+    """Read the pools of the corpora: every block and every index, every page if asked, and every tree.
 
     Each corpus is snapshotted and read from the snapshot, which is removed
     once the pools hold its values. A pool holds a value for every Markdown
     file below the wiki root that is UTF-8 text, outside the folders whose
     names open with a dot: the frontmatter block the reference side cuts
     from the file, where it cuts one, the whole text of an index, and with
-    ``pages`` the whole text of every file.
+    ``pages`` the whole text of every file. The pool of trees holds the
+    wiki's exclude patterns beside every path below its root, folders and
+    links among them, outside the folders git keeps its own data in, in
+    runs of :data:`parity.inputs.TREE_RUN` paths, each run a JSON text of
+    ``patterns`` and ``paths``.
 
     Args:
         corpora: The corpora.
@@ -788,8 +792,12 @@ def pools(
     Returns:
         Each pool of :data:`parity.inputs.POOLS` as pairs of a value and
         where it comes from, and for each corpus how many ``files`` were
-        read, how many are no text (``unread``), and how many values each
-        pool took.
+        read, how many are no text (``unread``), how many values each pool
+        of texts took, and how many paths the pool of trees took.
+
+    Raises:
+        ValueError: If a wiki's settings give exclude patterns that are no
+            list of texts.
 
     """
     held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
@@ -826,6 +834,9 @@ def pools(
             if pages:
                 held[inputs.PAGES].append((path.read_text(encoding='utf-8'), origin))
                 count[inputs.PAGES] += 1
+        trees, paths = _trees(corpus, root)
+        held[inputs.TREES].extend(trees)
+        count[inputs.TREES] = paths
         counts[corpus.label] = count
     for tree in snapshots.values():
         shutil.rmtree(tree)
@@ -1592,20 +1603,25 @@ def _seeds(
 
     They are the distinct values the recorded calls give the parameter, in
     their order, and a sample of the pool of the parameter's kind, each
-    value cut into its parts where the kind cuts them.
+    value cut into its parts where the kind cuts them. A part that is a
+    whole case gives each parameter its argument.
     """
     known: dict[str, list[Any]] = {}
-    for parameter, kind in kinds.items():
+    for parameter in kinds:
         values = {
             json.dumps(case.args[parameter]): case.args[parameter] for case in recorded
         }
         known[parameter] = list(values.values())
+    for parameter, kind in kinds.items():
         pool = _pool(kind, held)
         if pool:
             generator = random.Random(f'{seed}/{kind.pool}')
             sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
             for index in sample:
-                known[parameter].extend(_parts(kind, pool[index][0]))
+                for part in _parts(kind, pool[index][0]):
+                    given = part if kind.whole else {parameter: part}
+                    for name, value in given.items():
+                        known[name].append(value)
     return known
 
 
@@ -1618,8 +1634,8 @@ def _texts(
     """Return the texts the draws of a pattern's text may change.
 
     They are a sample of the texts the recorded calls hand to v1's format
-    functions, a block, a line or a page each, and a sample of every pool
-    the run read, each a text an engine can hold.
+    functions, a block, a line or a page each, and a sample of every pool of
+    texts the run read, each a text an engine can hold.
     """
     found: dict[str, None] = {}
     for entry in formats:
@@ -1631,7 +1647,8 @@ def _texts(
     texts = list(found)
     if len(texts) > _TEXTS:
         texts = generator.sample(texts, _TEXTS)
-    for pool in held.values():
+    for name in inputs.TEXT_POOLS:
+        pool = held.get(name, ())
         sample = generator.sample(range(len(pool)), min(_SAMPLE, len(pool)))
         texts.extend(pool[index][0] for index in sample)
     return texts
@@ -1764,6 +1781,7 @@ def _pool_values(
     The parameter whose kind names the pool takes the value or its part,
     every other parameter whose kind fixes its value takes that one, and one
     whose kind copies the parameter it is drawn beside takes the value too.
+    A part that is a whole case gives every parameter its argument.
     """
     for taking, kind in kinds.items():
         fixed = {
@@ -1784,7 +1802,10 @@ def _pool_values(
                     if spelled in given:
                         continue
                     given.add(spelled)
-                yield {**fixed, **dict.fromkeys(copied, part), taking: part}, origin
+                if kind.whole:
+                    yield dict(part), origin
+                else:
+                    yield {**fixed, **dict.fromkeys(copied, part), taking: part}, origin
 
 
 def _joined(
@@ -1836,6 +1857,44 @@ def _joined(
         for case, args in zip(batch, drawn):
             ordered = {parameter: args[parameter] for parameter in row}
             yield dataclasses.replace(case, args=ordered)
+
+
+def _trees(corpus: Corpus, root: pathlib.Path) -> tuple[list[tuple[str, str]], int]:
+    """Return the values of the pool of trees that the wiki at ``root`` gives, with where each comes from, and how many paths they hold.
+
+    Each is a JSON text of the wiki's exclude patterns, as its settings list
+    them, and a run of the paths below ``root``, relative to it, in the order
+    of a walk that sorts each folder and does not enter a folder git keeps
+    its own data in.
+
+    Raises:
+        ValueError: If the settings give exclude patterns that are no list
+            of texts.
+
+    """
+    settings = root / '.wiki' / 'settings.json'
+    patterns: Any = []
+    if settings.is_file():
+        stated = json.loads(settings.read_text(encoding='utf-8'))
+        patterns = stated.get('exclude', {}).get('patterns', [])
+    if not (
+        isinstance(patterns, list) and all(isinstance(item, str) for item in patterns)
+    ):
+        raise ValueError(
+            f'Corpus {corpus.label!r} gives exclude patterns that are no list of texts.'
+        )
+    paths = []
+    for folder, folders, names in os.walk(root):
+        folders[:] = sorted(name for name in folders if name != '.git')
+        below = pathlib.Path(folder).relative_to(root)
+        for name in sorted([*folders, *names]):
+            paths.append((below / name).as_posix())
+    values = []
+    for start in range(0, len(paths), inputs.TREE_RUN):
+        run = paths[start : start + inputs.TREE_RUN]
+        value = json.dumps({'patterns': patterns, 'paths': run})
+        values.append((value, f'{corpus.label}: {run[0]}'))
+    return values, len(paths)
 
 
 def _parts(kind: Kind, value: str) -> Sequence[Any]:

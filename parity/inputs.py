@@ -39,11 +39,17 @@ _parser: Any = importlib.import_module('re._parser')
 
 #: the pools of a corpus: the frontmatter block of every Markdown file, the
 #: text of every index, and the text of every page, which a run reads only
-#: where it is asked to
+#: where it is asked to; and the wiki's exclude patterns beside each path of
+#: its tree, in runs of :data:`TREE_RUN` paths
 BLOCKS = 'blocks'
 INDEXES = 'indexes'
 PAGES = 'pages'
-POOLS = (BLOCKS, INDEXES, PAGES)
+TREES = 'trees'
+POOLS = (BLOCKS, INDEXES, PAGES, TREES)
+#: the pools whose values are texts, which a pattern's draws may change
+TEXT_POOLS = (BLOCKS, INDEXES, PAGES)
+#: how many paths of a tree one value of :data:`TREES` holds
+TREE_RUN = 1_000
 
 # the file an index is
 INDEX_NAME = '_index.md'
@@ -392,6 +398,38 @@ _TREE_MISSING = ('missing', 'c', 'a.md')
 _TREE_ENTRIES = 7
 _TARGET_PARTS = 3
 _TREE_PATH_PARTS = 5
+# the pieces of a drawn glob: its wildcards; classes of fnmatch's form, with
+# `!`, a `]` first, ranges in order and reversed, set operators, a `/`, a `[`
+# with no `]` and the `[^` form v1 refuses; the characters a drawn class
+# holds; names, among them ones `re` reads as syntax, escapes, and parts a
+# settings check refuses; and the white space at either end of a glob
+_GLOB_WILDCARDS = ('*', '*', '?', '**', '***')
+_GLOB_CLASSES = (
+    '[ab]', '[!a]', '[a-z]', '[z-a]', '[!]a]', '[]-a]', '[!]-a]', '[.-0]', '[!.-0]',
+    '[/-z]', '[a/b]', '[a&&b]', '[a~~b]', '[a||b]', '[a--b]', '[^a]', '[[:alpha:]]',
+    '[[a]', '[a[b]', '[x', '[', '[!', '[!]', '[]', '[]]', '[\xe9-\xfc]',
+    '[\U0001f600-\U0001f602]', '[\n-\r]', '[a-c-e]', '[--z]', '[!--z]', '[b-a-c]',
+    '[z-ab]', '[!z-a]', '[z-a!x]', '[z-a^x]', '[a-]', '[-a]', '[!-]', '[\\]',
+    '[a\\-z]',
+)  # fmt: skip
+_GLOB_CLASS_CHARACTERS = 'ab!-]^&~|[\\/z.0\xe9\U0001f600\n'
+_GLOB_NAMES = (
+    'a', 'b', 'x', 'build', 'vendor', 'Foo', '.md', 'a.b', '\xe9', 'e\u0301', '\xdf',
+    '\U0001f600', ' ', '{a,b}', 'a+b', '(x)', '$x', '^x', 'a|b', '#x', '\\', '\\*',
+    '\\[', '\n', '!x', '.', '..', '',
+)  # fmt: skip
+_GLOB_ENDS = ('', '', '', '', ' ', '  ', '\t')
+# how many segments a drawn glob holds, and how many pieces a segment; how
+# many globs a drawn list of exclude patterns holds, and how many paths a
+# drawn list of paths
+_GLOB_SEGMENTS = 4
+_GLOB_PIECES = 4
+_GLOB_LIST = 6
+_PATH_LIST = 12
+# what a wildcard of a glob stands for in a path drawn to match it, and the
+# names of the folders a path is drawn below
+_GLOB_FILLS = ('', 'a', 'xy', '\xe9', '*', '\n')
+_GLOB_FOLDERS = ('a', 'b', 'build', 'x y', '\xe9', 'a\nb', '\U0001f600')
 # how many tokens a drawn text may hold, how many changes a changed one, how
 # many pieces a YAML text, how deep the groups of a drawn pattern nest and how
 # many characters a text a pattern runs over may hold: a pattern runs as Python
@@ -1200,6 +1238,11 @@ class Kind:
             the run writes below its zone folder before the case is asked,
             with the classes of refusal the file is in; ``None`` for a value
             that names none. ``None`` for a kind whose values name no file.
+        whole: Whether each part of the pool is a whole case: the argument
+            of every parameter of the row, by name, as a corpus gives them
+            together, such as a wiki's exclude patterns beside the paths of
+            its tree. Each parameter's draws change its own arguments of the
+            parts. ``False`` for a part the parameter takes alone.
 
     """
 
@@ -1214,6 +1257,7 @@ class Kind:
     fixed: Any = None
     copied: bool = False
     zone_file: Optional[Callable[[Any], Optional[tzif.File]]] = None
+    whole: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2313,6 +2357,115 @@ def tree_path(generator: random.Random, known: Sequence[Any], tree: Any) -> str:
     return '/'.join(parts)
 
 
+def glob(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a gitignore-style glob, as a wiki's exclude patterns hold one.
+
+    A glob is segments between separators. A segment is ``**`` now and
+    then, and otherwise pieces: wildcards, classes of fnmatch's form, among
+    them ones drawn a character at a time, and names. A glob may open and
+    end with a separator or two, and with white space.
+    """
+    segments = []
+    for _ in range(generator.randint(1, _GLOB_SEGMENTS)):
+        if generator.random() < 0.15:
+            segments.append('**')
+            continue
+        pieces = []
+        for _ in range(generator.randint(1, _GLOB_PIECES)):
+            drawn = generator.random()
+            if drawn < 0.25:
+                pieces.append(generator.choice(_GLOB_WILDCARDS))
+            elif drawn < 0.45:
+                pieces.append(generator.choice(_GLOB_CLASSES))
+            elif drawn < 0.6:
+                pieces.append(_glob_class(generator))
+            else:
+                pieces.append(generator.choice(_GLOB_NAMES))
+        segments.append(''.join(pieces))
+    opening = generator.choice(_GLOB_ENDS) + generator.choice(('', '', '', '/', '//'))
+    ending = generator.choice(('', '', '', '/', '//')) + generator.choice(_GLOB_ENDS)
+    return opening + '/'.join(segments) + ending
+
+
+def root_path(generator: random.Random, known: Sequence[Any], pattern: str) -> str:
+    """Draw a root-relative path a glob is matched against, written beside the glob ``pattern``.
+
+    Most are drawn to match it (:func:`_filled`); the rest are folder names
+    alone. Either may take a folder below it, and either may open or end
+    with a separator, as no path a walk spells does.
+    """
+    if generator.random() < 0.6:
+        drawn = _filled(generator, pattern)
+    else:
+        count = generator.randint(0, 3)
+        drawn = '/'.join(generator.choice(_GLOB_FOLDERS) for _ in range(count))
+    if generator.random() < 0.2:
+        drawn += '/' + generator.choice(_GLOB_FOLDERS)
+    if generator.random() < 0.1:
+        drawn = generator.choice(('/', '//')) + drawn
+    if generator.random() < 0.1:
+        drawn += '/'
+    return drawn
+
+
+def globs(generator: random.Random, known: Sequence[Any]) -> list[str]:
+    """Draw a wiki's exclude patterns: globs, and globs that hold no wildcard, now and then one listed twice.
+
+    Now and then the patterns are some of those a corpus lists, where the
+    run reads one.
+    """
+    lists = [held for held in known if held]
+    if lists and (generator.random() < 0.2):
+        held = generator.choice(lists)
+        return generator.sample(held, min(len(held), generator.randint(1, _GLOB_LIST)))
+    patterns: list[str] = []
+    for _ in range(generator.randint(0, _GLOB_LIST)):
+        drawn = generator.random()
+        if patterns and (drawn < 0.1):
+            patterns.append(generator.choice(patterns))
+        elif drawn < 0.4:
+            count = generator.randint(1, 2)
+            names = '/'.join(generator.choice(_GLOB_FOLDERS) for _ in range(count))
+            opening = generator.choice(('', '', '/'))
+            patterns.append(opening + names + generator.choice(('', '', '/')))
+        else:
+            patterns.append(glob(generator, ()))
+    return patterns
+
+
+def root_paths(
+    generator: random.Random, known: Sequence[Any], patterns: list[str]
+) -> list[str]:
+    """Draw the root-relative paths of a tree, written beside a wiki's exclude patterns ``patterns``.
+
+    Each is spelled as a walk spells a path: no part is empty, ``.`` or
+    ``..``. Most are drawn to match one of the patterns (:func:`_filled`);
+    the rest are paths a corpus holds, where the run reads one, or folder
+    names alone. Each may take a folder below it.
+    """
+    held = [path for paths in known for path in paths]
+    drawn_paths = []
+    for _ in range(generator.randint(1, _PATH_LIST)):
+        drawn = generator.random()
+        if patterns and (drawn < 0.6):
+            path = _filled(generator, generator.choice(patterns))
+        elif held and (drawn < 0.8):
+            path = generator.choice(held)
+        else:
+            count = generator.randint(1, 3)
+            path = '/'.join(generator.choice(_GLOB_FOLDERS) for _ in range(count))
+        if generator.random() < 0.3:
+            path += '/' + generator.choice(_GLOB_FOLDERS)
+        parts = [part for part in path.split('/') if part not in ('', '.', '..')]
+        drawn_paths.append('/'.join(parts))
+    return drawn_paths
+
+
+def cut_tree(value: str) -> list[dict[str, Any]]:
+    """Return the one case a value of :data:`TREES` gives: its ``patterns`` and its ``paths``."""
+    return [json.loads(value)]
+
+
 def scalar(generator: random.Random, known: Sequence[Any]) -> str:
     """Draw the value of a scalar, as the resolver, the constructor and a writer take it.
 
@@ -3150,6 +3303,13 @@ PATH_NAME = Kind(name='path name', draw=path_name, beside='path')
 SUFFIX = Kind(name='suffix', draw=suffix)
 TREE = Kind(name='tree', draw=tree)
 TREE_PATH = Kind(name='tree path', draw=tree_path, beside='tree')
+#: a glob, and a root-relative path drawn beside it; a wiki's exclude
+#: patterns, each corpus's beside every path of its tree, and the paths of a
+#: tree drawn beside the patterns
+GLOB = Kind(name='glob', draw=glob)
+ROOT_PATH = Kind(name='root path', draw=root_path, beside='pattern')
+GLOBS = Kind(name='globs', draw=globs, pool=TREES, cut=cut_tree, whole=True)
+ROOT_PATHS = Kind(name='root paths', draw=root_paths, beside='patterns')
 #: the value of a scalar
 SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
@@ -3348,6 +3508,9 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'pathlib_relative_to': {'path': PATH, 'other': PATH_START},
     'pathlib_with_name': {'path': PATH, 'name': PATH_NAME},
     'pathlib_with_suffix': {'path': PATH, 'suffix': SUFFIX},
+    'translate': {'pattern': GLOB, 'path': ROOT_PATH},
+    'literal': {'pattern': GLOB},
+    'exclusion_verdict': {'patterns': GLOBS, 'paths': ROOT_PATHS},
     'quote': {'value': SCALAR},
     'unquote': {'value': SCALAR},
     '_is_plain_safe': {'value': SCALAR},
@@ -3452,6 +3615,8 @@ UNPOOLED = frozenset({
     'pathlib_relative_to',
     'pathlib_with_name',
     'pathlib_with_suffix',
+    'translate',
+    'literal',
     'quote',
     'unquote',
     '_is_plain_safe',
@@ -4520,6 +4685,50 @@ def _target(generator: random.Random, folder: str, taken: Sequence[str]) -> str:
         parts.append(_tree_part(generator))
     # NOTE: no link holds an empty target
     return '/'.join(parts) or '.'
+
+
+def _glob_class(generator: random.Random) -> str:
+    """Draw a class of fnmatch's form a character at a time, now and then left open."""
+    opening = '[' + generator.choice(('', '', '!')) + generator.choice(('', '', ']'))
+    count = generator.randint(0, 6)
+    body = ''.join(generator.choice(_GLOB_CLASS_CHARACTERS) for _ in range(count))
+    return opening + body + generator.choice((']', ']', ']', ''))
+
+
+def _filled(generator: random.Random, pattern: str) -> str:
+    """Return a root-relative path drawn to match the glob ``pattern``, most often.
+
+    The glob is anchored as v1 anchors it, and a floating one is put below a
+    few folders. Each ``**`` segment stands for a run of folders, none among
+    them, each wildcard for a few characters and each class for a character
+    it names; any other character is itself.
+    """
+    pattern = pattern.removesuffix('/')
+    floating = not (pattern.startswith('/') or ('/' in pattern))
+    count = generator.choice((0, 0, 1, 2)) if floating else 0
+    parts = [generator.choice(_GLOB_FOLDERS) for _ in range(count)]
+    for segment in pattern.removeprefix('/').split('/'):
+        if segment == '**':
+            count = generator.choice((0, 1, 2))
+            parts.extend(generator.choice(_GLOB_FOLDERS) for _ in range(count))
+            continue
+        filled = []
+        index = 0
+        while index < len(segment):
+            char = segment[index]
+            close = segment.find(']', index + 2) if char == '[' else -1
+            if char == '*':
+                filled.append(generator.choice(_GLOB_FILLS))
+            elif char == '?':
+                filled.append(generator.choice(_GLOB_FILLS[1:]))
+            elif close > 0:
+                filled.append(generator.choice(segment[index + 1 : close]))
+                index = close
+            else:
+                filled.append(char)
+            index += 1
+        parts.append(''.join(filled))
+    return '/'.join(parts)
 
 
 def _tree_part(generator: random.Random) -> str:

@@ -315,8 +315,10 @@ def _engine(
     }
     homes.update({f'{name}_checked': rust for name, rust in list(homes.items())})
     homes['repaired'] = homes['repair_frontmatter']
-    # a pattern a user writes is answered as a function, at its rows' home
-    homes['regex_verdict'] = probe.patterns(named)['regex_verdict'].home.rust[0]
+    # a pattern a user writes, and the one an exclude pattern translates to,
+    # are answered as functions, at their rows' homes
+    for name in ('regex_verdict', 'exclusion_verdict'):
+        homes[name] = probe.patterns(named)[name].home.rust[0]
     names = tmp_path / 'standin-names.json'
     names.write_text(json.dumps(probe.counterparts(named)), encoding='utf-8')
     # a faithful engine lists a pattern as its row states it, and runs that text
@@ -1810,8 +1812,25 @@ def test_template_is_built_from_the_pieces_of_the_format_map(
     assert doctored.unknown() == 'tail'
 
 
+# the exclude patterns of the corpus of `_wiki`, and every path below its
+# root, in the order of a walk
+_EXCLUDED = ['folder/bare.md', '*.json']
+_TREE = [
+    '.wiki',
+    '_index.md',
+    'folder',
+    'link.md',
+    'page.md',
+    '.wiki/hidden.md',
+    '.wiki/settings.json',
+    'folder/_index.md',
+    'folder/bare.md',
+    'folder/bytes.md',
+]
+
+
 def _wiki(tmp_path: pathlib.Path) -> runner.Corpus:
-    """Return a corpus of five Markdown files, three of them with a block."""
+    """Return a corpus of five Markdown files, three of them with a block, and two exclude patterns."""
     root = tmp_path / 'checkout' / 'wiki'
     (root / 'folder').mkdir(parents=True)
     (root / '.wiki').mkdir()
@@ -1821,6 +1840,7 @@ def _wiki(tmp_path: pathlib.Path) -> runner.Corpus:
         'folder/_index.md': '---\nname: folder\n---\n# folder\n',
         'folder/bare.md': 'no block\n',
         '.wiki/hidden.md': '---\nname: hidden\n---\n',
+        '.wiki/settings.json': json.dumps({'exclude': {'patterns': _EXCLUDED}}),
     }
     for relpath, text in files.items():
         (root / relpath).write_text(text, encoding='utf-8')
@@ -1840,7 +1860,8 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
     A file below a folder whose name opens with a dot is not read, and
     neither is a link. A file with no block gives none, and a file that is
     no UTF-8 text is counted and gives nothing. The pool of pages is empty
-    unless the run asks for it.
+    unless the run asks for it. The pool of trees puts the wiki's exclude
+    patterns beside every path below its root, in the order of a walk.
     """
     reference = probe.Probe(
         engine,
@@ -1849,6 +1870,9 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         counterparts=probe.counterparts(named),
     )
     held, counts = probe.pools([_wiki(tmp_path)], reference, work=tmp_path / 'corpora')
+    assert held[inputs.TREES] == [
+        (json.dumps({'patterns': _EXCLUDED, 'paths': _TREE}), 'small: .wiki')
+    ]
     assert held[inputs.BLOCKS] == [
         ('---\nname: wiki\n---', 'small: _index.md'),
         ('---\nname: page\n---', 'small: page.md'),
@@ -1859,7 +1883,7 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         ('---\nname: folder\n---\n# folder\n', 'small: folder/_index.md'),
     ]
     assert held[inputs.PAGES] == []
-    counted = {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2}
+    counted = {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2, 'trees': 10}
     assert counts == {'small': {**counted, 'pages': 0}}
     every, counts = probe.pools(
         [_wiki(tmp_path / 'again')], reference, work=tmp_path / 'every', pages=True
@@ -1916,6 +1940,41 @@ def test_every_value_of_a_pool_is_a_case(
     (item,) = result.differences
     assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: page.md')
     assert item.expected == {'returned': 'page'}
+
+
+@_needs_git
+def test_a_tree_is_put_whole_to_its_function(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A value of the pool of trees is a whole case: the wiki's exclude patterns beside a run of its paths.
+
+    Each run is put to the function once, with both arguments from the
+    pool, so every path of the tree meets the patterns its wiki lists.
+    """
+    monkeypatch.setattr(inputs, 'TREE_RUN', 4)
+    parameters = {'exclusion_verdict': inputs.PARAMETERS['exclusion_verdict']}
+    log = tmp_path / 'requests.jsonl'
+    second = _engine(tmp_path, engine, named, listed=list(parameters), log=log)
+    result = probe.run(
+        engine,
+        second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        parameters=parameters,
+        cases=0,
+        work=tmp_path / 'work',
+    )
+    assert (result.findings, result.differences) == ((), ())
+    assert result.report['functions']['exclusion_verdict']['cases'][probe.CORPUS] == 3
+    asked = [json.loads(line)['args'] for line in log.read_text().splitlines()]
+    assert asked == [
+        {'patterns': _EXCLUDED, 'paths': _TREE[start : start + 4]}
+        for start in (0, 4, 8)
+    ]
 
 
 @pytest.mark.parametrize(('pages', 'paged'), [(False, 2), (True, 4)])

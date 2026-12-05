@@ -517,18 +517,16 @@ dropped = "It silences the warnings of Python's parser, and the regex gateway ra
 
 # the functions of wiki.util.glob, in its order
 [function."wiki.util.glob.translate"]
-rust = "wiki_core"
+rust = "wiki_core::glob::translate"
 probe = "translate"
-note = "The crate's modules are not laid out, so the row names the crate."
+note = "It builds a tree of the regex's parts in place of the regex's text, so no regex runs per pattern and path. A tree has no text to compare, so the probe compares a verdict: whether the glob matches a path, v1's side matching the path with `re.match` and the regex v1 writes."
 
 [function."wiki.util.glob.literal"]
-rust = "wiki_core"
+rust = "wiki_core::glob::literal"
 probe = "literal"
-note = "The crate's modules are not laid out, so the row names the crate."
 
 [function."wiki.util.glob._translate_segment"]
-rust = "wiki_core"
-note = "The crate's modules are not laid out, so the row names the crate."
+rust = "wiki_core::glob::translate_segment"
 
 # the pattern texts wiki.core.format spells first, in its order
 [[pattern]]
@@ -1094,9 +1092,9 @@ operations = ["finditer"]
 [[pattern]]
 template = '{wiki.util.glob.translate(pattern)}'
 sites = ["wiki.core.wiki.Wiki._exclude_policy"]
-rust = "wiki_core"
+rust = "wiki_core::exclusion::Exclusions::excluded_by"
 probe = "exclusion_verdict"
-note = "The pattern an exclude entry translates to."
+note = "The pattern an exclude entry translates to, which the entry's glob stands for. The probe answers which entry of a wiki's list excludes each path, as v1's lookups and its test of a path and its ancestors name it."
 
 [[pattern]]
 literal = '^\[\[.+?\|.+?\]\](?::\s*.*)?$'
@@ -1148,14 +1146,14 @@ dropped = "A notice kind is a variant of one enum, whose name the source states:
 [[pattern]]
 literal = '\*{2,}'
 sites = ["wiki.util.glob._translate_segment"]
-rust = "wiki_core"
+rust = "wiki_core::glob::STAR_RUN"
 probe = "GLOB_STAR_RUN"
 operations = ["finditer"]
 
 [[pattern]]
 literal = '([&~|])'
 sites = ["wiki.util.glob._translate_segment"]
-rust = "wiki_core"
+rust = "wiki_core::glob::SET_OPERATOR"
 probe = "GLOB_SET_OPERATOR"
 operations = ["finditer"]
 
