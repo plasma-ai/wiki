@@ -1348,7 +1348,12 @@ def lint_file(
         wiki.__dict__['_timestamp_policy'] = {'format': format, 'zone': dt.UTC}
         wiki.__dict__['_titles_required'] = titles_required
         events: list[Any] = []
-        wiki.on_notice = lambda event, **fields: events.append(event)
+
+        def noticed(event: Any, **fields: Any) -> Any:
+            events.append(event)
+            return event
+
+        wiki.on_notice = noticed
         # read the file and its masks as lint does
         file = wiki._root / path
         read = wiki._read_text(file)
@@ -1363,7 +1368,7 @@ def lint_file(
         index = file.name == engine.WIKI_INDEX
         if index:
             frontmatter, links, _ = pages.parse_index(
-                read,
+                text=read,
                 delimiter=wiki.index_delimiter,
             )
         else:
@@ -1384,9 +1389,8 @@ def lint_file(
             if label == '..':
                 continue
             issues.extend(wiki._lint_link_desc(file, target, label, link_desc))
-        issues.extend(
-            wiki._lint_wrap_mangles(file, read, masked, suppressed, frontmatter)
-        )
+        wrapped = wiki._lint_wrap_mangles(file, read, masked, suppressed, frontmatter)
+        issues.extend(wrapped)
         wiki._lint_content_controls(file, read, frontmatter, suppressed)
         document = commands._lint_document(issues, events)
         return [document['issues'], document['notes']]

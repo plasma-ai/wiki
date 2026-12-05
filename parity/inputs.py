@@ -1337,8 +1337,8 @@ _LINT_FIELDS = (
     'desc: >-\n  a well-\n  known one.', 'desc: |\n  first line\n  - wrapped item',
     'desc: >\n  prose\n  * star item.', 'desc:\n  Key: value', 'desc: [a, b]',
     'desc:\n  - a\n  - b', 'desc: "\\frac{a}{b}."', 'desc: "\\theta, \\nu and \\x01."',
-    'desc: "\\N\\L\\P"', 'desc: "a\\tb\\tc."', 'desc: "\\x7f\\e"', "desc: ''", 'desc:',
-    'desc: "bad \\q escape."', 'desc: "\\x4"', 'desc: a: b.',
+    'desc: "\\N\\L\\P"', 'desc: "a\\tb\\tc."', 'desc: "\\x7f\\e"', "desc: ''",
+    'desc:', 'desc: "bad \\q escape."', 'desc: "\\x4"', 'desc: a: b.',
     'title:', 'title: null', 'title: ~', "title: 'null'", 'title: Mine',
     'title: [a, b]', 'title: {k: v}', 'title: "a\\fb"', 'title: |\n  null',
     'name: x', 'name: "\\a"', 'name:\n  - a', 'category: "\\L"', 'category: [a]',
@@ -1347,8 +1347,8 @@ _LINT_FIELDS = (
     'created: 2026-01-02T03:04:05+00:00', 'updated: 2026-01-02', 'created: yesterday',
     'updated: [2026, 1]', 'created:\n  - 2026-01-02T03:04:05Z', 'updated:\n  a: b',
     'created: "2026-01-02T03:04:05Z"', "updated: ''", 'created: 2026-13-02T03:04:05Z',
-    'updated: \uff12\uff10\uff12\uff16-01-02T03:04:05Z', 'created: 2026-01-02T03:04:05Z # c',
-    'updated: [2026,\n  1]', 'created: ~',
+    'updated: \uff12\uff10\uff12\uff16-01-02T03:04:05Z',
+    'created: 2026-01-02T03:04:05Z # c', 'updated: [2026,\n  1]', 'created: ~',
     'tags: [unclosed', '? [a]\n: b', 'tags: *missing', 'k: v\n k2: v2', '\ttabbed: x',
 )  # fmt: skip
 # whole blocks the checks meet besides fields: bodies that are no mapping, a
@@ -1356,8 +1356,9 @@ _LINT_FIELDS = (
 # writer can reach, and a body a byte order mark opens
 _LINT_BLOCKS = (
     '---\n- a\n- b\n---', '---\njust text\n---', '---\n  name: x\n  desc: "\\f"\n---',
-    '---\n{name: x, desc: "\\x01", title: [a]}\n---', '---\n\ufeffname: x\ndesc: d\n---',
-    '---\n\ufeff\ufeff\ufeff\ndesc:\n  - a\n---', '---\n---',
+    '---\n{name: x, desc: "\\x01", title: [a]}\n---',
+    '---\n\ufeffname: x\ndesc: d\n---', '---\n\ufeff\ufeff\ufeff\ndesc:\n  - a\n---',
+    '---\n---',
 )  # fmt: skip
 # the characters a long desc is written in, one code point each but the last,
 # and the lengths it takes, around the length past which lint notes a desc
@@ -1369,9 +1370,9 @@ _LINTED_PATHS = (
     'page.md', 'page.md', 'a/page.md', 'a b/\xe9.md', 'notes.txt.md', '_index.md',
     '_index.md', 'a/_index.md', 'a/b/_index.md',
 )  # fmt: skip
-# the reasons a planner keeps a block as written: a body that is no mapping,
-# keys no writer reaches, a repair that breaks the block, and a block that
-# never closes
+# the reasons a planner keeps a block as written: a body that is no
+# mapping, keys no writer reaches, a repair that breaks the block, and a
+# block whose closing fence is missing
 _REFUSALS = (
     'not a key: value mapping',
     'keys are not column-0 key: value lines',
@@ -1385,8 +1386,9 @@ _ZONED_FORMAT = '%Y-%m-%dT%H:%M:%S%z'
 # rows of an index whose description lint judges: with a period, with none,
 # the placeholder, a parent's row, and a description that goes on below
 _LINT_ROWS = (
-    '[[a|a]]: A desc.', '[[a|a]]: A desc', '[[a|a]]: ...', '[[a|a]]', '[[../_index|..]]: Up',
-    '[[a/_index|a/]]: Goes\n  on.', '[[b|b]]: Ends?', '[[b|b]]: ends.)', '[[c|c]]: a-\n  b',
+    '[[a|a]]: A desc.', '[[a|a]]: A desc', '[[a|a]]: ...', '[[a|a]]',
+    '[[../_index|..]]: Up', '[[a/_index|a/]]: Goes\n  on.', '[[b|b]]: Ends?',
+    '[[b|b]]: ends.)', '[[c|c]]: a-\n  b',
 )  # fmt: skip
 
 # the kinds of v1's notices, by the name `lint --json` gives each, with the
@@ -3829,11 +3831,10 @@ def linted_file(generator: random.Random, known: Sequence[Any]) -> str:
         if generator.random() < 0.8:
             lines.append(generator.choice(_HEADINGS))
         for _ in range(generator.randint(0, _ROWS)):
-            row = (
-                generator.choice(_LINT_ROWS)
-                if generator.random() < 0.6
-                else _row(generator)
-            )
+            if generator.random() < 0.6:
+                row = generator.choice(_LINT_ROWS)
+            else:
+                row = _row(generator)
             lines.extend(row.split(_NEWLINE))
         if generator.random() < 0.85:
             lines.append(generator.choice(_DELIMITERS))
@@ -4108,8 +4109,8 @@ UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked', copied=True)
 #: each or a page where the run reads them, beside the path of its file; the
 #: path of a drawn file; the text ``update`` would write to the file, its own
 #: text in a corpus case; the reason a planner keeps its block as written, or
-#: none; and the format of the wiki's timestamp policy, v1's default in a
-#: corpus case
+#: none; and the format of the wiki's timestamp policy, which a corpus case
+#: takes as v1's default
 LINTED_FILE = Kind(
     name='linted file',
     draw=linted_file,
