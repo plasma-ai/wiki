@@ -210,6 +210,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"skip_cause","rust":"wiki_core::link::skip_cause"}
     {"name":"canonical_link_target","rust":"wiki_core::link::canonical_link_target"}
     {"name":"plan_page","rust":"wiki_core::plan::page::plan_page"}
+    {"name":"plan","rust":"wiki_core::plan::index::plan"}
     {"name":"conflict_marker_lines","rust":"wiki_core::conflict::conflict_marker_lines"}
     {"name":"conflicted","rust":"wiki_core::conflict::is_conflicted"}
     {"name":"updated_stamp","rust":"wiki_core::stamp::updated_stamp"}
@@ -2332,6 +2333,157 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
     {"returned":["2026-01-02T03:04:05Z","---\nname: m\n---\ndesc: d\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned",null],["returned",null]]]}
     {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
     {"invalid":"the argument for `instant` is not an instant WIKI_FREEZE_TIME may pin"}
+    "##);
+    Ok(())
+}
+
+/// Checks that the plan of a run answers as v1's does, under CPython 3.14.6:
+/// a wiki whose root index is missing, whose folder's index holds a row to
+/// a page that is gone, one whose target an exclude pattern takes out and
+/// one whose desc the page's own replaces, with a category on the page, and
+/// beside it an index cut short; the same from its folder, and from a
+/// folder that is not there; and the failures of a run, settings that fail
+/// their check, a block whose key line holds no colon, a page that is not
+/// UTF-8, and an instant `WIKI_FREEZE_TIME` may not pin, which is no
+/// request.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn a_run_plan_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let files: &[(&str, &[u8])] = &[
+        ("w/.wiki/settings.json", br#"{"exclude": {"patterns": ["drafts/"]}}"#),
+        (
+            "w/core/_index.md",
+            b"---\nname: core\ndesc: Core.\n---\n\n# core\n\n[[_index|..]]\n\n[[core/gone|gone]]: Gone.\n\n[[core/drafts/_index|drafts/]]: Drafts.\n\n[[core/a|a]]: Old.\n\n***\n",
+        ),
+        (
+            "w/core/a.md",
+            b"---\nname: core/a\ndesc: The a page.\ncategory: store\ncreated: c\nupdated: u\n---\n\n# core/a\n",
+        ),
+        ("w/core/drafts/_index.md", b""),
+        ("w/cut/_index.md", b"---\nname: cut\n"),
+        ("bad/.wiki/settings.json", br#"{"titles": {"required": 7}}"#),
+        ("raising/.wiki/settings.json", b"{}"),
+        ("raising/x/_index.md", "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n".as_bytes()),
+        ("unread/.wiki/settings.json", b"{}"),
+        ("unread/p.md", b"\xff"),
+    ];
+    for (file, data) in files {
+        let path = work.join(file);
+        fs::create_dir_all(path.parent().unwrap_or(&work))?;
+        fs::write(path, data)?;
+    }
+    let mut requests = Vec::new();
+    for (tree, scope, instant) in [
+        ("w", "", 1_767_323_045_i64),
+        ("w", "core", 1_767_323_045),
+        ("w", "missing", 1_767_323_045),
+        ("bad", "", 1_767_323_045),
+        ("raising", "", 1_767_323_045),
+        ("unread", "", 1_767_323_045),
+        ("w", "", 253_402_300_800),
+    ] {
+        let root = work.join(tree);
+        let root = root.to_string_lossy();
+        requests.push(format!(
+            r#"{{"name": "plan", "args": {{"root": "{root}", "scope": "{scope}", "instant": {instant}}}}}"#
+        ));
+    }
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":["2026-01-02T03:04:05Z",[["core/a.md",null],["cut/_index.md",null],["core/_index.md","---\nname: core\ndesc: Core.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# core\n\n[[_index|..]]\n\n[[core/a|[store] a]]: The a page.\n\n***\n"],["_index.md","---\nname: w\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# w\n\n[[core/_index|core/]]: Core.\n\n[[cut/_index|cut/]]: ...\n\n***\n"]],[["index_truncated","Empty or truncated index (no frontmatter) in cut/_index.md; restore it from git or delete it to rebuild"],["link_prune","Pruned link: [[core/gone|gone]] from core/_index.md"],["exclude_skip","Link targets an excluded path: [[core/drafts/_index|drafts/]] in core/_index.md (excluded by exclude.patterns 'drafts/'; excluded paths are not indexed)"],["link_prune","Pruned link: [[core/drafts/_index|drafts/]] from core/_index.md"],["desc_overwrite","Overwrote desc: [[core/a|[store] a]] in core/_index.md (the page frontmatter desc wins; edit it in core/a.md)"],["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[core/_index|core/]] in _index.md"],["link_add","New link: [[cut/_index|cut/]] in _index.md"]],[]]}
+    {"returned":["2026-01-02T03:04:05Z",[["core/a.md",null],["core/_index.md","---\nname: core\ndesc: Core.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# core\n\n[[_index|..]]\n\n[[core/a|[store] a]]: The a page.\n\n***\n"]],[["link_prune","Pruned link: [[core/gone|gone]] from core/_index.md"],["exclude_skip","Link targets an excluded path: [[core/drafts/_index|drafts/]] in core/_index.md (excluded by exclude.patterns 'drafts/'; excluded paths are not indexed)"],["link_prune","Pruned link: [[core/drafts/_index|drafts/]] from core/_index.md"],["desc_overwrite","Overwrote desc: [[core/a|[store] a]] in core/_index.md (the page frontmatter desc wins; edit it in core/a.md)"]],[]]}
+    {"returned":["2026-01-02T03:04:05Z",[],[],[]]}
+    {"raised":"ValueError","text":"titles.required must be a boolean, got 7 in .wiki/settings.json."}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"PageDecodeError","text":"p.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"}
+    {"invalid":"the argument for `instant` is not an instant WIKI_FREEZE_TIME may pin"}
+    "##);
+    Ok(())
+}
+
+/// Checks that an index's rows and block answer as v1's do, under CPython
+/// 3.14.6: entries whose names the naming policy refuses; a row to a link,
+/// one to an excluded page and one to a page git ignores, each pruned with
+/// its cause; a child index that is a link out of the root, whose desc
+/// stays and whose category labels the row; a page linked by its whole name
+/// beside a file of its stem, a file that is no page and a desc a page
+/// gives on lines an index reads as structure; blocks kept as they are
+/// written; and a placeholder title where titles are required.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn an_index_plan_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let page = |name: &str, extra: &str| {
+        format!(
+            "---\nname: {name}\ndesc: The {name} page.\n{extra}created: c\nupdated: u\n---\n\n# {name}\n"
+        )
+    };
+    let files: Vec<(&str, String)> = vec![
+        (".gitignore", "/w/in/ignored.md\n".to_owned()),
+        (
+            "w/.wiki/settings.json",
+            r#"{"exclude": {"patterns": ["in/skip.md"]}, "naming": {"deny": "|#"}}"#.to_owned(),
+        ),
+        ("w/ok.md", page("ok", "")),
+        ("w/bad|name.md", page("bad|name", "")),
+        ("w/bad#dir/p.md", page("bad#dir/p", "")),
+        ("w/in/p.md", page("in/p", "")),
+        ("w/in/skip.md", page("in/skip", "")),
+        ("w/in/ignored.md", page("in/ignored", "")),
+        (
+            "w/in/_index.md",
+            "---\nname: in\n---\n\n# in\n\n[[_index|..]]\n\n[[in/sym|sym]]: S.\n\n[[in/skip|skip]]: K.\n\n[[in/ignored|ignored]]: I.\n\n***\n".to_owned(),
+        ),
+        ("w/out/real.md", page("out/real", "")),
+        ("w/ext/p.md", page("ext/p", "")),
+        (
+            "outside.md",
+            "---\nname: outside\ndesc: Outside.\ncategory: far\n---\n".to_owned(),
+        ),
+        ("w/rows/Makefile", "all:\n".to_owned()),
+        ("w/rows/Makefile.md", page("rows/Makefile", "")),
+        ("w/rows/fig.png", "png".to_owned()),
+        (
+            "w/rows/cat.md",
+            "---\nname: rows/cat\ndesc: |-\n  Line one\n  ***\n  [[x|y]]: z\ncategory: store\n---\n".to_owned(),
+        ),
+        ("t/.wiki/settings.json", r#"{"titles": {"required": true}}"#.to_owned()),
+        ("t/f/p.md", page("f/p", "")),
+        ("k/.wiki/settings.json", "{}".to_owned()),
+        ("k/list/_index.md", "---\n- an item\n---\n".to_owned()),
+        ("k/flow/_index.md", "---\n{name: flow}\n---\n".to_owned()),
+        ("k/broken/_index.md", "---\ntags: [a,\ndesc: d\nk: v]\n---\n".to_owned()),
+    ];
+    for (file, text) in &files {
+        let path = work.join(file);
+        fs::create_dir_all(path.parent().unwrap_or(&work))?;
+        fs::write(path, text)?;
+    }
+    unix::fs::symlink("../out/real.md", work.join("w/in/sym.md"))?;
+    unix::fs::symlink("../../outside.md", work.join("w/ext/_index.md"))?;
+    let mut requests = Vec::new();
+    for (tree, scope) in [("w", ""), ("t", ""), ("k", "")] {
+        let root = work.join(tree);
+        let root = root.to_string_lossy();
+        requests.push(format!(
+            r#"{{"name": "plan", "args": {{"root": "{root}", "scope": "{scope}", "instant": 1767323045}}}}"#
+        ));
+    }
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":["2026-01-02T03:04:05Z",[["bad|name.md",null],["ok.md",null],["bad#dir/p.md",null],["ext/p.md",null],["in/p.md",null],["out/real.md",null],["rows/Makefile.md",null],["rows/cat.md","---\nname: rows/cat\ndesc: |-\n  Line one\n  ***\n  [[x|y]]: z\ncategory: store\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n"],["rows/_index.md","---\nname: rows\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# rows\n\n[[_index|..]]\n\n[[rows/cat|[store] cat]]: Line one\n\\***\n[\\[x|y]]: z\n\n[[rows/Makefile|Makefile]]: ...\n\n[[rows/Makefile.md|Makefile.md]]: The rows/Makefile page.\n\n[[rows/fig.png|fig.png]]: ...\n\n***\n"],["out/_index.md","---\nname: out\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# out\n\n[[_index|..]]\n\n[[out/real|real]]: The out/real page.\n\n***\n"],["in/_index.md","---\nname: in\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# in\n\n[[_index|..]]\n\n[[in/p|p]]: The in/p page.\n\n***\n"],["ext/_index.md","---\nname: ext\ndesc: Outside.\ncategory: far\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# ext\n\n[[_index|..]]\n\n[[ext/p|p]]: The ext/p page.\n\n***\n"],["bad#dir/_index.md","---\nname: bad#dir\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# bad#dir\n\n[[_index|..]]\n\n[[bad#dir/p|p]]: The bad#dir/p page.\n\n***\n"],["_index.md","---\nname: w\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# w\n\n[[ext/_index|[far] ext/]]: ...\n\n[[in/_index|in/]]: ...\n\n[[ok|ok]]: The ok page.\n\n[[out/_index|out/]]: ...\n\n[[rows/_index|rows/]]: ...\n\n***\n"]],[["index_create","New index: rows/_index.md (fill in its desc)"],["link_add","New link: [[rows/Makefile|Makefile]] in rows/_index.md"],["link_add","New link: [[rows/Makefile.md|Makefile.md]] in rows/_index.md"],["link_add","New link: [[rows/cat|[store] cat]] in rows/_index.md"],["link_add","New link: [[rows/fig.png|fig.png]] in rows/_index.md"],["index_create","New index: out/_index.md (fill in its desc)"],["link_add","New link: [[out/real|real]] in out/_index.md"],["symlink_skip","Link targets a symlink: [[in/sym|sym]] in in/_index.md (symlinked files are not indexed)"],["link_prune","Pruned link: [[in/sym|sym]] from in/_index.md"],["exclude_skip","Link targets an excluded path: [[in/skip|skip]] in in/_index.md (excluded by exclude.patterns 'in/skip.md'; excluded paths are not indexed)"],["link_prune","Pruned link: [[in/skip|skip]] from in/_index.md"],["gitignore_skip","Link targets a gitignored path: [[in/ignored|ignored]] in in/_index.md (gitignored paths are not indexed)"],["link_prune","Pruned link: [[in/ignored|ignored]] from in/_index.md"],["link_add","New link: [[in/p|p]] in in/_index.md"],["link_add","New link: [[ext/p|p]] in ext/_index.md"],["index_create","New index: bad#dir/_index.md (fill in its desc)"],["link_add","New link: [[bad#dir/p|p]] in bad#dir/_index.md"],["index_create","New index: _index.md (fill in its desc)"],["name_skip","Skipping bad#dir: invalid name (contains a denied character)"],["name_skip","Skipping bad|name.md: invalid name (contains a denied character)"],["link_add","New link: [[ext/_index|[far] ext/]] in _index.md"],["link_add","New link: [[in/_index|in/]] in _index.md"],["link_add","New link: [[out/_index|out/]] in _index.md"],["link_add","New link: [[rows/_index|rows/]] in _index.md"],["link_add","New link: [[ok|ok]] in _index.md"]],[]]}
+    {"returned":["2026-01-02T03:04:05Z",[["f/p.md","---\nname: f/p\ntitle: null\ndesc: The f/p page.\ncreated: c\nupdated: u\n---\n\n# f/p\n"],["f/_index.md","---\nname: f\ntitle: null\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# f\n\n[[_index|..]]\n\n[[f/p|p]]: The f/p page.\n\n***\n"],["_index.md","---\nname: t\ntitle: null\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# t\n\n[[f/_index|f/]]: ...\n\n***\n"]],[["index_create","New index: f/_index.md (fill in its desc)"],["link_add","New link: [[f/p|p]] in f/_index.md"],["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[f/_index|f/]] in _index.md"]],[]]}
+    {"returned":["2026-01-02T03:04:05Z",[["list/_index.md",null],["flow/_index.md",null],["broken/_index.md",null],["_index.md","---\nname: k\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# k\n\n[[broken/_index|broken/]]: d\n\n[[flow/_index|flow/]]: ...\n\n[[list/_index|list/]]: ...\n\n***\n"]],[["frontmatter_malformed","Malformed frontmatter (not a key: value mapping) in list/_index.md"],["frontmatter_malformed","Malformed frontmatter (keys are not column-0 key: value lines) in flow/_index.md"],["frontmatter_malformed","Malformed frontmatter (its repair would break the YAML) in broken/_index.md"],["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[broken/_index|broken/]] in _index.md"],["link_add","New link: [[flow/_index|flow/]] in _index.md"],["link_add","New link: [[list/_index|list/]] in _index.md"]],[]]}
     "##);
     Ok(())
 }

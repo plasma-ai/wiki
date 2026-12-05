@@ -3721,6 +3721,20 @@ turns on something its arguments do not hold shows as a difference.
   `conflicted` whether `_refuse_conflicted` refuses a plan of one page that
   holds the text.
 
+- **Plan.** v1's plan of a run stands behind `plan`, which takes `root`, a
+  wiki's root on disk from the pool `plan roots`, beside `scope`, a folder a
+  walk starts from, as `walk` takes them, and `instant`, an instant
+  `WIKI_FREEZE_TIME` may pin, in seconds since the epoch. Each side checks the
+  wiki's settings first, as `update` does before it plans, and v1's `_utc_now`
+  writes the stamp under the pinned instant and the wiki's own timestamp policy.
+  v1's `_plan` then walks the scope and plans it. It returns the stamp; each
+  file of the overlay, in its order, as its path below the root and its planned
+  text, or null where that is the text read; each notice of the plan as its kind
+  and its line; and the kind of each notice v1 emits as it walks and plans, in
+  its order. A failure of the settings, the walk or the plan is v1's exception
+  with its text. A plan reads a tree and may run git, so `plan` is put to the
+  cases of its pool alone (`UNDRAWN`).
+
 - **Stamps.** v1's readers of the stamps a block holds stand behind four names,
   each of which takes `format` and `zone` as a timestamp policy, but
   `updated_stamp`, which takes `text`, a page as `plan_page` takes one, and
@@ -3834,16 +3848,20 @@ turns on something its arguments do not hold shows as a difference.
   parameter its argument (`whole`), so each corpus's patterns meet every path of
   its tree. `roots` holds a wiki's root beside each folder a walk starts from,
   as the Walk paragraph above states, and keeps the snapshot until the run ends.
-  `--pages` with no `--corpora` exits 2. A kind may cut each value of its pool
-  into the parts its parameter takes, such as the lines of a block or its
-  fields: the parameter is then given every distinct part of the pool once, with
-  the file of the first value that holds it as its origin, and the values a draw
-  changes are the parts of the sample. A file that is no UTF-8 text is counted
-  and gives nothing. The pools are read only when a function of the run has such
-  a parameter. A function with a row that is given no value of a pool is a
-  finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one
-  that takes no block and no index: a row that states a block as plain text
-  fails the run and does not pass with no corpus case.
+  `plan roots` holds those, and the same of a second snapshot of each corpus and
+  a copy of each fixture family whose wiki has every `_index.md` deleted,
+  outside the folders whose names open with a dot, so a plan builds every index
+  again; those copies are removed when the run ends too. `--pages` with no
+  `--corpora` exits 2. A kind may cut each value of its pool into the parts its
+  parameter takes, such as the lines of a block or its fields: the parameter is
+  then given every distinct part of the pool once, with the file of the first
+  value that holds it as its origin, and the values a draw changes are the parts
+  of the sample. A file that is no UTF-8 text is counted and gives nothing. The
+  pools are read only when a function of the run has such a parameter. A
+  function with a row that is given no value of a pool is a finding
+  (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one that
+  takes no block and no index: a row that states a block as plain text fails the
+  run and does not pass with no corpus case.
 
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each
   an object of a `name` and its `args`, and puts each request to both sides as a

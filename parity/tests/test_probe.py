@@ -1976,6 +1976,7 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
     ]
     assert held[inputs.PAGES] == []
     assert held[inputs.ROOTS] == []
+    assert held[inputs.PLAN_ROOTS] == []
     counted = {
         'files': 5,
         'unread': 1,
@@ -1983,6 +1984,7 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         'indexes': 2,
         'trees': 10,
         'roots': 0,
+        'plan roots': 0,
     }
     assert counts == {'small': {**counted, 'pages': 0}}
     every, counts = probe.pools(
@@ -1998,6 +2000,52 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         name: held[name] for name in (inputs.BLOCKS, inputs.INDEXES)
     }
     assert counts == {'small': {**counted, 'pages': 4}}
+
+
+@_needs_git
+def test_plan_roots_hold_each_root_and_a_copy_with_no_index(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """The pool of plan roots holds the pool of roots, then the same of a copy whose wiki has no index.
+
+    Every index below the copy's root is deleted, but in a folder whose
+    name opens with a dot, which a walk never enters.
+    """
+    reference = probe.Probe(
+        engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    corpus = _wiki(tmp_path)
+    (corpus.checkout / corpus.root / '.wiki' / '_index.md').write_text(
+        '', encoding='utf-8'
+    )
+    held, counts = probe.pools(
+        [corpus], reference, work=tmp_path / 'corpora', roots=True
+    )
+    roots = held[inputs.ROOTS]
+    assert [origin for _, origin in roots] == [
+        'small: .',
+        'small: folder',
+        'small: no such folder',
+    ]
+    assert held[inputs.PLAN_ROOTS][: len(roots)] == roots
+    bare = held[inputs.PLAN_ROOTS][len(roots) :]
+    assert [origin for _, origin in bare] == [
+        'small (no indexes): .',
+        'small (no indexes): folder',
+        'small (no indexes): no such folder',
+    ]
+    root = pathlib.Path(json.loads(bare[0][0])['root'])
+    indexes = sorted(
+        path.relative_to(root).as_posix() for path in root.rglob('_index.md')
+    )
+    assert indexes == ['.wiki/_index.md']
+    assert (root / 'page.md').is_file()
+    assert counts['small']['plan roots'] == 6
 
 
 @_needs_git

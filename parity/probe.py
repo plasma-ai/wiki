@@ -154,6 +154,10 @@ _PACKAGED = 'import importlib.resources as r; print(r.files("tzdata") / "zoneinf
 _FAMILIES = 'families'
 # the folder of a run that holds the walk's own trees
 _TREES = 'trees'
+# the folder of a run that holds the fixture families with every index
+# deleted, and the words a root's label takes there
+_BARE = 'bare'
+_BARE_LABEL = 'no indexes'
 # the probe's own trees, each the files and links below a wiki's root by
 # path, which no fixture family holds: a folder whose index is spelled in
 # another case, which a file system that folds case reads as its index and
@@ -850,8 +854,9 @@ def pools(
     ``patterns`` and ``paths``. With ``roots`` the pool of roots holds the
     wiki's root in the snapshot beside the root itself, each folder of the
     first level below it and a folder that is not there, each a JSON text
-    of ``root`` and ``scope``, and the snapshot is kept, for the caller to
-    remove.
+    of ``root`` and ``scope``; the pool of plan roots holds those, and the
+    same of a second snapshot whose wiki has every index deleted; and the
+    snapshots are kept, for the caller to remove.
 
     Args:
         corpora: The corpora.
@@ -859,7 +864,7 @@ def pools(
         work: New folder for the snapshots.
         pages: Whether the pool of pages holds every file's text; empty
             where not.
-        roots: Whether the pool of roots holds each wiki's root; empty
+        roots: Whether the pools of roots hold each wiki's root; empty
             where not.
 
     Returns:
@@ -914,6 +919,14 @@ def pools(
             rooted = _roots(corpus.label, root, levels=1)
             held[inputs.ROOTS].extend(rooted)
             count[inputs.ROOTS] = len(rooted)
+            bare = work / _BARE / corpus.label
+            bare.parent.mkdir(exist_ok=True)
+            snapshot.snapshot(corpus.checkout, bare)
+            _unindexed(bare / corpus.root)
+            label = f'{corpus.label} ({_BARE_LABEL})'
+            planned = rooted + _roots(label, bare / corpus.root, levels=1)
+            held[inputs.PLAN_ROOTS].extend(planned)
+            count[inputs.PLAN_ROOTS] = len(planned)
         counts[corpus.label] = count
     if not roots:
         for tree in snapshots.values():
@@ -1112,7 +1125,7 @@ def run(
     findings.update(found)
     pooled = any(kind.pool for kinds in drawn.values() for kind in kinds.values())
     taken = {kind.pool for kinds in drawn.values() for kind in kinds.values()}
-    rooted = inputs.ROOTS in taken
+    rooted = any(pool in taken for pool in inputs.ROOT_POOLS)
     held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
     counts: dict[str, dict[str, int]] = {}
     if corpora and pooled:
@@ -1124,11 +1137,22 @@ def run(
             roots=rooted,
         )
     # a function that walks a tree walks each fixture family's whole and each
-    # of its own trees, from every folder of it, besides the corpora's
+    # of its own trees, from every folder of it, besides the corpora's; one
+    # that plans a tree plans each family again with every index deleted
     if rooted:
         for family in fixtures.generate(work / _FAMILIES):
             root = family.checkout / family.root
-            held[inputs.ROOTS].extend(_roots(family.label, root, levels=None))
+            found = _roots(family.label, root, levels=None)
+            held[inputs.ROOTS].extend(found)
+            held[inputs.PLAN_ROOTS].extend(found)
+            bare = work / _BARE / family.label
+            bare.parent.mkdir(exist_ok=True)
+            snapshot.snapshot(family.checkout, bare)
+            _unindexed(bare / family.root)
+            label = f'{family.label} ({_BARE_LABEL})'
+            held[inputs.PLAN_ROOTS].extend(
+                _roots(label, bare / family.root, levels=None)
+            )
         for label, files in _WALKED.items():
             root = work / _TREES / label
             for relative, data in files.items():
@@ -1137,7 +1161,9 @@ def run(
                     (root / relative).symlink_to(data.target)
                 else:
                     (root / relative).write_bytes(data)
-            held[inputs.ROOTS].extend(_roots(label, root, levels=None))
+            found = _roots(label, root, levels=None)
+            held[inputs.ROOTS].extend(found)
+            held[inputs.PLAN_ROOTS].extend(found)
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
     judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
@@ -1313,6 +1339,7 @@ def run(
     if rooted:
         shutil.rmtree(work / _FAMILIES)
         shutil.rmtree(work / _TREES)
+        shutil.rmtree(work / _BARE)
         if corpora:
             shutil.rmtree(work / 'corpora')
     report = {
@@ -2117,6 +2144,14 @@ def _roots(
         shown = scope or '.'
         values.append((value, f'{label}: {shown}'))
     return values
+
+
+def _unindexed(root: pathlib.Path) -> None:
+    """Delete every index below the wiki's root ``root``, outside the folders whose names open with a dot."""
+    for folder, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if not name.startswith('.')]
+        if inputs.INDEX_NAME in names:
+            os.remove(os.path.join(folder, inputs.INDEX_NAME))
 
 
 def _parts(kind: Kind, value: str) -> Sequence[Any]:
