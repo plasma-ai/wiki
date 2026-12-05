@@ -647,7 +647,7 @@ fn casefolded(name: &[u8]) -> Vec<u32> {
 
 /// Returns the name of `path`, a folder or page below the wiki's root
 /// `root`, as [`path_to_name`] gives it for any path but the root's.
-fn entry_name(root: &Path, path: &RelativePath) -> String {
+pub(crate) fn entry_name(root: &Path, path: &RelativePath) -> String {
     let mut spelled = PurePath::new(path.as_str());
     if is_file(&root.join(path.as_str()))
         && let Some(stem) = spelled.with_suffix("")

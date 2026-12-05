@@ -12,6 +12,7 @@ mod name;
 mod notice;
 mod parallel;
 mod plan;
+mod plan_page;
 mod root;
 mod search;
 mod settings;

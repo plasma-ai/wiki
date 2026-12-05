@@ -5,6 +5,7 @@
 pub mod asset;
 pub mod child;
 pub mod clock;
+pub mod conflict;
 mod context;
 pub mod exclusion;
 pub mod floor;
