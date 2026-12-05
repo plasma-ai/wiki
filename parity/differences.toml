@@ -238,3 +238,45 @@ check = "test"
 tests = [
     "wiki-core::it name::not_utf8::a_root_whose_folders_name_is_not_utf8_has_no_name",
 ]
+
+[D14]
+scope = """
+How deep `map` follows rows that lead back to a folder above them before it \
+fails with `maximum recursion depth exceeded`. The engine stops at 1,000 \
+levels below the scope, in the render and in the category filter's pass. v1 \
+stops where Python's recursion limit leaves room: from its command line the \
+pinned oracle draws a `--depth` of 976 and fails at 977. With such rows, \
+`--depth` 977 to 999 draws the tree where v1 fails, and with no `--depth` \
+the engine reports a looped index that lacks its delimiter a few more times \
+before the same failure. A real tree nested that deep differs the same way.\
+"""
+reason = """
+v1's limit counts the interpreter's own frames, so it moves with the Python \
+version and with the program that calls v1, and no fixed depth matches it \
+everywhere. A row that leads back above itself is a damaged index, which \
+`wiki update` writes again.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-core::it map::rows_that_lead_back_above_themselves_stop_at_the_recursion_limit",
+]
+
+[D15]
+scope = """
+A counts cache that only a hand or another program could write. A cached \
+count below 0 or past its file's size in bytes is counted again, where v1 \
+shows it. A cache nested deeper than the engine reads holds no entry, where \
+v1 reads it or fails with Python's `RecursionError`. A cache with a lone \
+surrogate escape holds no entry, where v1 reads its other entries.\
+"""
+reason = """
+A word takes a byte at least, so no count of a file passes its size, and \
+the bound keeps the sums of the counts within 64 bits. The cache only saves \
+work: an entry the engine refuses costs one more read of the file.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-core::it map::a_cached_count_is_shown_where_its_entry_is_fresh",
+]

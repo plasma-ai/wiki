@@ -43,7 +43,7 @@ reason = "The test changes the tree between the row that judges a folder indexed
 tests = ["tests/test_core/test_map.py::test_map_survives_folder_deleted_mid_probe"]
 to = "rust"
 target = "crates/wiki-core/tests/it/map.rs::map_survives_folder_deleted_mid_probe"
-reason = "The test changes the tree between the row that judges a folder indexed and its listing, through a function it patches. The engine's test runs the stages of a run in turn and changes the tree between the two."
+reason = "The test changes the tree between the probe that finds a folder's index and the folder's listing, through a function it patches. The engine's test runs the two steps of the folder's read in turn and changes the tree between them."
 
 [[route]]
 tests = [

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from parity import binary, side
+from parity import binary, cache, side
 
 from .conftest import NOW, VERSION, _build, _git, _needs_git, _workspace
 
@@ -39,7 +39,8 @@ def test_rust_side_holds_the_binary_to_the_checkout(tmp_path: pathlib.Path) -> N
     """A binary proves the Rust side only while the checkout is what it was built from.
 
     The side's identity comes from the checkout: the version its manifest
-    states and the commit it is at. A binary built there proves it on a
+    states and the commit it is at. Its cache files are the binary's own,
+    beside v1's under other names. A binary built there proves it on a
     command. After one more commit, or under another version in the
     manifest, the same binary is a build of something else, and its command
     does not prove the side.
@@ -53,6 +54,9 @@ def test_rust_side_holds_the_binary_to_the_checkout(tmp_path: pathlib.Path) -> N
     rust = binary.side(repo)
     assert rust.name == binary.NAME
     assert rust.identity == {'engine': 'rust', 'version': VERSION, 'build': commit}
+    assert rust.caches == cache.Names(
+        counts='word_counts.v2.json', search='search.v2.db'
+    )
     env = side.environment(rust, home, now=NOW)
     outcome = side.run(rust, ['--version'], cwd=home, env=env)
     assert (outcome.stdout, outcome.code) == (f'{VERSION}\n'.encode(), 0)

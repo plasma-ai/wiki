@@ -1214,23 +1214,30 @@ full-text table, so a binary whose C code does not work leaves none.
   in the target's folder, named after it with a dot first so a walk passes it
   by, the target's mode kept or a new file's taken, then a rename. The temporary
   file is a guard that removes itself on every path that leaves before the
-  rename, an interrupt among them. `clippy.toml` disallows `std::fs::write`; a
-  seed or test function that writes a file of its own tree carries an
-  `#[expect]`. `test_case` keeps no attribute but `allow` on the body of the
-  function it expands, so there each write carries the `#[expect]`.
+  rename, an interrupt among them. Nothing is synced, as v1 syncs nothing, and a
+  target that is a link becomes a plain file with the mode of the file the link
+  led to, as v1's `os.replace` leaves it. `clippy.toml` disallows
+  `std::fs::write`; a seed or test function that writes a file of its own tree
+  carries an `#[expect]`. `test_case` keeps no attribute but `allow` on the body
+  of the function it expands, so there each write carries the `#[expect]`.
 - **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
   counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
   `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as
   `json.dumps(..., indent=2, sort_keys=True)` writes it, and never opens v1's
   file. A refresh is three stages a test runs apart: `survey` (the walk and a
   stat of each Markdown file), `count` (a read of each stale file, in parallel)
-  and `store` (a write where an entry changed, a failure passed over).
+  and `store` (a write where an entry changed, a failure passed over). A cached
+  count below 0 or past its file's size is stale (D15), which keeps the sums of
+  the counts within 64 bits.
 - **`map` reads each folder its rows reach once.** `wiki_core::map::Indexes`
   gathers the folders a level of the tree at a time, each level's indexes read
   in parallel, and keeps a folder's failure with it; the category pass and
   `render` read what it holds and meet each failure at v1's step, so a run
   reports v1's failure. A folder no gather reached is read when a pass reaches
-  it, which is the seam the race tests change the tree at.
+  it, which is a seam the race tests change the tree at; `Indexes::probe` and
+  `Indexes::read_probed`, the two steps of a folder's read, are the other.
+  `wiki_core::marker::index_missing_marker` is the one judge of a missing
+  delimiter, applied to each index as it is read.
 - **A path below a root is a `RelativePath`.** `wiki_core::RelativePath` is a
   path as the walk spells it: names joined with `/`, none empty, `.` or `..`,
   empty for the root. The walk takes its scope as one and gives its folders and
