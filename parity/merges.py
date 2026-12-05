@@ -40,7 +40,7 @@ import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, manifest, ported, runner, side, snapshot
+from . import cache, classify, compare, manifest, ported, reach, runner, side, snapshot
 from .cache import CACHE, Names
 from .classify import Excused, Judge
 from .compare import BASELINE, END, Difference, Record, Run
@@ -61,23 +61,19 @@ DRIVER = '_merge'
 #: the commands the cases of a merge name: the driver's, and a wiki's own
 COMMANDS = (DRIVER, 'update')
 
-# the files of the harness that make a pass and a cache entry: the steps of a
-# pass, the environment and the launcher of a side, the git calls, the scans,
-# the folders of a slot, and the classes an entry holds. A cache entry is
-# keyed on their bytes, so a change to one of them replays every merge on the
-# reference side again; a module a pass comes to run through joins them
-_SOURCES = (
-    'cache.py',
-    'compare.py',
-    'launcher.py',
-    'manifest.py',
-    'matrix.py',
-    'merges.py',
-    'ported.py',
-    'runner.py',
-    'side.py',
-    'snapshot.py',
+# the definitions that make a pass of the reference side and its cache entry:
+# the side and its hash seed, the snapshot, and a worker's replay of its
+# merges; an entry is keyed on what they reach (`parity.reach`)
+_ROOTS = (
+    'merges.prepare',
+    'merges._work',
+    'oracle.side',
+    'selfcheck._seeded',
 )
+# what they reach that makes no entry: the classifiers, which a run asks only
+# about a difference, where nothing is stored, and the programs of a side that
+# no pass runs
+_BEYOND = ('classify.apply', 'facts', 'judge', 'points', 'tap')
 # the folder of the harness, which holds them
 _HARNESS = pathlib.Path(__file__).resolve().parent
 # the repository of a worker while it replays no merge
@@ -182,8 +178,8 @@ class Stamp:
             reference side's venv.
         python: Version of the reference side's interpreter.
         git: What ``git --version`` prints.
-        harness: Digest of the files of the harness that make a pass and
-            an entry.
+        harness: Digest of the definitions of the harness that make a pass
+            of the reference side and its entry.
 
     """
 
@@ -367,7 +363,7 @@ def stamp(oracle: Oracle, name: str) -> Stamp:
     Returns:
         The digests of the engine files and of the side's constraints
         file, the side's interpreter, the host's git, and the digest of the
-        harness's own files.
+        definitions of the harness that make a pass and its entry.
 
     """
     env = _plain()
@@ -390,17 +386,13 @@ def stamp(oracle: Oracle, name: str) -> Stamp:
             kept = [line for line in lines if not line.startswith(_VERSION_LINE)]
             held = hashlib.sha256(b''.join(kept)).hexdigest()
         digest.update(f'{held}\t{relpath}\0'.encode('utf-8', 'surrogateescape'))
-    harness = hashlib.sha256()
-    for relpath in _SOURCES:
-        held = hashlib.sha256((_HARNESS / relpath).read_bytes()).hexdigest()
-        harness.update(f'{held}\t{relpath}\0'.encode())
     build = oracle.builds[name]
     return Stamp(
         engine=digest.hexdigest(),
         constraints=hashlib.sha256(build.constraints.read_bytes()).hexdigest(),
         python=build.python,
         git=snapshot._git(['--version'], env=env),
-        harness=harness.hexdigest(),
+        harness=reach.digest(_ROOTS, beyond=_BEYOND, folder=_HARNESS),
     )
 
 

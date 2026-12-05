@@ -7,6 +7,7 @@ each one again with v1's own driver and runs v1 on what the merge leaves.
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import os
@@ -37,7 +38,7 @@ __all__ = [
     'test_entry_of_another_first_tree_is_reported',
     'test_workers_share_the_merges_of_a_long_history',
     'test_cache_follows_the_engine_files_and_not_the_version',
-    'test_cache_follows_the_harness_files_of_a_pass',
+    'test_cache_follows_the_harness_definitions_of_a_pass',
     'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_merges_command_replays_a_history',
@@ -494,28 +495,58 @@ def test_cache_follows_the_engine_files_and_not_the_version(
 
 
 @_needs_git
-def test_cache_follows_the_harness_files_of_a_pass(
+@pytest.mark.parametrize(
+    argnames=('item', 'change', 'moves'),
+    argvalues=[
+        # what a pass runs and records, and how it is compared and stored
+        ('merges._pass', 'statement', True),
+        ('merges._replay', 'statement', True),
+        ('side.run', 'statement', True),
+        ('runner._stage_report', 'statement', True),
+        ('compare.stage', 'statement', True),
+        ('manifest.scan', 'statement', True),
+        ('cache.view', 'statement', True),
+        ('matrix.Case', 'statement', True),
+        # the reference side: its program, how it is made and its hash seed
+        ('launcher.main', 'statement', True),
+        ('oracle.side', 'statement', True),
+        ('selfcheck._seeded', 'statement', True),
+        # no change to what a definition does
+        ('merges._pass', 'comment', False),
+        ('merges._pass', 'docstring', False),
+        ('runner', 'definition', False),
+        # what no pass of v1 runs, records or stores
+        ('merges.run', 'statement', False),
+        ('runner.run', 'statement', False),
+        ('classify.apply', 'statement', False),
+        ('judge.main', 'statement', False),
+        ('ported.load', 'statement', False),
+        ('perturb.run', 'statement', False),
+    ],
+)
+def test_cache_follows_the_harness_definitions_of_a_pass(
     engine: side.Side,
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    item: str,
+    change: str,
+    moves: bool,
 ) -> None:
-    """The cache key moves with a harness file that makes a pass, and with no other.
+    """The cache key moves with a definition that makes a pass of v1, and with no other.
 
-    How a side is run decides what a pass holds, so a change there leaves
-    no entry valid; the perturbation is no part of a merge replay.
+    A change to what a pass runs, how it records and compares the sides, or
+    what an entry holds leaves no entry valid. The rest of a module that
+    holds such a definition, the dealing of merges to workers, the matrix,
+    the classifiers and the perturbation are no part of an entry.
     """
     harness = tmp_path / 'parity'
     ignore = shutil.ignore_patterns('tests', '__pycache__')
     shutil.copytree(pathlib.Path(merges.__file__).parent, harness, ignore=ignore)
     monkeypatch.setattr(merges, '_HARNESS', harness)
     base = merges.stamp(oracle.load(), engine.name)
-    with open(harness / 'perturb.py', 'a', encoding='utf-8') as handle:
-        handle.write('# a change\n')
-    assert merges.stamp(oracle.load(), engine.name) == base
-    with open(harness / 'side.py', 'a', encoding='utf-8') as handle:
-        handle.write('# a change\n')
+    _change(harness, item, change)
     moved = merges.stamp(oracle.load(), engine.name)
-    assert moved.harness != base.harness
+    assert (moved.harness != base.harness) == moves
     assert dataclasses.replace(moved, harness=base.harness) == base
 
 
@@ -673,3 +704,33 @@ def _doctored(engine: side.Side, folder: pathlib.Path, text: str) -> side.Side:
     script.write_text(text, encoding='utf-8')
     argv = (sys.executable, '-P', f'{script}', *engine.argv)
     return dataclasses.replace(engine, name='doctored', argv=argv)
+
+
+def _change(harness: pathlib.Path, item: str, change: str) -> None:
+    """Make ``change`` to ``item`` in the copy of the harness at ``harness``.
+
+    A ``statement``, a ``comment`` or a ``docstring`` changes the
+    definition ``item`` (``<module>.<name>``) at the head of its body; a
+    ``definition`` adds a new function to the end of the module ``item``.
+    """
+    module, _, name = item.partition('.')
+    path = harness / f'{module}.py'
+    text = path.read_text(encoding='utf-8')
+    if change == 'definition':
+        extended = f'{text}\n\ndef _added() -> None:\n    pass\n'
+        path.write_text(extended, encoding='utf-8')
+        return
+    lines = text.splitlines(keepends=True)
+    (node,) = [
+        node
+        for node in ast.parse(text).body
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and (node.name == name)
+    ]
+    docstring, first, *_ = node.body
+    if change == 'docstring':
+        line = lines[docstring.lineno - 1]
+        lines[docstring.lineno - 1] = line.replace('"""', '"""A note. ', 1)
+    else:
+        added = {'statement': '_ = 0', 'comment': '# a note'}[change]
+        lines.insert(first.lineno - 1, f'{" " * first.col_offset}{added}\n')
+    path.write_text(''.join(lines), encoding='utf-8')

@@ -1664,11 +1664,14 @@ did on each merge: a run of v1 alone stores a merge that shows no difference and
 skips the ones the cache holds, and a run with an engine reads v1's part from
 it. An entry is keyed on the oracle's engine files, its constraints file, the
 interpreter, git, the merge, the instant and the path, so a release that changes
-no engine file keeps the cache. It is keyed on the harness files that make a
-pass and an entry too (`_SOURCES`): a change to one of them empties the cache,
-so fill it again with a run of v1 alone before the next gate with an engine, and
-add a module to the list when a pass comes to run through it. The runs that
-share a cache replay their merges in one folder, which `--at` names.
+no engine file keeps the cache. It is keyed on the harness's definitions that
+make a pass of v1 and an entry too: `parity/reach.py` walks what `_ROOTS` in
+`parity/merges.py` reach, short of what `_BEYOND` names, so a change to one of
+those definitions empties the cache and a change anywhere else in the harness
+keeps it. Fill it again with a run of v1 alone before the next gate with an
+engine. A definition a pass reaches only by a name built at run time joins
+`_ROOTS`, and a stop joins `_BEYOND` with the reason it makes no entry. The runs
+that share a cache replay their merges in one folder, which `--at` names.
 
 `python -m parity gate` runs a gate (`parity/gate.py`): the layers of the
 harness on the corpora, one after the other, each step a harness command in a

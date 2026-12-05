@@ -1249,14 +1249,37 @@ result file.
   constraints file; and the version of its interpreter. Of the host:
   `git --version` and the platform. Of the run: the merge commit, the instant,
   the path the merge ran at, and the wiki roots of the history. Of the harness:
-  a digest of the files that make a pass and an entry, which `parity/merges.py`
-  lists: the replay itself, the run and the launcher of a side, the git calls,
-  the manifest, the cache view, the routing rule of the ported commands, the
-  folders of a slot, and the classes an entry holds. So a merge commit on the
-  branch v1 lives on, a change to its docs or a release that only moves the
-  version keeps every entry; a change to an engine file, to a package pin or to
-  one of those harness files leaves none, and the next run replays every merge
-  on v1.
+  a digest of its definitions that make a pass of the reference side and an
+  entry (Harness key). So a merge commit on the branch v1 lives on, a change to
+  its docs or a release that only moves the version keeps every entry; a change
+  to an engine file, to a package pin or to one of those definitions leaves
+  none, and the next run replays every merge on v1.
+- **Harness key.** The definitions are what the roots of `parity/merges.py`
+  reach (`_ROOTS`): the reference side and its hash seed, the snapshot, and a
+  worker's replay of its merges, which runs and records each pass, compares the
+  sides and stores the entry. `parity/reach.py` walks them. A definition reaches
+  each definition of the harness it names, the whole of a module it runs as a
+  program (it names the module's `__file__`), and a file of the harness's folder
+  it names by its file name. A class counts whole, and the harness annotates
+  every parameter, so a definition names the class of each object it takes. A
+  name a function binds is its own. The statements of a module that bind no name
+  count with each of its definitions; docstrings and comments are no part of
+  one. The walk stops at what makes no entry (`_BEYOND`): the classifiers of the
+  registry, which a run asks only about a difference, where nothing is stored,
+  and the programs of a side that no pass runs. So the rest of a module that
+  holds such a definition, the matrix, the perturbation, the classifiers and the
+  dealing of merges to workers leave every entry. A name a definition builds at
+  run time (`getattr`, `importlib`) is not followed: a definition a pass reaches
+  only that way joins `_ROOTS`.
+- **Self-check.** A test changes a copy of the harness. A statement added to
+  each kind of definition the key holds moves the key: the replay, what is
+  stored, the run of a side's command, the comparison, the scan, the cache view,
+  the result rows, a class an entry holds, the launcher of v1, the reference
+  side and its hash seed. A comment, a docstring, a new definition, or a
+  statement in a definition that is beyond the walk or that no root reaches
+  leaves it. A root or a stop that names nothing of the harness is refused. A
+  change to a rule of the walk changes this rule and the tests of
+  `parity/tests/test_reach.py` in the same commit.
 - **v1 alone.** A run with no `--engine` does not replay a merge the cache
   holds: its row comes from the entry and says `cached`. A merge it replays is
   stored when the two sides show no difference and no excused command. Only this
