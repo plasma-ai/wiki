@@ -3463,7 +3463,9 @@ def plan_zone(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
 
 
 def pinned_instant(
-    generator: random.Random, known: Sequence[Any], zone: Optional[str] = None
+    generator: random.Random,
+    known: Sequence[Any],
+    zone: Optional[str] = None,
 ) -> int:
     """Draw an instant ``WIKI_FREEZE_TIME`` may pin, beside the key of a zone: one drawn as an instant is, and an end of the years the variable takes where that falls outside them."""
     moment = instant(generator, known, zone)
@@ -3516,10 +3518,9 @@ def merge_side(generator: random.Random, known: Sequence[Any], format: str) -> s
         if drawn < 0.3:
             value = stamp(generator, (), format)
         else:
+            seconds = generator.choice(_MERGE_INSTANTS)
             offset = dt.timedelta(minutes=generator.choice(_RENDER_OFFSETS))
-            moment = dt.datetime.fromtimestamp(
-                generator.choice(_MERGE_INSTANTS), dt.timezone(offset)
-            )
+            moment = dt.datetime.fromtimestamp(seconds, tz=dt.timezone(offset))
             value = moment.strftime(format)
         if generator.random() < 0.5:
             value = "'" + value.replace("'", "''") + "'"
@@ -3802,12 +3803,19 @@ PLANNED_PAGE = Kind(name='planned page', draw=planned_page, pool=BLOCKS, wider=P
 PAGE_PATH = Kind(name='page path', draw=page_path, fixed='page.md')
 PINNED = Kind(name='pinned instant', draw=pinned_instant, beside='zone')
 PLAN_ZONE = Kind(
-    name='plan zone', draw=plan_zone, judged='zone', fixed='UTC', zone_file=tzif.read
+    name='plan zone',
+    draw=plan_zone,
+    judged='zone',
+    fixed='UTC',
+    zone_file=tzif.read,
 )
 #: the text of a page the scan for merge conflict markers reads, an index of
 #: a corpus each, or a page where the run reads them
 CONFLICTED_PAGE = Kind(
-    name='conflicted page', draw=conflicted_page, pool=INDEXES, wider=PAGES
+    name='conflicted page',
+    draw=conflicted_page,
+    pool=INDEXES,
+    wider=PAGES,
 )
 #: the format of a timestamp policy, which names no directive twice; and a
 #: side of a merge of a page, its stamps drawn beside that format

@@ -1054,6 +1054,7 @@ def plan_page(
     instant: int,
     format: str,
     zone: Optional[str],
+    *,
     titles_required: bool,
 ) -> Optional[list[Any]]:
     """Return v1's plan of the page ``path`` whose text is ``text``, stamped at ``instant``.
@@ -1105,11 +1106,10 @@ def plan_page(
         now = wiki._utc_now()
         content, events = wiki._plan_page(wiki._root / path, now, text=text)
         block, _ = pages.parse_page(content)
+        written = functools.partial(engine._as_written, block, now)
         fields = [
-            _field(
-                lambda: pages.read_frontmatter_category(engine._as_written(block, now))
-            ),
-            _field(lambda: pages.read_frontmatter_desc(engine._as_written(block, now))),
+            _field(lambda: pages.read_frontmatter_category(written())),
+            _field(lambda: pages.read_frontmatter_desc(written())),
             _field(lambda: pages.read_frontmatter_desc(block)),
         ]
         notices = [
@@ -1208,7 +1208,11 @@ def stamp_instant(stamp: str, format: str, zone: Optional[str]) -> Optional[list
 
 
 def settle_stamps(
-    base: str, ours: str, theirs: str, format: str, zone: Optional[str]
+    base: str,
+    ours: str,
+    theirs: str,
+    format: str,
+    zone: Optional[str],
 ) -> Optional[list[str]]:
     """Return the two sides of a merge as v1's ``_settle_stamps`` restamps them under the policy of ``format`` in ``zone``.
 

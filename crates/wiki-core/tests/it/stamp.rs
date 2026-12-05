@@ -82,7 +82,7 @@ fn fixed_zone(offset: i32) -> Vec<u8> {
 /// is an edit.
 #[test_case(23, false ; "same-local-day")]
 #[test_case(36, true ; "next-local-day")]
-fn test_update_reads_a_stamp_period_in_the_policy_zone(hours: u64, restamped: bool) -> TestResult {
+fn update_reads_a_stamp_period_in_the_policy_zone(hours: u64, restamped: bool) -> TestResult {
     let sandbox = Sandbox::new()?;
     let policy = sandbox.policy("%Y-%m-%d")?;
     let block = wiki_format::build_frontmatter("notes/edited", "2020-01-01", "2020-01-01", "...");
