@@ -206,6 +206,29 @@ fn a_walk_keeps_and_takes_out_entries_as_v1_does() -> TestResult {
     Ok(())
 }
 
+/// Checks that a search reads each folder's index where it holds one, then
+/// its pages, folder by folder in the walk's order, as v1's `_search_files`
+/// lists them, and every file the walk keeps where it asks for all: a page
+/// is a file whose suffix is `.md`, in that case alone.
+#[test_case(false, &["_index.md", "a.md", "x/_index.md", "x/c.md"]; "the pages")]
+#[test_case(
+    true,
+    &["_index.md", "a.md", "b.txt", "x/_index.md", "x/c.md", "x/d", "y/e.MD"];
+    "every file"
+)]
+fn a_search_reads_each_index_and_page(all_files: bool, expected: &[&str]) {
+    let tree = Tree {
+        folders: vec![
+            folder("", true, &["x", "y"], &["a.md", "b.txt"]),
+            folder("x", true, &[], &["x/c.md", "x/d"]),
+            folder("y", false, &[], &["y/e.MD"]),
+        ],
+        excluded: Vec::new(),
+    };
+    let expected: Vec<RelativePath> = expected.iter().map(|&path| relative(path)).collect();
+    assert_eq!(tree.search_files(all_files), expected);
+}
+
 /// Checks that a walk from a folder gives that folder and those below it,
 /// as v1's walk from it does, and that the fence still holds every entry of
 /// the tree, as v1's holds them.

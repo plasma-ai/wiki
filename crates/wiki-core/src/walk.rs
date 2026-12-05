@@ -33,6 +33,7 @@ use std::str;
 
 use wiki_pytext::codec;
 use wiki_pytext::path;
+use wiki_pytext::path::PurePath;
 
 use crate::child::RunChildError;
 use crate::context::Context;
@@ -60,6 +61,36 @@ pub struct Tree {
     /// The entries of those folders that the walk takes out, in the order
     /// it meets them.
     pub excluded: Vec<Excluded>,
+}
+
+impl Tree {
+    /// Returns the files of the tree that a search reads, as v1's
+    /// `_search_files` lists them: each folder's index where it holds one,
+    /// then its pages, the files whose suffix is `.md`, or every file it
+    /// keeps where `all_files` asks, folder by folder in the walk's order.
+    ///
+    /// Each path is relative to the wiki's root, as the walk spells it.
+    pub fn search_files(&self, all_files: bool) -> Vec<RelativePath> {
+        let index = str::from_utf8(INDEX).expect("the index's name should be ASCII");
+        let mut files = Vec::new();
+        for folder in &self.folders {
+            if folder.index {
+                files.push(RelativePath::walked(if folder.path.is_root() {
+                    index.to_owned()
+                } else {
+                    format!("{}/{index}", folder.path)
+                }));
+            }
+            files.extend(
+                folder
+                    .files
+                    .iter()
+                    .filter(|file| all_files || (PurePath::new(file.as_str()).suffix() == ".md"))
+                    .cloned(),
+            );
+        }
+        files
+    }
 }
 
 /// One folder a walk reaches, with what the walk keeps of its listing.

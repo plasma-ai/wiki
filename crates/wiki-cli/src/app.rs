@@ -8,6 +8,7 @@
 
 use clap::Parser as _;
 use clap::error::ErrorKind;
+use wiki_core::timing::Timings;
 
 use crate::app::args::Cli;
 use crate::app::outcome::CommandError;
@@ -23,6 +24,7 @@ pub(crate) mod outcome;
 pub(crate) mod output;
 mod probe;
 mod root;
+mod threads;
 
 /// The line a public command opens stderr with while `WIKI_FREEZE_TIME` fixes
 /// the clock, so the test switch is never silent in a shell it leaked into.
@@ -35,24 +37,32 @@ const PINNED_CLOCK_NOTICE: &str =
 /// What the parser answers itself, help, the version or a usage error, it
 /// prints as v1's parser does, and it reads no clock. A command watches for
 /// SIGINT and SIGTERM from its start, since v1 reports an interrupt of any
-/// command. A public one then judges `WIKI_FREEZE_TIME` before it does
+/// command, and builds the engine's thread pool, of the size `WIKI_THREADS`
+/// names. A public one then judges `WIKI_FREEZE_TIME` before it does
 /// anything else: a set value opens stderr with [`PINNED_CLOCK_NOTICE`], and
 /// an invalid one is the command's error. A private command's exit code is
-/// its caller's protocol, so it never reads the variable.
+/// its caller's protocol, so it never reads the variable. Where `timings` is
+/// given, the engine records the wall time of each stage in it.
 pub(crate) fn run(
     output: &mut Output,
     config: &Config,
     interrupt: &Interrupt,
+    timings: Option<&Timings>,
 ) -> Result<CommandOutcome, CommandError> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => return answer(output, error),
     };
     interrupt.watch().map_err(CommandError::WatchSignals)?;
+    threads::build_pool(config)?;
     if cli.command.is_public() && clock::pinned_now(config)?.is_some() {
         output.notice(PINNED_CLOCK_NOTICE)?;
     }
-    cli.command.run(output, config, interrupt.context())
+    let context = match timings {
+        Some(timings) => interrupt.context().with_timings(timings),
+        None => interrupt.context(),
+    };
+    cli.command.run(output, config, context)
 }
 
 /// Prints what the parser answers for a command line that runs no command:

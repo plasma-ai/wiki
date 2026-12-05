@@ -180,6 +180,8 @@ mod tests {
             cwd: Ok(top.to_path_buf()),
             freeze_time: None,
             git: Git::new([]),
+            threads: None,
+            timings: None,
         }
     }
 }

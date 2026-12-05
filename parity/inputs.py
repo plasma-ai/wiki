@@ -3890,6 +3890,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'name_violation': {'data': NAMING_FILE, 'names': POLICY_NAMES},
     'walk': {'root': ROOT, 'scope': SCOPE},
     'page_text': {'data': BYTES},
+    'floor': {'root': ROOT, 'scope': SCOPE},
     'resolve_path': {'root': WIKI_ROOT, 'name': ENTRY_NAME},
     'resolve_folder': {'root': WIKI_ROOT, 'name': ENTRY_NAME},
     'path_to_name': {'root': WIKI_ROOT, 'path': ENTRY_PATH},
@@ -3969,7 +3970,7 @@ UNPOOLED = frozenset({
 #: the functions that walk a tree on disk, each put to the cases of its pool
 #: alone: a drawn case would walk a tree the pool walks already, at the cost
 #: of a walk and a run of git each time
-UNDRAWN = frozenset({'walk'})
+UNDRAWN = frozenset({'walk', 'floor'})
 #: the functions that read a tree on disk and take drawn cases, each with
 #: how many a run draws at most: each case builds a wiki, and may walk its
 #: tree and run git

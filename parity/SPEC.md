@@ -69,6 +69,9 @@ python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 # hold a built wheel and sdist to what the package keeps for whoever installs it
 python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
 
+# write a converged wiki of a given size, for timing an engine
+python -m parity scale --files N [--seed N] --work DIR
+
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
 
@@ -900,6 +903,32 @@ trees; on the other two v1 runs, and the refusal is the second engine's own.
 | `refused-folder`  | a managed folder                            | The same for the page inside it. `update` exits 2 with the codec error where it would write the folder's index, with the pages before it already written.                                                                                                                                                                                                    |
 | `refused-pattern` | a page that only an exclude pattern removes | The pattern is matched against the name as text, and every command runs as on a wiki without the page.                                                                                                                                                                                                                                                       |
 | `refused-file`    | a file of a managed folder that is no page  | `update` exits 0: it names the skip, gives the file no row, and changes no file, because a file that is no page gets no `name`. A second `update --check` finds nothing to do, and `search` runs. `lint` exits 1 on every run with one issue, the invalid name, and no invalid YAML, in a JSON document that holds the byte itself and so is no valid UTF-8. |
+
+## Scale Fixtures
+
+A scale fixture is a converged wiki of tens or hundreds of thousands of managed
+files, which times an engine at sizes no corpus reaches.
+`python -m parity scale --files N --seed S --work DIR` writes one as the
+checkout `DIR/scale-N-S`, whose wiki root is `wiki`; the generator is
+`parity/scale.py`. No run compares on a scale fixture, and CI never writes one:
+it is for timing the Rust engine on the dev machine, under the work root, where
+a fixture is written once and kept.
+
+- **Converged.** The wiki is as the Python engine leaves one: every folder has
+  its index, every index the row of each folder and page in it, sorted by label,
+  and every page its name, desc and stamps. v1's `update --check` finds nothing
+  to do and `lint` nothing to report, which the tests hold at a small size.
+- **Size.** It holds exactly `N` managed files, an index or a page: a folder for
+  about every nine of them (`PER_FOLDER`), the tree grown breadth first with one
+  to six children to a folder, and the pages shared out among the folders by a
+  weight drawn for each.
+- **Text.** Every name and text is drawn from a vocabulary of invented words: a
+  name is one or two words, a desc a short sentence, and a body a heading and
+  two to five paragraphs, three bodies in ten ending with a link to a page of
+  the wiki by its full name. No text comes from a wiki.
+- **Same from one seed.** The same `N` and seed give the same bytes, the same
+  modification time at every path and the same commit on every host, as a
+  fixture family does (Fixture Families), and another seed another tree.
 
 ## Perturbation
 
@@ -3508,7 +3537,7 @@ turns on something its arguments do not hold shows as a difference.
   reads a tree and runs git, so `walk` is put to the cases of its pool alone
   (`UNDRAWN` of `parity/inputs.py`): `roots`, which every run that compares it
   fills with the fixture families the file system holds (Fixture Families) and
-  with the probe's own trees (the next paragraph names the second): a folder
+  with the probe's own trees (the Names paragraph names the second): a folder
   whose index is spelled `_Index.md`, which a file system that folds case reads
   as its index (v1's commands on it differ under two hash seeds there, so it is
   no family), each root beside each folder of it and a folder that is not there,
@@ -3519,6 +3548,24 @@ turns on something its arguments do not hold shows as a difference.
   writes as a page below a wiki's root of its own, and returns the page's text
   as v1's `_current_text` reads it and whether its bytes hold a carriage return
   (`_has_crlf`), or v1's `PageDecodeError` with its text.
+
+- **Floor.** `floor` is the bare cost every command but `read` pays: the walk,
+  and a read and a split of each file a search reads. It takes `root` and
+  `scope` as `walk` does, and is put to the same pool alone. v1's `_find_dirs`,
+  `_search_files`, `_read_text` and `parse_page` stand behind it, and it returns
+  a list of five: how many folders the walk reaches, how many files a search
+  reads there (each folder's index and its pages), how many of those open with a
+  frontmatter block, how many cannot be read as text (bytes that are no UTF-8,
+  or a file gone), and the kind of each notice v1 emits, in its order. A walk
+  that fails is answered as `walk` answers it. The engine's `floor` entry reads
+  the settings file and the exclude block before it walks, where v1 reads the
+  block at the first entry that reaches its pattern test: a folder or a regular
+  file whose name opens with no dot, that is no symlink and, for a file, is no
+  `_index.md`. So the two differ on a root whose settings fail where v1 judges
+  no such entry: a root that holds none (only `.wiki` and `_index.md`, as `init`
+  leaves it), a scope that is not there, a root that is a file. The pool holds
+  no such case, and a root whose settings fail is compared only where v1 judges
+  an entry.
 
 - **Names.** v1's resolution of a typed name stands behind four functions, each
   of which takes `root`, a wiki's root on disk from the pool `roots`, and a

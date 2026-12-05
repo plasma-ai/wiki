@@ -1,5 +1,5 @@
-//! The walk of a wiki's tree and the reads of its files, each under the
-//! name the reference side's names state.
+//! The walk of a wiki's tree, the reads of its files and the floor of a
+//! run, each under the name the reference side's names state.
 //!
 //! The walk reads a tree on disk, which the harness gives both sides at the
 //! same absolute path. A path in an answer is relative to the wiki's root,
@@ -17,6 +17,9 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_core::RelativePath;
 use wiki_core::Run;
+use wiki_core::floor;
+use wiki_core::floor::Floor;
+use wiki_core::floor::FloorError;
 use wiki_core::read;
 use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
@@ -51,6 +54,11 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         name: "page_text",
         home: || any::type_name_of_val(&read::current_text),
         answer: page_text,
+    },
+    ProbeEntry {
+        name: "floor",
+        home: || any::type_name_of_val(&floor::floor),
+        answer: walk_and_read,
     },
 ];
 
@@ -103,6 +111,50 @@ fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErr
             .map(|path| spelled(path))
             .collect::<Vec<_>>(),
         kinds,
+    ])))
+}
+
+/// Answers the floor of a run on the wiki at `root` from its folder `scope`:
+/// the walk, and a read and a split of each file a search reads, as v1's
+/// `_search_files`, `_read_text` and `parse_page` give them.
+///
+/// The answer lists how many folders the walk reaches, how many files a
+/// search reads, how many of those open with a frontmatter block and how
+/// many cannot be read as text, then the kind of each notice, in the order
+/// emitted. A walk that fails is answered as [`walk`] answers it.
+fn walk_and_read(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let root = arguments.text("root")?;
+    let scope = arguments.relative_path("scope")?;
+    let cwd = arguments.cwd().ok_or_else(|| {
+        InvalidRequestError::Unbuilt(io::Error::other("the working folder cannot be read"))
+    })?;
+    let root = path::realpath(Path::new(root), cwd)
+        .map_err(|error| InvalidRequestError::Unbuilt(io::Error::other(error)))?;
+    let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
+    let exclusions = match settings.exclude() {
+        Ok(policy) => &policy.exclusions,
+        Err(error) => return Ok(settings::failed(&error)),
+    };
+    let Run { result, notices } = floor::floor(
+        &root,
+        &scope,
+        exclusions,
+        arguments.git(),
+        arguments.context(),
+    );
+    let Floor {
+        folders,
+        files,
+        blocks,
+        unread,
+    } = match result {
+        Ok(found) => found,
+        Err(FloorError::Walk(error)) => return Ok(failed(&error)),
+        Err(error) => return Ok(ProbeOutcome::Refused(probe::chain(&error))),
+    };
+    let kinds: Vec<&str> = notices.iter().map(|notice| notice.kind()).collect();
+    Ok(ProbeOutcome::Returned(json!([
+        folders, files, blocks, unread, kinds
     ])))
 }
 

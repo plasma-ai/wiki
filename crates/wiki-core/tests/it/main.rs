@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod asset;
+mod floor;
 mod git;
 mod glob;
 mod name;
 mod notice;
+mod parallel;
 mod root;
 mod search;
 mod settings;

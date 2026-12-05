@@ -200,6 +200,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"name_violation","rust":"wiki_core::settings::Settings::name_violation"}
     {"name":"walk","rust":"wiki_core::walk::Listing<'_>::walk"}
     {"name":"page_text","rust":"wiki_core::read::current_text"}
+    {"name":"floor","rust":"wiki_core::floor::floor"}
     {"name":"resolve_path","rust":"wiki_core::name::resolve_path"}
     {"name":"resolve_folder","rust":"wiki_core::name::resolve_folder"}
     {"name":"path_to_name","rust":"wiki_core::name::path_to_name"}
@@ -1606,6 +1607,73 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
     {"returned":["hi\n",true]}
     {"raised":"PageDecodeError","text":"page.md: not valid UTF-8 at byte 1; re-save the file as UTF-8"}
     "#);
+    Ok(())
+}
+
+/// Checks that the floor answers as v1's walk and reads do: the folders it
+/// reaches, the files a search reads, those with a block and those it cannot
+/// read, from the root, from a folder and from a folder that is not there;
+/// a root whose settings fail and that holds a page the walk judges, a folder
+/// the walk cannot list and a root that holds a NUL answer as a walk does.
+#[test]
+fn a_floor_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    fs::write(sandbox.work().join(".gitignore"), "*.log\nhidden.md\n")?;
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::create_dir_all(root.join("a/b"))?;
+    fs::create_dir_all(root.join("skip"))?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        r#"{"exclude": {"patterns": ["skip"]}}"#,
+    )?;
+    let files: [(&str, &[u8]); 8] = [
+        ("_index.md", b"---\nname: w\n---\n"),
+        ("a/_index.md", b"---\nname: a\n---\n"),
+        ("a/page.md", b"---\nname: a/page\n---\n\n# Page\n"),
+        ("a/bare.md", b"# Bare\n"),
+        ("a/b/broken.md", b"\xff\xfe"),
+        ("a/b/note.txt", b"not a page\n"),
+        ("a/hidden.md", b"---\nname: hidden\n---\n"),
+        ("skip/q.md", b"---\nname: q\n---\n"),
+    ];
+    for (page, data) in files {
+        fs::write(root.join(page), data)?;
+    }
+    let broken = sandbox.work().join("broken");
+    fs::create_dir_all(broken.join(".wiki"))?;
+    fs::write(broken.join(".wiki/settings.json"), r#"{"exclude": 1}"#)?;
+    fs::write(broken.join("page.md"), "")?;
+    let requests: Vec<String> = [
+        (root.to_string_lossy(), ""),
+        (root.to_string_lossy(), "a"),
+        (root.to_string_lossy(), "gone"),
+        (root.to_string_lossy(), "a/page.md"),
+        (broken.to_string_lossy(), ""),
+    ]
+    .iter()
+    .map(|(root, scope)| {
+        format!(r#"{{"name": "floor", "args": {{"root": "{root}", "scope": "{scope}"}}}}"#)
+    })
+    .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[3,5,3,1,[]]}
+    {"returned":[2,4,2,1,[]]}
+    {"returned":[0,0,0,0,[]]}
+    {"raised":"NotADirectoryError","text":"[Errno 20] Not a directory: '[ROOT]/work/w/a/page.md'"}
+    {"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}
+    "#);
+    let held = probe(
+        &sandbox,
+        &[r#"{"name": "floor", "args": {"root": "a\u0000b", "scope": ""}}"#],
+    )?;
+    assert!(
+        held.stdout
+            .starts_with(r#"{"invalid":"the tree of the request cannot be built"#),
+        "{held}"
+    );
     Ok(())
 }
 
