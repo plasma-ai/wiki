@@ -1,0 +1,1171 @@
+//! The plan of an index, v1's `_plan_index`, in its two stages, and the
+//! driver of the plan, v1's `_plan`.
+//!
+//! v1 plans an index in one call, after the indexes of the folders below
+//! it. The engine splits that call where its reads of other files begin.
+//! Stage A reads the index once and settles its frontmatter block, which
+//! turns on nothing but the index's own text: the block is repaired, or
+//! kept as it is written, and the fields its parent's index reads of it are
+//! read. Stage B builds the rows from the folder's listing and the fields
+//! stage A read of each file in it, and renders the index. Each stage is
+//! one parallel map, and the pass after them asks why each pruned row's
+//! target is taken out, which reads the listing's fence, and puts every
+//! file and notice in v1's order.
+//!
+//! v1 lists each folder again while it plans. The engine lists a folder
+//! once, in the walk: stage B's listing is the walk's, less the folders the
+//! judge dropped and the pages stage A found gone, which gives v1's rows
+//! for a folder or a page deleted or replaced after the walk. A file or a
+//! folder created after the walk has no row until the next run, and a page
+//! a folder has taken the place of is no folder here (D8).
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+
+use wiki_format::Frontmatter;
+use wiki_format::Link;
+use wiki_format::ReadFieldError;
+use wiki_format::RepairError;
+use wiki_format::RepairOptions;
+use wiki_pytext::codec;
+use wiki_pytext::path;
+use wiki_pytext::path::PurePath;
+use wiki_pytext::text;
+use wiki_pytext::unicode;
+
+use crate::conflict;
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::link;
+use crate::link::SkipCause;
+use crate::map;
+use crate::marker::DELIMITER;
+use crate::name;
+use crate::notice::Notice;
+use crate::parallel;
+use crate::plan::ChildFields;
+use crate::plan::Children;
+use crate::plan::Kept;
+use crate::plan::Listed;
+use crate::plan::NONMAPPING;
+use crate::plan::PageStage;
+use crate::plan::Plan;
+use crate::plan::PlanError;
+use crate::plan::PlanPageError;
+use crate::plan::Position;
+use crate::plan::ReadChildError;
+use crate::plan::Source;
+use crate::plan::Staged;
+use crate::plan::UNADDRESSABLE;
+use crate::plan::UNREPAIRABLE;
+use crate::plan::page;
+use crate::read;
+use crate::read::ReadError;
+use crate::relative::RelativePath;
+use crate::run::Run;
+use crate::settings::Settings;
+use crate::walk::Folder;
+use crate::walk::Listing;
+use crate::walk::Tree;
+
+/// The index of every folder of a wiki.
+const INDEX: &str = "_index.md";
+
+/// The suffix of a page.
+const PAGE_SUFFIX: &str = ".md";
+
+/// The label of the row that links a folder's parent.
+const PARENT: &str = "..";
+
+/// The desc a row or a fresh block is seeded with.
+const PLACEHOLDER_DESC: &str = "...";
+
+/// What stage A found of one index.
+#[derive(Debug)]
+pub struct IndexDraft {
+    /// Where the index stands in v1's order.
+    position: Position,
+    /// The index, relative to the wiki's root.
+    path: RelativePath,
+    /// What the stage read of the index.
+    source: Source,
+    /// Whether the text read holds a merge conflict marker outside a
+    /// `no-lint` region.
+    conflicted: bool,
+    /// What the index of the folder above reads of the planned block.
+    fields: ChildFields,
+    /// The index kept as it is written, or what its rows are built on.
+    body: Body,
+}
+
+/// What stage B builds an index's text from.
+#[derive(Debug)]
+enum Body {
+    /// The index is kept as it is written, for the reason the notice gives.
+    Kept(Notice),
+    /// The index is planned.
+    Planned(Box<Drafted>),
+}
+
+/// The parts of a planned index that stage A settles.
+#[derive(Debug)]
+struct Drafted {
+    /// The planned block.
+    frontmatter: Frontmatter,
+    /// The rows the index holds, in its order.
+    links: Vec<Link>,
+    /// The content below the delimiter.
+    user_content: String,
+    /// The heading, the block's title as a write leaves the block or else
+    /// the index's name, or the error v1 raises as it reads the title.
+    heading: Result<String, PlanPageError>,
+}
+
+/// What stage B hands on of one index.
+#[derive(Debug)]
+pub struct IndexStage {
+    /// The rows of the index, or the failure v1 raises before it prunes
+    /// one: stage A's, or stage B's.
+    outcome: Result<Box<Rows>, PlanError>,
+}
+
+/// The rows stage B built of one index, and what the pass needs to finish
+/// its record.
+#[derive(Debug)]
+struct Rows {
+    /// Where the index stands in v1's order.
+    position: Position,
+    /// The index, relative to the wiki's root.
+    path: RelativePath,
+    /// Whether the text read holds a merge conflict marker.
+    conflicted: bool,
+    /// The notices v1 emits before it prunes a row: the index's creation,
+    /// then each entry whose name the naming policy refuses.
+    head: Vec<Notice>,
+    /// Each row the index holds whose target the folder does not list, in
+    /// the index's order.
+    pruned: Vec<Link>,
+    /// The texts of the index a later step reads ([`Kept::admit`]) and the
+    /// notices v1 emits after the pruned rows', each row added and each
+    /// desc overwritten, or the failure v1 raises after it prunes the rows.
+    rest: Result<(Option<Kept>, Vec<Notice>), PlanError>,
+}
+
+/// Plans every file of the wiki the listing is of that `tree`, a walk of
+/// it, reaches, as v1's `_plan` does, under the stamp `now`.
+///
+/// The folders are judged again first ([`judge`]), then stage A plans every
+/// page ([`stage_pages`](crate::plan::stage_pages)) and the block of every
+/// index ([`stage_index_blocks`]), stage B builds the rows of every index
+/// ([`stage_index_rows`]), and [`finish`] makes the plan. `titles_required`
+/// is the titles policy, `settings` gives the naming policy, and `listed`
+/// names the files whose texts a later step reads.
+///
+/// The walk may start from any folder, as v1's `_plan` takes any: one below
+/// a link out of the root among them, where a row's page is judged against
+/// the root once every link on its way is resolved.
+///
+/// # Errors
+///
+/// Returns the failure v1 raises first: a page's, in the walk's order,
+/// before an index's, deepest folder first, and within one index at v1's
+/// step. Each is described at [`PlanError`]. The notices of the fence,
+/// which a pruned row's target may ask git for, stay in the [`Run`].
+pub fn plan(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    tree: Tree,
+    now: String,
+    titles_required: bool,
+    listed: &Listed,
+    context: Context<'_>,
+) -> Run<Plan, PlanError> {
+    let root = listing.root().to_path_buf();
+    let tree = judge(&root, tree);
+    let staged = crate::plan::stage_pages(&root, &tree, &now, titles_required, listed, context)
+        .and_then(|pages| {
+            let drafts = stage_index_blocks(&root, &tree, &now, titles_required, context)?;
+            let indexes = stage_index_rows(
+                &root, &tree, &pages, drafts, &now, settings, listed, context,
+            )?;
+            Ok((pages, indexes))
+        });
+    match staged {
+        Ok((pages, indexes)) => finish(listing, now, pages, indexes, context),
+        Err(error) => Run {
+            result: Err(error),
+            notices: Vec::new(),
+        },
+    }
+}
+
+/// Returns the walked folders of `tree` below `root`, a resolved path, that
+/// still stand, as v1 judges each before it plans from it.
+///
+/// A folder that is now a link, or no folder, is dropped with every folder
+/// below it, and so are its pages. A folder is dropped from the folders its
+/// parent lists too where it is dropped, or where the walk listed it and
+/// found it gone before it could list it in turn, as v1's listing of the
+/// parent then holds none of it. Whether a folder can be read is not judged:
+/// one that cannot fails at the read of its index.
+pub fn judge(root: &Path, tree: Tree) -> Tree {
+    let mut dropped: HashSet<RelativePath> = HashSet::new();
+    let mut folders: Vec<Folder> = Vec::with_capacity(tree.folders.len());
+    for folder in tree.folders {
+        let path = absolute(root, &folder.path);
+        let plain = !is_link(&path) && is_dir(&path);
+        let parent = parent(&folder.path);
+        if !plain || parent.is_some_and(|parent| dropped.contains(&parent)) {
+            dropped.insert(folder.path);
+            continue;
+        }
+        folders.push(folder);
+    }
+    let kept: HashSet<RelativePath> = folders.iter().map(|folder| folder.path.clone()).collect();
+    for folder in &mut folders {
+        folder.folders.retain(|child| kept.contains(child));
+    }
+    Tree {
+        folders,
+        excluded: tree.excluded,
+    }
+}
+
+/// Runs stage A for indexes: reads the index of every folder of `tree`, the
+/// judged walk of the wiki at `root`, and settles its block, on the ambient
+/// pool, under the stamp `now`.
+///
+/// The answers come deepest folder first, the n-th standing at
+/// `Position::Index(n)`. An index is read once, and is absent where it is
+/// not there. One whose block is no mapping, a mapping no writer can reach,
+/// or a block its repair would break is kept as it is written, with a
+/// `frontmatter_malformed` notice; one that has no closed block is kept,
+/// with an `index_truncated` notice. Any other is repaired as a page's is,
+/// or gains a fresh block where it is absent, and the placeholder title is
+/// seeded where `titles_required` asks.
+///
+/// Each answer is the draft of its index, or the failure v1 raises as it
+/// reads the index, names it or repairs its block, which stage B hands on
+/// at the index's place.
+///
+/// # Errors
+///
+/// Returns [`Interrupted`] where `context` asks the run to stop.
+pub fn stage_index_blocks(
+    root: &Path,
+    tree: &Tree,
+    now: &str,
+    titles_required: bool,
+    context: Context<'_>,
+) -> Result<Vec<Result<IndexDraft, PlanError>>, Interrupted> {
+    let numbered: Vec<(usize, &Folder)> = tree.folders.iter().rev().enumerate().collect();
+    parallel::map(&numbered, context, |&(number, folder)| {
+        Ok(draft_index(
+            root,
+            &folder.path,
+            Position::Index(number),
+            now,
+            titles_required,
+        ))
+    })
+}
+
+/// Runs stage B for indexes: builds the rows of every index of `tree`, the
+/// judged walk of the wiki at `root`, and renders it, on the ambient pool,
+/// from `drafts`, stage A's answers for the indexes, and `pages`, stage
+/// A's for the pages.
+///
+/// A folder's rows are the link of its parent, of each folder in it and of
+/// each file in it, as the walk lists them, less the pages stage A found
+/// gone. A row the index holds keeps its desc and its target as written
+/// where its target is listed under the same composed name; any other row
+/// is added, and a row whose target is not listed is pruned. A label takes
+/// the category its file's block gives, and a row its file's desc where
+/// that is authored and differs from the row's but for its white space.
+/// What an index reads of another file is the fields stage A read of it,
+/// where v1 has planned the file before the index, and otherwise the
+/// file's text on the disk, as v1 reads it. The texts of an index a later
+/// step reads are kept ([`Kept::admit`], with whether `listed` holds the
+/// index) as its worker returns, and the rest go with its draft.
+///
+/// # Errors
+///
+/// Returns [`Interrupted`] where `context` asks the run to stop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an input of the stage: the walk, the two answers of stage A, the stamp, the naming policy, the files git lists and the run"
+)]
+pub fn stage_index_rows(
+    root: &Path,
+    tree: &Tree,
+    pages: &[Option<PageStage>],
+    drafts: Vec<Result<IndexDraft, PlanError>>,
+    now: &str,
+    settings: &Settings,
+    listed: &Listed,
+    context: Context<'_>,
+) -> Result<Vec<IndexStage>, Interrupted> {
+    let mut children = Children::default();
+    let mut gone: HashSet<&RelativePath> = HashSet::new();
+    for (path, stage) in page::pages(tree).into_iter().zip(pages) {
+        match stage {
+            Some(stage) => {
+                children.insert(path.clone(), stage.staged.position, stage.fields.clone());
+            }
+            None => {
+                gone.insert(path);
+            }
+        }
+    }
+    for draft in drafts.iter().flatten() {
+        children.insert(draft.path.clone(), draft.position, draft.fields.clone());
+    }
+    let items: Vec<(&Folder, &Result<IndexDraft, PlanError>)> =
+        tree.folders.iter().rev().zip(&drafts).collect();
+    let built = parallel::map(&items, context, |&(folder, draft)| {
+        Ok::<_, Interrupted>(draft.as_ref().ok().map(|draft| {
+            let (head, pruned, rest) =
+                index_rows(root, folder, draft, &gone, &children, now, settings)?;
+            // Keep the texts a later step reads as the worker returns:
+            // the text read goes with the draft.
+            let listed = listed.holds(&draft.path);
+            let rest = rest
+                .map(|(planned, tail)| (Kept::admit(draft.source.clone(), planned, listed), tail));
+            Ok::<_, PlanError>((head, pruned, rest))
+        }))
+    })?;
+    Ok(drafts
+        .into_iter()
+        .zip(built)
+        .map(|(draft, built)| {
+            let outcome = draft.and_then(|draft| {
+                let built = built.expect("stage B builds the rows of every index stage A drafted");
+                let (head, pruned, rest) = built?;
+                Ok(Box::new(Rows {
+                    position: draft.position,
+                    path: draft.path,
+                    conflicted: draft.conflicted,
+                    head,
+                    pruned,
+                    rest,
+                }))
+            });
+            IndexStage { outcome }
+        })
+        .collect())
+}
+
+/// Makes the plan stamped `now` from what the stages found, as the pass
+/// after them: the pages, then each index deepest folder first, asking for
+/// each row an index prunes, in turn, whether a link, an exclude pattern or
+/// the fence of `listing` takes out its target, which a notice then names
+/// before the row's own.
+///
+/// # Errors
+///
+/// Returns the failure of the first index in v1's order whose plan failed,
+/// with a failure to ask about a pruned row's target at its row. The
+/// notices of the fence stay in the [`Run`].
+pub fn finish(
+    listing: &mut Listing<'_>,
+    now: String,
+    pages: Vec<Option<PageStage>>,
+    indexes: Vec<IndexStage>,
+    context: Context<'_>,
+) -> Run<Plan, PlanError> {
+    let mut notices = Vec::new();
+    let mut files: Vec<Staged> = pages
+        .into_iter()
+        .flatten()
+        .map(|page| page.staged)
+        .collect();
+    let mut result = Ok(());
+    for index in indexes {
+        match finish_index(listing, index, context, &mut notices) {
+            Ok(staged) => files.push(staged),
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    Run {
+        result: result.map(|()| Plan::new(now, files)),
+        notices,
+    }
+}
+
+/// Returns the record of one index stage B built, its pruned rows' causes
+/// asked of `listing`, whose fence's notices are pushed onto `notices`.
+fn finish_index(
+    listing: &mut Listing<'_>,
+    index: IndexStage,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Staged, PlanError> {
+    let Rows {
+        position,
+        path,
+        conflicted,
+        head,
+        pruned,
+        rest,
+    } = *index.outcome?;
+    let mut emitted = head;
+    let index = path.as_str().to_owned();
+    for Link { target, label, .. } in pruned {
+        match link::skip_cause(listing, &target, context, notices)? {
+            Some(SkipCause::Link) => emitted.push(Notice::SymlinkSkip {
+                path: index.clone(),
+                target: target.clone(),
+                label: label.clone(),
+            }),
+            Some(SkipCause::Pattern(pattern)) => emitted.push(Notice::ExcludeSkip {
+                path: index.clone(),
+                target: target.clone(),
+                label: label.clone(),
+                pattern,
+            }),
+            Some(SkipCause::Gitignore) => emitted.push(Notice::GitignoreSkip {
+                path: index.clone(),
+                target: target.clone(),
+                label: label.clone(),
+            }),
+            None => {}
+        }
+        emitted.push(Notice::LinkPrune {
+            path: index.clone(),
+            target,
+            label,
+        });
+    }
+    let (kept, tail) = rest?;
+    emitted.extend(tail);
+    Ok(Staged {
+        position,
+        path,
+        conflicted,
+        kept,
+        notices: emitted,
+    })
+}
+
+/// Reads the index of `folder` below `root` and settles its block, as the
+/// steps of v1's `_plan_index` before its listing do.
+fn draft_index(
+    root: &Path,
+    folder: &RelativePath,
+    position: Position,
+    now: &str,
+    titles_required: bool,
+) -> Result<IndexDraft, PlanError> {
+    // Read the index once, and name it.
+    let path = index_of(folder);
+    let source = read_index(root, &path)?;
+    let parsed = source
+        .text
+        .as_deref()
+        .map(|text| wiki_format::parse_index(text, DELIMITER));
+    // NOTE: The root's name is read from the block of its index as read,
+    // where v1 reads the index again: a run reads each file once.
+    let name = if folder.is_root() {
+        let block = parsed.as_ref().and_then(|index| index.frontmatter.as_ref());
+        name::root_name_from(root, block).map_err(|error| match error {
+            name::ReadRootNameError::Field(ReadFieldError::NoKeyLine(key)) => {
+                PlanError::Index(PlanPageError::NoKeyLine { key })
+            }
+            error => PlanError::RootName(error),
+        })?
+    } else {
+        name::entry_name(root, folder)
+    };
+    let conflicted = source.text.as_deref().is_some_and(conflict::is_conflicted);
+    // Keep a block no writer can edit as it is written, repair any other,
+    // and build one where the index is absent.
+    let (read, frontmatter, restamped, links, user_content) = match parsed {
+        Some(index) => {
+            let Some(read) = index.frontmatter else {
+                let notice = Notice::IndexTruncated {
+                    path: path.as_str().to_owned(),
+                };
+                return Ok(kept(position, path, source, conflicted, None, now, notice));
+            };
+            let reason = if read.is_nonmapping() {
+                Some(NONMAPPING)
+            } else if read.is_unaddressable() {
+                Some(UNADDRESSABLE)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let notice = malformed(&path, reason);
+                return Ok(kept(
+                    position,
+                    path,
+                    source,
+                    conflicted,
+                    Some(&read),
+                    now,
+                    notice,
+                ));
+            }
+            let options = RepairOptions {
+                title: true,
+                category: true,
+                order: true,
+            };
+            let repaired = read.repair(&name, now, options).map_err(index_error)?;
+            let restamped = repaired.restamp_updated(now).map_err(index_error)?;
+            let breaks =
+                wiki_format::repair_breaks_frontmatter(&read, &restamped).map_err(index_error)?;
+            if breaks {
+                let notice = malformed(&path, UNREPAIRABLE);
+                return Ok(kept(
+                    position,
+                    path,
+                    source,
+                    conflicted,
+                    Some(&read),
+                    now,
+                    notice,
+                ));
+            }
+            (
+                Some(read),
+                repaired,
+                Some(restamped),
+                index.links,
+                index.user_content,
+            )
+        }
+        None => {
+            let fresh = wiki_format::build_frontmatter(&name, now, now, PLACEHOLDER_DESC);
+            (None, fresh, None, Vec::new(), String::new())
+        }
+    };
+    // Seed the title, and read the heading and the fields the parent's index
+    // reads from the block as a write leaves it.
+    let (frontmatter, written) =
+        settled(read.as_ref(), frontmatter, restamped, now, titles_required);
+    let heading = written
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|written| {
+            written
+                .title()
+                .map_err(|ReadFieldError::NoKeyLine(key)| PlanPageError::NoKeyLine { key })
+        })
+        .map(|title| if title.is_empty() { name } else { title });
+    let fields = page::child_fields(
+        frontmatter.as_str(),
+        Some(&frontmatter),
+        written.as_ref().ok(),
+        now,
+    );
+    Ok(IndexDraft {
+        position,
+        path,
+        source,
+        conflicted,
+        fields,
+        body: Body::Planned(Box::new(Drafted {
+            frontmatter,
+            links,
+            user_content,
+            heading,
+        })),
+    })
+}
+
+/// Returns the block `frontmatter` with the placeholder title seeded where
+/// `titles_required` asks, and that block as a write leaves it, given
+/// `read`, the block as read where the index has one, and `restamped`, the
+/// block with its stamp written where the caller has written it, or the
+/// error v1 raises as it writes the stamp.
+fn settled(
+    read: Option<&Frontmatter>,
+    frontmatter: Frontmatter,
+    restamped: Option<Frontmatter>,
+    now: &str,
+    titles_required: bool,
+) -> (Frontmatter, Result<Frontmatter, PlanPageError>) {
+    // The placeholder lands under the first name, and a write orders the
+    // block, so the plan orders it too.
+    let (frontmatter, restamped) = if titles_required {
+        let seeded = page::reused(read, frontmatter.seed_title_placeholder())
+            .order()
+            .strip_blank_lines();
+        if seeded == frontmatter {
+            (frontmatter, restamped)
+        } else {
+            (seeded, None)
+        }
+    } else {
+        (frontmatter, restamped)
+    };
+    let restamped = match restamped {
+        Some(restamped) => Ok(restamped),
+        None => frontmatter
+            .restamp_updated(now)
+            .map_err(PlanPageError::from),
+    };
+    let written = restamped.map(|restamped| page::as_written(&frontmatter, restamped));
+    (frontmatter, written)
+}
+
+/// Returns the draft of an index kept as it is written, whose block as read
+/// is `block`, with `notice`.
+fn kept(
+    position: Position,
+    path: RelativePath,
+    source: Source,
+    conflicted: bool,
+    block: Option<&Frontmatter>,
+    now: &str,
+    notice: Notice,
+) -> IndexDraft {
+    let text = source.text.as_deref().unwrap_or_default();
+    let fields = page::child_fields(text, block, None, now);
+    IndexDraft {
+        position,
+        path,
+        source,
+        conflicted,
+        fields,
+        body: Body::Kept(notice),
+    }
+}
+
+/// Returns the notice of an index whose block is kept as it is written,
+/// for `reason`.
+fn malformed(path: &RelativePath, reason: &str) -> Notice {
+    Notice::FrontmatterMalformed {
+        path: path.as_str().to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+/// Returns the failure of a writer of an index's block, where v1 raises
+/// `IndexError`.
+fn index_error(error: RepairError) -> PlanError {
+    PlanError::Index(PlanPageError::from(error))
+}
+
+/// Reads the index `path` below `root` once, as v1's index pass reads it:
+/// its text, `None` where it is not there, and whether its bytes hold a
+/// carriage return.
+///
+/// # Errors
+///
+/// Returns [`ReadError::Decode`] for bytes that are not UTF-8 and
+/// [`ReadError::Os`] for a file there that cannot be read.
+fn read_index(root: &Path, path: &RelativePath) -> Result<Source, ReadError> {
+    let file = root.join(path.as_str());
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Source {
+                text: None,
+                crlf: false,
+            });
+        }
+        Err(error) => return Err(ReadError::Os { path: file, error }),
+    };
+    let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
+        path: path.clone(),
+        start: error.start(),
+    })?;
+    Ok(Source {
+        text: Some(text.into_owned()),
+        crlf: bytes.contains(&b'\r'),
+    })
+}
+
+/// What stage B makes of one index: the notices before the pruned rows,
+/// the pruned rows, and the planned text with the notices after them.
+type Built = (
+    Vec<Notice>,
+    Vec<Link>,
+    Result<(String, Vec<Notice>), PlanError>,
+);
+
+/// Builds the rows of the index of `folder` below `root` from `draft`, and
+/// renders it, as the steps of v1's `_plan_index` from its listing on do.
+///
+/// # Errors
+///
+/// Returns the failure v1 raises before it prunes a row: the naming policy
+/// fails on an entry's name, or a category cannot be read.
+fn index_rows(
+    root: &Path,
+    folder: &Folder,
+    draft: &IndexDraft,
+    gone: &HashSet<&RelativePath>,
+    children: &Children,
+    now: &str,
+    settings: &Settings,
+) -> Result<Built, PlanError> {
+    let drafted = match &draft.body {
+        Body::Kept(notice) => {
+            let text = draft.source.text.clone().unwrap_or_default();
+            return Ok((vec![notice.clone()], Vec::new(), Ok((text, Vec::new()))));
+        }
+        Body::Planned(drafted) => drafted,
+    };
+    let index = draft.path.as_str();
+    // List the folder as the walk did, less the pages gone since.
+    let files: Vec<&RelativePath> = folder
+        .files
+        .iter()
+        .filter(|file| !gone.contains(file))
+        .collect();
+    let stems: Vec<bool> = files
+        .iter()
+        .map(|file| name::links_by_stem(root, file))
+        .collect();
+    let expected = expected_links(&folder.path, &folder.folders, &files, &stems);
+    let mut head = Vec::new();
+    if draft.source.text.is_none() {
+        head.push(Notice::IndexCreate {
+            path: index.to_owned(),
+        });
+    }
+    // Drop the rows of the entries whose names the naming policy refuses.
+    let mut invalid: HashSet<String> = HashSet::new();
+    for child in &folder.folders {
+        if let Some(violation) = settings.name_violation(PurePath::new(child.as_str()).name())? {
+            head.push(Notice::NameSkip {
+                path: child.as_str().to_owned(),
+                reason: violation.to_string(),
+            });
+            invalid.insert(folder_target(child));
+        }
+    }
+    for (file, &stem) in files.iter().zip(&stems) {
+        let spelled = PurePath::new(file.as_str());
+        let linked = if stem { spelled.stem() } else { spelled.name() };
+        if let Some(violation) = settings.name_violation(linked)? {
+            head.push(Notice::NameSkip {
+                path: file.as_str().to_owned(),
+                reason: violation.to_string(),
+            });
+            invalid.insert(file_target(file, stem));
+        }
+    }
+    let expected: Vec<(String, String)> = expected
+        .into_iter()
+        .filter(|(target, _)| !invalid.contains(target))
+        .collect();
+    let labels = child_labels(root, folder, &files, &stems, children, draft.position, now)?;
+    let (links, pruned, new) = merge_links(&drafted.links, &expected, &labels);
+    let links = sort_links(links);
+    let rest = (|| {
+        let mut tail: Vec<Notice> = new
+            .into_iter()
+            .map(|Link { target, label, .. }| Notice::LinkAdd {
+                path: index.to_owned(),
+                target,
+                label,
+            })
+            .collect();
+        let links = propagated(root, index, links, children, draft.position, now, &mut tail)?;
+        let heading = drafted.heading.clone().map_err(PlanError::Index)?;
+        let planned = wiki_format::render_index(
+            &heading,
+            &drafted.frontmatter,
+            &links,
+            &drafted.user_content,
+            DELIMITER,
+        );
+        Ok((planned, tail))
+    })();
+    Ok((head, pruned, rest))
+}
+
+/// Returns the rows a folder's listing gives, each as its target and its
+/// label, as v1's `_build_expected_links` does: the parent's index, but for
+/// the root's own, then each folder in it, then each file, a page by its
+/// stem where `stems` says so and any other file by its name.
+fn expected_links(
+    folder: &RelativePath,
+    folders: &[RelativePath],
+    files: &[&RelativePath],
+    stems: &[bool],
+) -> Vec<(String, String)> {
+    let mut expected = Vec::with_capacity(1 + folders.len() + files.len());
+    if let Some(parent) = parent(folder) {
+        expected.push((folder_target(&parent), PARENT.to_owned()));
+    }
+    for child in folders {
+        let label = format!("{}/", PurePath::new(child.as_str()).name());
+        expected.push((folder_target(child), label));
+    }
+    for (file, &stem) in files.iter().zip(stems) {
+        let spelled = PurePath::new(file.as_str());
+        let label = if stem { spelled.stem() } else { spelled.name() };
+        expected.push((file_target(file, stem), label.to_owned()));
+    }
+    // A label is a name to read, composed as a name is; a target keeps the
+    // bytes the file system finds the entry by.
+    expected
+        .into_iter()
+        .map(|(target, label)| (target, unicode::nfc(&label).into_owned()))
+        .collect()
+}
+
+/// Returns the label of each row whose file's block gives a category, by
+/// its target, as v1's `_read_child_labels` does: the category in brackets
+/// before the row's own label. The folders of `folder` are read first,
+/// each by its index, then each page of `files`.
+///
+/// # Errors
+///
+/// Returns the failure of a file's read from the disk, and v1's
+/// `IndexError` where a category cannot be read.
+fn child_labels(
+    root: &Path,
+    folder: &Folder,
+    files: &[&RelativePath],
+    stems: &[bool],
+    children: &Children,
+    reader: Position,
+    now: &str,
+) -> Result<HashMap<String, String>, PlanError> {
+    let mut labels = HashMap::new();
+    for child in &folder.folders {
+        let category = child_category(root, &index_of(child), children, reader, now)?;
+        if !category.is_empty() {
+            let name = PurePath::new(child.as_str()).name().to_owned();
+            let label = format!("[{category}] {name}/");
+            labels.insert(folder_target(child), unicode::nfc(&label).into_owned());
+        }
+    }
+    for (file, &stem) in files.iter().zip(stems) {
+        let spelled = PurePath::new(file.as_str());
+        if spelled.suffix() != PAGE_SUFFIX {
+            continue;
+        }
+        let category = child_category(root, file, children, reader, now)?;
+        if !category.is_empty() {
+            let linked = if stem { spelled.stem() } else { spelled.name() };
+            let label = format!("[{category}] {linked}");
+            labels.insert(file_target(file, stem), unicode::nfc(&label).into_owned());
+        }
+    }
+    Ok(labels)
+}
+
+/// Returns the rows `links`, in their order, each with the desc of the page
+/// it names where that is authored and differs from the row's but for its
+/// white space, as v1's desc propagation does. A notice is pushed onto
+/// `notices` for each authored desc of a row that is overwritten.
+///
+/// # Errors
+///
+/// Returns the failure of a file's read from the disk, and v1's
+/// `IndexError` where a desc cannot be read.
+fn propagated(
+    root: &Path,
+    index: &str,
+    links: Vec<Link>,
+    children: &Children,
+    reader: Position,
+    now: &str,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<Link>, PlanError> {
+    let mut propagated = Vec::with_capacity(links.len());
+    let mut plain = HashMap::new();
+    for link in links {
+        if link.label == PARENT {
+            propagated.push(link);
+            continue;
+        }
+        // A row with no page behind it, or whose page resolves outside the
+        // root, carries no desc to take.
+        let Some(child) = name::target_page(root, &link.target) else {
+            propagated.push(link);
+            continue;
+        };
+        if !resolves_inside(root, &child, &mut plain) {
+            propagated.push(link);
+            continue;
+        }
+        // The page is the target as written where it holds its suffix, and
+        // else the target with the suffix a link drops, which the name of the
+        // file found tells apart.
+        let literal = child.file_name().map(|name| name.as_bytes())
+            == Some(PurePath::new(&link.target).name().as_bytes());
+        let page = if literal {
+            link.target.clone()
+        } else {
+            format!("{}{PAGE_SUFFIX}", link.target)
+        };
+        let relative = RelativePath::new(page.as_str())
+            .expect("a row's target is a path the walk spells, in one normal form or another");
+        let Some(fields) = child_read(root, &relative, children, reader, now)? else {
+            propagated.push(link);
+            continue;
+        };
+        let desc = fields.desc.map_err(child_error)?;
+        let Some(desc) = desc.filter(|desc| !desc.is_empty() && (desc != PLACEHOLDER_DESC)) else {
+            propagated.push(link);
+            continue;
+        };
+        // A reader keeps no white space at a line's end, so the desc is
+        // compared without it, and a line that would read as the index's
+        // own structure is escaped.
+        let lines: Vec<&str> = text::strip(&desc).split('\n').map(text::rstrip).collect();
+        let desc = wiki_format::escape_desc(&lines.join("\n"), DELIMITER);
+        // NOTE: Line breaks belong to a formatter: a row whose desc differs
+        // only in its white space has converged, and keeps its own breaks.
+        if folded(&link.desc) == folded(&desc) {
+            propagated.push(link);
+            continue;
+        }
+        if !link.desc.is_empty() && (link.desc != PLACEHOLDER_DESC) {
+            notices.push(Notice::DescOverwrite {
+                path: index.to_owned(),
+                target: link.target.clone(),
+                label: link.label.clone(),
+                page: Some(page),
+            });
+        }
+        propagated.push(Link { desc, ..link });
+    }
+    Ok(propagated)
+}
+
+/// Returns the category of the block of `path` below `root` as the index at
+/// `reader` reads it ([`child_read`]), empty where the file is gone.
+///
+/// # Errors
+///
+/// Returns the failure of the read from the disk, and v1's `IndexError`
+/// where the category cannot be read.
+fn child_category(
+    root: &Path,
+    path: &RelativePath,
+    children: &Children,
+    reader: Position,
+    now: &str,
+) -> Result<String, PlanError> {
+    child_read(root, path, children, reader, now)?
+        .map_or(Ok(String::new()), |fields| fields.category)
+        .map_err(child_error)
+}
+
+/// Returns the fields of the block of `path` below `root` as the index at
+/// `reader` reads them: those stage A read, where v1 has planned the file
+/// before that index, and else those of the file's text on the disk,
+/// `None` where it is gone.
+///
+/// # Errors
+///
+/// Returns the failure of the read from the disk.
+fn child_read(
+    root: &Path,
+    path: &RelativePath,
+    children: &Children,
+    reader: Position,
+    now: &str,
+) -> Result<Option<ChildFields>, PlanError> {
+    if let Some(fields) = children.seen_from(reader, path) {
+        return Ok(Some(fields.clone()));
+    }
+    let Some(text) = read::current_text(root, path, None)? else {
+        return Ok(None);
+    };
+    Ok(Some(page::child_fields(&text, None, None, now)))
+}
+
+/// Returns the failure of the read of another file's field, where v1
+/// raises `IndexError`.
+fn child_error(error: ReadChildError) -> PlanError {
+    let key = match error {
+        ReadChildError::Stamp(RepairError::NoKeyLine(key))
+        | ReadChildError::Field(ReadFieldError::NoKeyLine(key)) => key,
+    };
+    PlanError::Index(PlanPageError::NoKeyLine { key })
+}
+
+/// Returns `links` merged with the rows `expected` gives, each a target and
+/// its label, as v1's `_merge_links` does: the rows, in the order of
+/// `expected`, then the rows of `links` to prune, in their order, then the
+/// rows added.
+///
+/// Targets are matched in their composed form. A row matched keeps its
+/// target as written and its desc, the last row of a target winning, and
+/// takes the label `labels` gives its target, or else its own. A row the
+/// index does not hold is added with the placeholder desc, or none for the
+/// parent's. A row of `links` whose target is not expected is pruned, but
+/// for a parent's.
+fn merge_links(
+    links: &[Link],
+    expected: &[(String, String)],
+    labels: &HashMap<String, String>,
+) -> (Vec<Link>, Vec<Link>, Vec<Link>) {
+    let mut held: HashMap<String, &Link> = HashMap::new();
+    for link in links {
+        held.insert(unicode::nfc(&link.target).into_owned(), link);
+    }
+    let targets: HashSet<String> = expected
+        .iter()
+        .map(|(target, _)| unicode::nfc(target).into_owned())
+        .collect();
+    let pruned = links
+        .iter()
+        .filter(|link| {
+            !targets.contains(unicode::nfc(&link.target).as_ref()) && (link.label != PARENT)
+        })
+        .cloned()
+        .collect();
+    let mut merged = Vec::with_capacity(expected.len());
+    let mut added = Vec::new();
+    for (target, base) in expected {
+        let label = labels.get(target).unwrap_or(base).clone();
+        if let Some(link) = held.get(unicode::nfc(target).as_ref()) {
+            merged.push(Link {
+                target: link.target.clone(),
+                label,
+                desc: link.desc.clone(),
+            });
+            continue;
+        }
+        let desc = if base == PARENT { "" } else { PLACEHOLDER_DESC };
+        let link = Link {
+            target: target.clone(),
+            label,
+            desc: desc.to_owned(),
+        };
+        if base != PARENT {
+            added.push(link.clone());
+        }
+        merged.push(link);
+    }
+    (merged, pruned, added)
+}
+
+/// Returns `links` in v1's order of rows (`_sort_links`): the parent's row,
+/// then each row whose label gives a category, by its category and then
+/// its name, then the rest by their labels, comparing texts by their code
+/// points.
+fn sort_links(links: Vec<Link>) -> Vec<Link> {
+    let mut parents = Vec::new();
+    let mut categorized: Vec<(String, String, Link)> = Vec::new();
+    let mut uncategorized = Vec::new();
+    for link in links {
+        if link.label == PARENT {
+            parents.push(link);
+            continue;
+        }
+        let (category, name) = map::parse_category(&link.label);
+        if category.is_empty() {
+            uncategorized.push(link);
+        } else {
+            categorized.push((category.to_owned(), name.to_owned(), link));
+        }
+    }
+    categorized.sort_by(|(a, a_name, _), (b, b_name, _)| (a, a_name).cmp(&(b, b_name)));
+    uncategorized.sort_by(|a, b| a.label.cmp(&b.label));
+    parents
+        .into_iter()
+        .chain(categorized.into_iter().map(|(_, _, link)| link))
+        .chain(uncategorized)
+        .collect()
+}
+
+/// Returns `text` with each run of white space one space, and none at
+/// either end, as Python's `' '.join(text.split())` gives it.
+fn folded(text: &str) -> String {
+    text::split(text).collect::<Vec<_>>().join(" ")
+}
+
+/// Returns whether `child`, a file below `root`, lies under the root once
+/// its links are resolved, as v1's `resolve().is_relative_to(root)` asks.
+/// `plain` holds, for each folder a file has been asked of, whether it
+/// resolves to itself under the root.
+fn resolves_inside(root: &Path, child: &Path, plain: &mut HashMap<PathBuf, bool>) -> bool {
+    // NOTE: A file that is no link, in a folder that resolves to itself,
+    // resolves to itself, so each folder of an index's rows is resolved
+    // once. Any folder on the way may be a link: one above the walk's
+    // scope, or one swapped in since the judge.
+    if let Some(folder) = child.parent()
+        && !is_link(child)
+    {
+        let resolved = plain.entry(folder.to_path_buf()).or_insert_with(|| {
+            path::realpath(folder, root)
+                .is_ok_and(|resolved| (resolved == folder) && name::inside_root(root, folder))
+        });
+        if *resolved {
+            return true;
+        }
+    }
+    path::realpath(child, root).is_ok_and(|resolved| name::inside_root(root, &resolved))
+}
+
+/// Returns the target a row links the folder `folder` by: its index less
+/// the suffix.
+fn folder_target(folder: &RelativePath) -> String {
+    let stem = INDEX.strip_suffix(PAGE_SUFFIX).unwrap_or(INDEX);
+    if folder.is_root() {
+        stem.to_owned()
+    } else {
+        format!("{folder}/{stem}")
+    }
+}
+
+/// Returns the target a row links the file `file` by: its stem where
+/// `stem` says so, and else its whole name.
+fn file_target(file: &RelativePath, stem: bool) -> String {
+    if stem {
+        name::link_target(file).expect("a file is below the root")
+    } else {
+        file.as_str().to_owned()
+    }
+}
+
+/// Returns the index of `folder`.
+fn index_of(folder: &RelativePath) -> RelativePath {
+    if folder.is_root() {
+        RelativePath::walked(INDEX.to_owned())
+    } else {
+        RelativePath::walked(format!("{folder}/{INDEX}"))
+    }
+}
+
+/// Returns the folder `path` is in, or `None` for the root.
+fn parent(path: &RelativePath) -> Option<RelativePath> {
+    if path.is_root() {
+        return None;
+    }
+    Some(match path.as_str().rsplit_once('/') {
+        Some((parent, _)) => RelativePath::walked(parent.to_owned()),
+        None => RelativePath::root(),
+    })
+}
+
+/// Returns `path` below `root`, or the root itself, with no separator after
+/// it, which would have the file system follow a link the root is.
+fn absolute(root: &Path, path: &RelativePath) -> PathBuf {
+    if path.is_root() {
+        root.to_path_buf()
+    } else {
+        root.join(path.as_str())
+    }
+}
+
+/// Returns whether `path` is a link, as `os.path.islink` asks.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+/// Returns whether `path` is a folder, a link to one followed, as
+/// `os.path.isdir` asks.
+fn is_dir(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}

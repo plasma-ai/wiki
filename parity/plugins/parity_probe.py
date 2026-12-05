@@ -1125,6 +1125,56 @@ def plan_page(
         shutil.rmtree(root)
 
 
+def plan(root: str, scope: str, instant: int) -> list[Any]:
+    """Return v1's plan of the wiki at ``root`` from its folder ``scope``, stamped at ``instant``.
+
+    The wiki's settings are checked first, as ``update`` checks them before
+    it plans. ``WIKI_FREEZE_TIME`` pins ``instant``, in seconds since the
+    epoch, while v1's ``_utc_now`` writes the stamp under the wiki's own
+    timestamp policy. The value lists the stamp; each file of the overlay
+    ``_plan`` returns, in its order, as its path, as ``_relpath`` spells
+    it, and its planned text, or ``None`` where that is the text read; each
+    notice of the plan as its kind and its line; and the kind of each notice
+    v1 emits as it walks and plans, in its order.
+
+    Raises:
+        ValueError: If v1's check of the settings fails, with v1's text.
+        PageDecodeError: If a file the plan reads is no UTF-8, with v1's
+            text.
+        IndexError: If v1's plan meets a field whose first line holds no
+            colon.
+        OSError: If a folder the walk reaches, or a file the plan reads,
+            cannot be read, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    pinned = importlib.import_module('wiki.constants').WIKI_FREEZE_TIME
+    wiki, notices = _funneled(engine, root)
+    wiki._validate_settings()
+    held = os.environ.get(pinned)
+    try:
+        moment = dt.datetime.fromtimestamp(instant, dt.UTC)
+        os.environ[pinned] = moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+        now = wiki._utc_now()
+    finally:
+        if held is None:
+            os.environ.pop(pinned, None)
+        else:
+            os.environ[pinned] = held
+    overlay, baseline, events = wiki._plan(wiki._root / scope, now=now)
+    files = [
+        [wiki._relpath(path), None if content == baseline[path] else content]
+        for path, content in overlay.items()
+    ]
+    planned = [
+        [event.name.removesuffix('_EVENT').lower(), event.description]
+        for event in events
+    ]
+    return [now, files, planned, notices]
+
+
 def conflict_marker_lines(text: str) -> list[int]:
     """Return the lines of ``text`` v1's ``_conflict_marker_lines`` finds a merge conflict marker on."""
     # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
@@ -1369,6 +1419,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'skip_cause': skip_cause,
     'canonical_link_target': canonical_link_target,
     'plan_page': plan_page,
+    'plan': plan,
     'conflict_marker_lines': conflict_marker_lines,
     'conflicted': conflicted,
     'updated_stamp': updated_stamp,

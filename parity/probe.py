@@ -154,6 +154,10 @@ _PACKAGED = 'import importlib.resources as r; print(r.files("tzdata") / "zoneinf
 _FAMILIES = 'families'
 # the folder of a run that holds the walk's own trees
 _TREES = 'trees'
+# the folder of a run that holds the fixture families with every index
+# deleted, and the words a root's label takes there
+_BARE = 'bare'
+_BARE_LABEL = 'no indexes'
 # the probe's own trees, each the files and links below a wiki's root by
 # path, which no fixture family holds: a folder whose index is spelled in
 # another case, which a file system that folds case reads as its index and
@@ -162,10 +166,11 @@ _TREES = 'trees'
 # resolves among: pages whose names hold a dot, a page beside a folder of its
 # stem, one leaf in two folders, a link of a page's stem to another folder,
 # to a file and to nothing, a folder an exclude pattern takes out, a folder
-# that opens with a dot, and a wiki declared below the root; and a wiki
+# that opens with a dot, and a wiki declared below the root; a wiki
 # whose link folders are that tree, a folder that is absent, and a link
 # beside the root that leads back into it, which the one path that climbs
-# out of its root writes
+# out of its root writes; and a wiki with a link to a folder outside it,
+# whose page a row of the index there gives an authored desc
 _WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
     'folded': {
         '.wiki/settings.json': b'{}\n',
@@ -205,7 +210,19 @@ _WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
         'page.md': b'',
         '../aliased-link': fixtures.Link('aliased'),
     },
+    'linked': {
+        '.wiki/settings.json': b'{}\n',
+        '_index.md': b'',
+        'out': fixtures.Link('../linked-outside'),
+        '../linked-outside/area/_index.md': (
+            b'---\nname: area\n---\n\n# area\n\n[[out/area/page|page]]: Kept.\n\n***\n'
+        ),
+        '../linked-outside/area/page.md': b'---\nname: page\ndesc: Outside.\n---\n',
+    },
 }
+# the folders of the probe's own trees that a walk starts from below a link
+# out of the root, which no walk of the root reaches
+_THROUGH: Mapping[str, Sequence[str]] = {'linked': ('out', 'out/area')}
 # the folder below a root that a walk is put to as one that is not there
 _MISSING = 'no such folder'
 
@@ -835,6 +852,7 @@ def pools(
     work: pathlib.Path,
     pages: bool = False,
     roots: bool = False,
+    planned: bool = False,
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, dict[str, int]]]:
     """Read the pools of the corpora: blocks, indexes, pages if asked, trees, and roots if asked.
 
@@ -851,7 +869,9 @@ def pools(
     wiki's root in the snapshot beside the root itself, each folder of the
     first level below it and a folder that is not there, each a JSON text
     of ``root`` and ``scope``, and the snapshot is kept, for the caller to
-    remove.
+    remove. With ``planned`` too the pool of plan roots holds those, and
+    the same of a second snapshot whose wiki has every index deleted, which
+    is kept too.
 
     Args:
         corpora: The corpora.
@@ -861,6 +881,9 @@ def pools(
             where not.
         roots: Whether the pool of roots holds each wiki's root; empty
             where not.
+        planned: Whether the pool of plan roots holds each wiki's root and
+            the root of a copy with no index, where ``roots`` is set too;
+            empty where not.
 
     Returns:
         Each pool of :data:`parity.inputs.POOLS` as pairs of a value and
@@ -914,6 +937,15 @@ def pools(
             rooted = _roots(corpus.label, root, levels=1)
             held[inputs.ROOTS].extend(rooted)
             count[inputs.ROOTS] = len(rooted)
+        if roots and planned:
+            bare = work / _BARE / corpus.label
+            bare.parent.mkdir(exist_ok=True)
+            snapshot.snapshot(corpus.checkout, bare)
+            _unindexed(bare / corpus.root)
+            label = f'{corpus.label} ({_BARE_LABEL})'
+            unindexed = rooted + _roots(label, bare / corpus.root, levels=1)
+            held[inputs.PLAN_ROOTS].extend(unindexed)
+            count[inputs.PLAN_ROOTS] = len(unindexed)
         counts[corpus.label] = count
     if not roots:
         for tree in snapshots.values():
@@ -1112,7 +1144,8 @@ def run(
     findings.update(found)
     pooled = any(kind.pool for kinds in drawn.values() for kind in kinds.values())
     taken = {kind.pool for kinds in drawn.values() for kind in kinds.values()}
-    rooted = inputs.ROOTS in taken
+    rooted = any(pool in taken for pool in inputs.ROOT_POOLS)
+    planned = inputs.PLAN_ROOTS in taken
     held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
     counts: dict[str, dict[str, int]] = {}
     if corpora and pooled:
@@ -1122,13 +1155,24 @@ def run(
             work=work / 'corpora',
             pages=pages,
             roots=rooted,
+            planned=planned,
         )
     # a function that walks a tree walks each fixture family's whole and each
-    # of its own trees, from every folder of it, besides the corpora's
+    # of its own trees, from every folder of it, besides the corpora's; one
+    # that plans a tree plans each family again with every index deleted
     if rooted:
         for family in fixtures.generate(work / _FAMILIES):
             root = family.checkout / family.root
-            held[inputs.ROOTS].extend(_roots(family.label, root, levels=None))
+            found = _roots(family.label, root, levels=None)
+            held[inputs.ROOTS].extend(found)
+            if planned:
+                bare = work / _BARE / family.label
+                bare.parent.mkdir(exist_ok=True)
+                snapshot.snapshot(family.checkout, bare)
+                _unindexed(bare / family.root)
+                label = f'{family.label} ({_BARE_LABEL})'
+                unindexed = _roots(label, bare / family.root, levels=None)
+                held[inputs.PLAN_ROOTS].extend([*found, *unindexed])
         for label, files in _WALKED.items():
             root = work / _TREES / label
             for relative, data in files.items():
@@ -1137,7 +1181,10 @@ def run(
                     (root / relative).symlink_to(data.target)
                 else:
                     (root / relative).write_bytes(data)
-            held[inputs.ROOTS].extend(_roots(label, root, levels=None))
+            found = _roots(label, root, levels=None, through=_THROUGH.get(label, ()))
+            held[inputs.ROOTS].extend(found)
+            if planned:
+                held[inputs.PLAN_ROOTS].extend(found)
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
     judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
@@ -1313,6 +1360,8 @@ def run(
     if rooted:
         shutil.rmtree(work / _FAMILIES)
         shutil.rmtree(work / _TREES)
+        if planned:
+            shutil.rmtree(work / _BARE)
         if corpora:
             shutil.rmtree(work / 'corpora')
     report = {
@@ -2085,15 +2134,16 @@ def _roots(
     root: pathlib.Path,
     *,
     levels: Optional[int],
+    through: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
     """Return the values of the pool of roots at ``root``: its absolute path beside each folder a walk starts from.
 
     The folders are the root itself, each folder below it that a walk that
     follows no link and enters no folder whose name opens with a dot
     reaches, to ``levels`` below the root or to every depth where
-    ``levels`` is ``None``, and a folder that is not there, which a walk
-    reads as absent. A folder whose name is no UTF-8 is left out: a scope
-    is a text a user typed.
+    ``levels`` is ``None``, each folder of ``through``, and a folder that is
+    not there, which a walk reads as absent. A folder whose name is no UTF-8
+    is left out: a scope is a text a user typed.
     """
     absolute = root.absolute()
     scopes = ['']
@@ -2110,6 +2160,7 @@ def _roots(
             scope = (below / name).as_posix()
             if inputs.held(scope):
                 scopes.append(scope)
+    scopes.extend(through)
     scopes.append(_MISSING)
     values = []
     for scope in scopes:
@@ -2117,6 +2168,14 @@ def _roots(
         shown = scope or '.'
         values.append((value, f'{label}: {shown}'))
     return values
+
+
+def _unindexed(root: pathlib.Path) -> None:
+    """Delete every index below the wiki's root ``root``, outside the folders whose names open with a dot."""
+    for folder, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if not name.startswith('.')]
+        if inputs.INDEX_NAME in names:
+            os.remove(os.path.join(folder, inputs.INDEX_NAME))
 
 
 def _parts(kind: Kind, value: str) -> Sequence[Any]:

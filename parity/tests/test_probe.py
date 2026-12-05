@@ -1976,6 +1976,7 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
     ]
     assert held[inputs.PAGES] == []
     assert held[inputs.ROOTS] == []
+    assert held[inputs.PLAN_ROOTS] == []
     counted = {
         'files': 5,
         'unread': 1,
@@ -1983,6 +1984,7 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         'indexes': 2,
         'trees': 10,
         'roots': 0,
+        'plan roots': 0,
     }
     assert counts == {'small': {**counted, 'pages': 0}}
     every, counts = probe.pools(
@@ -1998,6 +2000,47 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         name: held[name] for name in (inputs.BLOCKS, inputs.INDEXES)
     }
     assert counts == {'small': {**counted, 'pages': 4}}
+
+
+@_needs_git
+def test_plan_roots_hold_each_root_and_a_copy_with_no_index(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """The pool of plan roots holds the pool of roots, then the same of a copy whose wiki has no index.
+
+    Every index below the copy's root is deleted, but in a folder whose
+    name opens with a dot, which a walk never enters. A run that walks a
+    tree and plans none makes no copy.
+    """
+    reference = probe.Probe(
+        item=engine,
+        work=tmp_path / 'probe',
+        python=_python(engine),
+        counterparts=probe.counterparts(named),
+    )
+    corpus = _wiki(tmp_path)
+    hidden = corpus.checkout / corpus.root / '.wiki' / '_index.md'
+    hidden.write_text('', encoding='utf-8')
+    walked, _ = probe.pools([corpus], reference, work=tmp_path / 'walked', roots=True)
+    assert walked[inputs.PLAN_ROOTS] == []
+    assert not (tmp_path / 'walked' / 'bare').exists()
+    work = tmp_path / 'corpora'
+    held, counts = probe.pools([corpus], reference, work=work, roots=True, planned=True)
+    roots = held[inputs.ROOTS]
+    scopes = ['.', 'folder', 'no such folder']
+    assert [origin for _, origin in roots] == [f'small: {scope}' for scope in scopes]
+    assert held[inputs.PLAN_ROOTS][: len(roots)] == roots
+    bare = held[inputs.PLAN_ROOTS][len(roots) :]
+    expected = [f'small (no indexes): {scope}' for scope in scopes]
+    assert [origin for _, origin in bare] == expected
+    root = pathlib.Path(json.loads(bare[0][0])['root'])
+    found = root.rglob('_index.md')
+    indexes = sorted(path.relative_to(root).as_posix() for path in found)
+    assert indexes == ['.wiki/_index.md']
+    assert (root / 'page.md').is_file()
+    assert counts['small']['plan roots'] == len(roots) + len(bare)
 
 
 @_needs_git

@@ -15,6 +15,7 @@ mod name;
 mod notice;
 mod parallel;
 mod plan;
+mod plan_index;
 mod plan_page;
 mod read;
 mod root;
