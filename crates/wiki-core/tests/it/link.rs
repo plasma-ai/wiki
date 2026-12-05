@@ -18,7 +18,6 @@ use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
@@ -182,24 +181,6 @@ fn git(path: Option<&Path>) -> Git {
     Git::new([(OsString::from("PATH"), path)])
 }
 
-/// Makes the folder `folder` a repository, with the git of the test's own
-/// `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test makes a repository with the git of its own `PATH`"
-)]
-fn git_init(folder: &Path) -> TestResult {
-    let status = Command::new("git")
-        .args(["init", "-q"])
-        .arg(folder)
-        .status()?;
-    assert!(
-        status.success(),
-        "git init should make {folder:?} a repository"
-    );
-    Ok(())
-}
-
 /// Checks that a guest whose settings cannot be read, or do not read as
 /// JSON, fails the question that needs it with the host's own message
 /// behind a prefix that names the guest, and never its absolute path, as
@@ -342,7 +323,9 @@ fn a_home_that_loops_leaves_a_guest_found() -> TestResult {
 #[test]
 fn a_guests_fence_notice_is_the_hosts_once() -> TestResult {
     let sandbox = Sandbox::with_manual()?;
-    git_init(&sandbox.top.join("manual"))?;
+    let manual = sandbox.top.join("manual");
+    let made = git(None).run(&manual, &["init", "-q"], None, Context::new(&RUNNING))?;
+    assert!(made.is_some_and(|made| made.status.success()));
     let nowhere = sandbox.top.join("nobin");
     fs::create_dir(&nowhere)?;
     let answer = sandbox.external_target("w", "../manual/guides", Some(&nowhere))?;
