@@ -1607,8 +1607,10 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
 
 /// Checks the walk's answers that are no walk: a root whose settings fail
 /// is v1's `ValueError`, a root that holds a NUL is no request, and a
-/// folder the walk cannot list is the engine's refusal, with Python's words
-/// and the sandbox's root written as `[ROOT]`.
+/// folder the walk cannot list raises Python's `OSError` of the listing, as
+/// v1's does: a folder it may not read, a scope that is a file and a scope
+/// that is a loop of links, with Python's words and the sandbox's root
+/// written as `[ROOT]`.
 #[test]
 fn a_walk_that_cannot_run_answers_why() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1618,14 +1620,20 @@ fn a_walk_that_cannot_run_answers_why() -> TestResult {
     fs::write(broken.join("page.md"), "")?;
     let locked = sandbox.work().join("locked");
     fs::create_dir_all(locked.join("shut"))?;
+    fs::write(locked.join("page.md"), "")?;
+    unix::fs::symlink("loop", locked.join("loop"))?;
     fs::set_permissions(locked.join("shut"), fs::Permissions::from_mode(0o000))?;
     let requests: Vec<String> = [
-        broken.to_string_lossy(),
-        "a\\u0000b".into(),
-        locked.to_string_lossy(),
+        (broken.to_string_lossy(), ""),
+        ("a\\u0000b".into(), ""),
+        (locked.to_string_lossy(), ""),
+        (locked.to_string_lossy(), "page.md"),
+        (locked.to_string_lossy(), "loop"),
     ]
     .iter()
-    .map(|root| format!(r#"{{"name": "walk", "args": {{"root": "{root}", "scope": ""}}}}"#))
+    .map(|(root, scope)| {
+        format!(r#"{{"name": "walk", "args": {{"root": "{root}", "scope": "{scope}"}}}}"#)
+    })
     .collect();
     let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
     let answered = probe(&sandbox, &requests);
@@ -1642,8 +1650,18 @@ fn a_walk_that_cannot_run_answers_why() -> TestResult {
     );
     assert_eq!(
         lines[2],
-        r#"{"refused":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}"#
+        r#"{"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}"#
     );
+    assert_eq!(
+        lines[3],
+        r#"{"raised":"NotADirectoryError","text":"[Errno 20] Not a directory: '[ROOT]/work/locked/page.md'"}"#
+    );
+    let looped = format!(
+        r#"{{"raised":"OSError","text":"[Errno {}] {}: '[ROOT]/work/locked/loop'"}}"#,
+        if cfg!(target_os = "linux") { 40 } else { 62 },
+        "Too many levels of symbolic links",
+    );
+    assert_eq!(lines[4], looped);
     Ok(())
 }
 

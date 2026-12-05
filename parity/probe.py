@@ -152,6 +152,21 @@ _TZDATA = 10_000
 _PACKAGED = 'import importlib.resources as r; print(r.files("tzdata") / "zoneinfo")'
 # the folder of a run that holds the fixture families a walk is put to
 _FAMILIES = 'families'
+# the folder of a run that holds the walk's own trees
+_TREES = 'trees'
+# the walk's own trees, each the files below a wiki's root by path, which no
+# fixture family holds: a folder whose index is spelled in another case,
+# which a file system that folds case reads as its index and one that keeps
+# case as a page. v1's commands on it differ under two hash seeds where case
+# folds, so it is no family
+_WALKED: Mapping[str, Mapping[str, bytes]] = {
+    'folded': {
+        '.wiki/settings.json': b'{}\n',
+        '_index.md': b'',
+        'area/_Index.md': b'',
+        'area/page.md': b'',
+    },
+}
 # the folder below a root that a walk is put to as one that is not there
 _MISSING = 'no such folder'
 
@@ -1069,12 +1084,18 @@ def run(
             pages=pages,
             roots=rooted,
         )
-    # a function that walks a tree walks each fixture family's whole, from
-    # every folder of it, besides the corpora's
+    # a function that walks a tree walks each fixture family's whole and each
+    # of its own trees, from every folder of it, besides the corpora's
     if rooted:
         for family in fixtures.generate(work / _FAMILIES):
             root = family.checkout / family.root
             held[inputs.ROOTS].extend(_roots(family.label, root, levels=None))
+        for label, files in _WALKED.items():
+            root = work / _TREES / label
+            for relative, data in files.items():
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).write_bytes(data)
+            held[inputs.ROOTS].extend(_roots(label, root, levels=None))
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
     judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
@@ -1248,6 +1269,7 @@ def run(
     # it found in them
     if rooted:
         shutil.rmtree(work / _FAMILIES)
+        shutil.rmtree(work / _TREES)
         if corpora:
             shutil.rmtree(work / 'corpora')
     report = {

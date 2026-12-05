@@ -2081,13 +2081,13 @@ def test_a_walk_is_put_to_every_root_of_its_pool_alone(
     engine: side.Side,
     named: formatmap.Map,
 ) -> None:
-    """A walk is put to each root of a corpus and of each fixture family, and to no drawn case.
+    """A walk is put to each root of a corpus, of each fixture family and of its own trees, and to no drawn case.
 
     A corpus gives its root from the root itself, from each folder of the
-    first level and from a folder that is not there, and a family the same
-    from each of its folders. Each case names a root both sides read at one
-    absolute path, a difference names the case's root and folder, and the
-    trees are removed when the run ends.
+    first level and from a folder that is not there, and a family or a tree
+    of the walk's own the same from each of its folders. Each case names a
+    root both sides read at one absolute path, a difference names the case's
+    root and folder, and the trees are removed when the run ends.
     """
     parameters = {'walk': inputs.PARAMETERS['walk']}
     work = tmp_path / 'work'
@@ -2122,10 +2122,13 @@ def test_a_walk_is_put_to_every_root_of_its_pool_alone(
     scopes = {request['scope'] for request in requests if request['root'] == f'{root}'}
     assert scopes == {'', 'folder', 'no such folder'}
     below = work / 'families'
-    roots = {request['root'] for request in requests} - {f'{root}'}
-    families = {pathlib.Path(path).relative_to(below).parts[0] for path in roots}
+    roots = {pathlib.Path(request['root']) for request in requests} - {root}
+    inside = [path for path in roots if path.is_relative_to(below)]
+    families = {path.relative_to(below).parts[0] for path in inside}
     assert {'names', 'nested', 'plain'} <= families
+    assert work / 'trees' / 'folded' in roots
     assert not (work / 'families').exists()
+    assert not (work / 'trees').exists()
     assert not (work / 'corpora').exists()
 
 

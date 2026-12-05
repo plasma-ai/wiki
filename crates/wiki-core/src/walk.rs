@@ -13,11 +13,11 @@
 //! The walk then classifies each entry of a folder it reaches in memory, in
 //! v1's order: an index, a name that opens with a dot, a link, an exclude
 //! pattern, and the fence. A name that is not UTF-8 is managed only where
-//! none of these takes it out, and the engine refuses it there (D4): an
-//! exclude pattern is matched against a name as text, so such a name is
-//! refused even where a pattern would take it out. The fence and a folder
-//! out of the walk read its bytes alone, so a name under an excluded folder
-//! or one that git ignores is never decoded.
+//! none of these takes it out, and the engine refuses it there (D4). The
+//! patterns are matched against such a path's folder alone, which is text,
+//! so a name that only a pattern for the name itself would take out is
+//! refused too. The fence reads a path's bytes, so a name under an excluded
+//! folder or one that git ignores is never decoded.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -68,7 +68,10 @@ pub struct Folder {
     /// The folder.
     pub path: String,
     /// Whether the folder holds its index, a file or a link to one, as v1's
-    /// `is_file` of the index reads it.
+    /// `is_file` of the index reads it: the listing answers for the name as
+    /// spelled, and where it holds no such name the file system is asked,
+    /// so a volume that folds case or otherwise aliases names finds the
+    /// index under another spelling, as v1 does.
     pub index: bool,
     /// The folders in it that the walk keeps, as v1's `_find_entries` gives
     /// them: a folder that is gone before the walk lists it is among them,
@@ -120,10 +123,12 @@ pub enum WalkError {
     },
     /// A folder the walk reaches cannot be listed, as Python's `OSError` of
     /// the listing words it, with the folder.
-    #[error("{text}")]
+    #[error("{}: {}", os_error_text(.error), path::py_repr(.path))]
     ListFolder {
-        /// Python's text for the error.
-        text: String,
+        /// The folder.
+        path: PathBuf,
+        /// The error of the listing.
+        error: io::Error,
     },
     /// git is found but cannot be run, or a pipe to it fails.
     #[error(transparent)]
@@ -220,11 +225,15 @@ impl<'a> Listing<'a> {
     /// folder the walk reaches, in pre-order, with the folders and files it
     /// keeps, and the entries it takes out.
     ///
-    /// `scope` is relative to the root, empty for the root itself. A folder
+    /// `scope` is relative to the root, empty for the root itself, its names
+    /// joined with `/`, with no empty name, no `.` or `..` and no `/` at
+    /// its end: the fence and the patterns are asked about the paths it
+    /// prefixes, and the listing keeps each folder under its path. A folder
     /// that is gone before it is listed, the scope among them, is walked as
-    /// absent, with every folder below it. git is asked for the fence the
-    /// first time an entry needs it, and a notice says where a repository
-    /// encloses the root and git cannot tell what it ignores.
+    /// absent, with every folder below it. A folder that can be listed but
+    /// not searched is walked as empty, as v1 walks it. git is asked for the
+    /// fence the first time an entry needs it, and a notice says where a
+    /// repository encloses the root and git cannot tell what it ignores.
     ///
     /// # Errors
     ///
@@ -276,11 +285,24 @@ impl<'a> Listing<'a> {
             let listed = match self.list(folder.as_bytes()) {
                 Listed::Entries(entries) => Ok(entries.clone()),
                 Listed::Absent => continue,
-                Listed::Failed(error) => Err(os_error_text(error)),
+                Listed::Failed(error) => Err(copied(error)),
             };
-            let entries = listed.map_err(|text| WalkError::ListFolder {
-                text: format!("{text}: {}", path::py_repr(&self.root.join(&folder))),
+            let mut entries = listed.map_err(|error| WalkError::ListFolder {
+                path: self.absolute(folder.as_bytes()),
+                error,
             })?;
+            // NOTE: v1 asks each entry what it is, and in a folder it can
+            // read but not search every such question fails, so it passes
+            // every entry by. One entry answers for all of them.
+            if let Some(entry) = entries.first() {
+                let asked = fs::symlink_metadata(
+                    self.absolute(&joined(folder.as_bytes(), entry.name.as_bytes())),
+                );
+                if asked.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+                    entries.clear();
+                }
+            }
+            let spelled = entries.iter().any(|entry| entry.name.as_bytes() == INDEX);
             let mut kept = Folder {
                 path: folder,
                 index: false,
@@ -296,7 +318,7 @@ impl<'a> Listing<'a> {
                     Kind::Folder => (true, false),
                     Kind::File => (false, true),
                     Kind::Other => (false, false),
-                    Kind::Link => fs::metadata(self.root.join(OsStr::from_bytes(&relative)))
+                    Kind::Link => fs::metadata(self.absolute(&relative))
                         .map_or((false, false), |metadata| {
                             (metadata.is_dir(), metadata.is_file())
                         }),
@@ -319,6 +341,12 @@ impl<'a> Listing<'a> {
                     Verdict::Keep(kept_path) if is_folder => kept.folders.push(kept_path),
                     Verdict::Keep(kept_path) => kept.files.push(kept_path),
                 }
+            }
+            // NOTE: v1 asks the file system whether the index is a file, which
+            // may find it under another spelling of the name.
+            if !spelled {
+                kept.index = fs::metadata(self.absolute(&joined(kept.path.as_bytes(), INDEX)))
+                    .is_ok_and(|metadata| metadata.is_file());
             }
             stack.extend(kept.folders.iter().rev().cloned());
             tree.folders.push(kept);
@@ -347,12 +375,19 @@ impl<'a> Listing<'a> {
         if entry.kind == Kind::Link {
             return Ok(Verdict::Exclude(Cause::Link));
         }
-        // A path that is not UTF-8 is never matched against a pattern: the
-        // fence alone may take it out.
+        // NOTE: A path that is not UTF-8 is matched by its folder alone,
+        // which the walk keeps as text: a pattern that takes the folder out
+        // takes the name with it, as v1's does. Where an earlier pattern
+        // would match the name alone, v1 names that one, which shows only in
+        // the probe's answer, never in a command's output.
         let decoded = str::from_utf8(relative);
-        if let Ok(text) = decoded
-            && let Some(pattern) = self.exclusions.excluded_by(text)
-        {
+        let matched = match decoded {
+            Ok(text) => self.exclusions.excluded_by(text),
+            Err(_) => str::from_utf8(parent(relative))
+                .ok()
+                .and_then(|folder| self.exclusions.excluded_by(folder)),
+        };
+        if let Some(pattern) = matched {
             return Ok(Verdict::Exclude(Cause::Pattern(pattern.to_owned())));
         }
         if self.is_gitignored(relative, context, notices)? {
@@ -435,7 +470,7 @@ impl<'a> Listing<'a> {
     /// Returns what the folder `relative` holds, listing it the first time
     /// it is asked for.
     fn list(&mut self, relative: &[u8]) -> &Listed {
-        let path = self.root.join(OsStr::from_bytes(relative));
+        let path = self.absolute(relative);
         self.folders
             .entry(relative.to_vec())
             .or_insert_with(|| match read(&path) {
@@ -444,6 +479,24 @@ impl<'a> Listing<'a> {
                 Err(error) => Listed::Failed(error),
             })
     }
+
+    /// Returns the path of `relative` below the root: the root itself, with
+    /// no separator after it, for the empty path, as Python joins it.
+    fn absolute(&self, relative: &[u8]) -> PathBuf {
+        if relative.is_empty() {
+            return self.root.clone();
+        }
+        self.root.join(OsStr::from_bytes(relative))
+    }
+}
+
+/// Returns a copy of `error`, an error of a listing the walk keeps, for the
+/// error of one walk: its number, or its kind and text where it has none.
+fn copied(error: &io::Error) -> io::Error {
+    error.raw_os_error().map_or_else(
+        || io::Error::new(error.kind(), error.to_string()),
+        io::Error::from_raw_os_error,
+    )
 }
 
 /// Returns the entries of the folder `path`, in the order Python sorts their

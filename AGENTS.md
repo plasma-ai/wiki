@@ -1168,11 +1168,15 @@ full-text table, so a binary whose C code does not work leaves none.
   Python sorts a folder's paths. It asks git for the fence the first time an
   entry needs it, as v1 does, so a walk that needs none runs no git and emits no
   `git_fence_unavailable`. A name the walk would keep that is no UTF-8 is
-  refused (D4), one only a pattern would take out among them, since a pattern is
-  matched against text; a name below an excluded folder or one the fence holds
-  is never decoded. The reads of a file (`wiki_core::read`) give v1's text, v1's
-  line for bytes that are no UTF-8, and a file that is gone as gone where v1
-  tolerates it. The probe's `walk` and `page_text` hold both to v1's.
+  refused (D4), one only a pattern for the name itself would take out among
+  them: the patterns are matched against such a name's folder alone, which is
+  text, so a name below a folder a pattern takes out goes with the folder, and
+  the fence reads a name's bytes; neither is decoded. A folder's index is the
+  listing's `_index.md`, or else what the file system finds under that name, as
+  v1's `is_file` asks it, and a folder that can be read but not searched walks
+  as empty, as v1 walks it. The reads of a file (`wiki_core::read`) give v1's
+  text, v1's line for bytes that are no UTF-8, and a file that is gone as gone
+  where v1 tolerates it. The probe's `walk` and `page_text` hold both to v1's.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other

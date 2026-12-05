@@ -296,8 +296,9 @@ fn a_wiki_with_no_fence_keeps_its_entries() -> TestResult {
 }
 
 /// Checks that a folder the walk reaches and cannot list fails the walk
-/// with Python's words, as v1's listing raises, and that one the walk takes
-/// out is passed over, as v1's listing for the fence passes over it.
+/// with Python's words, as v1's listing raises, the root among them, and
+/// that one the walk takes out is passed over, as v1's listing for the
+/// fence passes over it.
 #[test]
 fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -309,6 +310,9 @@ fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> Test
     fs::set_permissions(&out, fs::Permissions::from_mode(0o000))?;
     let (refused, _) = walk(&root, &[], "", &git());
     let (passed, notices) = walk(&root, &["locked", "out"], "", &git());
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o300))?;
+    let (shut, _) = walk(&root, &[], "", &git());
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(&out, fs::Permissions::from_mode(0o755))?;
     assert_eq!(
@@ -319,6 +323,65 @@ fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> Test
         ))
     );
     assert_eq!(passed?.folders, [folder("", false, &[], &[])]);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(
+        shut.map_err(|error| error.to_string()),
+        Err(format!(
+            "[Errno 13] Permission denied: '{}'",
+            root.display()
+        ))
+    );
+    Ok(())
+}
+
+/// Checks that a folder that can be listed but not searched walks as
+/// empty, with no index, as v1 walks it: no entry in it can be asked what
+/// it is.
+#[test]
+fn a_folder_that_cannot_be_searched_walks_as_empty() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[
+        ("w/shut/_index.md", ""),
+        ("w/shut/page.md", ""),
+        ("w/shut/inner/page.md", ""),
+    ])?;
+    let root = sandbox.top.join("w");
+    let shut = root.join("shut");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o600))?;
+    let (walked, notices) = walk(&root, &[], "", &git());
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(
+        walked?,
+        Tree {
+            folders: vec![
+                folder("", false, &["shut"], &[]),
+                folder("shut", false, &[], &[]),
+            ],
+            excluded: Vec::new(),
+        }
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that a folder whose index is spelled in another case holds its
+/// index where the volume folds case, as v1's `is_file` of the index finds
+/// it there, and that the walk keeps that file as a page either way, as
+/// v1's test of the name keeps it.
+#[test]
+fn an_index_in_another_case_counts_where_the_volume_folds_case() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/area/_Index.md", ""), ("w/area/page.md", "")])?;
+    let root = sandbox.top.join("w");
+    let folds = root.join("area/_index.md").exists();
+    let (walked, notices) = walk(&root, &[], "", &git());
+    assert_eq!(
+        walked?.folders,
+        [
+            folder("", false, &["area"], &[]),
+            folder("area", folds, &[], &["area/_Index.md", "area/page.md"]),
+        ]
+    );
     assert!(notices.is_empty(), "{notices:?}");
     Ok(())
 }
@@ -471,10 +534,12 @@ mod not_utf8 {
         Ok(())
     }
 
-    /// Checks the three names that are not UTF-8 which the walk takes as v1
-    /// does, never decoding them: two below folders it takes out, one by a
+    /// Checks the names that are not UTF-8 which the walk takes as v1 does,
+    /// never decoding them: those below folders it takes out, one by a
     /// pattern and one by the fence, and a file the fence holds in a folder
-    /// it keeps, which it takes out by its bytes.
+    /// it keeps, which it takes out by its bytes; and that a walk from the
+    /// folder the pattern takes out takes out each name in it, a file and a
+    /// folder, by the folder's pattern.
     #[test]
     fn a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does()
     -> TestResult {
@@ -494,6 +559,7 @@ mod not_utf8 {
             &[
                 (b"w/area/downloads/b\xe9.bin", "excluded\n"),
                 (b"w/area/downloads/p\xe9.md", "# excluded\n"),
+                (b"w/area/downloads/d\xe9/x.md", "# excluded\n"),
                 (b"w/area/build/o\xe9.o", "ignored\n"),
                 (b"w/area/run\xe9.log", "ignored\n"),
             ],
@@ -515,6 +581,21 @@ mod not_utf8 {
                     cause: Cause::Gitignore,
                 },
             ],
+        };
+        assert_eq!(walked?, expected);
+        assert!(notices.is_empty(), "{notices:?}");
+
+        let (walked, notices) = walk(&root, &["downloads/"], "area/downloads", &git());
+        let pattern = || Cause::Pattern("downloads/".to_owned());
+        let expected = Tree {
+            folders: vec![folder("area/downloads", false, &[], &[])],
+            excluded: [&b"b\xe9.bin"[..], b"d\xe9", b"p\xe9.md"]
+                .into_iter()
+                .map(|name| Excluded {
+                    path: PathBuf::from(OsStr::from_bytes(&[b"area/downloads/", name].concat())),
+                    cause: pattern(),
+                })
+                .collect(),
         };
         assert_eq!(walked?, expected);
         assert!(notices.is_empty(), "{notices:?}");

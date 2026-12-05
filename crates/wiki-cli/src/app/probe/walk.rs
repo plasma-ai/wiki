@@ -60,7 +60,8 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 /// those folders the walk takes out, as its path, its cause and the pattern
 /// that names it, or `None`; then the paths the fence holds, in the order of
 /// their bytes; then the kind of each notice, in the order emitted. A name
-/// the walk refuses is a refusal (D4).
+/// the walk refuses is a refusal (D4), and a folder it cannot list raises
+/// Python's `OSError` of the listing.
 fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let root = arguments.text("root")?;
     let scope = arguments.text("scope")?;
@@ -82,7 +83,7 @@ fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErr
     } = listing.walk(scope, context);
     let tree = match result {
         Ok(tree) => tree,
-        Err(error) => return Ok(refused(&error)),
+        Err(error) => return Ok(failed(&error)),
     };
     let Run {
         result,
@@ -91,7 +92,7 @@ fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErr
     notices.extend(probed);
     let fence = match result {
         Ok(fence) => fence,
-        Err(error) => return Ok(refused(&error)),
+        Err(error) => return Ok(failed(&error)),
     };
     let mut fenced: Vec<&Vec<u8>> = fence.iter().collect();
     fenced.sort();
@@ -109,7 +110,8 @@ fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErr
 
 /// Answers the text of a page whose file holds the bytes `data`, and whether
 /// those bytes hold a carriage return, as v1's `_current_text` and
-/// `_has_crlf` read them, or the error of a file that is not UTF-8.
+/// `_has_crlf` read them, or the error of a file that is not UTF-8 or that
+/// cannot be read.
 ///
 /// The page is written below a wiki's root of its own, which is removed
 /// once it is read.
@@ -120,13 +122,17 @@ fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
         fs::write(folder.join(PAGE), &data).map_err(InvalidRequestError::Unbuilt)?;
         let read = read::current_text(&folder, PAGE, None)
             .and_then(|text| Ok((text, read::has_crlf(&folder, PAGE)?)));
-        Ok(match read {
-            Ok((text, crlf)) => ProbeOutcome::Returned(json!([text, crlf])),
-            Err(error @ ReadError::Decode { .. }) => ProbeOutcome::Raised {
-                exception: PythonException::PageDecodeError,
-                text: error.to_string(),
-            },
-            Err(error @ ReadError::Os { .. }) => ProbeOutcome::Refused(probe::chain(&error)),
+        let error = match read {
+            Ok((text, crlf)) => return Ok(ProbeOutcome::Returned(json!([text, crlf]))),
+            Err(error) => error,
+        };
+        let exception = match &error {
+            ReadError::Decode { .. } => PythonException::PageDecodeError,
+            ReadError::Os { error, .. } => PythonException::of_os_error(error),
+        };
+        Ok(ProbeOutcome::Raised {
+            exception,
+            text: error.to_string(),
         })
     })();
     let removed = fs::remove_dir_all(&folder);
@@ -170,8 +176,15 @@ fn spelled(path: &[u8]) -> Value {
     str::from_utf8(path).map_or_else(|_| json!(path), Value::from)
 }
 
-/// Returns the answer of a walk that fails: the engine's own message, as a
+/// Returns the answer of a walk that fails: Python's `OSError` for a folder
+/// that cannot be listed, and otherwise the engine's own message, as a
 /// refusal.
-fn refused(error: &WalkError) -> ProbeOutcome {
-    ProbeOutcome::Refused(probe::chain(error))
+fn failed(error: &WalkError) -> ProbeOutcome {
+    match error {
+        WalkError::ListFolder { error: listed, .. } => ProbeOutcome::Raised {
+            exception: PythonException::of_os_error(listed),
+            text: error.to_string(),
+        },
+        error => ProbeOutcome::Refused(probe::chain(error)),
+    }
 }

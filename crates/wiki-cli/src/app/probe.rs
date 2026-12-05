@@ -132,6 +132,15 @@ enum PythonException {
     /// v1's `PageDecodeError`, which a read of a wiki's file raises for
     /// bytes that do not decode.
     PageDecodeError,
+    /// `PermissionError`, the `OSError` of a call the system does not
+    /// permit.
+    PermissionError,
+    /// `NotADirectoryError`, the `OSError` of a folder's call on a path
+    /// that is no folder.
+    NotADirectoryError,
+    /// `OSError` itself, for an error of the system that Python gives no
+    /// subclass of its own, such as a loop of links.
+    OSError,
 }
 
 impl PythonException {
@@ -144,6 +153,21 @@ impl PythonException {
             Self::ValueError => "ValueError",
             Self::JSONDecodeError => "JSONDecodeError",
             Self::PageDecodeError => "PageDecodeError",
+            Self::PermissionError => "PermissionError",
+            Self::NotADirectoryError => "NotADirectoryError",
+            Self::OSError => "OSError",
+        }
+    }
+
+    /// Returns the class Python gives the `OSError` of `error`, which it
+    /// picks by the error's number, for the errors a walk or a page's read
+    /// meets on a path that is there: a walk and the probe's read take a
+    /// path that is gone as no error.
+    fn of_os_error(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied => Self::PermissionError,
+            io::ErrorKind::NotADirectory => Self::NotADirectoryError,
+            _ => Self::OSError,
         }
     }
 }

@@ -2,6 +2,11 @@
 //! `_has_crlf` and `_current_text`): text as UTF-8 with every line end
 //! written as `\n`, and the bytes of a file only where a carriage return in
 //! them is asked about.
+//!
+//! A file is named by its path relative to the wiki's root, as v1's walk
+//! spells it: its names joined with `/`, with no empty name and no `.` or
+//! `..`. A message names the file so, and a plan's staged text is found
+//! under that spelling.
 
 use std::collections::HashMap;
 use std::fs;
