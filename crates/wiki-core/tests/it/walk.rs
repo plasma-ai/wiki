@@ -551,6 +551,10 @@ mod not_utf8 {
     use super::*;
 
     /// Writes `files`, each a path below the sandbox as bytes and its text.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn write(sandbox: &Sandbox, files: &[(&[u8], &str)]) -> TestResult {
         for (relative, text) in files {
             let path = sandbox.top.join(OsStr::from_bytes(relative));

@@ -287,6 +287,10 @@ mod not_utf8 {
     /// and the byte, and that a read a link leads to such a file resolves
     /// to it, as v1's does.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn a_name_a_link_leads_to_that_is_not_utf8() -> TestResult {
         let sandbox = Sandbox::new(&[])?;
         let folder = sandbox.root.join(OsStr::from_bytes(b"caf\xe9"));
