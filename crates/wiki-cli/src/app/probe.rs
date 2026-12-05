@@ -28,6 +28,7 @@ mod glob;
 mod notice;
 mod pytext;
 mod request;
+mod settings;
 mod yaml;
 
 /// The key that marks a value JSON has no form for, as the spec states: a
@@ -227,6 +228,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(yaml::ENTRIES)
         .chain(glob::ENTRIES)
         .chain(notice::ENTRIES)
+        .chain(settings::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints
@@ -237,6 +239,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(pytext::json::PATTERNS)
         .chain(cli::PATTERNS)
         .chain(glob::PATTERNS)
+        .chain(settings::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a

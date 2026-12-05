@@ -1130,6 +1130,29 @@ full-text table, so a binary whose C code does not work leaves none.
   `exclusion_verdict` by the pattern named for every path of the corpora.
   `STAR_RUN` and `SET_OPERATOR`, which v1's translation runs on a segment and on
   a class, are statics of the regex gateway, run once for each pattern.
+- **Settings are read one block at a time.** `wiki_core::settings::Settings`
+  reads `.wiki/settings.json` once and checks each block in a cell of its own
+  the first time it is read, as v1's cached policies do: which of two broken
+  blocks a command names turns on which it reads first, so a command reads a
+  cell at the point v1 reads the policy. `update`, `new`, `lint`, `map`,
+  `search` and `match` call `Settings::validate` before they resolve a scope,
+  walk, emit a notice or write, which reads every cell in the order
+  `docs/configuration.rst` lists them (naming, timestamp, map, titles, lint,
+  exclude, links); `init` runs it on its seed before its first write. `read`,
+  `config` and the merge driver never run it: each reads only the cells it uses,
+  so a page stays readable, the repair runnable and a merge settled under a
+  broken block elsewhere. `init`, `update`, `new` and `lint` say
+  `Settings::warnings` once a run, ahead of every other notice: `update`, `new`
+  and `lint` straight after the check, `init` once its file stands, and `new`
+  not again in the `update` it runs. The refusal of a link folder an alias leads
+  back into the wiki follows a path in the checkout, so it is `lint`'s and
+  `init`'s, not the check's. Every message is v1's but three refusals of input
+  v1 runs, each naming its key: a naming pattern outside the regex gateway's set
+  and a zone no folder of the search path holds a file of, which registry entry
+  D3 covers, and a format whose stamps the gateway cannot read back, which no
+  entry covers, since no drawn format and no corpus reaches it. The probe's
+  `settings` and `name_violation` hold the check, its warnings, each policy and
+  the naming rules to v1's on drawn settings files.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other

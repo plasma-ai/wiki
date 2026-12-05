@@ -28,12 +28,10 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::notice::Notice;
 use crate::run::Run;
+use crate::settings::SETTINGS;
 
 /// The control folder that declares a wiki's root.
 const WIKI_DIR: &str = ".wiki";
-
-/// The settings file whose presence declares a wiki's root.
-const SETTINGS: &str = ".wiki/settings.json";
 
 /// The index of every folder of a wiki.
 const INDEX: &str = "_index.md";

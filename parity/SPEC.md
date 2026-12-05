@@ -3461,6 +3461,39 @@ turns on something its arguments do not hold shows as a difference.
   empty or set; and the reason of a malformed frontmatter left out, which gives
   v1's default, or set.
 
+- **Settings.** v1's check of a wiki's settings stands behind two names, each of
+  which takes `data`, the bytes of a settings file as a list of integers. Each
+  side writes the bytes as the settings file of a wiki of its own, in a new
+  folder of the folder for temporary files, and removes it once read. `settings`
+  returns v1's warnings, each its key and its reason, and each policy as v1
+  holds it, once v1 has checked every block as a command that reads policy does
+  (`_validate_settings`, then `_warn_settings`): the naming policy's rules,
+  allowed and denied characters, pattern text, lengths, flag and reserved names,
+  each set sorted; the timestamp format and the key of its zone, null for UTC;
+  the map policy's desc limit, indent and ellipsis; the titles and lint flags;
+  the exclude patterns; and each link folder with the folder it names, `<root>`
+  for the wiki's resolved root. `name_violation` also takes `names`, and returns
+  the rule v1's `_name_violation` says each name breaks, or null. A check that
+  fails is v1's `ValueError` with its text. An engine may refuse a file whose
+  naming pattern or zone the judge calls outside the supported set
+  (`kind: settings`), and refuses a format whose pattern its regex engine does
+  not compile, which no drawn format reaches. A drawn file is now and then one
+  the reader refuses: a byte order mark, bytes that are not UTF-8, JSON that is
+  no object or broken, and each refusal of the strict reader. Otherwise it holds
+  up to three blocks in any order, now and then a block that is no object, each
+  with some of its keys in any order, a value now and then of the wrong kind
+  (any JSON value, among them values the error cuts at 80 characters), and now
+  and then a key no block reads or one that names no block. Its patterns are the
+  naming tests' and drawn ones, its formats drawn ones and ones each rule of a
+  format refuses, its zones keys of the database and odd keys, among them files
+  of the database that hold no zone, its exclude patterns drawn globs and ones
+  the check refuses or warns of, and its link folders climb up to 14 folders,
+  past the filesystem's root from a folder for temporary files, or are ones the
+  check refuses. The file of `name_violation` most often holds a naming block
+  alone, and its names are v1's tests', ones each rule refuses and drawn page
+  names, cut to the length a pattern's subject is where the file holds a
+  pattern.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of
@@ -3575,8 +3608,9 @@ turns on something its arguments do not hold shows as a difference.
   every test that made the call. A kind writes no such text of its own.
 
 - **Refusal.** `refused` is a difference, unless a parameter of the case is an
-  input of registry entry D3 (its kind says which: a pattern or a zone) and the
-  judge of the reference side calls the argument outside the supported set
+  input of registry entry D3 (its kind says which: a pattern, a zone or the
+  bytes of a settings file, whose naming pattern and zone the judge reads) and
+  the judge of the reference side calls the argument outside the supported set
   (Registry, Classifiers). Such a case is counted as `excused`. A pattern is
   judged under the flags of the case, which a parameter whose kind is judged as
   `flags` gives as letters. A zone file v1 refuses is no such refusal: an engine

@@ -13,6 +13,7 @@ mod path_error;
 pub mod root;
 mod run;
 pub mod search;
+pub mod settings;
 pub mod skill;
 
 pub use crate::context::Context;
