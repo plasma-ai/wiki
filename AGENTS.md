@@ -537,11 +537,12 @@ repository's to change, and it seeds two crates, `wiki-core` and `wiki-cli`.
 this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
-`on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `perturbation`,
-`suite`, `miri`, `nightly`, `differential`, `fuzz` and `issue` in `tests.yaml`;
-`contracts` and the build-id step of the `wheels` job in `build.yaml`; one block
-of entries after the template's in `clippy.toml`; its hooks and the top-level
-`exclude` in `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `parity-replay`,
+`parity-fixtures`, `perturbation`, `suite`, `miri`, `nightly`, `replay`,
+`differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and the build-id
+step of the `wheels` job in `build.yaml`; one block of entries after the
+template's in `clippy.toml`; its hooks and the top-level `exclude` in
+`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `needs` line of the `publish` job in `build.yaml`, which names
 `contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the
@@ -550,12 +551,12 @@ one: the `needs` line of the `publish` job in `build.yaml`, which names
 the seed renders after the core crate's line, so a table of more crates is
 sorted by name; and the stylesheet and icon-link settings of `docs/conf.py`. In
 `tests.yaml` each of the added jobs that runs on a pull request carries a guard
-that keeps it off the schedule and a dispatch, and the `nightly`, `differential`
-and `fuzz` jobs carry the opposite guard; no added job carries a YAML comment.
-The three other crates are the repository's own files. A seed file takes a
-change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. Wiki's own command line
-(below) changes these seed files besides: the module lists of `wiki-cli`'s
+that keeps it off the schedule and a dispatch, and the `nightly`, `replay`,
+`differential` and `fuzz` jobs carry the opposite guard; no added job carries a
+YAML comment. The three other crates are the repository's own files. A seed file
+takes a change only where no file of the repository's own can hold it, such as a
+`mod` line, an `#[expect]` or a field of the configuration. Wiki's own command
+line (below) changes these seed files besides: the module lists of `wiki-cli`'s
 `src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
 which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
 `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
@@ -1652,8 +1653,8 @@ the engine has one home in `parity/kinds.toml` (`parity/kinds.py`): a test whose
 replayed call shows the kind, or the perturbation. And a call that v1 runs on
 input outside the supported set is a finding unless the table drops its test
 under D3. A new v1 test or kind, and new input of a recorded call, therefore
-fails the `parity` job until the table or the list accounts for it. The inputs
-of a test that records no call are not judged.
+fails the `parity-replay` job until the table or the list accounts for it. The
+inputs of a test that records no call are not judged.
 
 `python -m parity fixtures` writes the fixture families (`parity/fixtures.py`)
 and runs each as a corpus: the stages of the matrix, then the family's own,
@@ -1734,11 +1735,17 @@ did on each merge: a run of v1 alone stores a merge that shows no difference and
 skips the ones the cache holds, and a run with an engine reads v1's part from
 it. An entry is keyed on the oracle's engine files, its constraints file, the
 interpreter, git, the merge, the instant and the path, so a release that changes
-no engine file keeps the cache. It is keyed on the harness files that make a
-pass and an entry too (`_SOURCES`): a change to one of them empties the cache,
-so fill it again with a run of v1 alone before the next gate with an engine, and
-add a module to the list when a pass comes to run through it. The runs that
-share a cache replay their merges in one folder, which `--at` names.
+no engine file keeps the cache. It is keyed on the harness's definitions that
+make a pass of v1 and an entry too: `parity/reach.py` walks what `_ROOTS` in
+`parity/merges.py` reach, short of what `_BEYOND` names, so a change to one of
+those definitions empties the cache and a change anywhere else in the harness
+keeps it. Fill it again with a run of v1 alone before the next gate with an
+engine. A definition a pass reaches only by a name built at run time or through
+a registry a decorator fills joins `_ROOTS`, and a stop joins `_BEYOND` with the
+reason it makes no entry. The sides a caller hands a root (`merges.run`,
+`__main__._merges`, `__main__._sides`) are not keyed: after a change to them,
+move the cache aside by hand. The runs that share a cache replay their merges in
+one folder, which `--at` names.
 
 `python -m parity gate` runs a gate (`parity/gate.py`): the layers of the
 harness on the corpora, one after the other, each step a harness command in a

@@ -7,12 +7,18 @@ each one again with v1's own driver and runs v1 on what the merge leaves.
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
+import multiprocessing
 import os
 import pathlib
+import queue
 import shutil
 import sys
+import threading
+import types
+from typing import Any, Optional
 
 import pytest
 
@@ -22,6 +28,7 @@ from parity import (
     compare,
     merges,
     oracle,
+    reach,
     replay,
     runner,
     selfcheck,
@@ -37,7 +44,8 @@ __all__ = [
     'test_entry_of_another_first_tree_is_reported',
     'test_workers_share_the_merges_of_a_long_history',
     'test_cache_follows_the_engine_files_and_not_the_version',
-    'test_cache_follows_the_harness_files_of_a_pass',
+    'test_cache_follows_the_harness_definitions_of_a_pass',
+    'test_fill_runs_only_harness_definitions_the_key_holds',
     'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_merges_command_replays_a_history',
@@ -494,29 +502,147 @@ def test_cache_follows_the_engine_files_and_not_the_version(
 
 
 @_needs_git
-def test_cache_follows_the_harness_files_of_a_pass(
+@pytest.mark.parametrize(
+    argnames=('item', 'change', 'moves'),
+    argvalues=[
+        # what a pass runs and records, and how it is compared and stored
+        ('merges._pass', 'statement', True),
+        ('merges._replay', 'statement', True),
+        ('side.run', 'statement', True),
+        ('runner._stage_report', 'statement', True),
+        ('compare.stage', 'statement', True),
+        ('manifest.scan', 'statement', True),
+        ('cache.view', 'statement', True),
+        ('matrix.Case', 'statement', True),
+        # the reference side: its program, how it is made and its hash seed
+        ('launcher.main', 'statement', True),
+        ('oracle.side', 'statement', True),
+        ('selfcheck._seeded', 'statement', True),
+        # what a name of a module outside the harness stands for, and how
+        # every statement of a module runs
+        ('merges.json', 'swap', True),
+        ('side.subprocess', 'swap', True),
+        ('merges', 'future', True),
+        # no change to what a definition does
+        ('merges._pass', 'comment', False),
+        ('merges._pass', 'docstring', False),
+        ('runner', 'definition', False),
+        ('merges', 'import', False),
+        ('matrix', 'import', False),
+        # what no pass of v1 runs, records or stores
+        ('merges.run', 'statement', False),
+        ('runner.run', 'statement', False),
+        ('classify.apply', 'statement', False),
+        ('judge.main', 'statement', False),
+        ('ported.load', 'statement', False),
+        ('ported.takes', 'statement', False),
+        ('perturb.run', 'statement', False),
+    ],
+)
+def test_cache_follows_the_harness_definitions_of_a_pass(
     engine: side.Side,
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    item: str,
+    change: str,
+    moves: bool,
 ) -> None:
-    """The cache key moves with a harness file that makes a pass, and with no other.
+    """The cache key moves with a definition that makes a pass of v1, and with no other.
 
-    How a side is run decides what a pass holds, so a change there leaves
-    no entry valid; the perturbation is no part of a merge replay.
+    A change to what a pass runs, how it records and compares the sides, or
+    what an entry holds leaves no entry valid. The rest of a module that
+    holds such a definition, the dealing of merges to workers, the matrix,
+    the classifiers and the perturbation are no part of an entry.
     """
     harness = tmp_path / 'parity'
     ignore = shutil.ignore_patterns('tests', '__pycache__')
     shutil.copytree(pathlib.Path(merges.__file__).parent, harness, ignore=ignore)
     monkeypatch.setattr(merges, '_HARNESS', harness)
     base = merges.stamp(oracle.load(), engine.name)
-    with open(harness / 'perturb.py', 'a', encoding='utf-8') as handle:
-        handle.write('# a change\n')
-    assert merges.stamp(oracle.load(), engine.name) == base
-    with open(harness / 'side.py', 'a', encoding='utf-8') as handle:
-        handle.write('# a change\n')
+    _change(harness, item, change)
     moved = merges.stamp(oracle.load(), engine.name)
-    assert moved.harness != base.harness
+    assert (moved.harness != base.harness) == moves
     assert dataclasses.replace(moved, harness=base.harness) == base
+
+
+@_needs_git
+def test_fill_runs_only_harness_definitions_the_key_holds(
+    history: runner.Corpus,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fill of the cache calls no definition of the harness that its key leaves out.
+
+    The key follows the names a definition spells, so this holds it to what
+    a fill runs: every definition called under a root, and under nothing
+    beyond the walk, is one the key holds. The worker runs in the test's
+    own process, where a profile of the calls sees it.
+    """
+    harness = pathlib.Path(merges.__file__).resolve().parent
+    roots = {_split(item) for item in merges._ROOTS}
+    beyond = {_split(item) for item in merges._BEYOND}
+    # run each worker in this process, at its start
+    context = types.SimpleNamespace(Queue=queue.Queue, Process=_InProcess)
+    monkeypatch.setattr(multiprocessing, 'get_context', lambda method: context)
+    # record each definition of the harness a root calls, on any thread
+    main = threading.get_ident()
+    called: set[tuple[str, str]] = set()
+    held: dict[types.CodeType, Optional[tuple[str, str]]] = {}
+
+    def definition(code: types.CodeType) -> Optional[tuple[str, str]]:
+        if code not in held:
+            held[code] = _definition(code, harness)
+        return held[code]
+
+    def profile(frame: types.FrameType, event: str, arg: Any) -> None:
+        found = definition(frame.f_code)
+        if (event != 'call') or (found is None):
+            return
+        # a thread a definition started goes on from the stack of this one
+        starts: list[Optional[types.FrameType]] = [frame]
+        if threading.get_ident() != main:
+            starts.append(sys._current_frames()[main])
+        under = False
+        for start in starts:
+            caller = start
+            while caller is not None:
+                above = definition(caller.f_code)
+                if above is not None:
+                    module, _ = above
+                    if {above, (module, '')} & beyond:
+                        return
+                under = under or (above in roots)
+                caller = caller.f_back
+        if under:
+            called.add(found)
+
+    sys.setprofile(profile)
+    threading.setprofile(profile)
+    try:
+        reference = oracle.side(oracle.load(), 'oracle')
+        (told,) = merges.histories([history])
+        plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+        sides = selfcheck._seeded(reference)
+        stamped = merges.stamp(oracle.load(), reference.name)
+        store = tmp_path / 'cache'
+        replayed = merges.run(
+            plan=plan,
+            merges=plan.merges,
+            sides=sides,
+            now=NOW,
+            store=store,
+            stamped=stamped,
+        )
+        done = list(replayed)
+    finally:
+        sys.setprofile(None)
+        threading.setprofile(None)
+    assert [item.error for item in done] == [None, None, None]
+    assert {_split('merges._replay'), _split('side.run')} <= called
+    keyed = {
+        _split(item) for item in reach.reached(merges._ROOTS, beyond=merges._BEYOND)
+    }
+    assert called - keyed == set()
 
 
 @_needs_git
@@ -667,9 +793,103 @@ def test_history_of_a_checkout_that_is_no_repository_is_refused(
 # ------ helper functions
 
 
+class _InProcess:
+    """A worker process that runs its target in the caller, when it starts."""
+
+    def __init__(
+        self: _InProcess,
+        target: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> None:
+        self.target = target
+        self.args = args
+        self.kwargs = kwargs
+
+    def start(self: _InProcess) -> None:
+        """Run the target to its end."""
+        self.target(*self.args, **self.kwargs)
+
+    def is_alive(self: _InProcess) -> bool:
+        """Return whether the target runs: never, once it was started."""
+        return False
+
+    def join(self: _InProcess) -> None:
+        """Return at once: the target ended when it was started."""
+
+
+def _split(item: str) -> tuple[str, str]:
+    """Return the module and the name of ``item``; no name for a whole module."""
+    module, _, name = item.partition('.')
+    return module, name
+
+
+def _definition(
+    code: types.CodeType,
+    harness: pathlib.Path,
+) -> Optional[tuple[str, str]]:
+    """Return the definition of the harness at ``harness`` that runs ``code``.
+
+    A function inside a definition runs as part of it, and the code of a
+    module's own statements runs as its body.
+    """
+    path = pathlib.Path(code.co_filename)
+    if path.parent != harness:
+        return None
+    name, *_ = code.co_qualname.split('.')
+    if name.startswith('<'):
+        name = '(body)'
+    return path.stem, name
+
+
 def _doctored(engine: side.Side, folder: pathlib.Path, text: str) -> side.Side:
     """Return ``engine`` behind the wrapper script ``text``, as the side ``doctored``."""
     script = folder / 'doctored.py'
     script.write_text(text, encoding='utf-8')
     argv = (sys.executable, '-P', f'{script}', *engine.argv)
     return dataclasses.replace(engine, name='doctored', argv=argv)
+
+
+def _change(harness: pathlib.Path, item: str, change: str) -> None:
+    """Make ``change`` to ``item`` in the copy of the harness at ``harness``.
+
+    A ``statement``, a ``comment`` or a ``docstring`` changes the
+    definition ``item`` (``<module>.<name>``) at the head of its body, and a
+    ``swap`` binds the name ``item`` imports to another module. A
+    ``definition`` or an ``import`` adds a new function or an unread import
+    to the end of the module ``item``, and ``future`` drops its import of
+    ``__future__``.
+    """
+    module, _, name = item.partition('.')
+    path = harness / f'{module}.py'
+    text = path.read_text(encoding='utf-8')
+    appended = {
+        'definition': '\n\ndef _added() -> None:\n    pass\n',
+        'import': '\nimport zipfile\n',
+    }
+    if change in appended:
+        path.write_text(f'{text}{appended[change]}', encoding='utf-8')
+        return
+    replaced = {
+        'swap': (f'\nimport {name}\n', f'\nimport {name}_ as {name}\n'),
+        'future': ('\nfrom __future__ import annotations\n', '\n'),
+    }
+    if change in replaced:
+        old, new = replaced[change]
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new), encoding='utf-8')
+        return
+    lines = text.splitlines(keepends=True)
+    (node,) = [
+        node
+        for node in ast.parse(text).body
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and (node.name == name)
+    ]
+    docstring, first, *_ = node.body
+    if change == 'docstring':
+        line = lines[docstring.lineno - 1]
+        lines[docstring.lineno - 1] = line.replace('"""', '"""A note. ', 1)
+    else:
+        added = {'statement': '_ = 0', 'comment': '# a note'}[change]
+        lines.insert(first.lineno - 1, f'{" " * first.col_offset}{added}\n')
+    path.write_text(''.join(lines), encoding='utf-8')
