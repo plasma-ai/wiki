@@ -502,7 +502,7 @@ fn a_repository_is_found_up_to_the_nearest_ceiling(
     let ceiling = ceiling.replace("{top}", &sandbox.top.to_string_lossy());
     let git = sandbox.git(&[("GIT_CEILING_DIRECTORIES", ceiling.as_str())]);
 
-    assert_eq!(git::in_repository(&sandbox.path(root), &git), found);
+    assert_eq!(git::in_repository(&git, &sandbox.path(root)), found);
     Ok(())
 }
 

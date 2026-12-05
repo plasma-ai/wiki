@@ -320,7 +320,7 @@ fn probe(
         // NOTE: A repository on disk that the probe cannot read is a broken
         // fence, not a tree with none, so only the absence of a repository
         // goes unreported.
-        return Ok(if in_repository(root, git) {
+        return Ok(if in_repository(git, root) {
             IgnoreProbe::Unavailable
         } else {
             IgnoreProbe::NoRepository
@@ -341,7 +341,7 @@ fn probe(
 /// The search stops where git's own discovery stops, below the nearest
 /// folder of `GIT_CEILING_DIRECTORIES` above the root, so a repository that
 /// the ceiling hides from git hides here too. `root` is resolved.
-pub fn in_repository(root: &Path, git: &Git) -> bool {
+pub fn in_repository(git: &Git, root: &Path) -> bool {
     // git checks the root itself whatever the ceiling.
     if root.join(".git").exists() {
         return true;
