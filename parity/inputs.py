@@ -1186,6 +1186,54 @@ _REGION_NAMES = ('no-lint', 'no-lint', 'no-lint', 'a-b', 'x')
 _REGION_SPOILED = 0.1
 _REGION_LEFT_OPEN = 0.1
 
+# the kinds of v1's notices, by the name `lint --json` gives each, with the
+# fields of its event in their order: a text, a count, a text the event may
+# leave unset (`optional`), or a text whose unset value is v1's own default
+# for it (`defaulted`)
+_NOTICE_FIELDS = {
+    'index_create': (('path', 'text'),),
+    'page_adopt': (('path', 'text'), ('title', 'optional')),
+    'restamp': (('path', 'text'),),
+    'link_add': (('path', 'text'), ('target', 'text'), ('label', 'text')),
+    'link_prune': (('path', 'text'), ('target', 'text'), ('label', 'text')),
+    'desc_overwrite': (
+        ('path', 'text'), ('target', 'text'), ('label', 'text'), ('page', 'optional'),
+    ),
+    'name_skip': (('path', 'text'), ('reason', 'text')),
+    'symlink_skip': (('path', 'text'), ('target', 'text'), ('label', 'text')),
+    'exclude_skip': (
+        ('path', 'text'), ('target', 'text'), ('label', 'text'), ('pattern', 'text'),
+    ),
+    'gitignore_skip': (('path', 'text'), ('target', 'text'), ('label', 'text')),
+    'git_fence_unavailable': (),
+    'path_untrackable': (
+        ('path', 'text'), ('source', 'text'), ('line', 'count'), ('pattern', 'text'),
+    ),
+    'merge_driver_unconfigured': (),
+    'page_merge_unmapped': (),
+    'write_skip': (('path', 'text'),),
+    'read_skip': (('path', 'text'),),
+    'frontmatter_malformed': (('path', 'text'), ('reason', 'defaulted')),
+    'index_truncated': (('path', 'text'),),
+    'index_markerless': (('path', 'text'),),
+    'settings_restore': (('path', 'text'),),
+    'settings_warning': (('path', 'text'), ('key', 'text'), ('reason', 'text')),
+    'cache_restore': (('path', 'text'),),
+    'desc_missing': (('path', 'text'),),
+    'desc_long': (('path', 'text'), ('length', 'count')),
+    'content_empty': (('path', 'text'),),
+    'crlf_notice': (('path', 'text'),),
+    'content_control_character': (
+        ('path', 'text'), ('line', 'count'), ('character', 'text'), ('count', 'count'),
+    ),
+    'link_stale': (('path', 'text'), ('target', 'text'), ('canonical', 'optional')),
+    'link_folder_missing': (('folder', 'text'),),
+    'resolver_notice': (('text', 'text'),),
+}  # fmt: skip
+# the counts a notice is given: those its line tests or names a limit by, and
+# the ends of what 64 bits hold
+_NOTICE_COUNTS = (0, 1, 2, 3, 499, 500, 501, 2**63 - 1, 2**64 - 1)
+
 
 @dataclasses.dataclass(frozen=True)
 class Kind:
@@ -2029,6 +2077,40 @@ def count(generator: random.Random, known: Sequence[Any]) -> int:
         edge = generator.choice((size, size * 999_950 // 1_000, size * 1_000))
         return max(0, edge + generator.randint(-2, 2))
     return generator.choice((0, 1, 999, 2**53 - 1, 2**53, 2**53 + 1, _LAST_COUNT))
+
+
+def notice_kind(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw a kind of v1's notices, by the name `lint --json` gives it."""
+    return generator.choice(sorted(_NOTICE_FIELDS))
+
+
+def notice_fields(
+    generator: random.Random,
+    known: Sequence[Any],
+    kind: str,
+) -> dict[str, Any]:
+    """Draw the fields of a notice of ``kind``, written beside it, in its event's order.
+
+    A text is any text, a line most often, and a count one of
+    :data:`_NOTICE_COUNTS` or a small one. A text the event may leave unset
+    is left out, ``None``, empty or a text; one with v1's default is left out
+    or a text. The fields are a mapping, in its marked form.
+    """
+    fields: dict[str, Any] = {}
+    for name, held in _NOTICE_FIELDS[kind]:
+        drawn = generator.random()
+        if held == 'count':
+            small = generator.randint(0, 99)
+            fields[name] = generator.choice(_NOTICE_COUNTS) if drawn < 0.5 else small
+        elif (held == 'optional') and (drawn < 0.45):
+            choice = generator.randrange(3)
+            if choice > 0:
+                fields[name] = None if choice == 1 else ''
+        elif (held == 'defaulted') and (drawn < 0.3):
+            continue
+        else:
+            fields[name] = _text(generator, (), breaks=(drawn < 0.2))
+    return _mapping(fields)
 
 
 def strict_json(generator: random.Random, known: Sequence[Any]) -> str:
@@ -3290,6 +3372,9 @@ ZONE = Kind(name='zone', draw=zone, judged='zone', zone_file=tzif.read)
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
 #: the bytes of a zone file, whole or with faults
 ZONE_DATA = Kind(name='zone data', draw=zone_data)
+#: a kind of v1's notices, and the fields of a notice of it, drawn beside it
+NOTICE_KIND = Kind(name='notice kind', draw=notice_kind)
+NOTICE_FIELDS = Kind(name='notice fields', draw=notice_fields, beside='kind')
 #: the two sequences of lines a diff compares: the first, and the second
 #: drawn beside it, most often a changed copy of it
 LINES = Kind(name='lines', draw=lines)
@@ -3557,6 +3642,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         kinds={'text': MARKDOWN}, draw=masks('text', (*_MASKED_BY, 'mask_comments'))
     ),
     'find_heading': {'text': MARKDOWN},
+    'notice': {'kind': NOTICE_KIND, 'fields': NOTICE_FIELDS},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3624,6 +3710,7 @@ UNPOOLED = frozenset({
     '_is_plain_safe',
     'yaml_resolve',
     'yaml_constructs',
+    'notice',
 })  # fmt: skip
 
 
@@ -5034,3 +5121,8 @@ def _index_rows(index: str) -> list[list[str]]:
 def _tuple(items: Sequence[Any]) -> dict[str, Any]:
     """Return ``items`` in the marked form of a tuple."""
     return {'~': 'tuple', 'items': list(items)}
+
+
+def _mapping(items: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``items`` in the marked form of a mapping, its pairs in order."""
+    return {'~': 'map', 'items': [[key, value] for key, value in items.items()]}

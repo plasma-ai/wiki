@@ -117,7 +117,10 @@ reason = "The Rust engine never runs Python."
 status = "approved"
 question = [2, 7]
 check = "test"
-tests = []
+tests = [
+    "wiki-core::it root::a_wiki_with_a_hook_is_refused_and_left_untouched",
+    "wiki-core::it root::only_a_hook_that_exists_refuses_its_wiki",
+]
 
 [D7]
 scope = """
@@ -176,3 +179,21 @@ status = "approved"
 question = [7]
 check = "test"
 tests = []
+
+[D12]
+scope = """
+A path that opens with another user's home, `~name`, is refused with \
+`Could not determine home directory.`, where v1 reads that user's home from \
+the user database. The user's own home, `~` or no `HOME`, matches v1.\
+"""
+reason = """
+A shell expands an unquoted `~name` itself, so only a quoted one or one in \
+`WIKI_CONFIG_DIR` reaches wiki. Looking another user up needs unsafe code, \
+another dependency or an outside program, each with its own tests on every \
+platform, for a path no command needs.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-core::it root::a_path_opens_with_the_home_and_needs_what_it_reads",
+]
