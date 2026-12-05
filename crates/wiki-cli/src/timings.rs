@@ -40,3 +40,51 @@ fn write(path: &Path, timings: &[Timing]) -> io::Result<()> {
     let mut file = OpenOptions::new().append(true).create(true).open(path)?;
     file.write_all(records.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Checks that each stage is written as one line, under its name, with
+    /// the arguments of a git child, and that a second run's lines follow the
+    /// first's.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the records are the binary's own text, which no rule of a wiki covers"
+    )]
+    fn each_stage_is_one_line_of_json() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("timings");
+        let wall = Duration::from_millis(1_500);
+        let stages = [
+            Stage::Walk,
+            Stage::Git {
+                args: vec!["status".to_owned()],
+            },
+            Stage::Read,
+            Stage::Rules,
+            Stage::Output,
+        ];
+        let timings: Vec<Timing> = stages
+            .into_iter()
+            .map(|stage| Timing { stage, wall })
+            .collect();
+        append(&path, &timings[..1]);
+        append(&path, &timings[1..]);
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            concat!(
+                "{\"seconds\":1.5,\"stage\":\"walk\"}\n",
+                "{\"args\":[\"status\"],\"seconds\":1.5,\"stage\":\"git\"}\n",
+                "{\"seconds\":1.5,\"stage\":\"read\"}\n",
+                "{\"seconds\":1.5,\"stage\":\"rules\"}\n",
+                "{\"seconds\":1.5,\"stage\":\"output\"}\n",
+            )
+        );
+        Ok(())
+    }
+}

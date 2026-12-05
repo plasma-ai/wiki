@@ -6,7 +6,8 @@ use std::num::NonZeroUsize;
 use crate::config::Config;
 
 /// The threads of the pool where `WIKI_THREADS` names no other count.
-const DEFAULT_THREADS: NonZeroUsize = NonZeroUsize::new(4).expect("four is not zero");
+const DEFAULT_THREADS: NonZeroUsize =
+    NonZeroUsize::new(4).expect("the default count should be positive");
 
 /// Builds the pool every parallel stage of the engine runs on, of the size
 /// `config`'s `WIKI_THREADS` names, or of [`DEFAULT_THREADS`].

@@ -1609,8 +1609,8 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
 /// Checks that the floor answers as v1's walk and reads do: the folders it
 /// reaches, the files a search reads, those with a block and those it cannot
 /// read, from the root, from a folder and from a folder that is not there;
-/// a root whose settings fail and a folder the walk cannot list answer as a
-/// walk does.
+/// a root whose settings fail, a folder the walk cannot list and a root that
+/// holds a NUL answer as a walk does.
 #[test]
 fn a_floor_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1660,6 +1660,15 @@ fn a_floor_answers_as_v1_does() -> TestResult {
     {"raised":"NotADirectoryError","text":"[Errno 20] Not a directory: '[ROOT]/work/w/a/page.md'"}
     {"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}
     "#);
+    let held = probe(
+        &sandbox,
+        &[r#"{"name": "floor", "args": {"root": "a\u0000b", "scope": ""}}"#],
+    )?;
+    assert!(
+        held.stdout
+            .starts_with(r#"{"invalid":"the tree of the request cannot be built"#),
+        "{held}"
+    );
     Ok(())
 }
 
