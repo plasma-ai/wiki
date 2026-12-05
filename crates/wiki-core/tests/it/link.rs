@@ -333,6 +333,52 @@ fn a_guests_fence_notice_is_the_hosts_once() -> TestResult {
     Ok(())
 }
 
+/// Checks that a question that needs a guest fails where the engine cannot
+/// go on: no home is found for the folders that are never a wiki's root, git
+/// is found and cannot be started for the guest's fence, or the run is
+/// asked to stop. The spelling fails with each, as v1 raises each but a
+/// guest's `ValueError` there.
+#[test_case("home"; "no home")]
+#[test_case("git"; "git cannot start")]
+#[test_case("interrupt"; "interrupted")]
+fn a_question_that_needs_a_guest_fails_where_the_run_cannot_go_on(fault: &str) -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let sandbox = Sandbox::with_manual()?;
+    let manual = sandbox.top.join("manual");
+    let made = git(None).run(&manual, &["init", "-q"], None, Context::new(&RUNNING))?;
+    assert!(made.is_some_and(|made| made.status.success()));
+    let unstartable = sandbox.top.join("bin");
+    fs::create_dir(&unstartable)?;
+    fs::write(unstartable.join("git"), "")?;
+    let root = sandbox.top.join("w");
+    let settings = Settings::new(root.clone(), Vec::new());
+    let git = git((fault == "git").then_some(unstartable.as_path()));
+    let places = Places {
+        cwd: Ok(&sandbox.top),
+        home: (fault != "home").then_some(sandbox.home.as_path()),
+        config_dir: None,
+    };
+    let links = Links::new(&root, settings.links()?, places, &[], &git);
+    let context = Context::new(if fault == "interrupt" {
+        &STOPPED
+    } else {
+        &RUNNING
+    });
+    let joined = link::joined(&root, "../manual/guides");
+    let mut notices = Vec::new();
+    let error = links
+        .external_spelling(&joined, context, &mut notices)
+        .err()
+        .map(|error| match error {
+            LinkWikiError::Home(_) => "home",
+            LinkWikiError::Walk(_) => "git",
+            LinkWikiError::Interrupted(_) => "interrupt",
+            LinkWikiError::Settings { .. } => "settings",
+        });
+    assert_eq!(error, Some(fault));
+    Ok(())
+}
+
 /// Checks the entry that would admit a target outside every link folder,
 /// as v1's `_outside_entry` names it: the folder above a file on the path,
 /// the target's folder where nothing is there, none for a folder an alias
