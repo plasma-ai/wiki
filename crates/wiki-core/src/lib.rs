@@ -17,6 +17,7 @@ pub mod link;
 pub mod lint;
 pub mod map;
 pub mod marker;
+pub mod matching;
 pub mod name;
 pub mod notice;
 pub mod parallel;

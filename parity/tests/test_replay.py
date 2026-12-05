@@ -510,10 +510,10 @@ _HOOKED = _UNDECLARED.replace(
     "    assert 'alpha page'",
 )
 
-# commands a registry entry is about, on wikis with no hook file: a pattern
-# that the library refuses, a settings file that `json` refuses, the skill
-# install, and the command that trusts; and a settings file v1 refuses in its
-# own words, which no entry is about
+# commands a registry entry is about, on wikis with no hook file: a pattern the
+# library refuses, a settings file `json` refuses, a pattern nested past any
+# parser's depth, the skill install and the command that trusts; and a
+# settings file v1 refuses in its own words, which no entry is about
 _CLI_ABOUT = """
 from .conftest import _wiki
 
@@ -536,6 +536,13 @@ def test_refused(tmp_path):
     assert _wiki(tmp_path, 'init', 'root', '--path', str(root)).returncode == 0
     (root / '.wiki' / 'settings.json').write_text('{"parity": NaN}', encoding='utf-8')
     assert _wiki(tmp_path, 'lint', '--path', str(root)).returncode == 2
+
+
+def test_nested(tmp_path):
+    root = str(tmp_path / 'w')
+    pattern = '(' * 3000 + 'a' + ')' * 3000
+    assert _wiki(tmp_path, 'init', 'root', '--path', root).returncode == 0
+    assert _wiki(tmp_path, 'match', pattern, '--path', root).returncode == 2
 
 
 def test_install(tmp_path):
@@ -1139,19 +1146,22 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     text, here a pattern ``re`` refuses and a settings file ``json``
     refuses, and not about the ``init`` before it. It is not about a
     settings file that ``json`` reads and v1 refuses in its own words,
-    so that row is not needed. The entry of the skill install is about
-    ``install``, the entry of hooked wikis about ``trust`` on a wiki with
-    no hook file, and the entry of the parser about a command line v1
-    answers with a usage error, and not about the ``init`` before it.
-    Under any other entry the same calls are about nothing, and each row
-    is not needed.
+    so that row is not needed. The entry of refused input is about a
+    ``match`` that v1 rejects for groups nested past any parser's depth,
+    and not about one whose pattern ``re`` refuses inside the set. The
+    entry of the skill install is about ``install``, the entry of hooked
+    wikis about ``trust`` on a wiki with no hook file, and the entry of
+    the parser about a command line v1 answers with a usage error, and
+    not about the ``init`` before it. Under any other entry the same
+    calls are about nothing, and each row is not needed.
     """
     recording = _record(tmp_path, engine, cli=_CLI_ABOUT, jobs=0)
     cli = 'tests/test_cli/test_commands.py'
-    library, malformed, refused, install, trust, usage = (
+    library, malformed, refused, nested, install, trust, usage = (
         f'{cli}::test_library',
         f'{cli}::test_malformed',
         f'{cli}::test_refused',
+        f'{cli}::test_nested',
         f'{cli}::test_install',
         f'{cli}::test_trust',
         f'{cli}::test_usage',
@@ -1161,6 +1171,7 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
         library: 'D1',
         malformed: 'D1',
         refused: 'D1',
+        nested: 'D3',
         install: 'D10',
         trust: 'D6',
         usage: 'D2',
@@ -1173,6 +1184,7 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     expected = [
         (library, 'match'),
         (malformed, 'lint'),
+        (nested, 'match'),
         (install, 'install'),
         (trust, 'trust'),
         (usage, 'map'),
@@ -1180,7 +1192,13 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     assert about == expected
     unneeded = replay.unneeded(explained, result.report)
     assert [finding.subject for finding in unneeded] == [refused]
-    explained = {library: 'D10', install: 'D6', trust: 'D1', usage: 'D6'}
+    explained = {
+        library: 'D3',
+        nested: 'D10',
+        install: 'D6',
+        trust: 'D1',
+        usage: 'D6',
+    }
     result = replay.run(recording, seeded, routed=explained, explained=explained)
     assert not any(row['about'] for row in result.report['calls'])
     unneeded = replay.unneeded(explained, result.report)

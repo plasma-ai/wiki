@@ -10,7 +10,6 @@ tests = [
     "tests/test_core/test_lint.py::test_lint_survives_index_deleted_mid_check",
     "tests/test_core/test_lint.py::test_lint_survives_page_deleted_before_crlf_probe",
     "tests/test_core/test_lint.py::test_lint_survives_page_deleted_mid_walk",
-    "tests/test_core/test_match.py::test_match_survives_page_deleted_mid_scan",
     "tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh",
     "tests/test_core/test_plan.py::test_update_preserves_concurrent_edit",
     "tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_walk",
@@ -63,6 +62,12 @@ tests = ["tests/test_core/test_plan.py::test_update_survives_root_replaced_after
 to = "rust"
 target = "crates/wiki-core/tests/it/plan_index.rs::update_survives_root_replaced_after_walk"
 reason = "The test swaps the root for a file or a link as the clock is read ahead of the plan, through a function it patches. The engine's test walks the tree, changes it, then plans it."
+
+[[route]]
+tests = ["tests/test_core/test_match.py::test_match_survives_page_deleted_mid_scan"]
+to = "rust"
+target = "crates/wiki-core/tests/it/matching.rs::match_survives_page_deleted_mid_scan"
+reason = "The test changes the tree between the walk that lists a page and the page's read, through a function it patches. The engine's test runs the walk and the search of a run in turn and changes the tree between the two."
 
 [[route]]
 tests = ["tests/test_core/test_map.py::test_map_survives_page_deleted_mid_count"]
@@ -246,6 +251,8 @@ reason = "The test holds the help page to click's layout, which opens with the u
 [[route]]
 tests = [
     "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[map-category]",
+    "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[match-lineno]",
+    "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[match-lines]",
     "tests/test_cli/test_wiki_commands.py::test_number_options_are_labeled_integer[map]",
     "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[decimal-point]",
     "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[empty]",
@@ -257,6 +264,15 @@ tests = [
 to = "dropped"
 cite = "D2"
 reason = "The test holds a usage error to click's frame or its message line (`No such option`, `Invalid value for`, the `Try` line), or a help page to click's layout of a value (`--depth INTEGER`). A second engine's parser answers in clap's words and layout, with exit 2 and an empty stdout, as D2 states. The argv table holds command lines of each shape on both sides."
+
+# a test holds the error of a pattern that a second engine refuses
+[[route]]
+tests = [
+    "tests/test_cli/test_wiki_commands.py::test_match_invalid_regex_reports_error[nesting]",
+]
+to = "dropped"
+cite = "D3"
+reason = "The test holds the error of a pattern nested past the interpreter's stack, which v1 reports as an invalid pattern. Groups nested more than 100 deep are outside the supported set whatever `re` makes of them, and a second engine refuses the pattern in its own line, with exit 2 and an empty stdout, as D3 states."
 
 # a test's command copies files over the copies it made before
 [[route]]

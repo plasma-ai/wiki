@@ -9,6 +9,7 @@
 //! request's run does not draw: the patterns the backtracking engine would
 //! rewrite.
 
+use std::convert::Infallible;
 use std::error::Error as _;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -34,6 +35,14 @@ use crate::support::TestResult;
 static HEADING: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"^(#+) +\b(\w+)$", Flags::default()).expect("the pattern should compile")
 });
+
+/// A pattern the backtracking engine takes time exponential in the length
+/// of a run of `a` to answer no for.
+const STUCK: &str = r"(\w+\s?)+(?<!\w)$";
+
+/// The length of a run of `a` that [`STUCK`] takes more than one round
+/// over.
+const STUCK_RUN: usize = 18;
 
 /// A text Python's `re` rejects, with the message and the place, in code
 /// points, that CPython 3.14 gives.
@@ -903,6 +912,27 @@ fn the_line_filter_answers_where_the_pattern_alone_runs_out(
     let line = round.repeat(1_000_000) + end;
     assert_eq!(search.pattern().try_is_match(&line).ok(), alone);
     assert_eq!(search.try_is_match(&line).ok(), filtered);
+    Ok(())
+}
+
+/// Checks that a search the backtracking engine takes long over calls its
+/// caller's check between rounds and answers as one search does, and that a
+/// check that fails ends it: the filter keeps a run of `a`, and the pattern
+/// tries each way to split the run before the look-behind fails.
+#[test]
+fn a_long_search_of_a_line_calls_the_check_between_rounds() -> TestResult {
+    let search = LineSearch::new(Pattern::new(STUCK, Flags::default())?);
+    let line = "a".repeat(STUCK_RUN);
+    let mut checks = 0;
+    let found = search.try_is_match_checking(&line, || {
+        checks += 1;
+        Ok::<(), Infallible>(())
+    });
+    assert!(matches!(found, Ok(Ok(false))), "{found:?}");
+    assert!(checks > 0);
+    let endless = "a".repeat(40);
+    let stopped = search.try_is_match_checking(&endless, || Err("stopped"));
+    assert!(matches!(stopped, Err("stopped")), "{stopped:?}");
     Ok(())
 }
 
