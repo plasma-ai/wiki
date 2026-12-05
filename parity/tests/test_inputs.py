@@ -1069,15 +1069,12 @@ def test_names_are_drawn_from_the_tree_on_disk_and_changed_as_typed(
     }
     for change, holds in changes.items():
         assert any(holds(name) for name in names), change
-    paths = {
-        probe._drawn(generator, inputs.PARAMETERS['path_to_name'], known, {})['path']
-        for _ in range(_DRAWS)
-    }
+    kinds = inputs.PARAMETERS['path_to_name']
+    paths = {probe._drawn(generator, kinds, known, {})['path'] for _ in range(_DRAWS)}
     assert paths == entries | {''}
-    targets = [
-        probe._drawn(generator, inputs.PARAMETERS['target_page'], known, {})['target']
-        for _ in range(_DRAWS)
-    ]
+    kinds = inputs.PARAMETERS['target_page']
+    drawn = [probe._drawn(generator, kinds, known, {}) for _ in range(_DRAWS)]
+    targets = [args['target'] for args in drawn]
     assert targets.count('team/eng/oncall') > targets.count('team/eng/oncall.md')
 
 
