@@ -785,7 +785,7 @@ def pools(
     """Read the pools of the corpora: blocks, indexes, pages if asked, trees, and roots if asked.
 
     Each corpus is snapshotted and read from the snapshot, which is removed
-    once the pools hold its values, unless the pool of roots names it. A pool holds a value for every Markdown
+    once the pools hold its values. A pool holds a value for every Markdown
     file below the wiki root that is UTF-8 text, outside the folders whose
     names open with a dot: the frontmatter block the reference side cuts
     from the file, where it cuts one, the whole text of an index, and with
@@ -796,7 +796,8 @@ def pools(
     ``patterns`` and ``paths``. With ``roots`` the pool of roots holds the
     wiki's root in the snapshot beside the root itself, each folder of the
     first level below it and a folder that is not there, each a JSON text
-    of ``root`` and ``scope``, and the snapshot is the caller's to remove.
+    of ``root`` and ``scope``, and the snapshot is kept, for the caller to
+    remove.
 
     Args:
         corpora: The corpora.
@@ -1056,14 +1057,17 @@ def run(
     )
     findings.update(found)
     pooled = any(kind.pool for kinds in drawn.values() for kind in kinds.values())
-    rooted = any(
-        kind.pool == inputs.ROOTS for kinds in drawn.values() for kind in kinds.values()
-    )
+    taken = {kind.pool for kinds in drawn.values() for kind in kinds.values()}
+    rooted = inputs.ROOTS in taken
     held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
     counts: dict[str, dict[str, int]] = {}
     if corpora and pooled:
         held, counts = pools(
-            corpora, expecting, work=work / 'corpora', pages=pages, roots=rooted
+            corpora=corpora,
+            reference=expecting,
+            work=work / 'corpora',
+            pages=pages,
+            roots=rooted,
         )
     # a function that walks a tree walks each fixture family's whole, from
     # every folder of it, besides the corpora's
@@ -1145,9 +1149,9 @@ def run(
             stream = itertools.chain(
                 recorded.get(name, ()),
                 _generated(
-                    name,
-                    kinds,
-                    seeds,
+                    name=name,
+                    kinds=kinds,
+                    known=seeds,
                     count=drawn_count,
                     seed=seed,
                     reference=expecting,
@@ -2012,7 +2016,10 @@ def _trees(corpus: Corpus, root: pathlib.Path) -> tuple[list[tuple[str, str]], i
 
 
 def _roots(
-    label: str, root: pathlib.Path, *, levels: Optional[int]
+    label: str,
+    root: pathlib.Path,
+    *,
+    levels: Optional[int],
 ) -> list[tuple[str, str]]:
     """Return the values of the pool of roots at ``root``: its absolute path beside each folder a walk starts from.
 
@@ -2028,12 +2035,12 @@ def _roots(
     for folder, folders, _ in os.walk(absolute):
         below = pathlib.Path(folder).relative_to(absolute)
         reached = (levels is None) or (len(below.parts) < levels)
-        folders[:] = sorted(
-            name
-            for name in folders
-            if reached
-            and not (name.startswith('.') or os.path.islink(os.path.join(folder, name)))
-        )
+        entered = []
+        for name in folders:
+            linked = os.path.islink(os.path.join(folder, name))
+            if reached and not (name.startswith('.') or linked):
+                entered.append(name)
+        folders[:] = sorted(entered)
         for name in folders:
             scope = (below / name).as_posix()
             if inputs.held(scope):

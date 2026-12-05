@@ -3,6 +3,7 @@
 use std::fs;
 use std::fs::File;
 use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
 
 use insta::assert_snapshot;
 
@@ -1570,6 +1571,8 @@ fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
 #[test]
 fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    fs::write(sandbox.work().join(".gitignore"), "*.log\n")?;
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;
     fs::create_dir_all(root.join("a"))?;
@@ -1578,7 +1581,7 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
         root.join(".wiki/settings.json"),
         r#"{"exclude": {"patterns": ["skip"]}}"#,
     )?;
-    for page in ["_index.md", "a/p.md", "a-b.md", "skip/q.md"] {
+    for page in ["_index.md", "a/p.md", "a-b.md", "skip/q.md", "run.log"] {
         fs::write(root.join(page), "")?;
     }
     unix::fs::symlink("a/p.md", root.join("link.md"))?;
@@ -1593,12 +1596,54 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
     requests.push(r#"{"name": "page_text", "args": {"data": [104, 105, 13, 10]}}"#);
     requests.push(r#"{"name": "page_text", "args": {"data": [104, 255]}}"#);
     assert_snapshot!(probe(&sandbox, &requests)?, @r#"
-    {"returned":[[["",true,["a"],["a-b.md"]],["a",false,[],["a/p.md"]]],[[".wiki","dot",null],["_index.md","index",null],["link.md","link",null],["skip","pattern","skip"]],[],[]]}
-    {"returned":[[["a",false,[],["a/p.md"]]],[],[],[]]}
-    {"returned":[[],[],[],[]]}
+    {"returned":[[["",true,["a"],["a-b.md"]],["a",false,[],["a/p.md"]]],[[".wiki","dot",null],["_index.md","index",null],["link.md","link",null],["run.log","gitignore",null],["skip","pattern","skip"]],["run.log"],[]]}
+    {"returned":[[["a",false,[],["a/p.md"]]],[],["run.log"],[]]}
+    {"returned":[[],[],["run.log"],[]]}
     {"returned":["hi\n",true]}
     {"raised":"PageDecodeError","text":"page.md: not valid UTF-8 at byte 1; re-save the file as UTF-8"}
     "#);
+    Ok(())
+}
+
+/// Checks the walk's answers that are no walk: a root whose settings fail
+/// is v1's `ValueError`, a root that holds a NUL is no request, and a
+/// folder the walk cannot list is the engine's refusal, with Python's words
+/// and the sandbox's root written as `[ROOT]`.
+#[test]
+fn a_walk_that_cannot_run_answers_why() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let broken = sandbox.work().join("broken");
+    fs::create_dir_all(broken.join(".wiki"))?;
+    fs::write(broken.join(".wiki/settings.json"), r#"{"exclude": 1}"#)?;
+    fs::write(broken.join("page.md"), "")?;
+    let locked = sandbox.work().join("locked");
+    fs::create_dir_all(locked.join("shut"))?;
+    fs::set_permissions(locked.join("shut"), fs::Permissions::from_mode(0o000))?;
+    let requests: Vec<String> = [
+        broken.to_string_lossy(),
+        "a\\u0000b".into(),
+        locked.to_string_lossy(),
+    ]
+    .iter()
+    .map(|root| format!(r#"{{"name": "walk", "args": {{"root": "{root}", "scope": ""}}}}"#))
+    .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let answered = probe(&sandbox, &requests);
+    fs::set_permissions(locked.join("shut"), fs::Permissions::from_mode(0o755))?;
+    let answered = answered?.stdout;
+    let lines: Vec<&str> = answered.split('\n').collect();
+    assert_eq!(
+        lines[0],
+        r#"{"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}"#
+    );
+    assert!(
+        lines[1].starts_with(r#"{"invalid":"the tree of the request cannot be built"#),
+        "{answered}"
+    );
+    assert_eq!(
+        lines[2],
+        r#"{"refused":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}"#
+    );
     Ok(())
 }
 

@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -322,6 +323,35 @@ fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> Test
     Ok(())
 }
 
+/// Checks that an entry that is neither a folder nor a file, such as a
+/// socket, is no part of the walk, as v1's walk passes it by, and that a
+/// git found but not run fails the walk where an entry needs the fence.
+#[test]
+fn a_socket_is_passed_by_and_a_git_that_cannot_run_fails_the_walk() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/page.md", "")])?;
+    let root = sandbox.top.join("w");
+    let _socket = UnixListener::bind(root.join("socket"))?;
+    let (walked, notices) = walk(&root, &[], "", &git());
+    assert_eq!(
+        walked?,
+        Tree {
+            folders: vec![folder("", false, &[], &["page.md"])],
+            excluded: Vec::new(),
+        }
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+
+    let bin = sandbox.top.join("bin");
+    fs::create_dir(&bin)?;
+    fs::write(bin.join("git"), "")?;
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
+    let unrunnable = Git::new([(OsString::from("PATH"), bin.into_os_string())]);
+    let (refused, _) = walk(&root, &[], "", &unrunnable);
+    assert!(matches!(refused, Err(WalkError::Git(_))), "{refused:?}");
+    Ok(())
+}
+
 /// Checks that a run asked to stop ends the walk before it lists a folder.
 #[test]
 fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
@@ -375,6 +405,10 @@ fn a_read_gives_text_as_v1_reads_it() -> TestResult {
         read::current_text(root, "a/crlf.md", Some(&overlay))?,
         Some("one\ntwo\nthree\n".to_owned())
     );
+    assert!(matches!(
+        read::has_crlf(root, "a"),
+        Err(ReadError::Os { .. })
+    ));
     assert_eq!(
         read::read_text(root, "a").map_err(|error| error.to_string()),
         Err(format!(

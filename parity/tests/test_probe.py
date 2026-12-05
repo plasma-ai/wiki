@@ -1952,8 +1952,9 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
     A file below a folder whose name opens with a dot is not read, and
     neither is a link. A file with no block gives none, and a file that is
     no UTF-8 text is counted and gives nothing. The pools of pages and of
-    roots are empty unless the run asks for them. The pool of trees puts the wiki's exclude
-    patterns beside every path below its root, in the order of a walk.
+    roots are empty unless the run asks for them. The pool of trees puts the
+    wiki's exclude patterns beside every path below its root, in the order
+    of a walk.
     """
     reference = probe.Probe(
         engine,
@@ -2094,9 +2095,9 @@ def test_a_walk_is_put_to_every_root_of_its_pool_alone(
     asked = {'name': 'walk', 'args': {'root': f'{root}', 'scope': 'folder'}}
     log = tmp_path / 'requests.jsonl'
     second = _engine(
-        tmp_path,
-        engine,
-        named,
+        tmp_path=tmp_path,
+        reference=engine,
+        named=named,
         listed=list(parameters),
         edits=[(asked, {'returned': []})],
         log=log,
@@ -2120,11 +2121,9 @@ def test_a_walk_is_put_to_every_root_of_its_pool_alone(
     assert tally[probe.CORPUS] == len(requests)
     scopes = {request['scope'] for request in requests if request['root'] == f'{root}'}
     assert scopes == {'', 'folder', 'no such folder'}
-    families = {
-        pathlib.Path(request['root']).relative_to(work / 'families').parts[0]
-        for request in requests
-        if request['root'] != f'{root}'
-    }
+    below = work / 'families'
+    roots = {request['root'] for request in requests} - {f'{root}'}
+    families = {pathlib.Path(path).relative_to(below).parts[0] for path in roots}
     assert {'names', 'nested', 'plain'} <= families
     assert not (work / 'families').exists()
     assert not (work / 'corpora').exists()
