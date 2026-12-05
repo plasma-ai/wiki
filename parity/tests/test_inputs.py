@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from parity import formatmap, inputs, judge, probe, tzif
+from parity import formatmap, inputs, judge, kinds, probe, tzif
 
 __all__ = [
     'test_one_seed_draws_one_sequence',
@@ -85,6 +85,7 @@ __all__ = [
     'test_index_is_cut_into_its_lines_body_descriptions_and_rows',
     'test_markdown_meets_what_the_masks_and_the_scans_tell_apart',
     'test_unmasked_text_keeps_the_lines_of_its_masked_one',
+    'test_notices_are_of_every_kind_with_the_fields_of_their_kind',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -1918,3 +1919,33 @@ def test_unmasked_text_keeps_the_lines_of_its_masked_one() -> None:
     for value in drawn:
         for raw, line in zip(value.split('\n'), lines, strict=False):
             assert raw.endswith(line) or not line.strip(), (raw, line)
+
+
+def test_notices_are_of_every_kind_with_the_fields_of_their_kind() -> None:
+    """A drawn notice is of a kind the kind list names, with the fields of its kind.
+
+    Every kind is drawn, the resolver's among them. A notice holds every
+    field of its event in the event's order, but for an optional one, which
+    is now set, now empty, ``None`` or left out, and a reason with v1's
+    default, which is now left out.
+    """
+    generator = random.Random('0/f')
+    row = inputs.PARAMETERS['notice']
+    known = {'kind': [], 'fields': []}
+    drawn = [probe._drawn(generator, row, known, {}) for _ in range(_DRAWS)]
+    expected = {*kinds.load()['notices'], 'resolver_notice'}
+    assert {case['kind'] for case in drawn} == expected
+    held: dict[str, set[str]] = collections.defaultdict(set)
+    for case in drawn:
+        fields = case['fields']
+        assert fields['~'] == 'map'
+        names = [name for name, _ in fields['items']]
+        stated = [name for name, _ in inputs._NOTICE_FIELDS[case['kind']]]
+        assert names == [name for name in stated if name in names]
+        for name, value in fields['items']:
+            held[name].add('empty' if value == '' else type(value).__name__)
+        for name in set(stated) - set(names):
+            held[name].add('missing')
+    assert held['title'] == {'str', 'empty', 'NoneType', 'missing'}
+    assert held['reason'] >= {'str', 'missing'}
+    assert held['count'] == {'int'}

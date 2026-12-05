@@ -97,7 +97,7 @@ fn json_dumps(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
 
 /// Returns `value` in the form of an answer, as the reference side writes a
 /// value: a `dict` as an object of [`TAG`] and its pairs as `items`.
-fn answered(value: json::Value) -> json::Value {
+pub(in crate::app::probe) fn answered(value: json::Value) -> json::Value {
     match value {
         json::Value::List(items) => json::Value::List(items.into_iter().map(answered).collect()),
         json::Value::Dict(pairs) => {

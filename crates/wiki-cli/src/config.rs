@@ -39,8 +39,16 @@ const DAY: i64 = 86_400;
 /// The environment, read once at startup.
 #[derive(Debug)]
 pub(crate) struct Config {
-    /// The user's home directory, when `HOME` names one.
+    /// The user's home directory, when `HOME` names one, which `install`
+    /// reads.
     pub(crate) home: Option<PathBuf>,
+    /// The user's home directory as Python's `expanduser` reads `~`, which
+    /// the resolution of a wiki's root reads: `HOME`, even empty, or the
+    /// user's entry in the user database where `HOME` is not set.
+    pub(crate) user_home: Option<PathBuf>,
+    /// The user's config home, when `WIKI_CONFIG_DIR` names one in place of
+    /// `.wiki` in the home directory.
+    pub(crate) config_dir: Option<PathBuf>,
     /// The file the identity record is appended to, when `WIKI_TRACE` names
     /// one.
     pub(crate) trace: Option<PathBuf>,
@@ -70,6 +78,13 @@ impl Config {
         Self {
             home: env::var_os("HOME")
                 .filter(|home| !home.is_empty())
+                .map(PathBuf::from),
+            // NOTE: On Unix, std reads `HOME` as Python does, and falls back
+            // to `getpwuid_r` for the user's own entry as Python falls back
+            // to `pwd.getpwuid`.
+            user_home: env::home_dir(),
+            config_dir: env::var_os("WIKI_CONFIG_DIR")
+                .filter(|config_dir| !config_dir.is_empty())
                 .map(PathBuf::from),
             trace: env::var_os("WIKI_TRACE")
                 .filter(|trace| !trace.is_empty())

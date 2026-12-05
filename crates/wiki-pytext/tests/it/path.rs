@@ -191,6 +191,36 @@ fn a_link_to_a_target_that_is_not_utf8_resolves_to_its_bytes() -> TestResult {
     Ok(())
 }
 
+/// Checks that a path is written as Python writes its `str` on stderr and
+/// in a `repr`: each byte that does not decode is the surrogate
+/// `os.fsdecode` reads it as, a cut sequence and an encoded surrogate
+/// among them.
+#[test]
+fn a_path_that_is_not_utf8_is_written_as_python_writes_it() {
+    for (bytes, printed, repr) in [
+        (&b"/a/b\xc3\xa9"[..], "/a/b\u{e9}", "'/a/b\u{e9}'"),
+        (
+            b"/a/\xffb\xc3\xa9",
+            "/a/\\udcffb\u{e9}",
+            "'/a/\\udcffb\u{e9}'",
+        ),
+        (b"x\xe2\x82y", r"x\udce2\udc82y", r"'x\udce2\udc82y'"),
+        (b"it's\x80", r"it's\udc80", r#""it's\udc80""#),
+        (
+            b"\xed\xa0\x80",
+            r"\udced\udca0\udc80",
+            r"'\udced\udca0\udc80'",
+        ),
+    ] {
+        let path = Path::new(OsStr::from_bytes(bytes));
+        assert_eq!(
+            (path::py_display(path), path::py_repr(path)),
+            (printed.to_owned(), repr.to_owned()),
+            "{bytes:?}"
+        );
+    }
+}
+
 /// Checks that a relative path is read from the working folder it is given,
 /// links and all.
 #[test]

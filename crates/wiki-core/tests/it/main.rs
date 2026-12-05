@@ -4,6 +4,8 @@
 
 mod asset;
 mod glob;
+mod notice;
+mod root;
 mod search;
 mod skill;
 mod support;

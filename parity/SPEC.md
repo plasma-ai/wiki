@@ -3448,6 +3448,19 @@ turns on something its arguments do not hold shows as a difference.
   wildcard, now and then one listed twice, or some of the patterns a corpus
   lists, and its paths fill them or are paths a corpus holds.
 
+- **Notices.** v1's events stand behind `notice`, which takes `kind`, the name
+  `lint --json` gives a kind of notice, and `fields`, a mapping of the event's
+  fields, and returns a tuple of the event's description, the note `lint --json`
+  writes for it and the name of the level v1 logs it at: the default of the
+  kind's hook, or the event's own where it has no hook, as the resolver's notice
+  has none. The reference side makes the event of the kind's class with the
+  fields and writes its note with v1's own writer of the document. A kind is
+  drawn from all of v1's, and its fields beside it, in the order of the event: a
+  text of any characters; a count that is small, at an edge that v1's line tests
+  or names, or as large as 64 bits hold; an optional text left out, `None`,
+  empty or set; and the reason of a malformed frontmatter left out, which gives
+  v1's default, or set.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::app::probe::MAP;
 use crate::app::probe::TAG;
 use crate::app::probe::TUPLE;
 
@@ -260,6 +261,34 @@ impl<'a> Arguments<'a> {
         lists.ok_or(InvalidRequestError::WrongType {
             name,
             expected: "a list of lists of strings",
+        })
+    }
+
+    /// Returns the argument of the parameter `name`, a mapping of texts to
+    /// values, which a request gives in the marked form of a mapping: its
+    /// pairs, in their order.
+    pub(super) fn mapping(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Vec<(&'a str, &'a Value)>, InvalidRequestError> {
+        let pairs = match self.argument(name)? {
+            Value::Object(mapping) if mapping.get(TAG).and_then(Value::as_str) == Some(MAP) => {
+                match mapping.get("items") {
+                    Some(Value::Array(items)) if mapping.len() == 2 => items
+                        .iter()
+                        .map(|item| match item.as_array()?.as_slice() {
+                            [Value::String(key), value] => Some((key.as_str(), value)),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        pairs.ok_or(InvalidRequestError::WrongType {
+            name,
+            expected: "a mapping of strings",
         })
     }
 

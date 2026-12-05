@@ -25,6 +25,7 @@ use crate::config::Config;
 mod cli;
 mod format;
 mod glob;
+mod notice;
 mod pytext;
 mod request;
 mod yaml;
@@ -35,6 +36,9 @@ const TAG: &str = "~";
 
 /// The mark of a tuple.
 const TUPLE: &str = "tuple";
+
+/// The mark of a mapping.
+const MAP: &str = "map";
 
 /// Answer for single functions of the engine, for a differential harness
 ///
@@ -222,6 +226,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::path::ENTRIES)
         .chain(yaml::ENTRIES)
         .chain(glob::ENTRIES)
+        .chain(notice::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints
