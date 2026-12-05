@@ -8,35 +8,27 @@ use crate::glob::Segments;
 
 /// The `exclude.patterns` of a wiki's settings, ready to test a path with.
 ///
-/// It holds each pattern with its glob in the order the settings list them,
-/// as v1's `_exclude_policy` does, and the three lookups v1's
-/// `_exclude_lookup` builds from them: the anchored patterns that hold no
-/// wildcard by their text, the floating ones by their name, and the patterns
-/// that hold a wildcard with their places in the list. A text listed twice
-/// keeps its first place. The patterns are taken as given; the settings
+/// It holds each pattern in the order the settings list them, as v1's
+/// `_exclude_policy` does, and the three lookups v1's `_exclude_lookup`
+/// builds from them: the anchored patterns that hold no wildcard by their
+/// text, the floating ones by their name, and the patterns that hold a
+/// wildcard with their places in the list and their globs. A text listed
+/// twice keeps its first place. The patterns are taken as given; the settings
 /// check refuses the ones v1 refuses before they reach it.
 #[derive(Debug, Clone)]
 pub struct Exclusions {
-    /// Each pattern as written, with its glob, in the order of the list.
-    exclusions: Vec<Exclusion>,
+    /// Each pattern as written, which a message names, in the order of the
+    /// list.
+    patterns: Vec<String>,
     /// The place of each anchored pattern that holds no wildcard, by its
     /// text.
     anchored: HashMap<String, usize>,
     /// The place of each floating pattern that holds no wildcard, by its
     /// name.
     floating: HashMap<String, usize>,
-    /// The place of each pattern that holds a wildcard, in the order of the
-    /// list.
-    wildcards: Vec<usize>,
-}
-
-/// One pattern of the list.
-#[derive(Debug, Clone)]
-struct Exclusion {
-    /// The pattern as written, which a message names.
-    pattern: String,
-    /// What it matches.
-    glob: Glob,
+    /// The place and the glob of each pattern that holds a wildcard, in the
+    /// order of the list.
+    wildcards: Vec<(usize, Glob)>,
 }
 
 impl Exclusions {
@@ -47,7 +39,7 @@ impl Exclusions {
         let mut wildcards = Vec::new();
         for (place, pattern) in patterns.iter().enumerate() {
             match glob::literal(pattern) {
-                None => wildcards.push(place),
+                None => wildcards.push((place, glob::translate(pattern))),
                 Some(literal) if literal.floating => {
                     floating.entry(literal.text.to_owned()).or_insert(place);
                 }
@@ -56,15 +48,8 @@ impl Exclusions {
                 }
             }
         }
-        let exclusions = patterns
-            .into_iter()
-            .map(|pattern| Exclusion {
-                glob: glob::translate(&pattern),
-                pattern,
-            })
-            .collect();
         Self {
-            exclusions,
+            patterns,
             anchored,
             floating,
             wildcards,
@@ -79,10 +64,10 @@ impl Exclusions {
     /// root, and never on the root, whose path is empty. Where several
     /// patterns match, the first in the list is the one named.
     pub fn excluded_by(&self, relative: &str) -> Option<&str> {
-        if self.exclusions.is_empty() {
+        if self.patterns.is_empty() {
             return None;
         }
-        let mut first = self.exclusions.len();
+        let mut first = self.patterns.len();
         let mut candidate = relative;
         while !candidate.is_empty() {
             if let Some(&place) = self.anchored.get(candidate) {
@@ -105,16 +90,14 @@ impl Exclusions {
         // Only a pattern listed before the first one looked up can be named
         // in its place.
         let mut segments = Segments::new(relative);
-        for &place in &self.wildcards {
-            if place > first {
+        for (place, glob) in &self.wildcards {
+            if *place > first {
                 break;
             }
-            if self.exclusions[place].glob.is_match_within(&mut segments) {
-                return Some(&self.exclusions[place].pattern);
+            if glob.is_match_within(&mut segments) {
+                return Some(&self.patterns[*place]);
             }
         }
-        self.exclusions
-            .get(first)
-            .map(|exclusion| exclusion.pattern.as_str())
+        self.patterns.get(first).map(String::as_str)
     }
 }
