@@ -30,6 +30,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
+use std::sync::Arc;
 
 use wiki_pytext::codec;
 use wiki_pytext::path;
@@ -197,8 +198,9 @@ pub struct Listing<'a> {
     /// What each folder listed so far holds, by its path relative to the
     /// root, as bytes.
     folders: HashMap<Vec<u8>, Listed>,
-    /// The paths the fence holds, once git is asked.
-    fence: Option<HashSet<Vec<u8>>>,
+    /// The paths the fence holds, once git is asked, which another listing
+    /// of the same wiki may share.
+    fence: Option<Arc<HashSet<Vec<u8>>>>,
 }
 
 /// Where a listing reads a wiki's exclude patterns from.
@@ -267,9 +269,22 @@ impl<'a> Listing<'a> {
         }
     }
 
+    /// Returns the listing with `fence`, the fence an earlier listing of the
+    /// same wiki drew, where there is one, so git is not asked again.
+    pub(crate) fn with_fence(mut self, fence: Option<Arc<HashSet<Vec<u8>>>>) -> Self {
+        self.fence = fence;
+        self
+    }
+
     /// Returns the wiki's root, resolved.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Returns the fence, where git has been asked for it, for a later
+    /// listing of the same wiki to share.
+    pub(crate) fn drawn_fence(&self) -> Option<Arc<HashSet<Vec<u8>>>> {
+        self.fence.clone()
     }
 
     /// Walks the tree from the folder `scope`, as v1's `_walk` does: each
@@ -571,9 +586,10 @@ impl<'a> Listing<'a> {
             if probe == IgnoreProbe::Unavailable {
                 notices.push(Notice::GitFenceUnavailable);
             }
-            self.fence = Some(probe.into_fence());
+            self.fence = Some(Arc::new(probe.into_fence()));
         }
-        Ok(self.fence.get_or_insert_default())
+        let fence: &HashSet<Vec<u8>> = self.fence.get_or_insert_default();
+        Ok(fence)
     }
 
     /// Returns every entry below the root with no name on its path that
