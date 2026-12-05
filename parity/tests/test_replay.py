@@ -58,6 +58,7 @@ __all__ = [
     'test_run_that_names_a_clock_records_every_stamp_at_it',
     'test_tree_its_owner_cannot_read_is_replayed_sealed',
     'test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side',
+    'test_error_that_names_a_side_s_own_cache_file_reads_as_v1s',
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
     'test_entry_with_a_flag_takes_the_calls_that_pass_it',
@@ -1349,6 +1350,48 @@ def test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side(
     only = dataclasses.replace(recording, calls=(closed,))
     result = replay.run(only, [engine, named])
     assert (result.findings, result.differences) == ((), ())
+
+
+@pytest.mark.parametrize(
+    argnames=('printed', 'aspects'),
+    argvalues=[('word_counts.own.json', []), ('word_counts.own.json.tmp', ['stderr'])],
+    ids=['own file', 'another file'],
+)
+def test_error_that_names_a_side_s_own_cache_file_reads_as_v1s(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    printed: str,
+    aspects: list[str],
+) -> None:
+    """A replayed error that names a side's own cache file reads as v1's that names v1's.
+
+    Each side ends the closed ``map`` with an error line that names a file
+    of the call's cache folder: v1's side its counts, and a side with
+    names of its own the counts under its name, or another file. The
+    first reads as v1's line, and the second differs on stderr.
+    """
+    recording = _record(tmp_path, engine, core=_READONLY)
+    *_, closed = recording.calls
+    only = dataclasses.replace(recording, calls=(closed,))
+    folder = pathlib.Path(closed.root) / cache.CACHE
+    own = cache.Names(counts='word_counts.own.json', search='search.own.db')
+    printing = [('v1', cache.Names(), 'word_counts.json'), ('own', own, printed)]
+    sides = []
+    for name, caches, file in printing:
+        line = f"Error: [Errno 13] Permission denied: '{folder / file}'\n"
+        edits = [[list(closed.argv), {'stderr': [r'\Z', line]}]]
+        argv = (
+            sys.executable,
+            '-P',
+            f'{standin.__file__}',
+            json.dumps(edits),
+            f'{len(engine.argv)}',
+            *engine.argv,
+        )
+        sides.append(dataclasses.replace(engine, name=name, argv=argv, caches=caches))
+    result = replay.run(only, sides)
+    assert result.findings == ()
+    assert [difference.aspect for difference in result.differences] == aspects
 
 
 def test_entry_a_test_wrote_is_among_the_trees_of_its_calls(

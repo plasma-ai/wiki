@@ -572,8 +572,9 @@ Every tree a side runs on is a clone of that snapshot, placed at one path:
 The harness scans the whole slot (the clone outside its top-level `.git`, the
 home and the neutral folder) before the first command and after each one.
 
-- **Streams and exit code.** stdout, stderr (after the notice rule) and the exit
-  code are compared as they are.
+- **Streams and exit code.** stdout, stderr (after the notice rule of Sides and
+  the rule of printed names of Caches) and the exit code are compared as they
+  are.
 - **Manifest.** Each path has a type (`file`, `dir`, `link`, `other`), its
   permission bits, and for a file its size and sha256, for a symlink its target.
   After each command the two sides must hold the same manifest for every path
@@ -636,8 +637,7 @@ v1's are `word_counts.json` and `search.db`, which every side has unless it
 declares others (Sides, Caches). SQLite keeps its write-ahead files beside a
 database, under the database's name with `-wal` and `-shm`, and they go with it
 in every rule below. A difference names a cache by v1's name for it, whichever
-side's file it was read from. The streams are compared as printed: a line that
-names a side's own cache file differs from v1's line that names v1's.
+side's file it was read from.
 
 The caches are compared before the first command and after every command in
 which either side wrote anything.
@@ -669,6 +669,19 @@ which either side wrote anything.
   both back when the command has ended, with what it wrote. A cache then has one
   history on a clone, whichever side runs each command, and what v1 wrote there
   is compared in the engine's files.
+- **Printed names.** An error may print the path of a cache file, and a side
+  with names of its own prints its name where v1 prints v1's. On stderr each of
+  a side's own files is read under v1's name where the stream prints the file's
+  whole path: the cache folder of a wiki the command ran on, as given or with
+  its links resolved, then the file's name, with the start or end of the stream,
+  white space, a quote, a bracket, `,`, `;` or `:` on either side. The wiki is
+  the case's in the matrix, each wiki the trees of a call declare before its
+  command in the replay, and the command's in the merge history. Nothing else is
+  renamed, so these still differ from v1's line: a path outside those folders or
+  below another wiki, a path that ends in a folder's path, a relative path, a
+  path below the file, and another file's name, such as the side's own name with
+  a suffix. stdout is compared as printed, and the streams kept for a difference
+  are the ones compared.
 - **File list.** The paths below `<root>/.wiki/cache`, their types and their
   modes must be equal, and so must the bytes of its `.gitignore`. A side's own
   cache files are listed under v1's names.

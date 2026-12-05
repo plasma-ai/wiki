@@ -24,6 +24,7 @@ __all__ = [
     'test_side_is_read_in_the_files_it_names',
     'test_side_starts_with_the_caches_its_tree_came_with',
     'test_lent_caches_stand_under_the_names_of_the_command',
+    'test_printed_cache_file_reads_under_v1s_name',
 ]
 
 # the names a second side keeps its two caches under
@@ -221,6 +222,73 @@ def test_lent_caches_stand_under_the_names_of_the_command(
     # a command of the clone's own side is handed nothing
     with cache.lent(root, _OWN, _OWN):
         assert kept.read_bytes() == b'of the snapshot\n'
+
+
+@pytest.mark.parametrize(
+    argnames=('printed', 'read'),
+    argvalues=[
+        # a whole path of a side's own file below the cache folder of the wiki
+        ('{cache}/search.own.db', '{cache}/search.db'),
+        ('{cache}/search.own.db-wal', '{cache}/search.db-wal'),
+        ('{cache}/search.own.db-shm', '{cache}/search.db-shm'),
+        ('{cache}/word_counts.own.json', '{cache}/word_counts.json'),
+        ('{real}/search.own.db', '{real}/search.db'),
+        # another file, or a path outside the folder: read as printed
+        ('{cache}/search.own.db.bak', '{cache}/search.own.db.bak'),
+        ('{cache}/search.own.dbx', '{cache}/search.own.dbx'),
+        ('{cache}/search.own.db/page', '{cache}/search.own.db/page'),
+        ('{root}/.wiki/search.own.db', '{root}/.wiki/search.own.db'),
+        ('{nested}/search.own.db', '{nested}/search.own.db'),
+        ('/elsewhere{cache}/search.own.db', '/elsewhere{cache}/search.own.db'),
+        ('.wiki/cache/search.own.db', '.wiki/cache/search.own.db'),
+    ],
+    ids=[
+        'search',
+        'wal',
+        'shm',
+        'counts',
+        'resolved',
+        'suffix',
+        'longer',
+        'below',
+        'outside',
+        'nested',
+        'prefixed',
+        'relative',
+    ],
+)
+def test_printed_cache_file_reads_under_v1s_name(
+    tmp_path: pathlib.Path,
+    printed: str,
+    read: str,
+) -> None:
+    """A side's own cache file reads under v1's name only in a whole path below the cache folder.
+
+    An error that names a cache file prints the side's own name where v1
+    prints its own, and the two lines compare equal once the side's names
+    read as v1's. The wiki is reached through a link, and the path with
+    the link resolved reads the same way. Every other path stays as
+    printed, so it still differs from v1's line: one that names another
+    file, lies below the file, lies outside the cache folder or below
+    another wiki, ends in the folder's path, or is relative. A side with
+    v1's names reads every line as printed.
+    """
+    real = tmp_path / 'real' / 'wiki'
+    real.mkdir(parents=True)
+    (tmp_path / 'link').symlink_to(tmp_path / 'real')
+    root = tmp_path / 'link' / 'wiki'
+    nested = root / 'sub'
+    places = {
+        'root': f'{root}',
+        'cache': f'{root / cache.CACHE}',
+        'real': f'{real.resolve() / cache.CACHE}',
+        'nested': f'{nested / cache.CACHE}',
+    }
+    line = "Error: [Errno 13] Permission denied: '{}'\n"
+    stream = line.format(printed.format(**places)).encode('utf-8')
+    expected = line.format(read.format(**places)).encode('utf-8')
+    assert cache.printed(stream, _OWN, [root]) == expected
+    assert cache.printed(stream, cache.Names(), [root]) == stream
 
 
 # ------ helpers
