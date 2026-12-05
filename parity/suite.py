@@ -185,7 +185,7 @@ def run(
     only: Sequence[str] = (),
     jobs: Optional[int] = None,
     options: Sequence[str] = (),
-    dropped: Optional[Mapping[str, str]] = None,
+    explained: Optional[Mapping[str, str]] = None,
 ) -> Result:
     """Run v1's CLI tests with every call sent through ``dispatcher``.
 
@@ -200,9 +200,11 @@ def run(
             to v1's own pytest settings.
         options: Further options for pytest, which load another plugin of
             the harness beside this one.
-        dropped: The tests the routing table drops, each with what its
-            row cites: a test of these that called the second engine and
-            does not pass is excused, and listed with the citation.
+        explained: The tests the routing table drops under a registry
+            entry, each with the entry's id: a test of these that called
+            the second engine and does not pass is excused, and listed
+            with the entry. The replay holds every call of such a test
+            that the entry is not about.
 
     Returns:
         The findings and the report.
@@ -277,11 +279,11 @@ def run(
     untraced = 0
     if dispatcher.untraced.is_file():
         untraced = len(dispatcher.untraced.read_bytes().splitlines())
-    dropped = dict(dropped or {})
+    explained = dict(explained or {})
     excused = {
-        item.id: _cite(item.id, dropped)
+        item.id: _cited(item.id, explained)
         for item in items
-        if (item.outcome != 'passed') and item.commands and _cite(item.id, dropped)
+        if (item.outcome != 'passed') and item.commands and _cited(item.id, explained)
     }
     findings = _findings(items, dispatcher, untraced=untraced, excused=excused)
     report = {
@@ -333,9 +335,9 @@ def _findings(
     return findings
 
 
-def _cite(test: str, dropped: Mapping[str, str]) -> str:
-    """Return what the row that drops ``test`` cites; empty where none drops it."""
-    return dropped.get(test) or dropped.get(routing.function(test), '')
+def _cited(test: str, explained: Mapping[str, str]) -> str:
+    """Return the registry entry the row of ``test`` rests on; empty for none."""
+    return explained.get(test) or explained.get(routing.function(test), '')
 
 
 def _counts(

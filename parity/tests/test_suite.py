@@ -35,7 +35,7 @@ __all__ = [
     'test_call_outside_the_dispatcher_or_a_trace_is_a_finding',
     'test_tests_the_settings_leave_out_are_listed',
     'test_side_that_no_test_called_is_a_finding',
-    'test_dropped_test_that_fails_on_the_engine_is_excused',
+    'test_dropped_test_that_fails_on_the_engine_is_excused_under_its_entry',
     'test_run_that_ran_no_test_is_an_error',
     'test_run_started_with_interrupts_ignored_still_interrupts',
 ]
@@ -579,25 +579,28 @@ def test_side_that_no_test_called_is_a_finding(
 
 
 @pytest.mark.parametrize(
-    argnames=('second', 'failed', 'excused'),
+    argnames=('second', 'entry', 'failed', 'excused'),
     argvalues=[
-        (True, {'test_on_v1'}, {'test_on_the_engine'}),
-        (False, {'test_on_the_engine', 'test_on_v1'}, set()),
+        (True, True, {'test_on_v1'}, {'test_on_the_engine'}),
+        (True, False, {'test_on_the_engine', 'test_on_v1'}, set()),
+        (False, True, {'test_on_the_engine', 'test_on_v1'}, set()),
     ],
-    ids=['second engine', 'v1'],
+    ids=['second engine', 'no registry entry', 'v1'],
 )
-def test_dropped_test_that_fails_on_the_engine_is_excused(
+def test_dropped_test_that_fails_on_the_engine_is_excused_under_its_entry(
     tmp_path: pathlib.Path,
     engine: side.Side,
     second: bool,
+    entry: bool,
     failed: set[str],
     excused: set[str],
 ) -> None:
-    """A test the routing table drops is excused where it fails on the engine.
+    """A test dropped under a registry entry is excused where it fails on the engine.
 
-    Its row's citation holds it, and the result file lists it with the
-    citation. A dropped test that fails while it called v1 alone is a
-    finding, and so is every failed test of a run with no second engine.
+    The entry holds it, and the result file lists it with the entry. A
+    dropped test whose row cites no entry is a finding, as is one that
+    fails while it called v1 alone, and every failed test of a run with
+    no second engine.
     """
     other = side.Side(
         name='second',
@@ -605,16 +608,18 @@ def test_dropped_test_that_fails_on_the_engine_is_excused(
         env={'PARITY_OWN': 'own'},
     )
     module = f'{_FOLDER}/test_calls.py'
-    dropped = {
-        f'{module}::{name}': 'D2' for name in ('test_on_the_engine', 'test_on_v1')
-    }
+    explained = {}
+    if entry:
+        explained = {
+            f'{module}::{name}': 'D2' for name in ('test_on_the_engine', 'test_on_v1')
+        }
     result = _run(
         tmp_path,
         _DROPPED,
         reference=engine,
         engine=other if second else None,
         commands=['--version'] if second else (),
-        dropped=dropped,
+        explained=explained,
     )
     found = {(finding.kind, _name(finding.subject)) for finding in result.findings}
     assert found == {('failed', name) for name in failed}
@@ -693,7 +698,7 @@ def _run(
     other: str = '',
     settings: str = '[pytest]\n',
     jobs: Optional[int] = None,
-    dropped: Optional[Mapping[str, str]] = None,
+    explained: Optional[Mapping[str, str]] = None,
 ) -> suite.Result:
     """Run a folder of tests shaped like v1's through a new dispatcher.
 
@@ -702,7 +707,8 @@ def _run(
     interpreter with ``settings`` as its pytest settings. As in v1, each
     package imports what it holds, so the first import of the helper
     imports the test module too; ``other`` is a module no package names.
-    ``dropped`` names the tests the routing table drops.
+    ``explained`` names the tests the routing table drops under a registry
+    entry.
     """
     checkout = tmp_path / 'checkout'
     folder = checkout / _FOLDER
@@ -731,7 +737,7 @@ def _run(
         dispatcher,
         work=work / 'tests',
         jobs=jobs,
-        dropped=dropped,
+        explained=explained,
     )
 
 

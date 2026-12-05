@@ -1892,12 +1892,14 @@ A run passes when it has no finding:
 
 - **Skips.** A test that is skipped, or that fails as its mark expects, asserted
   nothing about the engine, so it is no pass.
-- **Dropped tests.** A test that the routing table drops (Replay, Routing), that
-  called the second engine and that does not pass is excused: its row's citation
-  holds it, a registry entry, a part of v1 a second engine does not have, or the
-  test that replaces it. The run prints each with the citation, and the result
-  file lists them under `excused`. A dropped test that called v1 alone is held
-  as any other, and so is every test of a run with no second engine.
+- **Dropped tests.** A test that the routing table drops under a registry entry
+  (Replay, Routing), that called the second engine and that does not pass is
+  excused: the entry holds it. The run prints each with the entry, and the
+  result file lists them under `excused`. The suite sees how many calls a test
+  made, not what each was, so the replay holds the rest: it compares every call
+  of such a test that the entry is not about. A dropped test whose row cites
+  anything else, one that called v1 alone, and every test of a run with no
+  second engine are held as any other.
 - **Files.** A test file that is not loaded has no test that runs, so no test's
   outcome tells of it. Where several processes run the tests, pytest goes on
   past a file that fails while it is imported. The file is a finding by itself.

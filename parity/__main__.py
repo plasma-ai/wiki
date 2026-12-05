@@ -1064,10 +1064,11 @@ def _oracle(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
 
 def _suite(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     """Run the CLI suite and return the exit code."""
-    # read the ported commands, the routing table and the sides
+    # read the ported commands, the registry, the routing table and the sides
     try:
         commands = ported.load()
-        routes = routing.load(entries=registry.load(), crates=ported.members())
+        entries = registry.load()
+        routes = routing.load(entries=entries, crates=ported.members())
         declared = {}
         if options.sides is not None:
             declared = config.load_sides(options.sides)
@@ -1106,8 +1107,8 @@ def _suite(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         engine=engines[0] if engines else None,
         commands=commands,
     )
-    dropped = {
-        test: route.cite for test, route in routes.items() if route.to == 'dropped'
+    explained = {
+        test: route.cite for test, route in routes.items() if route.cite in entries
     }
     result = suite.run(
         suite.source(oracle.load()),
@@ -1115,7 +1116,7 @@ def _suite(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         work=work / 'tests',
         only=options.test or (),
         jobs=options.jobs,
-        dropped=dropped,
+        explained=explained,
     )
     # write the result file and pytest's output before the terminal table
     # runs, so an error of the table leaves the tests' result behind
