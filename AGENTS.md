@@ -871,6 +871,30 @@ full-text table, so a binary whose C code does not work leaves none.
   a path that opens with another user's `~name` fails with the words of
   `pathlib`'s own failure to find a home (registry entry D12, proposed). Each
   walk below a folder checks the run's `Context` before it lists a folder.
+- **Every child process runs through `wiki_core::child`.** `child::run` is the
+  one function that starts a process, and `clippy.toml` disallows
+  `std::process::Command::new` everywhere else; a test helper that runs a
+  program carries the `#[expect]`. It writes the child's stdin on a thread of
+  its own and reads stdout and stderr on two more, so a child that fills one
+  pipe never waits on the run. The run's thread does not block on the child: it
+  checks the `Context` at least every 20 ms, and once the run is asked to stop
+  it kills the child, reaps it and returns `RunChildError::Interrupted`. A child
+  that closes its stdin before it has read it all is no failure; its status says
+  what it did.
+- **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
+  v1's scrub of the environment: every `GIT_*` variable is dropped but
+  `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git. A
+  missing git is no error: `Git::run` and `Git::read` answer `None`, as v1's
+  `_git` does. Where the subprocess convention has a helper set the child's
+  working folder and judge its status, `Git::run` hands the folder to git as
+  `-C` and leaves the status to its caller, as v1 does: a folder that is gone is
+  then git's own failure and not a failed start, which would read as a missing
+  git, and the fence reads exit 1 as an answer. The fence is one
+  `git check-ignore` over the walk's whole listing, as raw bytes
+  (`git::gitignore_matches`); its answer is data, and the caller reports
+  `IgnoreProbe::Unavailable` as `git_fence_unavailable`. Whether a repository
+  encloses the root is read from the file system alone (`git::in_repository`),
+  up to the ceiling git honors.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
