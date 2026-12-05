@@ -27,6 +27,7 @@ use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::probe;
 use crate::app::read;
+use crate::app::update;
 use crate::config::Config;
 
 /// The command line.
@@ -163,6 +164,7 @@ pub(crate) enum Command {
     Install(install::InstallArgs),
     Read(read::ReadArgs),
     Match(matching::MatchArgs),
+    Update(update::UpdateArgs),
     Map(map::MapArgs),
     #[command(name = "_probe", hide = true)]
     Probe(probe::ProbeArgs),
@@ -173,7 +175,9 @@ impl Command {
     /// underscore.
     pub(crate) fn is_public(&self) -> bool {
         match self {
-            Self::Install(_) | Self::Read(_) | Self::Match(_) | Self::Map(_) => true,
+            Self::Install(_) | Self::Read(_) | Self::Match(_) | Self::Update(_) | Self::Map(_) => {
+                true
+            }
             Self::Probe(_) => false,
         }
     }
@@ -189,6 +193,7 @@ impl Command {
             Self::Install(args) => install::run(output, args, config),
             Self::Read(args) => read::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),
+            Self::Update(args) => update::run(output, args, config, context),
             Self::Map(args) => map::run(output, args, config, context),
             Self::Probe(args) => probe::run(output, args, config, context),
         }

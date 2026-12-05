@@ -11,6 +11,7 @@ use wiki_core::read::ReadEntryError;
 use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
+use wiki_core::update::UpdateError;
 use wiki_pytext::codec;
 use wiki_pytext::repr;
 
@@ -96,6 +97,9 @@ pub(crate) enum CommandError {
     /// The tree `map` draws cannot be drawn.
     #[error(transparent)]
     Map(MapError),
+    /// The files `update` would change cannot be found.
+    #[error(transparent)]
+    Update(UpdateError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
@@ -155,6 +159,16 @@ impl From<MapError> for CommandError {
         match error {
             MapError::Interrupted(_) => Self::Interrupted,
             error => Self::Map(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<UpdateError> for CommandError {
+    fn from(error: UpdateError) -> Self {
+        match error {
+            UpdateError::Interrupted(_) => Self::Interrupted,
+            error => Self::Update(error),
         }
     }
 }

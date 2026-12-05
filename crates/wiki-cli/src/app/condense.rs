@@ -1,0 +1,317 @@
+//! The condensing of `update`'s notices, v1's `_condense` and `_check_line`
+//! with the category tables they read.
+//!
+//! A notice of a kind that changes a file counts into its kind's line,
+//! worded for a write or for a check, which stands where the first notice
+//! of the kind stood. A notice of a kind that changes no file is the only
+//! record of what it names, so a lone one prints as it is and two or more
+//! count into the kind's line, with a closing line that says how to list
+//! them. A notice of any other kind prints as it is, in its place.
+
+use wiki_core::notice::Notice;
+
+/// The line that closes a condensed run where a kind that changes no file
+/// is counted, which says how to list what the count stands for.
+pub(crate) const POINTER: &str = "Run with --full to list each line.";
+
+/// How the notices of a kind with a row read once they are counted.
+enum Row {
+    /// A kind that changes a file, v1's row of `_UPDATE_CATEGORIES`.
+    Change {
+        /// The line of one notice, of a write.
+        one: &'static str,
+        /// The line of `{n}` notices, of a write.
+        many: &'static str,
+        /// The line of one notice, of a check.
+        check_one: &'static str,
+        /// The line of `{n}` notices, of a check.
+        check_many: &'static str,
+    },
+    /// A kind that changes no file, v1's row of `_UPDATE_NOTE_CATEGORIES`:
+    /// the line of `{n}` notices.
+    Note(&'static str),
+}
+
+/// Returns the lines `notices`, each in the order it was emitted, print as
+/// once condensed, as v1's `_condense` gives them with `pointer` as the
+/// closing line, in a check where `check` is set.
+pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<String> {
+    // Count each kind and remember where its first notice stood.
+    let mut counted: Vec<(usize, &Notice, Row, usize)> = Vec::new();
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for (position, notice) in notices.iter().enumerate() {
+        let Some(row) = row(notice) else {
+            lines.push((position, notice.description()));
+            continue;
+        };
+        match counted
+            .iter_mut()
+            .find(|(_, first, _, _)| first.kind() == notice.kind())
+        {
+            Some((_, _, _, count)) => *count += 1,
+            None => counted.push((position, notice, row, 1)),
+        }
+    }
+    // A kind that changes a file is always a count line; a lone notice of
+    // any other keeps its own.
+    let mut pointed = false;
+    for (position, first, row, count) in counted {
+        let line = match row {
+            Row::Change {
+                one,
+                many,
+                check_one,
+                check_many,
+            } => {
+                let (one, many) = if check {
+                    (check_one, check_many)
+                } else {
+                    (one, many)
+                };
+                if count == 1 {
+                    one.to_owned()
+                } else {
+                    many.replace("{n}", &count.to_string())
+                }
+            }
+            Row::Note(_) if count == 1 => first.description(),
+            Row::Note(many) => {
+                pointed = true;
+                many.replace("{n}", &count.to_string())
+            }
+        };
+        lines.push((position, line));
+    }
+    if pointed {
+        lines.push((notices.len(), pointer.to_owned()));
+    }
+    lines.sort_unstable_by_key(|&(position, _)| position);
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// Returns the line a check that prints each notice prints for `notice`,
+/// as v1's `_check_line` words it: a change as pending, where its
+/// description words it as done, and any other notice as its description,
+/// a skip or a state being true of a check as it is written.
+pub(crate) fn check_line(notice: &Notice) -> String {
+    match notice {
+        Notice::IndexCreate { path } => format!("Would create index: {path}"),
+        Notice::PageAdopt { path, title } => {
+            let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
+                " (would seed title: from its H1)"
+            } else {
+                ""
+            };
+            format!("Would adopt bare page: {path}{seeded}")
+        }
+        Notice::Restamp { path } => {
+            format!("Would restamp {path}: edited since its updated: stamp")
+        }
+        Notice::LinkAdd {
+            path,
+            target,
+            label,
+        } => format!("Would add link: [[{target}|{label}]] in {path}"),
+        Notice::LinkPrune {
+            path,
+            target,
+            label,
+        } => format!("Would prune link: [[{target}|{label}]] from {path}"),
+        Notice::DescOverwrite {
+            path,
+            target,
+            label,
+            page,
+        } => {
+            // An overwrite built without its page names the target and the
+            // `.md` it strips, as its description does.
+            let page = match page.as_deref() {
+                Some(page) if !page.is_empty() => page.to_owned(),
+                _ => format!("{target}.md"),
+            };
+            format!(
+                "Would overwrite desc: [[{target}|{label}]] in {path} (the page frontmatter desc wins; edit it in {page})"
+            )
+        }
+        notice => notice.description(),
+    }
+}
+
+/// Returns the row of `notice`'s kind, where it has one.
+fn row(notice: &Notice) -> Option<Row> {
+    let row = match notice {
+        Notice::IndexCreate { .. } => Row::Change {
+            one: "Created 1 new index (fill in its desc)",
+            many: "Created {n} new indexes (fill in their descs)",
+            check_one: "Would create 1 new index",
+            check_many: "Would create {n} new indexes",
+        },
+        Notice::PageAdopt { .. } => Row::Change {
+            one: "Adopted 1 bare page (frontmatter added)",
+            many: "Adopted {n} bare pages (frontmatter added)",
+            check_one: "Would adopt 1 bare page",
+            check_many: "Would adopt {n} bare pages",
+        },
+        Notice::Restamp { .. } => Row::Change {
+            one: "Restamped 1 file edited since its stamp",
+            many: "Restamped {n} files edited since their stamps",
+            check_one: "Would restamp 1 file edited since its stamp",
+            check_many: "Would restamp {n} files edited since their stamps",
+        },
+        Notice::LinkAdd { .. } => Row::Change {
+            one: "Added 1 new link",
+            many: "Added {n} new links",
+            check_one: "Would add 1 new link",
+            check_many: "Would add {n} new links",
+        },
+        Notice::LinkPrune { .. } => Row::Change {
+            one: "Pruned 1 broken link",
+            many: "Pruned {n} broken links",
+            check_one: "Would prune 1 broken link",
+            check_many: "Would prune {n} broken links",
+        },
+        Notice::DescOverwrite { .. } => Row::Change {
+            one: "Overwrote 1 link desc (page frontmatter descs win)",
+            many: "Overwrote {n} link descs (page frontmatter descs win)",
+            check_one: "Would overwrite 1 link desc (page frontmatter descs win)",
+            check_many: "Would overwrite {n} link descs (page frontmatter descs win)",
+        },
+        Notice::PathUntrackable { .. } => Row::Note(
+            "{n} indexed paths this machine's git ignores; their rows ship where the files cannot",
+        ),
+        Notice::NameSkip { .. } => Row::Note("Skipped {n} invalid names"),
+        Notice::WriteSkip { .. } => {
+            Row::Note("Skipped {n} concurrently-edited files (re-run `wiki update`)")
+        }
+        Notice::FrontmatterMalformed { .. } => Row::Note("{n} files with malformed frontmatter"),
+        Notice::IndexTruncated { .. } => {
+            Row::Note("{n} empty or truncated indexes (restore from git or delete to rebuild)")
+        }
+        _ => return None,
+    };
+    Some(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns a notice that a check prunes the row `target` from the root's
+    /// index.
+    fn prune(target: &str) -> Notice {
+        Notice::LinkPrune {
+            path: "_index.md".to_owned(),
+            target: target.to_owned(),
+            label: target.to_owned(),
+        }
+    }
+
+    /// Returns a notice that the page `path` is skipped for its name.
+    fn skip(path: &str) -> Notice {
+        Notice::NameSkip {
+            path: path.to_owned(),
+            reason: "spaces".to_owned(),
+        }
+    }
+
+    /// Checks that a kind that changes a file is always one count line, at
+    /// its first notice's place, worded for a check or a write; that a lone
+    /// notice of a kind that changes no file prints as it is; and that a
+    /// notice of any other kind keeps its own place.
+    #[test]
+    fn a_change_is_always_counted_and_a_lone_note_is_not() {
+        let notices = [
+            Notice::GitFenceUnavailable,
+            prune("a"),
+            skip("b c.md"),
+            prune("d"),
+            Notice::SettingsRestore {
+                path: ".wiki/settings.json".to_owned(),
+            },
+        ];
+        assert_eq!(
+            condense(&notices, POINTER, true),
+            [
+                Notice::GitFenceUnavailable.description(),
+                "Would prune 2 broken links".to_owned(),
+                "Skipping b c.md: invalid name (spaces)".to_owned(),
+                "Restored missing .wiki/settings.json ({} -- all defaults)".to_owned(),
+            ]
+        );
+        assert_eq!(
+            condense(&notices[1..2], POINTER, false),
+            ["Pruned 1 broken link"]
+        );
+    }
+
+    /// Checks that two notes of a kind that changes no file count into its
+    /// line, and that the closing line then says how to list them.
+    #[test]
+    fn repeated_notes_are_counted_and_the_pointer_closes_the_run() {
+        let notices = [skip("a b.md"), prune("x"), skip("c d.md")];
+        assert_eq!(
+            condense(&notices, POINTER, true),
+            [
+                "Skipped 2 invalid names",
+                "Would prune 1 broken link",
+                POINTER
+            ]
+        );
+    }
+
+    /// Checks the words of each change as a check prints it, and that any
+    /// other notice keeps its description.
+    #[test]
+    fn a_check_words_each_change_as_pending() {
+        let cases = [
+            (
+                Notice::IndexCreate {
+                    path: "a/_index.md".to_owned(),
+                },
+                "Would create index: a/_index.md",
+            ),
+            (
+                Notice::PageAdopt {
+                    path: "a.md".to_owned(),
+                    title: Some("A".to_owned()),
+                },
+                "Would adopt bare page: a.md (would seed title: from its H1)",
+            ),
+            (
+                Notice::PageAdopt {
+                    path: "a.md".to_owned(),
+                    title: Some(String::new()),
+                },
+                "Would adopt bare page: a.md",
+            ),
+            (
+                Notice::Restamp {
+                    path: "a.md".to_owned(),
+                },
+                "Would restamp a.md: edited since its updated: stamp",
+            ),
+            (
+                Notice::LinkAdd {
+                    path: "_index.md".to_owned(),
+                    target: "a".to_owned(),
+                    label: "a".to_owned(),
+                },
+                "Would add link: [[a|a]] in _index.md",
+            ),
+            (prune("a"), "Would prune link: [[a|a]] from _index.md"),
+            (
+                Notice::DescOverwrite {
+                    path: "_index.md".to_owned(),
+                    target: "a".to_owned(),
+                    label: "a".to_owned(),
+                    page: None,
+                },
+                "Would overwrite desc: [[a|a]] in _index.md (the page frontmatter desc wins; edit it in a.md)",
+            ),
+            (skip("a b.md"), "Skipping a b.md: invalid name (spaces)"),
+        ];
+        for (notice, line) in cases {
+            assert_eq!(check_line(&notice), line);
+        }
+    }
+}

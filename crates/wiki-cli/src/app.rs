@@ -20,6 +20,7 @@ use crate::interrupt::Interrupt;
 
 mod args;
 mod clock;
+mod condense;
 mod install;
 mod map;
 mod matching;
@@ -29,6 +30,7 @@ mod probe;
 mod read;
 mod root;
 mod threads;
+mod update;
 
 /// The line a public command opens stderr with while `WIKI_FREEZE_TIME` fixes
 /// the clock, so the test switch is never silent in a shell it leaked into.
