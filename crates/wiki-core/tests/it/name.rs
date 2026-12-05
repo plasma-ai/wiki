@@ -301,4 +301,22 @@ mod not_utf8 {
         );
         Ok(())
     }
+
+    /// Checks that a root whose index gives no name and whose folder's name
+    /// is not UTF-8 has no name the engine can write, and is refused, naming
+    /// the root and the byte, where v1 would write the name's surrogates.
+    #[test]
+    fn a_root_whose_folders_name_is_not_utf8_has_no_name() -> TestResult {
+        let sandbox = Sandbox::new(&[])?;
+        let root = sandbox.root.join(OsStr::from_bytes(b"wiki\xff"));
+        fs::create_dir(&root)?;
+        assert_eq!(
+            name::path_to_name(&root, &RelativePath::root()).map_err(|error| error.to_string()),
+            Err(format!(
+                "{}/wiki\\udcff: the name of the wiki's folder is not valid UTF-8 at byte 4; rename it in UTF-8",
+                sandbox.root.display()
+            ))
+        );
+        Ok(())
+    }
 }

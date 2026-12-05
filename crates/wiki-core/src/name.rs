@@ -749,3 +749,63 @@ fn is_dir(path: &Path) -> bool {
 fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::exclusion::Exclusions;
+    use crate::git::Git;
+
+    /// Returns what [`true_case`] makes of `typed` below a root that holds
+    /// the folders `folders`.
+    fn true_cased(folders: &[&str], typed: &str) -> anyhow::Result<String> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let temp = tempfile::tempdir()?;
+        for folder in folders {
+            fs::create_dir_all(temp.path().join(folder))?;
+        }
+        let exclusions = Exclusions::new(Vec::new());
+        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+        let mut listing = Listing::new(temp.path().to_path_buf(), Ok(&exclusions), &git);
+        let cased = true_case(&mut listing, typed.as_bytes(), Context::new(&RUNNING))?;
+        Ok(String::from_utf8(cased)?)
+    }
+
+    /// Checks that a name the folder above it holds as spelled is kept, that
+    /// one it holds in another case alone takes the folder's spelling, and
+    /// that one it holds in no case is kept as typed, as v1's `_true_case`
+    /// does, whether or not the file system folds case: the lookup reads the
+    /// listing, not the volume.
+    #[test]
+    fn a_name_takes_the_one_spelling_its_folder_folds_it_to() -> anyhow::Result<()> {
+        let folders = ["team/eng", "Caf\u{e9}"];
+        assert_eq!(true_cased(&folders, "team/eng")?, "team/eng");
+        assert_eq!(true_cased(&folders, "TEAM/Eng")?, "team/eng");
+        assert_eq!(true_cased(&folders, "CAF\u{c9}")?, "Caf\u{e9}");
+        assert_eq!(true_cased(&folders, "missing/Eng")?, "missing/Eng");
+        assert_eq!(true_cased(&folders, "")?, "");
+        Ok(())
+    }
+
+    /// Checks that a name two names of its folder fold to is kept as typed,
+    /// as v1 keeps it, on a file system that holds both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_two_spellings_fold_to_is_kept_as_typed() -> anyhow::Result<()> {
+        assert_eq!(true_cased(&["Twin", "twin"], "TWIN")?, "TWIN");
+        Ok(())
+    }
+
+    /// Checks that a name is folded as `str.casefold` folds the name
+    /// `os.fsdecode` reads: a byte that is not UTF-8 is its surrogate, which
+    /// no folding changes, and a letter may fold to two.
+    #[test]
+    fn a_name_folds_as_python_folds_its_decoded_text() {
+        let strasse: Vec<u32> = "strasse".chars().map(u32::from).collect();
+        assert_eq!(casefolded("Stra\u{df}e".as_bytes()), strasse);
+        assert_eq!(casefolded(b"STRASSE"), strasse);
+        assert_eq!(casefolded(b"A\xff"), [u32::from('a'), 0xdcff]);
+    }
+}

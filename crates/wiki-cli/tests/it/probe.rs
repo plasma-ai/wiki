@@ -1770,6 +1770,105 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     Ok(())
 }
 
+/// Checks the answers of a resolution that fails, or of a path, as v1's: a
+/// root whose exclude block fails its check fails a miss and a scope below
+/// it; a folder a miss's walk cannot list, and a root index that is not
+/// UTF-8 or cannot be read, raise v1's errors; a path that climbs out of the
+/// root is no request; and a scope a dot, a pattern or a declared wiki
+/// refuses, a page named as a scope and a root's name before a folder that
+/// is no scope get v1's lines. v1's answers to the same requests, from the
+/// reference side, are the ones below, the sandbox's root written as
+/// `[ROOT]`.
+#[test]
+fn a_name_that_cannot_resolve_answers_why() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let tree = [
+        ("broken/.wiki/settings.json", r#"{"exclude": 1}"#),
+        ("broken/page.md", ""),
+        ("locked/page.md", ""),
+        ("closed/_index.md", ""),
+        (
+            "w/.wiki/settings.json",
+            r#"{"exclude": {"patterns": ["drafts/"]}}"#,
+        ),
+        ("w/app.config.md", ""),
+        ("w/notes.txt", ""),
+        ("w/team/_index.md", ""),
+        ("w/drafts/page.md", ""),
+        ("w/.hidden/page.md", ""),
+        ("w/inner/.wiki/settings.json", "{}"),
+        ("w/inner/area/page.md", ""),
+    ];
+    for (path, text) in tree {
+        fs::create_dir_all(work.join(path).parent().unwrap_or(&work))?;
+        fs::write(work.join(path), text)?;
+    }
+    fs::create_dir(work.join("broken/sub"))?;
+    fs::create_dir(work.join("locked/shut"))?;
+    fs::create_dir(work.join("badindex"))?;
+    fs::write(work.join("badindex/_index.md"), b"---\nname: \xe9\n---\n")?;
+    fs::set_permissions(work.join("locked/shut"), fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(
+        work.join("closed/_index.md"),
+        fs::Permissions::from_mode(0o000),
+    )?;
+    let work = work.to_string_lossy();
+    let asked = [
+        ("resolve_path", "broken", "name", "missing"),
+        ("resolve_folder", "broken", "name", "sub"),
+        ("resolve_path", "locked", "name", "missing"),
+        ("path_to_name", "badindex", "path", ""),
+        ("path_to_name", "closed", "path", ""),
+        ("path_to_name", "w", "path", "../x"),
+        ("target_page", "w", "target", "/etc/hosts"),
+        ("target_page", "w", "target", "notes.txt"),
+        ("resolve_path", "w", "name", "app.config.md"),
+        ("resolve_path", "w", "name", "team"),
+        ("resolve_folder", "w", "name", "inner/area"),
+        ("resolve_folder", "w", "name", ".hidden"),
+        ("resolve_folder", "w", "name", "drafts/page"),
+        ("resolve_folder", "w", "name", "w/drafts"),
+        ("resolve_folder", "w", "name", "w/missing/x"),
+    ];
+    let requests: Vec<String> = asked
+        .iter()
+        .map(|(name, root, parameter, value)| {
+            format!(
+                r#"{{"name": "{name}", "args": {{"root": "{work}/{root}", "{parameter}": "{value}"}}}}"#
+            )
+        })
+        .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let answered = probe(&sandbox, &requests);
+    fs::set_permissions(
+        sandbox.work().join("locked/shut"),
+        fs::Permissions::from_mode(0o755),
+    )?;
+    fs::set_permissions(
+        sandbox.work().join("closed/_index.md"),
+        fs::Permissions::from_mode(0o644),
+    )?;
+    assert_snapshot!(answered?, @r#"
+    {"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}
+    {"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}
+    {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}
+    {"raised":"PageDecodeError","text":"_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8"}
+    {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/_index.md'"}
+    {"invalid":"the argument for `path` is not a path below a wiki's root"}
+    {"returned":null}
+    {"returned":null}
+    {"returned":["app.config.md",[]]}
+    {"returned":["team/_index.md",[]]}
+    {"returned":["inner/area","Path is inside the wiki at: [ROOT]/work/w/inner; nested wikis are not supported.",[]]}
+    {"raised":"ValueError","text":"Path is inside an excluded directory: '.hidden'"}
+    {"raised":"FileNotFoundError","text":"Wiki folder not found: 'drafts/page'"}
+    {"raised":"FileNotFoundError","text":"Wiki folder not found: 'w/drafts'"}
+    {"raised":"FileNotFoundError","text":"Wiki folder not found: 'w/missing/x'"}
+    "#);
+    Ok(())
+}
+
 /// Checks that a glob answers as v1's regex for it does: whether it matches a
 /// path, the text of a glob that holds no wildcard, the pattern a wiki's list
 /// names for each path, and the two patterns v1's translation runs.
