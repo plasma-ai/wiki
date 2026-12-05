@@ -1372,6 +1372,21 @@ full-text table, so a binary whose C code does not work leaves none.
   for a key a page holds. A key line with no colon ends the plan as
   `PlanPageError::NoKeyLine`, whose message is Python's
   `list index out of range`, as v1's `IndexError` ends the command.
+- **An index is planned in two stages, in v1's order of steps.** `plan::plan` is
+  v1's `_plan`: `plan::judge` drops each walked folder that is now a link or no
+  folder, with its subtree; stage A plans the pages and, in
+  `plan::stage_index_blocks`, reads each index once and settles its block (the
+  steps of `_plan_index` before its listing); `plan::stage_index_rows` builds
+  the rows (the steps from the listing on) from the walk's listing less the
+  pages stage A found gone and the `ChildFields` each file's stage read; and
+  `plan::finish` asks the listing why each pruned row's target is taken out and
+  puts every file and notice in v1's order. A failure travels with its index to
+  the pass, so the run reports v1's first: a page's, then the deepest index's,
+  and within an index the step where v1 raises. The engine lists a folder once,
+  so a file created after the walk gets no row until the next run (D8). The
+  root's name is read from the block of its index as stage A read it, so a plan
+  composes each distinct block text of a file once, which the test binary
+  `tests/composes` counts.
 - **The clock is read once, through `wiki_core::clock`.** `clock::now` is v1's
   `_now`, the one read of the wall clock: it takes the instant
   `WIKI_FREEZE_TIME` pins, which the command line judges (`src/app/clock.rs`),
