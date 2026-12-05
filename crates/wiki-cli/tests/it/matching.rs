@@ -5,7 +5,9 @@
 //! between lines or inside one. Every test of v1's also runs against the
 //! binary through the parity harness.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::process::Output;
@@ -234,6 +236,37 @@ fn lines_and_lineno_together_are_refused_before_the_wiki_is_found() -> TestResul
     Error: Invalid value: --lines and --lineno are mutually exclusive.
     [exit status: 2]
     ");
+    Ok(())
+}
+
+/// Checks that a pattern or a name that is not UTF-8 is refused as a usage
+/// error before the command runs, with exit 2 and nothing on stdout, where
+/// v1 searches with such a pattern and looks such a name up (D16).
+#[test]
+fn a_pattern_or_a_name_that_is_not_utf8_is_a_usage_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = wiki(&sandbox, &[("page.md", b"two\n")])?;
+    let cases: [&[&[u8]]; 3] = [
+        &[b"match", b"tw\xffo"],
+        &[b"match", b"two", b"\xff"],
+        &[b"read", b"pa\xffge"],
+    ];
+    for args in cases {
+        let mut command = sandbox.command(&[]);
+        command
+            .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
+            .arg("--path")
+            .arg(&path);
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert_eq!(output.stdout, "");
+        assert!(
+            output
+                .stderr
+                .starts_with("error: invalid UTF-8 was detected in one or more arguments\n"),
+            "{output}"
+        );
+    }
     Ok(())
 }
 

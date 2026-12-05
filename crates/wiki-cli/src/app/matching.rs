@@ -50,7 +50,7 @@ const SET_OPERATION: &str = "A doubled '--', '&&', '~~' or '||' inside a charact
 pub(crate) struct MatchArgs {
     // The pattern and the name are taken as UTF-8, as the gateway and the
     // resolution read them, so one that is not is a usage error where v1
-    // runs it.
+    // runs it (D16).
     #[arg(help = "Regex pattern to match.")]
     pattern: String,
     #[arg(help = "Restrict scope to named subtree (relative path).")]
