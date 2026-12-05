@@ -21,6 +21,7 @@ mod install;
 pub(crate) mod outcome;
 pub(crate) mod output;
 mod probe;
+mod root;
 
 /// The line a public command opens stderr with while `WIKI_FREEZE_TIME` fixes
 /// the clock, so the test switch is never silent in a shell it leaked into.

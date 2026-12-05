@@ -3,6 +3,7 @@
 use std::io;
 
 use wiki_core::Interrupted;
+use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 
@@ -44,6 +45,17 @@ pub(crate) enum CommandError {
     /// The skills of the development clone could not be linked.
     #[error(transparent)]
     LinkSkills(#[from] LinkSkillsError),
+    /// `--path` is given an empty value, which v1 refuses as a value its
+    /// parser takes and its command does not, in its parser's words.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no command of the binary takes `--path` yet")
+    )]
+    #[error("Invalid value: --path must not be empty.")]
+    EmptyPath,
+    /// The wiki a command runs on is not found, or is refused.
+    #[error(transparent)]
+    ResolveWiki(#[from] ResolveWikiError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
