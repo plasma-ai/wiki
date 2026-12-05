@@ -1,0 +1,539 @@
+//! The walk of a wiki's tree: the folders and files it manages, as v1's
+//! `Wiki` finds them (`_walk` and the functions it calls), from one listing
+//! of the tree.
+//!
+//! v1 lists a folder each time it asks about it, and lists the whole tree
+//! once more for its gitignore fence. The engine lists each folder once, the
+//! first time it is asked about, and keeps the listing, raw bytes and all,
+//! for every later question: the walk, the fence's candidates and a
+//! planner's view of a folder. So a folder another process changes during a
+//! run is seen as it was first listed, where v1 may see it twice, each time
+//! otherwise.
+//!
+//! The walk then classifies each entry of a folder it reaches in memory, in
+//! v1's order: an index, a name that opens with a dot, a link, an exclude
+//! pattern, and the fence. A name that is not UTF-8 is managed only where
+//! none of these takes it out, and the engine refuses it there (D4): an
+//! exclude pattern is matched against a name as text, so such a name is
+//! refused even where a pattern would take it out. The fence and a folder
+//! out of the walk read its bytes alone, so a name under an excluded folder
+//! or one that git ignores is never decoded.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::str;
+
+use wiki_pytext::codec;
+use wiki_pytext::path;
+
+use crate::child::RunChildError;
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::exclusion::Exclusions;
+use crate::git;
+use crate::git::Git;
+use crate::git::IgnoreProbe;
+use crate::notice::Notice;
+use crate::path_error::os_error_text;
+use crate::run::Run;
+
+/// The index of every folder of a wiki.
+const INDEX: &[u8] = b"_index.md";
+
+/// The folders and files a walk reaches, as v1's `_walk` gives them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tree {
+    /// The folders, in pre-order: each before the folders below it, and the
+    /// folders of one folder in the order Python sorts their names.
+    pub folders: Vec<Folder>,
+    /// The entries of those folders that the walk takes out, in the order
+    /// it meets them.
+    pub excluded: Vec<Excluded>,
+}
+
+/// One folder a walk reaches, with what the walk keeps of its listing.
+///
+/// Each path is relative to the wiki's root and joined with `/`, as v1's
+/// `_relpath` spells it; the root's is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    /// The folder.
+    pub path: String,
+    /// Whether the folder holds its index, a file or a link to one, as v1's
+    /// `is_file` of the index reads it.
+    pub index: bool,
+    /// The folders in it that the walk keeps, as v1's `_find_entries` gives
+    /// them: a folder that is gone before the walk lists it is among them,
+    /// and has no entry of its own in the walk.
+    pub folders: Vec<String>,
+    /// The files in it that the walk keeps, its pages and the files that
+    /// are no page.
+    pub files: Vec<String>,
+}
+
+/// An entry of a folder the walk reaches that the walk takes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Excluded {
+    /// The entry, relative to the wiki's root, as its bytes.
+    pub path: PathBuf,
+    /// Why the walk takes it out.
+    pub cause: Cause,
+}
+
+/// Why a walk takes an entry out, in the order v1 asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// A file named as an index, which belongs to its folder.
+    Index,
+    /// A name that opens with a dot.
+    Dot,
+    /// A link, which the walk never follows.
+    Link,
+    /// The exclude pattern, as written, that names the entry or a folder
+    /// above it.
+    Pattern(String),
+    /// The fence holds the entry or a folder above it.
+    Gitignore,
+}
+
+/// The failure of [`Listing::walk`] and [`Listing::fence`].
+#[derive(Debug, thiserror::Error)]
+pub enum WalkError {
+    /// A name the wiki would manage is not valid UTF-8 (D4).
+    #[error(
+        "{}: name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it",
+        path::py_display(.path)
+    )]
+    NotUtf8 {
+        /// The entry, relative to the wiki's root.
+        path: PathBuf,
+        /// Where in it the first byte that does not decode is.
+        at: usize,
+    },
+    /// A folder the walk reaches cannot be listed, as Python's `OSError` of
+    /// the listing words it, with the folder.
+    #[error("{text}")]
+    ListFolder {
+        /// Python's text for the error.
+        text: String,
+    },
+    /// git is found but cannot be run, or a pipe to it fails.
+    #[error(transparent)]
+    Git(RunChildError),
+    /// The run was asked to stop.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<RunChildError> for WalkError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Git(error),
+        }
+    }
+}
+
+/// The listing of a wiki's tree, each folder read once, and the fence that
+/// git draws from it.
+#[derive(Debug)]
+pub struct Listing<'a> {
+    /// The wiki's root, resolved.
+    root: PathBuf,
+    /// The wiki's exclude patterns.
+    exclusions: &'a Exclusions,
+    /// How the run runs git.
+    git: &'a Git,
+    /// What each folder listed so far holds, by its path relative to the
+    /// root, as bytes.
+    folders: HashMap<Vec<u8>, Listed>,
+    /// The paths the fence holds, once git is asked.
+    fence: Option<HashSet<Vec<u8>>>,
+}
+
+/// What the listing of one folder found.
+#[derive(Debug)]
+enum Listed {
+    /// Its entries, in the order Python sorts their names.
+    Entries(Vec<Entry>),
+    /// Nothing: the folder is gone.
+    Absent,
+    /// The error of the listing.
+    Failed(io::Error),
+}
+
+/// One entry of a folder, as the listing found it.
+#[derive(Debug, Clone)]
+struct Entry {
+    /// Its name.
+    name: OsString,
+    /// What it is, its link not followed.
+    kind: Kind,
+}
+
+/// What an entry is, as its folder's listing tells, a link not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A folder.
+    Folder,
+    /// A regular file.
+    File,
+    /// A link.
+    Link,
+    /// Anything else, or what cannot be told.
+    Other,
+}
+
+/// What the walk does with an entry it judges.
+#[derive(Debug)]
+enum Verdict {
+    /// It keeps the entry, whose path is this text.
+    Keep(String),
+    /// It takes the entry out, for this cause.
+    Exclude(Cause),
+}
+
+impl<'a> Listing<'a> {
+    /// Returns the listing of the wiki at `root`, a resolved path, under its
+    /// exclude patterns. Nothing is read yet.
+    pub fn new(root: PathBuf, exclusions: &'a Exclusions, git: &'a Git) -> Self {
+        Self {
+            root,
+            exclusions,
+            git,
+            folders: HashMap::new(),
+            fence: None,
+        }
+    }
+
+    /// Walks the tree from the folder `scope`, as v1's `_walk` does: each
+    /// folder the walk reaches, in pre-order, with the folders and files it
+    /// keeps, and the entries it takes out.
+    ///
+    /// `scope` is relative to the root, empty for the root itself. A folder
+    /// that is gone before it is listed, the scope among them, is walked as
+    /// absent, with every folder below it. git is asked for the fence the
+    /// first time an entry needs it, and a notice says where a repository
+    /// encloses the root and git cannot tell what it ignores.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::NotUtf8`] for the first name in the walk's order
+    /// that the wiki would manage and that is not UTF-8,
+    /// [`WalkError::ListFolder`] for a folder the walk reaches that cannot be
+    /// listed, [`WalkError::Git`] where git cannot be run, and
+    /// [`WalkError::Interrupted`] where `context` asks the run to stop. The
+    /// notices emitted before the failure stay in the [`Run`].
+    pub fn walk(&mut self, scope: &str, context: Context<'_>) -> Run<Tree, WalkError> {
+        let mut notices = Vec::new();
+        let result = self.classify(scope, context, &mut notices);
+        Run { result, notices }
+    }
+
+    /// Returns the paths the fence holds, as v1's `_gitignore_fence` does,
+    /// and asks git for them if no walk has.
+    ///
+    /// A path is relative to the root, as bytes. The fence holds what the
+    /// repository that encloses the root ignores among the entries of the
+    /// listing, and nothing where no repository encloses it, where git cannot
+    /// tell, or where the repository ignores the wiki itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::Git`] where git cannot be run and
+    /// [`WalkError::Interrupted`] where `context` asks the run to stop.
+    pub fn fence(&mut self, context: Context<'_>) -> Run<&HashSet<Vec<u8>>, WalkError> {
+        let mut notices = Vec::new();
+        let result = self.probed(context, &mut notices);
+        Run { result, notices }
+    }
+
+    /// Walks the tree as [`Listing::walk`] does, and pushes each notice onto
+    /// `notices` as it is emitted.
+    fn classify(
+        &mut self,
+        scope: &str,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<Tree, WalkError> {
+        let mut tree = Tree {
+            folders: Vec::new(),
+            excluded: Vec::new(),
+        };
+        let mut stack = vec![scope.to_owned()];
+        while let Some(folder) = stack.pop() {
+            context.check_interrupt()?;
+            let listed = match self.list(folder.as_bytes()) {
+                Listed::Entries(entries) => Ok(entries.clone()),
+                Listed::Absent => continue,
+                Listed::Failed(error) => Err(os_error_text(error)),
+            };
+            let entries = listed.map_err(|text| WalkError::ListFolder {
+                text: format!("{text}: {}", path::py_repr(&self.root.join(&folder))),
+            })?;
+            let mut kept = Folder {
+                path: folder,
+                index: false,
+                folders: Vec::new(),
+                files: Vec::new(),
+            };
+            for entry in entries {
+                let relative = joined(kept.path.as_bytes(), entry.name.as_bytes());
+                // A link is read as what it leads to, as v1's `is_dir` and
+                // `is_file` read it, and an entry that is neither is no part
+                // of the walk.
+                let (is_folder, is_file) = match entry.kind {
+                    Kind::Folder => (true, false),
+                    Kind::File => (false, true),
+                    Kind::Other => (false, false),
+                    Kind::Link => fs::metadata(self.root.join(OsStr::from_bytes(&relative)))
+                        .map_or((false, false), |metadata| {
+                            (metadata.is_dir(), metadata.is_file())
+                        }),
+                };
+                if !(is_folder || is_file) {
+                    continue;
+                }
+                let index = is_file && (entry.name.as_bytes() == INDEX);
+                kept.index |= index;
+                let verdict = if index {
+                    Verdict::Exclude(Cause::Index)
+                } else {
+                    self.verdict(&entry, &relative, context, notices)?
+                };
+                match verdict {
+                    Verdict::Exclude(cause) => tree.excluded.push(Excluded {
+                        path: PathBuf::from(OsString::from_vec(relative)),
+                        cause,
+                    }),
+                    Verdict::Keep(kept_path) if is_folder => kept.folders.push(kept_path),
+                    Verdict::Keep(kept_path) => kept.files.push(kept_path),
+                }
+            }
+            stack.extend(kept.folders.iter().rev().cloned());
+            tree.folders.push(kept);
+        }
+        Ok(tree)
+    }
+
+    /// Judges `entry`, a folder or a file at `relative` that is no index, as
+    /// v1's `_is_excluded_dir` and `_is_excluded_file` do: the walk takes it
+    /// out, for its cause, or keeps it, as its path's text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::NotUtf8`] where the walk would keep an entry
+    /// whose path is not UTF-8, and the errors of the fence's probe.
+    fn verdict(
+        &mut self,
+        entry: &Entry,
+        relative: &[u8],
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<Verdict, WalkError> {
+        if entry.name.as_bytes().starts_with(b".") {
+            return Ok(Verdict::Exclude(Cause::Dot));
+        }
+        if entry.kind == Kind::Link {
+            return Ok(Verdict::Exclude(Cause::Link));
+        }
+        // A path that is not UTF-8 is never matched against a pattern: the
+        // fence alone may take it out.
+        let decoded = str::from_utf8(relative);
+        if let Ok(text) = decoded
+            && let Some(pattern) = self.exclusions.excluded_by(text)
+        {
+            return Ok(Verdict::Exclude(Cause::Pattern(pattern.to_owned())));
+        }
+        if self.is_gitignored(relative, context, notices)? {
+            return Ok(Verdict::Exclude(Cause::Gitignore));
+        }
+        match decoded {
+            Ok(text) => Ok(Verdict::Keep(text.to_owned())),
+            Err(error) => Err(WalkError::NotUtf8 {
+                path: PathBuf::from(OsStr::from_bytes(relative)),
+                at: error.valid_up_to(),
+            }),
+        }
+    }
+
+    /// Returns whether the fence holds `relative` or a folder above it below
+    /// the root, as v1's `_is_gitignored` does.
+    fn is_gitignored(
+        &mut self,
+        relative: &[u8],
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<bool, WalkError> {
+        let fence = self.probed(context, notices)?;
+        let mut candidate = relative;
+        while !candidate.is_empty() {
+            if fence.contains(candidate) {
+                return Ok(true);
+            }
+            candidate = parent(candidate);
+        }
+        Ok(false)
+    }
+
+    /// Returns the paths the fence holds, as [`Listing::fence`] does, and
+    /// pushes the notice of a fence git cannot draw onto `notices`.
+    fn probed(
+        &mut self,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<&HashSet<Vec<u8>>, WalkError> {
+        if self.fence.is_none() {
+            let candidates = self.candidates(context)?;
+            let probe = git::gitignore_matches(self.git, &self.root, &candidates, context)?;
+            if probe == IgnoreProbe::Unavailable {
+                notices.push(Notice::GitFenceUnavailable);
+            }
+            self.fence = Some(probe.into_fence());
+        }
+        Ok(self.fence.get_or_insert_default())
+    }
+
+    /// Returns every entry below the root with no name on its path that
+    /// opens with a dot, a link to a folder included and nothing below it,
+    /// as `os.walk` lists them for v1's `_gitignore_matches`: the fence's
+    /// candidates, which git must be given whole. A folder that cannot be
+    /// listed is passed over.
+    fn candidates(&mut self, context: Context<'_>) -> Result<Vec<Vec<u8>>, Interrupted> {
+        let mut candidates = Vec::new();
+        let mut stack = vec![Vec::new()];
+        while let Some(folder) = stack.pop() {
+            context.check_interrupt()?;
+            let Listed::Entries(entries) = self.list(&folder) else {
+                continue;
+            };
+            for entry in entries {
+                let name = entry.name.as_bytes();
+                if name.starts_with(b".") {
+                    continue;
+                }
+                let relative = joined(&folder, name);
+                if entry.kind == Kind::Folder {
+                    stack.push(relative.clone());
+                }
+                candidates.push(relative);
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Returns what the folder `relative` holds, listing it the first time
+    /// it is asked for.
+    fn list(&mut self, relative: &[u8]) -> &Listed {
+        let path = self.root.join(OsStr::from_bytes(relative));
+        self.folders
+            .entry(relative.to_vec())
+            .or_insert_with(|| match read(&path) {
+                Ok(entries) => Listed::Entries(entries),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Listed::Absent,
+                Err(error) => Listed::Failed(error),
+            })
+    }
+}
+
+/// Returns the entries of the folder `path`, in the order Python sorts their
+/// names: by the code points of each as `os.fsdecode` decodes it, a byte
+/// that is not UTF-8 read as its surrogate.
+fn read(path: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type().map_or(Kind::Other, |kind| {
+            if kind.is_symlink() {
+                Kind::Link
+            } else if kind.is_dir() {
+                Kind::Folder
+            } else if kind.is_file() {
+                Kind::File
+            } else {
+                Kind::Other
+            }
+        });
+        entries.push(Entry {
+            name: entry.file_name(),
+            kind,
+        });
+    }
+    // NOTE: Python sorts the paths of one folder by their names alone, so
+    // the name's code points are the key, never a path's bytes.
+    entries.sort_by(|left, right| {
+        codec::decode_surrogateescape(left.name.as_bytes())
+            .cmp(codec::decode_surrogateescape(right.name.as_bytes()))
+    });
+    Ok(entries)
+}
+
+/// Returns the path of `name` in the folder `folder`, both relative to the
+/// root.
+fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
+    if folder.is_empty() {
+        return name.to_vec();
+    }
+    let mut relative = Vec::with_capacity(folder.len() + 1 + name.len());
+    relative.extend_from_slice(folder);
+    relative.push(b'/');
+    relative.extend_from_slice(name);
+    relative
+}
+
+/// Returns the folder `relative` is in, empty below the root.
+fn parent(relative: &[u8]) -> &[u8] {
+    relative
+        .iter()
+        .rposition(|&byte| byte == b'/')
+        .map_or(&[], |at| &relative[..at])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    /// Checks that a folder gone after its parent is listed and before it
+    /// is listed itself walks as absent, with nothing below it, and stays
+    /// among its parent's folders, as v1's walk gives it.
+    #[test]
+    fn a_folder_gone_before_its_own_listing_walks_as_absent() -> anyhow::Result<()> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("w");
+        fs::create_dir_all(root.join("a/b"))?;
+        fs::write(root.join("a/b/page.md"), "")?;
+        fs::write(root.join("page.md"), "")?;
+        let exclusions = Exclusions::new(Vec::new());
+        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+        let mut listing = Listing::new(root.clone(), &exclusions, &git);
+        listing.list(b"");
+        fs::remove_dir_all(root.join("a"))?;
+
+        let Run { result, notices } = listing.walk("", Context::new(&RUNNING));
+        let expected = Tree {
+            folders: vec![Folder {
+                path: String::new(),
+                index: false,
+                folders: vec!["a".to_owned()],
+                files: vec!["page.md".to_owned()],
+            }],
+            excluded: Vec::new(),
+        };
+        assert_eq!(result?, expected);
+        assert!(notices.is_empty(), "{notices:?}");
+        Ok(())
+    }
+}

@@ -11,3 +11,4 @@ mod search;
 mod settings;
 mod skill;
 mod support;
+mod walk;

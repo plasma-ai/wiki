@@ -1,0 +1,535 @@
+//! Tests for the walk of a wiki's tree and the reads of its files.
+//!
+//! The walks below are held to v1's answer for the same tree, which the
+//! probe's reference side gave: the folders in v1's order, what each keeps,
+//! and why each entry it takes out is taken out. Every tree is built in a
+//! temporary folder of its own; a tree that needs a repository makes one
+//! with git as the tests' own `PATH` finds it. The refusals of names that are
+//! not UTF-8 run on Linux alone, since macOS refuses such names.
+
+use std::collections::HashMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use tempfile::TempDir;
+use test_case::test_case;
+use wiki_core::Context;
+use wiki_core::Run;
+use wiki_core::exclusion::Exclusions;
+use wiki_core::git::Git;
+use wiki_core::notice::Notice;
+use wiki_core::read;
+use wiki_core::read::ReadError;
+use wiki_core::walk::Cause;
+use wiki_core::walk::Excluded;
+use wiki_core::walk::Folder;
+use wiki_core::walk::Listing;
+use wiki_core::walk::Tree;
+use wiki_core::walk::WalkError;
+
+use crate::support::TestResult;
+
+/// The flag of a run that is never asked to stop.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// A temporary folder that holds a test's tree.
+struct Sandbox {
+    _guard: TempDir,
+    /// The folder, resolved.
+    top: PathBuf,
+}
+
+impl Sandbox {
+    /// Makes a sandbox.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made"
+    )]
+    fn new() -> TestResult<Self> {
+        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let top = guard.path().canonicalize()?;
+        Ok(Self { _guard: guard, top })
+    }
+
+    /// Writes each file of `files`, a path below the sandbox and its text,
+    /// with the folders it is in.
+    fn files(&self, files: &[(&str, &str)]) -> TestResult {
+        for (relative, text) in files {
+            let path = self.top.join(relative);
+            fs::create_dir_all(path.parent().unwrap_or(&self.top))?;
+            fs::write(path, text)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the sandbox a repository of its own.
+    fn repository(&self) -> TestResult {
+        let finished = git()
+            .run(&self.top, &["init", "-q"], None, running())?
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        anyhow::ensure!(finished.status.success(), "git init should succeed");
+        Ok(())
+    }
+}
+
+/// Returns the helper of a run that finds git on the tests' own `PATH`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test finds git on its own `PATH`"
+)]
+fn git() -> Git {
+    Git::new([(
+        OsString::from("PATH"),
+        env::var_os("PATH").unwrap_or_default(),
+    )])
+}
+
+/// Returns the context of a run that is never asked to stop.
+fn running() -> Context<'static> {
+    Context::new(&RUNNING)
+}
+
+/// Walks the wiki at `root` under `patterns` from `scope`, with git found
+/// by `git`, and returns the walk and the kinds of the notices.
+fn walk(
+    root: &Path,
+    patterns: &[&str],
+    scope: &str,
+    git: &Git,
+) -> (Result<Tree, WalkError>, Vec<&'static str>) {
+    let exclusions = Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
+    let mut listing = Listing::new(root.to_path_buf(), &exclusions, git);
+    let Run { result, notices } = listing.walk(scope, running());
+    (result, notices.iter().map(Notice::kind).collect())
+}
+
+/// Returns a folder of a walk.
+fn folder(path: &str, index: bool, folders: &[&str], files: &[&str]) -> Folder {
+    Folder {
+        path: path.to_owned(),
+        index,
+        folders: folders.iter().map(|&path| path.to_owned()).collect(),
+        files: files.iter().map(|&path| path.to_owned()).collect(),
+    }
+}
+
+/// Returns an entry a walk takes out.
+fn excluded(path: &str, cause: Cause) -> Excluded {
+    Excluded {
+        path: PathBuf::from(path),
+        cause,
+    }
+}
+
+/// Builds the tree v1's answer below was given for: a repository whose
+/// ignore file names a folder and a suffix, a wiki in it with an exclude
+/// pattern, folders and files whose names sort otherwise as paths than as
+/// names, a folder named as an index, folders and files that open with a
+/// dot, and links to a page, to a folder and to nothing.
+fn mixed(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    sandbox.repository()?;
+    sandbox.files(&[
+        (".gitignore", "ign/\n*.log\n"),
+        (
+            "w/.wiki/settings.json",
+            r#"{"exclude": {"patterns": ["x/"]}}"#,
+        ),
+        ("w/_index.md", ""),
+        ("w/a/_index.md", ""),
+        ("w/a/p.md", ""),
+        ("w/a/b/q.md", ""),
+        ("w/x/r.md", ""),
+        ("w/ign/s.md", ""),
+        ("w/t.log", ""),
+        ("w/a-b.md", ""),
+        ("w/a.md", ""),
+        ("w/a-b/z.md", ""),
+    ])?;
+    let root = sandbox.top.join("w");
+    fs::create_dir(root.join(".hid"))?;
+    fs::create_dir(root.join("_index.md.d"))?;
+    unix::fs::symlink("a/p.md", root.join("link.md"))?;
+    unix::fs::symlink("a", root.join("linkdir"))?;
+    unix::fs::symlink("nowhere", root.join("dangling"))?;
+    Ok(root)
+}
+
+/// Checks that a walk gives v1's folders in v1's order, with what each
+/// keeps, and takes out each entry for v1's cause: an index, a dot, a link,
+/// a pattern, then the fence. Siblings sort by their names, so `a-b` comes
+/// after `a` and `a-b.md` before `a.md`, and a link to nothing is no entry.
+#[test]
+fn a_walk_keeps_and_takes_out_entries_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = mixed(&sandbox)?;
+    let (walked, notices) = walk(&root, &["x/"], "", &git());
+    let expected = Tree {
+        folders: vec![
+            folder("", true, &["_index.md.d", "a", "a-b"], &["a-b.md", "a.md"]),
+            folder("_index.md.d", false, &[], &[]),
+            folder("a", true, &["a/b"], &["a/p.md"]),
+            folder("a/b", false, &[], &["a/b/q.md"]),
+            folder("a-b", false, &[], &["a-b/z.md"]),
+        ],
+        excluded: vec![
+            excluded(".hid", Cause::Dot),
+            excluded(".wiki", Cause::Dot),
+            excluded("_index.md", Cause::Index),
+            excluded("ign", Cause::Gitignore),
+            excluded("link.md", Cause::Link),
+            excluded("linkdir", Cause::Link),
+            excluded("t.log", Cause::Gitignore),
+            excluded("x", Cause::Pattern("x/".to_owned())),
+            excluded("a/_index.md", Cause::Index),
+        ],
+    };
+    assert_eq!(walked?, expected);
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that a walk from a folder gives that folder and those below it,
+/// as v1's walk from it does, and that the fence still holds every entry of
+/// the tree, as v1's holds them.
+#[test]
+fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = mixed(&sandbox)?;
+    let exclusions = Exclusions::new(vec!["x/".to_owned()]);
+    let git = git();
+    let mut listing = Listing::new(root, &exclusions, &git);
+    let Run { result, notices } = listing.walk("a", running());
+    let expected = Tree {
+        folders: vec![
+            folder("a", true, &["a/b"], &["a/p.md"]),
+            folder("a/b", false, &[], &["a/b/q.md"]),
+        ],
+        excluded: vec![excluded("a/_index.md", Cause::Index)],
+    };
+    assert_eq!(result?, expected);
+    assert!(notices.is_empty(), "{notices:?}");
+    let Run { result, notices } = listing.fence(running());
+    let mut fence: Vec<&[u8]> = result?.iter().map(Vec::as_slice).collect();
+    fence.sort_unstable();
+    assert_eq!(fence, [&b"ign"[..], b"ign/s.md", b"t.log"]);
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that a folder that is not there walks as absent, with nothing
+/// below it, as v1's walk of a folder gone before its listing does.
+#[test_case(""; "the root")]
+#[test_case("gone"; "a folder")]
+fn a_folder_that_is_not_there_walks_as_absent(scope: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (walked, notices) = walk(&sandbox.top.join("missing"), &[], scope, &git());
+    assert_eq!(
+        walked?,
+        Tree {
+            folders: Vec::new(),
+            excluded: Vec::new(),
+        }
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that git is asked for the fence only once an entry needs it, as
+/// v1 asks: where a repository encloses the root and no git is found, a
+/// walk whose entries are all taken out first says nothing, and one with a
+/// page says once that the fence is unavailable and keeps the page.
+#[test]
+fn the_fence_is_asked_for_only_when_an_entry_needs_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.repository()?;
+    sandbox.files(&[("w/_index.md", ""), ("w/.hidden.md", "")])?;
+    let root = sandbox.top.join("w");
+    let missing = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+    let (walked, notices) = walk(&root, &[], "", &missing);
+    assert_eq!(walked?.folders, [folder("", true, &[], &[])]);
+    assert!(notices.is_empty(), "{notices:?}");
+
+    sandbox.files(&[("w/page.md", ""), ("w/a/page.md", "")])?;
+    let (walked, notices) = walk(&root, &[], "", &missing);
+    assert_eq!(
+        walked?.folders,
+        [
+            folder("", true, &["a"], &["page.md"]),
+            folder("a", false, &[], &["a/page.md"]),
+        ]
+    );
+    assert_eq!(notices, ["git_fence_unavailable"]);
+    Ok(())
+}
+
+/// Checks that a wiki outside any repository is walked with no fence and no
+/// notice, and that a wiki its repository ignores whole is not fenced out of
+/// itself, as v1 leaves both.
+#[test]
+fn a_wiki_with_no_fence_keeps_its_entries() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/page.md", ""), ("w/b.log", "")])?;
+    let root = sandbox.top.join("w");
+    let (walked, notices) = walk(&root, &[], "", &git());
+    assert_eq!(
+        walked?.folders,
+        [folder("", false, &[], &["b.log", "page.md"])]
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+
+    sandbox.repository()?;
+    sandbox.files(&[(".gitignore", "*\n")])?;
+    let (walked, notices) = walk(&root, &[], "", &git());
+    assert_eq!(
+        walked?.folders,
+        [folder("", false, &[], &["b.log", "page.md"])]
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that a folder the walk reaches and cannot list fails the walk
+/// with Python's words, as v1's listing raises, and that one the walk takes
+/// out is passed over, as v1's listing for the fence passes over it.
+#[test]
+fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/locked/page.md", ""), ("w/out/page.md", "")])?;
+    let root = sandbox.top.join("w");
+    let locked = root.join("locked");
+    let out = root.join("out");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o000))?;
+    let (refused, _) = walk(&root, &[], "", &git());
+    let (passed, notices) = walk(&root, &["locked", "out"], "", &git());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err(format!(
+            "[Errno 13] Permission denied: '{}'",
+            locked.display()
+        ))
+    );
+    assert_eq!(passed?.folders, [folder("", false, &[], &[])]);
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that a run asked to stop ends the walk before it lists a folder.
+#[test]
+fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/page.md", "")])?;
+    let exclusions = Exclusions::new(Vec::new());
+    let git = git();
+    let mut listing = Listing::new(sandbox.top.join("w"), &exclusions, &git);
+    let Run { result, notices } = listing.walk("", Context::new(&STOPPED));
+    assert!(
+        matches!(result, Err(WalkError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert!(notices.is_empty());
+    Ok(())
+}
+
+/// Checks that a read gives a file's text with every line end as `\n`, or
+/// v1's line for bytes that are not UTF-8, which names the file and the
+/// byte; that a carriage return shows in the bytes alone; and that a file
+/// that is gone reads as gone, where a plan's staged text wins over the
+/// file.
+#[test]
+fn a_read_gives_text_as_v1_reads_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = &sandbox.top;
+    fs::create_dir(root.join("a"))?;
+    fs::write(root.join("a/crlf.md"), b"one\r\ntwo\rthree\n")?;
+    fs::write(root.join("a/bad.md"), b"ok\n\xe9")?;
+    assert_eq!(read::read_text(root, "a/crlf.md")?, "one\ntwo\nthree\n");
+    assert!(read::has_crlf(root, "a/crlf.md")?);
+    assert_eq!(
+        read::read_text(root, "a/bad.md").map_err(|error| error.to_string()),
+        Err("a/bad.md: not valid UTF-8 at byte 3; re-save the file as UTF-8".to_owned())
+    );
+    assert!(!read::has_crlf(root, "a/bad.md")?);
+
+    assert_eq!(read::current_text(root, "a/gone.md", None)?, None);
+    assert!(!read::has_crlf(root, "a/gone.md")?);
+    assert!(matches!(
+        read::read_text(root, "a/gone.md"),
+        Err(ReadError::Os { .. })
+    ));
+    let overlay = HashMap::from([("a/gone.md".to_owned(), "staged".to_owned())]);
+    assert_eq!(
+        read::current_text(root, "a/gone.md", Some(&overlay))?,
+        Some("staged".to_owned())
+    );
+    assert_eq!(
+        read::current_text(root, "a/crlf.md", Some(&overlay))?,
+        Some("one\ntwo\nthree\n".to_owned())
+    );
+    assert_eq!(
+        read::read_text(root, "a").map_err(|error| error.to_string()),
+        Err(format!(
+            "[Errno 21] Is a directory: '{}'",
+            root.join("a").display()
+        ))
+    );
+    Ok(())
+}
+
+/// The trees that hold a name that is not UTF-8, as the refused families of
+/// the harness hold them, and the three that the walk must take as v1 does.
+#[cfg(target_os = "linux")]
+mod not_utf8 {
+    use std::collections::BTreeMap;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Writes `files`, each a path below the sandbox as bytes and its text.
+    fn write(sandbox: &Sandbox, files: &[(&[u8], &str)]) -> TestResult {
+        for (relative, text) in files {
+            let path = sandbox.top.join(OsStr::from_bytes(relative));
+            fs::create_dir_all(path.parent().unwrap_or(&sandbox.top))?;
+            fs::write(path, text)?;
+        }
+        Ok(())
+    }
+
+    /// Checks that a name the wiki would manage, and one that only an
+    /// exclude pattern would take out, are refused with a message that
+    /// names the entry and the byte, and that the tree is left as it was
+    /// (D4).
+    #[test_case(b"w/refused/caf\xe9.md", &[], "refused/caf\\udce9.md", 11; "a page")]
+    #[test_case(b"w/refused/dir\xff/inner.md", &[], "refused/dir\\udcff", 11; "a folder")]
+    #[test_case(b"w/refused/raw-\xe9.md", &["raw-*"], "refused/raw-\\udce9.md", 12; "a page a pattern names")]
+    #[test_case(b"w/refused/data\xe9.bin", &[], "refused/data\\udce9.bin", 12; "a file that is no page")]
+    fn a_managed_name_that_is_not_utf8_is_refused(
+        name: &[u8],
+        patterns: &[&str],
+        shown: &str,
+        at: usize,
+    ) -> TestResult {
+        let sandbox = Sandbox::new()?;
+        sandbox.files(&[("w/_index.md", ""), ("w/refused/_index.md", "")])?;
+        write(&sandbox, &[(name, "# odd\n")])?;
+        let before = read_tree(&sandbox.top)?;
+        let (refused, notices) = walk(&sandbox.top.join("w"), patterns, "", &git());
+        assert_eq!(
+            refused.map_err(|error| error.to_string()),
+            Err(format!(
+                "{shown}: name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it"
+            ))
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(read_tree(&sandbox.top)?, before);
+        Ok(())
+    }
+
+    /// Checks the three names that are not UTF-8 which the walk takes as v1
+    /// does, never decoding them: two below folders it takes out, one by a
+    /// pattern and one by the fence, and a file the fence holds in a folder
+    /// it keeps, which it takes out by its bytes.
+    #[test]
+    fn a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does()
+    -> TestResult {
+        let sandbox = Sandbox::new()?;
+        sandbox.repository()?;
+        sandbox.files(&[
+            (".gitignore", "build/\n*.log\n"),
+            (
+                "w/.wiki/settings.json",
+                r#"{"exclude": {"patterns": ["downloads/"]}}"#,
+            ),
+            ("w/_index.md", ""),
+            ("w/area/page.md", ""),
+        ])?;
+        write(
+            &sandbox,
+            &[
+                (b"w/area/downloads/b\xe9.bin", "excluded\n"),
+                (b"w/area/downloads/p\xe9.md", "# excluded\n"),
+                (b"w/area/build/o\xe9.o", "ignored\n"),
+                (b"w/area/run\xe9.log", "ignored\n"),
+            ],
+        )?;
+        let root = sandbox.top.join("w");
+        let (walked, notices) = walk(&root, &["downloads/"], "", &git());
+        let expected = Tree {
+            folders: vec![
+                folder("", true, &["area"], &[]),
+                folder("area", false, &[], &["area/page.md"]),
+            ],
+            excluded: vec![
+                excluded(".wiki", Cause::Dot),
+                excluded("_index.md", Cause::Index),
+                excluded("area/build", Cause::Gitignore),
+                excluded("area/downloads", Cause::Pattern("downloads/".to_owned())),
+                Excluded {
+                    path: PathBuf::from(OsStr::from_bytes(b"area/run\xe9.log")),
+                    cause: Cause::Gitignore,
+                },
+            ],
+        };
+        assert_eq!(walked?, expected);
+        assert!(notices.is_empty(), "{notices:?}");
+        Ok(())
+    }
+
+    /// Checks that names sort as Python sorts them, by code points with a
+    /// byte that is not UTF-8 read as its surrogate: such a byte sorts
+    /// below a character past the basic plane, where its byte sorts above
+    /// the first byte of that character.
+    #[test]
+    fn a_name_that_is_not_utf8_sorts_as_its_surrogate() -> TestResult {
+        let sandbox = Sandbox::new()?;
+        sandbox.files(&[("w/.\u{1f642}", ""), ("w/.\u{e000}", "")])?;
+        write(&sandbox, &[(b"w/.\xff", "")])?;
+        let (walked, _) = walk(&sandbox.top.join("w"), &[], "", &git());
+        let order: Vec<Vec<u8>> = walked?
+            .excluded
+            .iter()
+            .map(|excluded| excluded.path.as_os_str().as_bytes().to_vec())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                b".\xff".to_vec(),
+                ".\u{e000}".as_bytes().to_vec(),
+                ".\u{1f642}".as_bytes().to_vec(),
+            ]
+        );
+        Ok(())
+    }
+
+    /// Reads the tree under `root` as relative paths, each with its contents
+    /// when it is a file.
+    fn read_tree(root: &Path) -> TestResult<BTreeMap<PathBuf, Option<Vec<u8>>>> {
+        let mut tree = BTreeMap::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                let relative = path.strip_prefix(root)?.to_path_buf();
+                if path.is_dir() {
+                    tree.insert(relative, None);
+                    pending.push(path);
+                } else {
+                    tree.insert(relative, Some(fs::read(&path)?));
+                }
+            }
+        }
+        Ok(tree)
+    }
+}

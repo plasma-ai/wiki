@@ -10,11 +10,13 @@ pub mod git;
 pub mod glob;
 pub mod notice;
 mod path_error;
+pub mod read;
 pub mod root;
 mod run;
 pub mod search;
 pub mod settings;
 pub mod skill;
+pub mod walk;
 
 pub use crate::context::Context;
 pub use crate::context::Interrupted;
