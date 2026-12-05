@@ -1262,23 +1262,43 @@ result file.
   program (it names the module's `__file__`), and a file of the harness's folder
   it names by its file name. A class counts whole, and the harness annotates
   every parameter, so a definition names the class of each object it takes. A
-  name a function binds is its own. The statements of a module that bind no name
-  count with each of its definitions; docstrings and comments are no part of
-  one. The walk stops at what makes no entry (`_BEYOND`): the classifiers of the
-  registry, which a run asks only about a difference, where nothing is stored,
-  and the programs of a side that no pass runs. So the rest of a module that
-  holds such a definition, the matrix, the perturbation, the classifiers and the
-  dealing of merges to workers leave every entry. A name a definition builds at
-  run time (`getattr`, `importlib`) is not followed: a definition a pass reaches
-  only that way joins `_ROOTS`.
+  name a function binds is its own. A name of a module outside the harness
+  counts by the import that binds it, so a swap of what it stands for moves the
+  key and an import no reached definition reads does not. An import of the
+  harness inside a module-level statement (`try:`, `if TYPE_CHECKING:`) is
+  followed like any other. The statements of a module that bind no name, and its
+  import of `__future__`, count with each of its definitions; docstrings,
+  comments and layout are no part of one, since each definition counts as the
+  source Python writes back from it (`ast.unparse`). The walk stops at what
+  makes no entry (`_BEYOND`): the classifiers of the registry, which a run asks
+  only about a difference, where nothing is stored; the routing of the ported
+  commands, which only a run with an engine asks; and the programs of a side
+  that no pass runs. So the rest of a module that holds such a definition, the
+  matrix, the perturbation, the classifiers, the routing and the dealing of
+  merges to workers leave every entry.
+- **Harness key limits.** The walk follows names a definition spells. A name it
+  builds at run time (`getattr`, `importlib`) and a registry a decorator fills
+  are not followed: a definition a pass reaches only that way joins `_ROOTS`.
+  The walk refuses what it cannot read rather than skip it: an import of every
+  name of a harness module (`from .x import *`), an import of the harness that
+  binds no module of it by its own name (`import parity.x` with no `as`), and a
+  string in an annotation outside `Literal[...]`. What a caller hands a root is
+  not keyed: a change to the sides that `__main__._sides`, `__main__._merges` or
+  `merges.run` pass on keeps every entry, so the commit that makes one says the
+  cache must be moved aside before the next fill.
 - **Self-check.** A test changes a copy of the harness. A statement added to
   each kind of definition the key holds moves the key: the replay, what is
   stored, the run of a side's command, the comparison, the scan, the cache view,
   the result rows, a class an entry holds, the launcher of v1, the reference
-  side and its hash seed. A comment, a docstring, a new definition, or a
+  side and its hash seed; so does a swap of what an outside name a reached
+  definition reads stands for, or a dropped import of `__future__`. A comment, a
+  docstring, a new definition, an import no reached definition reads, or a
   statement in a definition that is beyond the walk or that no root reaches
-  leaves it. A root or a stop that names nothing of the harness is refused. A
-  change to a rule of the walk changes this rule and the tests of
+  leaves it. A second test fills the cache from the three-merge history with its
+  worker in the test's own process, and every harness definition it calls under
+  a root, and under nothing beyond the walk, is one the key holds. A root or a
+  stop that names nothing of the harness, and each form the walk refuses, is
+  refused. A change to a rule of the walk changes this rule and the tests of
   `parity/tests/test_reach.py` in the same commit.
 - **v1 alone.** A run with no `--engine` does not replay a merge the cache
   holds: its row comes from the entry and says `cached`. A merge it replays is

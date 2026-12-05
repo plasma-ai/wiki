@@ -1669,9 +1669,12 @@ make a pass of v1 and an entry too: `parity/reach.py` walks what `_ROOTS` in
 `parity/merges.py` reach, short of what `_BEYOND` names, so a change to one of
 those definitions empties the cache and a change anywhere else in the harness
 keeps it. Fill it again with a run of v1 alone before the next gate with an
-engine. A definition a pass reaches only by a name built at run time joins
-`_ROOTS`, and a stop joins `_BEYOND` with the reason it makes no entry. The runs
-that share a cache replay their merges in one folder, which `--at` names.
+engine. A definition a pass reaches only by a name built at run time or through
+a registry a decorator fills joins `_ROOTS`, and a stop joins `_BEYOND` with the
+reason it makes no entry. The sides a caller hands a root (`merges.run`,
+`__main__._merges`, `__main__._sides`) are not keyed: after a change to them,
+move the cache aside by hand. The runs that share a cache replay their merges in
+one folder, which `--at` names.
 
 `python -m parity gate` runs a gate (`parity/gate.py`): the layers of the
 harness on the corpora, one after the other, each step a harness command in a

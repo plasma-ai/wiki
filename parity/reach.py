@@ -10,7 +10,8 @@ A definition reaches every definition of the package it names, the whole of a
 module it runs as a program (it names the module's ``__file__``), and a file of
 the harness's folder it spells the name of. A class counts whole, its methods
 with it, and a definition names the class of every object it takes, in its
-annotations. The statements of a module that bind no name count with every
+annotations. A name of a module outside the package counts by the import that
+binds it. The statements of a module that bind no name count with every
 definition of the module. Docstrings and comments are no part of a definition.
 """
 
@@ -34,6 +35,8 @@ _PACKAGE = 'parity'
 _PROGRAM = '__file__'
 # the item of a module's statements that bind no name
 _BODY = '(body)'
+# the module whose imports change how every statement of a module runs
+_FUTURE = '__future__'
 # the statements that hold a docstring
 _DOCUMENTED = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 # the nodes that open a scope of a function's names, and the comprehensions,
@@ -53,12 +56,15 @@ class _Module:
         body: The statements that bind no name, which run on its import.
         imports: The module of the package, and the name in it, that each
             imported name stands for; no name for a whole module.
+        outside: The imports that bind each name of a module outside the
+            package, as source.
 
     """
 
     defs: Mapping[str, tuple[ast.stmt, ...]]
     body: tuple[ast.stmt, ...]
     imports: Mapping[str, tuple[str, Optional[str]]]
+    outside: Mapping[str, tuple[str, ...]]
 
 
 def reached(
@@ -78,23 +84,29 @@ def reached(
 
     Returns:
         Each reached definition as ``<module>.<name>``, the statements of a
-        module that bind no name as ``<module>.(body)``, and each file the
+        module that bind no name as ``<module>.(body)``, each name of a
+        module outside the package as ``<module>.<name>``, and each file the
         definitions name by its file name, with a digest of its source.
 
     Raises:
         ValueError: If a root or an item of ``beyond`` names no definition
-            or module of the harness.
+            or module of the harness, or if a module imports one of the
+            package in a form the walk does not follow, or a reached
+            annotation holds a string.
 
     """
+    # parse every module of the folder
     modules = {
         path.stem: _parse(path.read_text(encoding='utf-8'))
         for path in sorted(folder.glob('*.py'))
     }
+    # refuse a stop that names nothing
     stops = frozenset(beyond)
     for item in sorted(stops):
         module, _, name = item.partition('.')
         if (module not in modules) or (name and (name not in modules[module].defs)):
             raise ValueError(f'{item!r} names no definition or module of the harness.')
+    # seed the walk with the roots
     pending: list[tuple[str, Optional[str]]] = []
     for root in roots:
         module, _, name = root.partition('.')
@@ -114,8 +126,13 @@ def reached(
         if (item in result) or (item in stops):
             continue
         held = modules[module]
+        # a name of a module outside the package, by the imports that bind it
+        if (name != _BODY) and (name not in held.defs):
+            source = '\0'.join(held.outside[name])
+            result[item] = hashlib.sha256(source.encode()).hexdigest()
+            continue
         statements = held.body if name == _BODY else held.defs[name]
-        source = '\0'.join(ast.dump(statement) for statement in statements)
+        source = '\0'.join(ast.unparse(statement) for statement in statements)
         result[item] = hashlib.sha256(source.encode()).hexdigest()
         if name != _BODY:
             pending.append((module, _BODY))
@@ -144,7 +161,9 @@ def digest(
 
     Raises:
         ValueError: If a root or an item of ``beyond`` names no definition
-            or module of the harness.
+            or module of the harness, or if a module imports one of the
+            package in a form the walk does not follow, or a reached
+            annotation holds a string.
 
     """
     result = hashlib.sha256()
@@ -157,7 +176,13 @@ def digest(
 
 
 def _parse(text: str) -> _Module:
-    """Return the module whose source is ``text``, with no docstring."""
+    """Return the module whose source is ``text``, with no docstring.
+
+    Raises:
+        ValueError: If the module imports one of the package in a form the
+            walk does not follow.
+
+    """
     tree = ast.parse(text)
     for node in ast.walk(tree):
         if isinstance(node, _DOCUMENTED) and node.body and _is_docstring(node.body[0]):
@@ -165,10 +190,17 @@ def _parse(text: str) -> _Module:
     defs: dict[str, list[ast.stmt]] = {}
     body = []
     imports: dict[str, tuple[str, Optional[str]]] = {}
+    outside: dict[str, list[str]] = {}
     for statement in tree.body:
-        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        future = isinstance(statement, ast.ImportFrom) and (statement.module == _FUTURE)
+        if isinstance(statement, (ast.Import, ast.ImportFrom)) and not future:
             imports.update(_imported(statement))
+            for name, source in _outside(statement):
+                outside.setdefault(name, []).append(source)
             continue
+        # an import nested in a statement that runs on the module's import
+        for node in _nested(statement):
+            imports.update(_imported(node))
         names = _bound(statement)
         for name in names:
             defs.setdefault(name, []).append(statement)
@@ -178,25 +210,62 @@ def _parse(text: str) -> _Module:
         defs={name: tuple(statements) for name, statements in defs.items()},
         body=tuple(body),
         imports=imports,
+        outside={name: tuple(sources) for name, sources in outside.items()},
     )
+
+
+def _nested(statement: ast.stmt) -> Iterator[Union[ast.Import, ast.ImportFrom]]:
+    """Yield each import in ``statement`` that runs where ``statement`` runs."""
+    pending: list[ast.AST] = [statement]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+            continue
+        # a function or a class inside runs its imports apart from it
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        pending.extend(ast.iter_child_nodes(node))
 
 
 def _imported(
     statement: Union[ast.Import, ast.ImportFrom],
 ) -> dict[str, tuple[str, Optional[str]]]:
-    """Return what each name an import binds stands for, of the package's modules."""
+    """Return what each name an import binds stands for, of the package's modules.
+
+    The walk follows a module of the package by the name an import binds to
+    it, so an import that binds the package itself, or every name of a
+    module, is refused.
+
+    Raises:
+        ValueError: If ``statement`` imports the package in a form the walk
+            does not follow.
+
+    """
     result: dict[str, tuple[str, Optional[str]]] = {}
     if isinstance(statement, ast.Import):
         for alias in statement.names:
             package, _, module = alias.name.partition('.')
-            if (package == _PACKAGE) and module and alias.asname:
-                result[alias.asname] = (module, None)
+            if package != _PACKAGE:
+                continue
+            if not (module and alias.asname):
+                raise ValueError(
+                    f'The import {ast.unparse(statement)!r} binds the package of'
+                    ' the harness, which the walk does not follow.'
+                )
+            result[alias.asname] = (module, None)
         return result
     # an import from the package itself, or from one of its modules
     named = statement.module or ''
-    within = (statement.level == 1) or (named.split('.')[0] == _PACKAGE)
+    package, *_ = named.split('.')
+    within = (statement.level == 1) or (package == _PACKAGE)
     if not within:
         return result
+    if any(alias.name == '*' for alias in statement.names):
+        raise ValueError(
+            f'The import {ast.unparse(statement)!r} binds every name of a module'
+            ' of the harness, which the walk does not follow.'
+        )
     module = named
     if statement.level == 0:
         module = module.removeprefix(_PACKAGE).removeprefix('.')
@@ -207,6 +276,26 @@ def _imported(
         else:
             result[local] = (alias.name, None)
     return result
+
+
+def _outside(statement: Union[ast.Import, ast.ImportFrom]) -> Iterator[tuple[str, str]]:
+    """Yield each name ``statement`` binds to a module outside the package.
+
+    Each name comes with the source of an import that binds it alone.
+    """
+    if isinstance(statement, ast.Import):
+        for alias in statement.names:
+            package, _, _ = alias.name.partition('.')
+            if package != _PACKAGE:
+                local = alias.asname or package
+                yield local, ast.unparse(ast.Import(names=[alias]))
+        return
+    package, *_ = (statement.module or '').split('.')
+    if (statement.level != 0) or (package == _PACKAGE):
+        return
+    for alias in statement.names:
+        single = ast.ImportFrom(module=statement.module, names=[alias], level=0)
+        yield alias.asname or alias.name, ast.unparse(single)
 
 
 def _bound(statement: ast.stmt) -> list[str]:
@@ -231,17 +320,39 @@ def _named(
     module: str,
     modules: Mapping[str, _Module],
 ) -> Iterator[tuple[str, Optional[str]]]:
-    """Yield what ``statement`` of ``module`` names: a definition, or a whole module.
+    """Yield what ``statement`` of ``module`` names: a definition, module or import.
 
-    A name a function binds, a builtin or a name of no module of the package
-    names nothing, and a module the statement reads an attribute of names
-    only that attribute.
+    An import is a name ``module`` binds to a module outside the package. A
+    name a function binds or a builtin names nothing, and a module the
+    statement reads an attribute of names only that attribute.
+
+    Raises:
+        ValueError: If ``statement`` imports the package in a form the walk
+            does not follow, or an annotation of it holds a string.
+
     """
-    imports = dict(modules[module].imports)
+    held = modules[module]
+    imports = dict(held.imports)
     # an import inside a function binds its names there
+    inner = set()
     for node in ast.walk(statement):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             imports.update(_imported(node))
+            for alias in node.names:
+                local, _, _ = alias.name.partition('.')
+                inner.add(alias.asname or local)
+    # a quoted annotation names what the walk cannot read
+    for node in ast.walk(statement):
+        annotation = None
+        if isinstance(node, (ast.arg, ast.AnnAssign)):
+            annotation = node.annotation
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            annotation = node.returns
+        if (annotation is not None) and _is_quoted(annotation):
+            raise ValueError(
+                f'The annotation {ast.unparse(annotation)!r} holds a string, which'
+                ' the walk does not follow.'
+            )
     attributes = {
         id(node.value): node.attr
         for node in ast.walk(statement)
@@ -250,6 +361,8 @@ def _named(
     for node in _free(statement, frozenset()):
         found = _resolved(node.id, module, imports, modules)
         if found is None:
+            if (node.id in held.outside) and (node.id not in inner):
+                yield (module, node.id)
             continue
         other, member = found
         attribute = attributes.get(id(node))
@@ -356,6 +469,19 @@ def _is_docstring(statement: ast.stmt) -> bool:
         return False
     value = statement.value
     return isinstance(value, ast.Constant) and isinstance(value.value, str)
+
+
+def _is_quoted(annotation: ast.AST) -> bool:
+    """Return whether ``annotation`` holds a string outside a ``Literal[...]``."""
+    if isinstance(annotation, ast.Constant):
+        return isinstance(annotation.value, str)
+    if isinstance(annotation, ast.Subscript):
+        value = annotation.value
+        if isinstance(value, ast.Name) and (value.id == 'Literal'):
+            return False
+        if isinstance(value, ast.Attribute) and (value.attr == 'Literal'):
+            return False
+    return any(_is_quoted(child) for child in ast.iter_child_nodes(annotation))
 
 
 def _is_file(folder: pathlib.Path, name: str) -> bool:

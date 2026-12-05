@@ -71,10 +71,11 @@ _ROOTS = (
     'selfcheck._seeded',
 )
 # what they reach that makes no entry: the classifiers, which a run asks only
-# about a difference, where nothing is stored, and the programs of a side that
-# no pass runs
-_BEYOND = ('classify.apply', 'facts', 'judge', 'points', 'tap')
-# the folder of the harness, which holds them
+# about a difference, where nothing is stored, the routing of the ported
+# commands, which only a run with an engine asks, where nothing is stored
+# either, and the programs of a side that no pass runs
+_BEYOND = ('classify.apply', 'ported.takes', 'facts', 'judge', 'points', 'tap')
+# the folder of the harness's modules, which the walk reads
 _HARNESS = pathlib.Path(__file__).resolve().parent
 # the repository of a worker while it replays no merge
 _WORKER = 'worker-{index}'
