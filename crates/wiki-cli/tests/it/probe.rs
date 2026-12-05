@@ -1785,13 +1785,13 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
 
 /// Checks the answers of a resolution that fails, or of a path, as v1's: a
 /// root whose exclude block fails its check fails a miss and a scope below
-/// it; a folder a miss's walk cannot list, and a root index that is not
-/// UTF-8 or cannot be read, raise v1's errors; a path that climbs out of the
-/// root is no request; and a scope a dot, a pattern or a declared wiki
-/// refuses, a page named as a scope and a root's name before a folder that
-/// is no scope get v1's lines. v1's answers to the same requests, from the
-/// reference side, are the ones below, the sandbox's root written as
-/// `[ROOT]`.
+/// it; a folder a miss's walk or a scope's hint cannot list, and a root
+/// index that is not UTF-8, cannot be read or holds a `name` v1 cannot read,
+/// raise v1's errors; a path that climbs out of the root is no request; and
+/// a scope a dot, a pattern or a declared wiki refuses, a page named as a
+/// scope and a root's name before a folder that is no scope get v1's lines.
+/// v1's answers to the same requests, from the reference side, are the ones
+/// below, the sandbox's root written as `[ROOT]`.
 #[test]
 fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1801,6 +1801,11 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
         ("broken/page.md", ""),
         ("locked/page.md", ""),
         ("closed/_index.md", ""),
+        (
+            "fieldidx/_index.md",
+            "---\n\u{feff}\u{feff}a: b\n# c\nname: [x]\n---\n",
+        ),
+        ("shut/a/b/page.md", ""),
         (
             "w/.wiki/settings.json",
             r#"{"exclude": {"patterns": ["drafts/"]}}"#,
@@ -1824,6 +1829,7 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     fs::create_dir(work.join("w/inner/area/deep"))?;
     fs::write(work.join("badindex/_index.md"), b"---\nname: \xe9\n---\n")?;
     fs::set_permissions(work.join("locked/shut"), fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(work.join("shut/a"), fs::Permissions::from_mode(0o311))?;
     fs::set_permissions(
         work.join("closed/_index.md"),
         fs::Permissions::from_mode(0o000),
@@ -1836,6 +1842,8 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
         ("path_to_name", "badindex", "path", ""),
         ("path_to_name", "closed", "path", ""),
         ("path_to_name", "dirindex", "path", ""),
+        ("path_to_name", "fieldidx", "path", ""),
+        ("resolve_folder", "shut", "name", "a/b/page"),
         ("path_to_name", "w", "path", "../x"),
         ("target_page", "w", "target", "/etc/hosts"),
         ("target_page", "w", "target", "notes.txt"),
@@ -1866,6 +1874,10 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
         sandbox.work().join("closed/_index.md"),
         fs::Permissions::from_mode(0o644),
     )?;
+    fs::set_permissions(
+        sandbox.work().join("shut/a"),
+        fs::Permissions::from_mode(0o755),
+    )?;
     assert_snapshot!(answered?, @r#"
     {"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}
     {"raised":"ValueError","text":"The exclude block must be a JSON object in .wiki/settings.json."}
@@ -1873,6 +1885,8 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     {"raised":"PageDecodeError","text":"_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/_index.md'"}
     {"raised":"IsADirectoryError","text":"[Errno 21] Is a directory: '[ROOT]/work/dirindex/_index.md'"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/shut/a'"}
     {"invalid":"the argument for `path` is not a path below a wiki's root"}
     {"returned":null}
     {"returned":null}
