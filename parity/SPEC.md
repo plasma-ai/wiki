@@ -3600,13 +3600,14 @@ turns on something its arguments do not hold shows as a difference.
   with the probe's own trees (the Names paragraph names the second): a folder
   whose index is spelled `_Index.md`, which a file system that folds case reads
   as its index (v1's commands on it differ under two hash seeds there, so it is
-  no family), each root beside each folder of it and a folder that is not there,
-  and with `--corpora` with each corpus's snapshot, its root beside each folder
-  of the first level. Those trees are removed when the run ends. An engine
-  refuses a tree that holds a name it would manage that is no UTF-8 (D4), which
-  no tree of the pool holds. `page_text` takes `data`, bytes, which each side
-  writes as a page below a wiki's root of its own, and returns the page's text
-  as v1's `_current_text` reads it and whether its bytes hold a carriage return
+  no family), each root beside each folder of it, the folders below a link out
+  of the root where a tree has one, and a folder that is not there, and with
+  `--corpora` with each corpus's snapshot, its root beside each folder of the
+  first level. Those trees are removed when the run ends. An engine refuses a
+  tree that holds a name it would manage that is no UTF-8 (D4), which no tree of
+  the pool holds. `page_text` takes `data`, bytes, which each side writes as a
+  page below a wiki's root of its own, and returns the page's text as v1's
+  `_current_text` reads it and whether its bytes hold a carriage return
   (`_has_crlf`), or v1's `PageDecodeError` with its text.
 
 - **Floor.** `floor` is the bare cost every command but `read` pays: the walk,

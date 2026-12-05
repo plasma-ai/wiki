@@ -2011,7 +2011,8 @@ def test_plan_roots_hold_each_root_and_a_copy_with_no_index(
     """The pool of plan roots holds the pool of roots, then the same of a copy whose wiki has no index.
 
     Every index below the copy's root is deleted, but in a folder whose
-    name opens with a dot, which a walk never enters.
+    name opens with a dot, which a walk never enters. A run that walks a
+    tree and plans none makes no copy.
     """
     reference = probe.Probe(
         item=engine,
@@ -2022,8 +2023,11 @@ def test_plan_roots_hold_each_root_and_a_copy_with_no_index(
     corpus = _wiki(tmp_path)
     hidden = corpus.checkout / corpus.root / '.wiki' / '_index.md'
     hidden.write_text('', encoding='utf-8')
+    walked, _ = probe.pools([corpus], reference, work=tmp_path / 'walked', roots=True)
+    assert walked[inputs.PLAN_ROOTS] == []
+    assert not (tmp_path / 'walked' / 'bare').exists()
     work = tmp_path / 'corpora'
-    held, counts = probe.pools([corpus], reference, work=work, roots=True)
+    held, counts = probe.pools([corpus], reference, work=work, roots=True, planned=True)
     roots = held[inputs.ROOTS]
     scopes = ['.', 'folder', 'no such folder']
     assert [origin for _, origin in roots] == [f'small: {scope}' for scope in scopes]
