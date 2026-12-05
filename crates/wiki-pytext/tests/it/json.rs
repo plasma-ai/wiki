@@ -13,6 +13,7 @@ use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::Int;
 use wiki_pytext::json::LOADS_DEPTH_LIMIT;
 use wiki_pytext::json::LoadError;
 use wiki_pytext::json::NESTING_LIMIT;
@@ -334,7 +335,42 @@ fn the_plain_reader_reads_to_its_limit_on_a_threads_stack() -> TestResult {
     Ok(())
 }
 
+/// Checks that integers of any size compare by their values, as Python's do,
+/// across signs and past 64 bits.
+#[test]
+fn integers_compare_by_their_values() -> TestResult {
+    let read = |text: &str| -> TestResult<Int> {
+        match json::loads(text)? {
+            json::Value::Int(int) => Ok(int),
+            other => Err(anyhow::anyhow!("{text} reads as {other:?}")),
+        }
+    };
+    let ascending = [
+        read(&format!("-1{}", "0".repeat(40)))?,
+        read("-99")?,
+        read("-10")?,
+        Int::from(-1_i64),
+        read("-0")?,
+        Int::from(1_usize),
+        read("9")?,
+        read("10")?,
+        read(&format!("1{}", "0".repeat(40)))?,
+    ];
+    for (place, int) in ascending.iter().enumerate() {
+        for (other_place, other) in ascending.iter().enumerate() {
+            assert_eq!(int.cmp(other), place.cmp(&other_place), "{int} and {other}");
+        }
+    }
+    Ok(())
+}
+
 proptest! {
+    /// Checks that integers of 64 bits compare as Rust compares them.
+    #[test]
+    fn integers_of_64_bits_compare_as_their_values(left: i64, right: i64) {
+        prop_assert_eq!(Int::from(left).cmp(&Int::from(right)), left.cmp(&right));
+    }
+
     /// Checks that no text panics either reader, and that a value the plain
     /// reader reads is written as a text it reads back to the same `repr`.
     #[test]

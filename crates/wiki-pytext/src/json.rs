@@ -9,6 +9,7 @@
 //! names, in Python's words. [`dumps`] writes a value as `json.dumps` does
 //! under the options v1 passes it.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -150,6 +151,40 @@ impl From<usize> for Int {
         Self {
             decimal: value.to_string(),
         }
+    }
+}
+
+impl From<i64> for Int {
+    fn from(value: i64) -> Self {
+        Self {
+            decimal: value.to_string(),
+        }
+    }
+}
+
+/// Integers compare by their values, as Python's do.
+impl Ord for Int {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // NOTE: The text holds no zero before its first digit and no `-0`,
+        // so of two integers of one sign the one of more digits is the one
+        // further from zero, and of as many digits the text tells them apart.
+        let magnitude =
+            |left: &str, right: &str| left.len().cmp(&right.len()).then_with(|| left.cmp(right));
+        match (
+            self.decimal.strip_prefix('-'),
+            other.decimal.strip_prefix('-'),
+        ) {
+            (None, None) => magnitude(&self.decimal, &other.decimal),
+            (Some(ours), Some(theirs)) => magnitude(theirs, ours),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for Int {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
