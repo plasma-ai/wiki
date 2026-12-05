@@ -3769,9 +3769,12 @@ turns on something its arguments do not hold shows as a difference.
   drawn one opens most often with a block of the fields each check tells apart,
   a long desc now and then among them, above the rows of an index or a page's
   heading, and ends with lines drawn as the masks read a page. A drawn `planned`
-  is the text, the text with its final newline or blank lines at its end
-  changed, or the text with its lines changed as the second sequence of a diff
-  is.
+  is the text, most often with each carriage return read as a newline as v1's
+  planner reads it, so a file of carriage returns differs from it in its line
+  endings alone; or the text with its final newline or blank lines at its end
+  changed, or with its lines changed as the second sequence of a diff is. A
+  drawn `format` is v1's default most often, else the default with an offset, a
+  format of dates alone, in which some drawn stamps read, or a policy's format.
 
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package

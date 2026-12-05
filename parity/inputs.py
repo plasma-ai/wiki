@@ -1379,10 +1379,12 @@ _REFUSALS = (
     'its repair would break the YAML',
     'no closing ---',
 )
-# the format of v1's default timestamp policy, which a corpus case takes, and
-# the default with an offset, which a wiki that names a zone takes
+# the format of v1's default timestamp policy, which a corpus case takes, the
+# default with an offset, which a wiki that names a zone takes, and a format
+# of dates alone, in which one stamp of the checks' fields reads
 _DEFAULT_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 _ZONED_FORMAT = '%Y-%m-%dT%H:%M:%S%z'
+_DATE_FORMAT = '%Y-%m-%d'
 # rows of an index whose description lint judges: with a period, with none,
 # the placeholder, a parent's row, and a description that goes on below
 _LINT_ROWS = (
@@ -3856,9 +3858,14 @@ def linted_path(generator: random.Random, known: Sequence[Any]) -> str:
 def planned_text(generator: random.Random, known: Sequence[Any], text: str) -> str:
     """Draw the text ``update`` would write to a file beside its ``text``: the text itself, or a changed copy of it.
 
-    A copy differs in its final newline alone, gains blank lines at its
-    end, or has its lines changed as the second sequence of a diff is.
+    Most often ``text`` is first read as v1's planner reads a file, each
+    carriage return a newline, so for a file whose lines end in carriage
+    returns the text itself differs from the file in its line endings
+    alone. A copy differs in its final newline alone, gains blank lines at
+    its end, or has its lines changed as the second sequence of a diff is.
     """
+    if generator.random() < 0.8:
+        text = text.replace('\r\n', _NEWLINE).replace('\r', _NEWLINE)
     drawn = generator.random()
     if drawn < 0.35:
         return text
@@ -3879,12 +3886,14 @@ def refusal(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
 
 
 def lint_format(generator: random.Random, known: Sequence[Any]) -> str:
-    """Draw the format of a wiki's timestamp policy as lint reads stamps by it: most often v1's default, else the default with an offset or a format drawn as a policy's is."""
+    """Draw the format of a wiki's timestamp policy as lint reads stamps by it: most often v1's default, else the default with an offset, a format of dates alone or a format drawn as a policy's is."""
     drawn = generator.random()
     if drawn < 0.7:
         return _DEFAULT_FORMAT
     if drawn < 0.8:
         return _ZONED_FORMAT
+    if drawn < 0.9:
+        return _DATE_FORMAT
     return policy_format(generator, known)
 
 
