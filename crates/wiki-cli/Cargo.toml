@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "string"] }
+rayon.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
 thiserror.workspace = true

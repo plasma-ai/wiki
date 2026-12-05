@@ -40,6 +40,12 @@ pub(crate) struct Config {
     /// How the engine runs git: in this environment, less the variables
     /// that would point git at another repository.
     pub(crate) git: Git,
+    /// The value of `WIKI_THREADS`, the size of the engine's thread pool,
+    /// which `app::threads::build_pool` judges as each command starts.
+    pub(crate) threads: Option<OsString>,
+    /// The file the wall time of each stage of a run is appended to, when
+    /// `WIKI_TIMINGS` names one.
+    pub(crate) timings: Option<PathBuf>,
 }
 
 impl Config {
@@ -69,6 +75,10 @@ impl Config {
             cwd: env::current_dir(),
             freeze_time: env::var_os("WIKI_FREEZE_TIME"),
             git: Git::new(env::vars_os()),
+            threads: env::var_os("WIKI_THREADS").filter(|threads| !threads.is_empty()),
+            timings: env::var_os("WIKI_TIMINGS")
+                .filter(|timings| !timings.is_empty())
+                .map(PathBuf::from),
         }
     }
 }

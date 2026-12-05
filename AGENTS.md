@@ -555,17 +555,19 @@ line, an `#[expect]` or a field of the configuration. Wiki's own command line
 (below) changes these seed files besides: the module lists of `wiki-cli`'s
 `src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
 which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
-`trace`, `tzpath`, `temp`, `cwd` and `freeze_time`, whose judge is
-`src/app/clock.rs`); the `mod` lines of `wiki-cli`'s `tests/it/support.rs`,
-whose helpers of wiki's own are files of `tests/it/support/`; `wiki-core`'s
+`trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
+`src/app/clock.rs`, `threads`, whose judge is `src/app/threads.rs`, and
+`timings`); the `mod` lines of `wiki-cli`'s `tests/it/support.rs`, whose helpers
+of wiki's own are files of `tests/it/support/`; `wiki-core`'s
 `tests/it/support.rs`, which takes `ran`, the helper of its property tests; and
 the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
-`[workspace.dependencies]`, which take `signal-hook` and leave out `anstream`,
-`anstyle` and `clap_complete`, since only the seed files it leaves out use them,
-and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which names those files.
-`wiki-core`'s `src/lib.rs` takes the `mod` lines and the re-exports of the
-engine's modules. `cruft update` and `cruft diff` render the template, whose
-hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
+`[workspace.dependencies]`, which take `signal-hook` and `rayon` and leave out
+`anstream`, `anstyle` and `clap_complete`, since only the seed files it leaves
+out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which
+names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and the
+re-exports of the engine's modules. `cruft update` and `cruft diff` render the
+template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
+`cruft check` does not.
 
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
 It reads git's files and never runs git, which refuses a checkout that another
@@ -1177,6 +1179,31 @@ full-text table, so a binary whose C code does not work leaves none.
   as empty, as v1 walks it. The reads of a file (`wiki_core::read`) give v1's
   text, v1's line for bytes that are no UTF-8, and a file that is gone as gone
   where v1 tolerates it. The probe's `walk` and `page_text` hold both to v1's.
+- **Every parallel stage is one order-preserving map, on one pool.**
+  `wiki_core::parallel::map` applies a worker to each item of a slice on the
+  ambient rayon pool and returns the answers in the slice's order; it checks the
+  run's `Context` before each item, so an interrupt passes the rest by, and it
+  returns the error of the first item in the slice's order, never the first a
+  thread meets, so which error a run reports does not turn on scheduling. A
+  worker returns its notices with its value and writes nothing another worker
+  reads, and the caller emits them in v1's order. `wiki-core` builds no pool:
+  the binary builds rayon's global pool once, as a command starts
+  (`app::threads`), of the size `WIKI_THREADS` names, a positive integer in
+  ASCII digits, or 4 by default; any other value is the command's error. So
+  `rayon` is declared by `wiki-core` for the map and by `wiki-cli` for the pool,
+  and `grep -rn 'build_global' --include='*.rs' crates` finds the binary's call
+  alone. The size of the pool changes no output: the harness runs the engine
+  with `WIKI_THREADS=1` beside the default, and the core tests of `parallel` and
+  `floor` hold one thread and four to one answer.
+- **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
+  appends one line of JSON to the file for each stage of the run, in the order
+  the stages end, once the command has ended: its name (`walk`, `git`, `read`,
+  `rules` or `output`), the arguments of a git child, and its wall time in
+  seconds. The engine records a stage through `Context::time`, which runs the
+  work alone where the run records nothing, and `Git::run` records each child; a
+  stage that waits for another holds its time, as the walk holds the fence's
+  child. The records are for timing runs and never part of a command's output: a
+  failed write of the file is not reported.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other

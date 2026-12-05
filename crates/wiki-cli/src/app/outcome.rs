@@ -10,6 +10,7 @@ use wiki_core::skill::LinkSkillsError;
 use crate::app::clock::PinnedClockError;
 use crate::app::output::WriteError;
 use crate::app::probe::ReadStdinError;
+use crate::app::threads::ThreadsError;
 
 /// A command's own answer, which the exit status reports.
 #[derive(Debug)]
@@ -62,6 +63,9 @@ pub(crate) enum CommandError {
     /// `WIKI_FREEZE_TIME` holds no instant v1 takes.
     #[error(transparent)]
     PinnedClock(#[from] PinnedClockError),
+    /// The engine's thread pool could not be built.
+    #[error(transparent)]
+    Threads(#[from] ThreadsError),
     /// SIGINT and SIGTERM could not be watched.
     #[error("cannot watch for signals")]
     WatchSignals(#[source] io::Error),

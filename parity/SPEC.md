@@ -3520,6 +3520,16 @@ turns on something its arguments do not hold shows as a difference.
   reads it and whether its bytes hold a carriage return (`_has_crlf`), or v1's
   `PageDecodeError` with its text.
 
+- **Floor.** `floor` is the bare cost every command but `read` pays: the walk,
+  and a read and a split of each file a search reads. It takes `root` and
+  `scope` as `walk` does, and is put to the same pool alone. v1's `_find_dirs`,
+  `_search_files`, `_read_text` and `parse_page` stand behind it, and it returns
+  a list of five: how many folders the walk reaches, how many files a search
+  reads there (each folder's index and its pages), how many of those open with a
+  frontmatter block, how many cannot be read as text (bytes that are no UTF-8,
+  or a file gone), and the kind of each notice v1 emits, in its order. A walk
+  that fails is answered as `walk` answers it.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of

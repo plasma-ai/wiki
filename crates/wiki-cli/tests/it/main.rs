@@ -9,5 +9,7 @@ mod probe;
 mod skills;
 mod streams;
 mod support;
+mod threads;
+mod timings;
 mod trace;
 mod usage;

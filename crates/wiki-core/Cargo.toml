@@ -11,8 +11,10 @@ workspace = true
 
 [dependencies]
 include_dir.workspace = true
+rayon.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 thiserror.workspace = true
+wiki-format.workspace = true
 wiki-pytext.workspace = true
 
 [dev-dependencies]

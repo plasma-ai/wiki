@@ -3810,6 +3810,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'name_violation': {'data': NAMING_FILE, 'names': POLICY_NAMES},
     'walk': {'root': ROOT, 'scope': SCOPE},
     'page_text': {'data': BYTES},
+    'floor': {'root': ROOT, 'scope': SCOPE},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3885,7 +3886,7 @@ UNPOOLED = frozenset({
 #: the functions that walk a tree on disk, each put to the cases of its pool
 #: alone: a drawn case would walk a tree the pool walks already, at the cost
 #: of a walk and a run of git each time
-UNDRAWN = frozenset({'walk'})
+UNDRAWN = frozenset({'walk', 'floor'})
 
 
 def held(value: Any) -> bool:
