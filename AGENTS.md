@@ -1232,6 +1232,73 @@ full-text table, so a binary whose C code does not work leaves none.
   binary's call alone. The size of the pool changes no output: the harness runs
   the engine with `WIKI_THREADS=1` beside the default, and the core tests of
   `parallel` and `floor` hold one thread and four to one answer.
+- **A plan is one value, and a file's text belongs to the stage that reads it.**
+  `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
+  v1's order, the texts it keeps of them, its notices, and the stamp of the run.
+  `update --check`, `lint` and the writer read the same plan, and no step plans
+  again. The clock is read once a run, where v1 reads it (after the walk and the
+  checks that come before the plan), and every write of a plan carries the
+  plan's stamp. A stage reads each file once, and everything that needs the
+  file's text is done before the stage's worker returns: the plan, the scan for
+  conflict markers, and the checks of `lint` with the diff they report. v1 holds
+  every text it read and every text it planned until the run ends. The engine
+  keeps a text past its worker only through `Kept::admit`: both texts of a file
+  that changes (its planned text is not the text read, or its bytes hold a
+  carriage return), and the text read of a file `git status` lists, which the
+  check of a file edited since its stamp compares with HEAD's. An index's text
+  also lives from the stage that plans its block to the stage that builds its
+  rows. So the texts a run holds follow the files that change, not the wiki;
+  what stays for every file is small: its path, a flag for a conflict marker,
+  its notices and the three fields its folder's index reads. `git status` starts
+  as the run starts, beside the walk and the fence, and the run waits for it
+  before it plans the first file, since a stage must know what git lists before
+  it drops a text; its answer and any failure are held and judged where v1 runs
+  it, after the conflict refusal, so the error a run reports is v1's. A file
+  with nothing pending is not read again: `--check` reports what the plan's one
+  read found, and a write compares only the files it writes with the text read
+  (registry entry D8). A new reader of a file's text joins the stage that holds
+  the text. A step that runs after the plan takes what it needs from the stage
+  as a value, such as a flag or a field, and never the text; a reader that could
+  not move without changing what a run prints would keep its texts, and this
+  bullet would say so.
+- **The plan is two parallel stages and one pass.** Stage A plans every page
+  whole and the frontmatter block of every index; stage B builds the rows of
+  every index and renders it; each is one `parallel::map`, and one pass then
+  takes the answers in v1's order (`plan::Position`: every page, then every
+  index, each folder after the folders below it). v1 plans the indexes from the
+  deepest folder up, because an index reads the planned blocks of the files in
+  its folder and of the indexes one level down. Two stages give the same texts
+  because that is all one file's plan reads of another: three fields of the
+  block of its planned text (`plan::ChildFields`), never its rows or its
+  content; because no block turns on another file; and because an index is
+  rendered with its block first and unchanged, so the block read back from a
+  planned index is the block stage A made. A change that has a plan read another
+  file's rows or content, derive a block from a listing or from another file, or
+  rewrite a block as it renders, breaks the equality, and so would a hook that
+  edits a block, which v1 has (`_enrich_frontmatter`) and the engine never runs
+  (registry entry D6). v1 sees a planned text only once it is planned, so
+  `Children::seen_from` gives an index the files that come before it in v1's
+  order, and a path spelled otherwise than the walk spells it is read from the
+  disk, as v1 reads it. A read of a field that fails where v1 raises is kept in
+  `ChildFields` as its error, and raised by the index that reads it. A worker
+  returns a failure v1 would meet later as its answer, and the pass reports the
+  first failure in v1's order: every page's, then each index's, and for `lint`
+  every failure of the plan before any of a check. A page that is gone since the
+  walk plans as absent and has no row. The stages are functions a caller runs
+  one after the other, so a test changes a tree between the walk, each stage and
+  the write.
+- **`lint` reports issues as data.** `wiki_core::lint::Issue` is v1's `Issue`:
+  the line v1 prints, the kind, the path, and the other fields in v1's order,
+  with the row `lint --json` writes; `IssueKind` holds every issue kind of
+  `parity/kinds.toml`, which a test holds it to. The check of one file is a
+  function of a `lint::CheckedFile` and the settings that returns a
+  `Run<Vec<Issue>, _>`: the issues and the notices each in v1's order, the
+  notices kept where the check fails. It runs in the stage that holds the file's
+  text, a page's in stage A and an index's in stage B, where its rows and the
+  fields of its files are at hand, and it reads the `Frontmatter` the planner
+  read, so `lint` reads no file twice and composes no text again. A check that
+  asks the file system about a link's target reads no other file's text, so it
+  runs there too.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,
