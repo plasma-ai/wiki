@@ -1619,7 +1619,8 @@ fn a_glob_answers_as_python_does() -> TestResult {
 /// each policy of a file that passes, v1's error for one that fails, a
 /// refusal for a naming pattern outside the regex gateway's set and for a
 /// zone no folder of the search path holds a file of, and the rule each
-/// name breaks, or v1's error for a naming block that fails. The two patterns of the check answer as Python's do.
+/// name breaks, or v1's error for a naming block that fails. The two
+/// patterns of the check answer as Python's do.
 #[test]
 fn a_settings_file_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1661,7 +1662,7 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     {"returned":[[], [[], [], ["#", "*", "/", "[", "\\", "]", "|"], "[a-z]+", 1, null, true, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [3, "  ", "..."], false, true, [], [["../x", "[ROOT]/tmp/x"]]]}
     {"raised":"ValueError","text":"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got \"%Y %j\" in .wiki/settings.json."}
     {"raised":"ValueError","text":"map.indent must be a string, got [\"0123456789012345678901234567890123456789\", \"0123456789012345678901234567890123... in .wiki/settings.json."}
-    {"refused":"naming.pattern in .wiki/settings.json is a regex this engine does not run: unsupported construct: named character"}
+    {"refused":"naming.pattern of .wiki/settings.json is a regex this engine does not run: unsupported construct: named character"}
     {"refused":"Unknown timestamp.timezone 'No/Such_Zone' in .wiki/settings.json."}
     {"raised":"ValueError","text":"Cannot read .wiki/settings.json (it starts with a byte-order mark; remove the mark)."}
     {"returned":[null, null, "fails the 'identifier' rule", "a reserved name", "non-printable or a leading-dot name", "shorter than 1 character(s)", "fails the 'identifier' rule"]}

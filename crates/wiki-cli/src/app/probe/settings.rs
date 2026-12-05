@@ -7,19 +7,20 @@
 //! into a wiki of its own below the folder for temporary files and removes
 //! once it is read. An error of v1's is answered as v1's `ValueError`, with
 //! its text. Input the engine refuses where v1 runs it is a refusal: a
-//! user's regex outside the gateway's set, a format whose stamps the
-//! gateway cannot read back, and a zone whose file no folder of the search
-//! path holds, which v1 may read from the `tzdata` package (D3).
+//! user's regex outside the gateway's set and a zone whose file no folder of
+//! the search path holds, which v1 may read from the `tzdata` package (D3),
+//! and a format whose stamps the gateway cannot read back.
 
 use std::any;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use wiki_core::settings;
-use wiki_core::settings::NameError;
+use wiki_core::settings::CheckSettingsError;
 use wiki_core::settings::Settings;
-use wiki_core::settings::SettingsError;
+use wiki_core::settings::ValidateNameError;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Value;
@@ -116,8 +117,8 @@ fn name_violation(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
                 Ok(violation) => violations.push(
                     violation.map_or(Value::Null, |violation| Value::Str(violation.to_string())),
                 ),
-                Err(NameError::Settings(error)) => return Ok(failed(&error)),
-                Err(error @ NameError::Search { .. }) => {
+                Err(ValidateNameError::Settings(error)) => return Ok(failed(&error)),
+                Err(error @ ValidateNameError::Search { .. }) => {
                     return Ok(ProbeOutcome::Refused(probe::chain(&error)));
                 }
             }
@@ -157,12 +158,12 @@ fn in_wiki(
 
 /// Returns the answer of a settings error: a refusal for input the engine
 /// does not run, and v1's `ValueError` for any other.
-fn failed(error: &SettingsError) -> ProbeOutcome {
+fn failed(error: &CheckSettingsError) -> ProbeOutcome {
     match error {
-        SettingsError::UnsupportedPattern(_)
-        | SettingsError::UnreadFormat { .. }
-        | SettingsError::UnknownZone { missing: true, .. } => {
-            ProbeOutcome::Refused(error.to_string())
+        CheckSettingsError::UnsupportedPattern(_)
+        | CheckSettingsError::UnreadFormat { .. }
+        | CheckSettingsError::UnknownZone { missing: true, .. } => {
+            ProbeOutcome::Refused(probe::chain(error))
         }
         _ => ProbeOutcome::Raised {
             exception: PythonException::ValueError,
@@ -173,7 +174,7 @@ fn failed(error: &SettingsError) -> ProbeOutcome {
 
 /// Returns the warnings and the policies of `settings`, as [`checked`]
 /// answers them, for the wiki at `root`.
-fn policies(settings: &Settings, root: &Path) -> Result<Value, SettingsError> {
+fn policies(settings: &Settings, root: &Path) -> Result<Value, CheckSettingsError> {
     settings.validate()?;
     let warnings = settings
         .warnings()?
@@ -186,19 +187,8 @@ fn policies(settings: &Settings, root: &Path) -> Result<Value, SettingsError> {
         })
         .collect();
     let naming = settings.naming()?;
-    let mut allow: Vec<char> = naming.allow.iter().copied().collect();
-    allow.sort_unstable();
-    let mut deny: Vec<char> = naming.deny.iter().copied().collect();
-    deny.sort_unstable();
-    let mut reserved: Vec<&String> = naming.reserved.iter().collect();
-    reserved.sort_unstable();
-    let characters = |chars: Vec<char>| {
-        Value::List(
-            chars
-                .into_iter()
-                .map(|char| Value::Str(char.into()))
-                .collect(),
-        )
+    let characters = |chars: &BTreeSet<char>| {
+        Value::List(chars.iter().map(|&char| Value::Str(char.into())).collect())
     };
     let naming = Value::List(vec![
         Value::List(
@@ -208,15 +198,15 @@ fn policies(settings: &Settings, root: &Path) -> Result<Value, SettingsError> {
                 .map(|predicate| Value::Str(predicate.name().to_owned()))
                 .collect(),
         ),
-        characters(allow),
-        characters(deny),
+        characters(&naming.allow),
+        characters(&naming.deny),
         naming.pattern.as_ref().map_or(Value::Null, |pattern| {
             Value::Str(pattern.as_str().to_owned())
         }),
         Value::Int(naming.min_length.clone()),
         naming.max_length.clone().map_or(Value::Null, Value::Int),
         Value::Bool(naming.leading_digits),
-        Value::List(reserved.into_iter().cloned().map(Value::Str).collect()),
+        Value::List(naming.reserved.iter().cloned().map(Value::Str).collect()),
     ]);
     let timestamp = settings.timestamp()?;
     let timestamp = Value::List(vec![

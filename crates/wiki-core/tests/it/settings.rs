@@ -6,6 +6,7 @@
 //! order the cells are read in, the input the engine refuses where v1 runs
 //! it, and the link folders of a root at a known depth.
 
+use std::error::Error;
 use std::fs;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
@@ -15,21 +16,28 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use wiki_core::notice::Notice;
 use wiki_core::settings::Block;
+use wiki_core::settings::CheckSettingsError;
 use wiki_core::settings::LinkFolder;
-use wiki_core::settings::NameError;
 use wiki_core::settings::Settings;
-use wiki_core::settings::SettingsError;
+use wiki_core::settings::ValidateNameError;
 
 use crate::support::TestResult;
 
 /// The settings file, below a root.
 const FILE: &str = ".wiki/settings.json";
 
-/// A temporary folder that holds a wiki's root.
+/// The zone the sandbox's zone folder holds: one hour east of UTC, with no
+/// transition.
+const ZONE: &str = "Test/Zone";
+
+/// A temporary folder that holds a wiki's root and a folder of zone files.
 struct Sandbox {
     _guard: TempDir,
     /// The root, resolved.
     root: PathBuf,
+    /// The folder of zone files: [`ZONE`], and `zone.tab`, which holds no
+    /// TZif data.
+    zones: PathBuf,
 }
 
 impl Sandbox {
@@ -42,14 +50,19 @@ impl Sandbox {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("wiki");
         fs::create_dir(&root)?;
+        let zones = guard.path().join("zones");
+        fs::create_dir_all(zones.join(ZONE).parent().expect("the zone is in a folder"))?;
+        fs::write(zones.join(ZONE), fixed_zone(3_600))?;
+        fs::write(zones.join("zone.tab"), "# a table of zones\n")?;
         Ok(Self {
             _guard: guard,
             root,
+            zones,
         })
     }
 
     /// Writes `text` as the settings file and returns the settings, with
-    /// the system's zone files on the search path.
+    /// the sandbox's zone folder on the search path.
     fn settings(&self, text: &str) -> TestResult<Settings> {
         fs::create_dir_all(self.root.join(".wiki"))?;
         fs::write(self.root.join(FILE), text)?;
@@ -58,11 +71,24 @@ impl Sandbox {
 
     /// Returns the settings of the root as it stands.
     fn read(&self) -> Settings {
-        Settings::new(
-            self.root.clone(),
-            vec![PathBuf::from("/usr/share/zoneinfo")],
-        )
+        Settings::new(self.root.clone(), vec![self.zones.clone()])
     }
+}
+
+/// Returns the TZif data of a zone of version 1 whose one local time type
+/// is `offset` seconds from UTC, named `ABC`, with no transition.
+fn fixed_zone(offset: i32) -> Vec<u8> {
+    let mut data = b"TZif".to_vec();
+    data.extend([0; 16]);
+    // The counts of the UT and standard indicators, the leap seconds, the
+    // transitions, the local time types and the bytes of the names.
+    for count in [0_u32, 0, 0, 0, 1, 4] {
+        data.extend(count.to_be_bytes());
+    }
+    data.extend(offset.to_be_bytes());
+    data.extend([0, 0]);
+    data.extend(b"ABC\0");
+    data
 }
 
 /// Checks that a root with no settings file reads every default, and that
@@ -77,9 +103,7 @@ fn a_missing_file_reads_as_every_default() -> TestResult {
         assert!(naming.validate.is_empty() && naming.allow.is_empty());
         assert_eq!(naming.min_length.as_str(), "1");
         assert!(naming.max_length.is_none() && naming.pattern.is_none());
-        let mut deny: Vec<char> = naming.deny.iter().copied().collect();
-        deny.sort_unstable();
-        assert_eq!(deny, ['#', '*', '/', '[', '\\', ']', '|']);
+        assert!(naming.deny.iter().eq(&['#', '*', '/', '[', '\\', ']', '|']));
         assert_eq!(
             naming.reserved.iter().collect::<Vec<_>>(),
             [&"_index".to_owned()]
@@ -200,7 +224,11 @@ fn each_block_is_checked_when_it_is_read_and_the_check_reads_them_in_order() -> 
     for (place, block) in Block::ALL.iter().enumerate() {
         let file = format!("{{{}}}", broken[..Block::ALL.len() - place].join(", "));
         let settings = sandbox.settings(&file)?;
-        assert_eq!(settings.validate(), Err(SettingsError::Block(*block)));
+        let checked = settings.validate();
+        assert!(
+            matches!(checked, Err(CheckSettingsError::Block(found)) if found == *block),
+            "{checked:?}"
+        );
         for earlier in &Block::ALL[..place] {
             let read = match earlier {
                 Block::Naming => settings.naming().err(),
@@ -211,7 +239,7 @@ fn each_block_is_checked_when_it_is_read_and_the_check_reads_them_in_order() -> 
                 Block::Exclude => settings.exclude().err(),
                 Block::Links => settings.links().err(),
             };
-            assert_eq!(read, None, "{earlier} with {block} broken");
+            assert!(read.is_none(), "{earlier} with {block} broken: {read:?}");
         }
     }
     Ok(())
@@ -482,10 +510,10 @@ fn each_check_fails_with_v1s_message() -> TestResult {
         assert_eq!(error.as_deref(), Some(message), "{file}");
     }
     let zoned = sandbox.settings(
-        r#"{"timestamp": {"timezone": "Europe/Paris", "format": "%Y-%m-%d %H:%M %z"}, "map": {"desc_limit": 5, "indent": "\t"}}"#,
+        r#"{"timestamp": {"timezone": "Test/Zone", "format": "%Y-%m-%d %H:%M %z"}, "map": {"desc_limit": 5, "indent": "\t"}}"#,
     )?;
     zoned.validate()?;
-    assert_eq!(zoned.timestamp()?.zone_key.as_deref(), Some("Europe/Paris"));
+    assert_eq!(zoned.timestamp()?.zone_key.as_deref(), Some(ZONE));
     assert_eq!(
         zoned.map()?.desc_limit.as_ref().map(|limit| limit.as_str()),
         Some("5")
@@ -540,8 +568,9 @@ fn each_rule_a_name_breaks_is_named_as_v1_names_it() -> TestResult {
 
 /// Checks the input the engine refuses where v1 runs it, each in a message
 /// that names its key: a naming pattern outside the regex gateway's set, a
-/// format whose stamps the gateway cannot read back, and a zone whose file
-/// no folder of the search path holds. A pattern whose repeat count holds
+/// format whose stamps the gateway cannot read back, with the gateway's
+/// reason as its cause, and a zone whose file no folder of the search path
+/// holds. A pattern whose repeat count holds
 /// more digits than Python's `int` reads fails with Python's own message.
 #[test]
 fn the_engine_refuses_what_it_does_not_run_and_names_the_key() -> TestResult {
@@ -549,14 +578,13 @@ fn the_engine_refuses_what_it_does_not_run_and_names_the_key() -> TestResult {
     let named = sandbox.settings(r#"{"naming": {"pattern": "\\N{LATIN SMALL LETTER A}"}}"#)?;
     let refused = named.validate();
     assert!(
-        matches!(refused, Err(SettingsError::UnsupportedPattern(_))),
+        matches!(refused, Err(CheckSettingsError::UnsupportedPattern(_))),
         "{refused:?}"
     );
-    assert!(refused.err().is_some_and(|error| {
-        error
-            .to_string()
-            .starts_with("naming.pattern in .wiki/settings.json is")
-    }));
+    assert_eq!(
+        refused.err().map(|error| error.to_string()).as_deref(),
+        Some("naming.pattern of .wiki/settings.json is a regex this engine does not run")
+    );
     let digits = sandbox.settings(&format!(
         r#"{{"naming": {{"pattern": "a{{{}}}"}}}}"#,
         "9".repeat(5_000)
@@ -571,8 +599,18 @@ fn the_engine_refuses_what_it_does_not_run_and_names_the_key() -> TestResult {
     ))?;
     let refused = long.validate();
     assert!(
-        matches!(refused, Err(SettingsError::UnreadFormat { .. })),
+        matches!(refused, Err(CheckSettingsError::UnreadFormat { .. })),
         "{refused:?}"
+    );
+    let cause = refused.err().and_then(|error| {
+        error
+            .source()
+            .and_then(Error::source)
+            .map(ToString::to_string)
+    });
+    assert_eq!(
+        cause.as_deref(),
+        Some("Compiled regex exceeds size limit of 104857600 bytes.")
     );
     let empty = TempDir::new()?;
     fs::create_dir_all(sandbox.root.join(".wiki"))?;
@@ -581,21 +619,17 @@ fn the_engine_refuses_what_it_does_not_run_and_names_the_key() -> TestResult {
         r#"{"timestamp": {"timezone": "UTC"}}"#,
     )?;
     let zoneless = Settings::new(sandbox.root.clone(), vec![empty.path().to_path_buf()]);
-    assert_eq!(
-        zoneless.validate(),
-        Err(SettingsError::UnknownZone {
-            key: "UTC".to_owned(),
-            missing: true
-        })
-    );
+    let refused = zoneless.validate();
+    let Err(CheckSettingsError::UnknownZone { key, missing }) = &refused else {
+        panic!("the zone should have no file: {refused:?}");
+    };
+    assert_eq!((key.as_str(), *missing), ("UTC", true));
     let outside = sandbox.settings(r#"{"timestamp": {"timezone": "../UTC"}}"#)?;
-    assert_eq!(
-        outside.validate(),
-        Err(SettingsError::UnknownZone {
-            key: "../UTC".to_owned(),
-            missing: false
-        })
-    );
+    let refused = outside.validate();
+    let Err(CheckSettingsError::UnknownZone { key, missing }) = &refused else {
+        panic!("the key should name no zone: {refused:?}");
+    };
+    assert_eq!((key.as_str(), *missing), ("../UTC", false));
     Ok(())
 }
 
@@ -608,14 +642,18 @@ fn a_name_the_pattern_cannot_finish_on_is_refused() -> TestResult {
     let settings = sandbox.settings(r#"{"naming": {"pattern": "(?:(?=a)a)*b"}}"#)?;
     assert!(settings.validate_name(&("a".repeat(999_999) + "b"))?);
     let judged = settings.name_violation(&("a".repeat(1_000_000) + "b"));
-    let Err(error @ NameError::Search { .. }) = judged else {
+    let Err(error @ ValidateNameError::Search { .. }) = judged else {
         panic!("the search should run out: {judged:?}");
     };
-    assert!(
-        error
-            .to_string()
-            .starts_with("naming.pattern '(?:(?=a)a)*b' in .wiki/settings.json")
+    let pattern = r#""(?:(?=a)a)*b""#;
+    let name = format!("\"{}...", "a".repeat(79));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot match naming.pattern {pattern} of .wiki/settings.json against the name {name}"
+        )
     );
+
     Ok(())
 }
 

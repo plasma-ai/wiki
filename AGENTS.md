@@ -1114,11 +1114,12 @@ full-text table, so a binary whose C code does not work leaves none.
   not again in the `update` it runs. The refusal of a link folder an alias leads
   back into the wiki follows a path in the checkout, so it is `lint`'s and
   `init`'s, not the check's. Every message is v1's but three refusals of input
-  v1 runs (registry entry D3), each naming its key: a naming pattern outside the
-  regex gateway's set, a format whose stamps the gateway cannot read back, and a
-  zone no folder of the search path holds a file of. The probe's `settings` and
-  `name_violation` hold the check, its warnings, each policy and the naming
-  rules to v1's on drawn settings files.
+  v1 runs, each naming its key: a naming pattern outside the regex gateway's set
+  and a zone no folder of the search path holds a file of, which registry entry
+  D3 covers, and a format whose stamps the gateway cannot read back, which no
+  entry covers, since no drawn format and no corpus reaches it. The probe's
+  `settings` and `name_violation` hold the check, its warnings, each policy and
+  the naming rules to v1's on drawn settings files.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
