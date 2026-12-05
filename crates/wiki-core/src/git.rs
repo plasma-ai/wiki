@@ -99,9 +99,7 @@ impl Git {
         let mut argv: Vec<&OsStr> = vec![OsStr::new("-C"), cwd.as_os_str()];
         argv.extend(args.iter().map(AsRef::as_ref));
         match child::run("git", &argv, &self.env, input, context) {
-            Err(RunChildError::Spawn { source, .. })
-                if source.kind() == io::ErrorKind::NotFound =>
-            {
+            Err(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
                 Ok(None)
             }
             ran => ran.map(Some),

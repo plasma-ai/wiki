@@ -53,22 +53,23 @@ pub struct Finished {
 /// The failure of a child process the engine runs.
 ///
 /// Each message is the text of the `OSError` Python's `subprocess` raises
-/// for the same failure.
+/// for the same failure, and the whole of what the error says: the
+/// `io::Error` it is built from is no `source`, so a renderer that prints
+/// each cause prints Python's line alone.
 #[derive(Debug, thiserror::Error)]
 pub enum RunChildError {
     /// The program could not be started: it is missing, say, or no one may
     /// run it.
-    #[error("{}", spawn_text(.program, .source))]
+    #[error("{}", spawn_text(.program, .error))]
     Spawn {
         /// The program, as the caller named it.
         program: String,
         /// The operating system's error.
-        #[source]
-        source: io::Error,
+        error: io::Error,
     },
     /// A pipe to or from the child, or the wait for it, failed.
     #[error("{}", os_error_text(.0))]
-    Io(#[source] io::Error),
+    Io(io::Error),
     /// The run was asked to stop while the child ran. The child is killed
     /// and reaped.
     #[error(transparent)]
@@ -113,9 +114,9 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|source| RunChildError::Spawn {
+        .map_err(|error| RunChildError::Spawn {
             program: program.to_owned(),
-            source,
+            error,
         })?;
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes

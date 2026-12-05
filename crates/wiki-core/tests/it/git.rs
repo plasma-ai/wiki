@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::env;
+use std::error::Error as _;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
@@ -552,32 +553,34 @@ fn a_missing_git_answers_nothing() -> TestResult {
 }
 
 /// Checks that a git that cannot be started fails with the text of the
-/// `OSError` Python raises for it.
+/// `OSError` Python raises for it, and with no cause beside it, so a
+/// renderer that prints each cause prints that line alone.
 #[test]
-fn a_git_that_cannot_be_started_fails_with_pythons_text() -> TestResult {
+fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.stand_in("exit 0\n", &[])?;
     fs::set_permissions(sandbox.path("bin/git"), fs::Permissions::from_mode(0o644))?;
     let git = Git::new(sandbox.vars(sandbox.path("bin").into_os_string(), &[]));
 
-    let error = git.run(&sandbox.top, &["status"], None, running());
+    let Err(error) = git.run(&sandbox.top, &["status"], None, running()) else {
+        anyhow::bail!("git should fail to start");
+    };
 
-    assert!(matches!(error, Err(RunChildError::Spawn { .. })));
-    let message = error.err().map(|error| error.to_string());
-    assert_eq!(
-        message.as_deref(),
-        Some("[Errno 13] Permission denied: 'git'")
-    );
+    assert!(matches!(error, RunChildError::Spawn { .. }));
+    assert_eq!(error.to_string(), "[Errno 13] Permission denied: 'git'");
+    assert!(error.source().is_none());
     Ok(())
 }
 
-/// Checks that a failed pipe or wait reads as the `OSError` Python raises
-/// for it, which names no file.
+/// Checks that a failed pipe or wait, which no test can cause in a real
+/// child, reads as the `OSError` Python raises for it, which names no file,
+/// with no cause beside it.
 #[test]
-fn a_failed_pipe_reads_as_pythons_os_error() {
+fn a_failed_pipe_reads_as_pythons_os_error_alone() {
     let error = RunChildError::Io(io::Error::from_raw_os_error(5));
 
     assert_eq!(error.to_string(), "[Errno 5] Input/output error");
+    assert!(error.source().is_none());
 }
 
 /// Checks that an interrupt while git runs stops it, whether it still
