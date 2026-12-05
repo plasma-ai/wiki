@@ -547,14 +547,15 @@ change only where no file of the repository's own can hold it, such as a `mod`
 line, an `#[expect]` or a field of the configuration. Wiki's own command line
 (below) changes these seed files besides: the module lists of `wiki-cli`'s
 `src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
-which runs it; `src/config.rs`, for `WIKI_FREEZE_TIME` and its judge; and the
-`[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
-`[workspace.dependencies]`, which take `signal-hook` and leave out `anstream`,
-`anstyle` and `clap_complete`, since only the seed files it leaves out use them,
-and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which names those files.
-`wiki-core`'s `src/lib.rs` takes the `context` module. `cruft update` and
-`cruft diff` render the template, whose hooks call `cargo fmt`, so they need
-`cargo` on `PATH`; `cruft check` does not.
+which runs it; `src/config.rs`, for `WIKI_FREEZE_TIME` and its judge and for
+`WIKI_CONFIG_DIR`; and the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and
+the root manifest's `[workspace.dependencies]`, which take `signal-hook` and
+leave out `anstream`, `anstyle` and `clap_complete`, since only the seed files
+it leaves out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table,
+which names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and
+the re-exports of the engine's modules. `cruft update` and `cruft diff` render
+the template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
+`cruft check` does not.
 
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
 It reads git's files and never runs git, which refuses a checkout that another
@@ -827,6 +828,31 @@ full-text table, so a binary whose C code does not work leaves none.
   exits 130, and after SIGTERM it ends by the signal. A public command then
   judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
   what the parser answers itself and the probe read no clock.
+- **An operation returns a `Run`, and the command line renders it.** Every
+  operation of `wiki-core` returns a `wiki_core::Run`: its result and the
+  notices it emitted, in order, which a failure keeps, so the command line
+  prints them ahead of the error, as v1 does. A notice is a variant of
+  `wiki_core::notice::Notice`, which holds every kind of v1's, each with the
+  fields of v1's event in v1's order, the line v1 prints for it (`description`),
+  the note `lint --json` writes for it (`row`) and v1's level of it; code that
+  emits a kind uses its variant, and the catalog grows only with a kind v1 adds.
+  No code of the engine prints, and a worker of a parallel stage returns its
+  notices with its value: the command line prints each, condenses them and
+  routes them to a stream, in v1's order. The probe's `notice` holds every kind
+  to v1's event on drawn fields.
+- **A command finds its wiki in one step.** A command that runs on a wiki
+  refuses an empty `--path` before anything else it checks
+  (`app::root::refuse_empty_path`), and then calls `app::root::resolve`, which
+  runs `wiki_core::root::resolve_wiki`, prints each notice of the resolution on
+  stderr, and returns them with the root, for `lint --json` to report among its
+  notes. The resolution is v1's, step for step, and refuses a wiki with a hook
+  (`.wiki/wiki.py`, registry entry D6) once its notices are out; the merge
+  driver never resolves a wiki, and a guest wiki is judged without it, so
+  neither refuses a hook. The home directory and the parent of the config home
+  (`WIKI_CONFIG_DIR`, or `.wiki` in the home directory) are never a root. The
+  engine reads no user database, so where `HOME` is not set, or a path opens
+  with another user's `~name`, the resolution fails with the words of
+  `pathlib`'s own failure to find a home.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)
