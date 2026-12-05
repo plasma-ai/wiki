@@ -818,11 +818,7 @@ fn child_labels(
 ) -> Result<HashMap<String, String>, PlanError> {
     let mut labels = HashMap::new();
     for child in &folder.folders {
-        let fields = child_read(root, &index_of(child), children, reader, now)?;
-        let category = match fields.as_ref() {
-            Some(fields) => fields.category.clone().map_err(child_error)?,
-            None => String::new(),
-        };
+        let category = child_category(root, &index_of(child), children, reader, now)?;
         if !category.is_empty() {
             let name = PurePath::new(child.as_str()).name().to_owned();
             let label = format!("[{category}] {name}/");
@@ -834,11 +830,7 @@ fn child_labels(
         if spelled.suffix() != PAGE_SUFFIX {
             continue;
         }
-        let fields = child_read(root, file, children, reader, now)?;
-        let category = match fields.as_ref() {
-            Some(fields) => fields.category.clone().map_err(child_error)?,
-            None => String::new(),
-        };
+        let category = child_category(root, file, children, reader, now)?;
         if !category.is_empty() {
             let linked = if stem { spelled.stem() } else { spelled.name() };
             let label = format!("[{category}] {linked}");
@@ -925,6 +917,25 @@ fn propagated(
         propagated.push(Link { desc, ..link });
     }
     Ok(propagated)
+}
+
+/// Returns the category of the block of `path` below `root` as the index at
+/// `reader` reads it ([`child_read`]), empty where the file is gone.
+///
+/// # Errors
+///
+/// Returns the failure of the read from the disk, and v1's `IndexError`
+/// where the category cannot be read.
+fn child_category(
+    root: &Path,
+    path: &RelativePath,
+    children: &Children,
+    reader: Position,
+    now: &str,
+) -> Result<String, PlanError> {
+    child_read(root, path, children, reader, now)?
+        .map_or(Ok(String::new()), |fields| fields.category)
+        .map_err(child_error)
 }
 
 /// Returns the fields of the block of `path` below `root` as the index at

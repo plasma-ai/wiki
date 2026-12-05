@@ -31,7 +31,6 @@ use wiki_core::plan::PlanError;
 use wiki_core::plan::PlanPageError;
 use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
-use wiki_core::settings::ValidateNameError;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::path;
@@ -252,7 +251,6 @@ fn failed(error: &PlanError) -> ProbeOutcome {
         },
         PlanError::Page(PlanPageError::NoKeyLine { .. })
         | PlanError::Index(PlanPageError::NoKeyLine { .. }) => probe::past_list(),
-        PlanError::Name(ValidateNameError::Settings(error)) => settings::failed(error),
         PlanError::Walk(error) => walk::failed(error),
         error => ProbeOutcome::Refused(probe::chain(error)),
     }

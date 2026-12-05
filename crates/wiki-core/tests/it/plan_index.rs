@@ -148,6 +148,17 @@ impl Sandbox {
 
     /// Plans `tree`, a walk of the wiki, under `context`.
     fn plan(&self, tree: Tree, context: Context<'_>) -> Run<Plan, PlanError> {
+        self.plan_titled(tree, false, context)
+    }
+
+    /// Plans `tree`, a walk of the wiki, under `context`, where
+    /// `titles_required` says whether every file needs a title.
+    fn plan_titled(
+        &self,
+        tree: Tree,
+        titles_required: bool,
+        context: Context<'_>,
+    ) -> Run<Plan, PlanError> {
         let settings = Settings::new(self.root.clone(), Vec::new());
         let mut listing = self.listing(&settings);
         plan::plan(
@@ -155,7 +166,7 @@ impl Sandbox {
             &settings,
             tree,
             NOW.to_owned(),
-            false,
+            titles_required,
             &Listed::default(),
             context,
         )
@@ -531,6 +542,77 @@ fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
         }
         other => anyhow::bail!("{other:?} should be the page's failure"),
     }
+    Ok(())
+}
+
+/// Checks that a row whose folder's index is a link out of the root keeps
+/// its own desc, though its label takes the category the file there gives,
+/// as v1 reads the planned text of that index and checks only the desc's
+/// page against the root.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the file outside the wiki that a link leads to"
+)]
+fn a_row_whose_index_leads_out_of_the_root_keeps_its_desc() -> TestResult {
+    let sandbox = Sandbox::new(&[("ext", &["p"])])?;
+    let outside = sandbox
+        .root
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("the root is in a folder"))?
+        .join("outside.md");
+    fs::write(
+        &outside,
+        "---\nname: outside\ndesc: Outside.\ncategory: far\n---\n",
+    )?;
+    let index = sandbox.path("ext/_index.md");
+    fs::remove_file(&index)?;
+    symlink(&outside, &index)?;
+    let plan = sandbox.plan_whole()?;
+    let root = plan
+        .changes()
+        .find(|(path, _)| path.as_str() == "_index.md")
+        .map(|(_, kept)| kept.text().to_owned())
+        .ok_or_else(|| anyhow::anyhow!("the root's index changes"))?;
+    assert!(
+        root.contains("[[ext/_index|[far] ext/]]: The ext section.\n"),
+        "{root}"
+    );
+    Ok(())
+}
+
+/// Checks that where titles are required an index with an authored title
+/// keeps it, and takes it for its heading, while one with none is given the
+/// placeholder.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the index it plans"
+)]
+fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
+    let sandbox = Sandbox::new(&[("titled", &["p"]), ("bare", &["q"])])?;
+    fs::write(
+        sandbox.path("titled/_index.md"),
+        "---\nname: titled\ntitle: Mine\ndesc: The titled section.\ncreated: c\nupdated: u\n---\n\n# titled\n\n***\n",
+    )?;
+    let tree = sandbox.walk()?;
+    let plan = sandbox
+        .plan_titled(tree, true, Context::new(&RUNNING))
+        .result?;
+    let text = |name: &str| {
+        plan.changes()
+            .find(|(path, _)| path.as_str() == name)
+            .map(|(_, kept)| kept.text().to_owned())
+            .ok_or_else(|| anyhow::anyhow!("{name} changes"))
+    };
+    let titled = text("titled/_index.md")?;
+    assert!(
+        titled.starts_with("---\nname: titled\ntitle: Mine\n"),
+        "{titled}"
+    );
+    assert!(titled.contains("\n# Mine\n"), "{titled}");
+    let bare = text("bare/_index.md")?;
+    assert!(bare.starts_with("---\nname: bare\ntitle: null\n"), "{bare}");
     Ok(())
 }
 
