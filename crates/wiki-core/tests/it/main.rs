@@ -16,5 +16,6 @@ mod root;
 mod search;
 mod settings;
 mod skill;
+mod stamp;
 mod support;
 mod walk;

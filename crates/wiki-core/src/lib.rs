@@ -24,6 +24,7 @@ mod run;
 pub mod search;
 pub mod settings;
 pub mod skill;
+pub mod stamp;
 pub mod timing;
 pub mod walk;
 
