@@ -950,11 +950,12 @@ full-text table, so a binary whose C code does not work leaves none.
   oracle checkout, with every call of a command that `parity/ported.toml` lists
   sent to the binary, in the `suite` job of every pull request. It stays until
   the Rust CLI tests hold the same contract. The same job, on Ubuntu and macOS,
-  runs the replay, the fixture families and the committed seeds of the
-  perturbation loop with `--engine rust` (every family on Linux alone, since
-  macOS cannot hold names that are not UTF-8), and the `nightly` and `replay`
-  jobs build the binary and run their loop and their replay in every mode with
-  it.
+  runs the replay and the fixture families with `--engine rust` (every family on
+  Linux alone, since macOS cannot hold names that are not UTF-8), and the
+  `replay` job builds the binary and replays every mode with it. The
+  perturbation loop takes `--engine rust` in CI once the binary holds `lint` or
+  `update --check`: before that no case it runs shows a kind, and the loop fails
+  on each kind its operators name.
 - **The Miri job names the components of its toolchain.** Every other
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that

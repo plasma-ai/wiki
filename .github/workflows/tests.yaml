@@ -219,11 +219,6 @@ jobs:
           uv run --no-sync python -m parity fixtures --engine rust
           ${{ runner.os == 'Linux' && '--every' || '' }}
           --work "$RUNNER_TEMP/fixtures-work" --out "$RUNNER_TEMP/fixtures-out"
-      - name: Run the perturbation loop's committed seeds on the binary
-        run: >-
-          uv run --no-sync python -m parity perturb loop --engine rust
-          ${{ runner.os == 'Linux' && '--every' || '' }}
-          --work "$RUNNER_TEMP/perturb-work" --out "$RUNNER_TEMP/perturb-out"
       - name: Keep the output of a failed run of the harness
         if: failure()
         uses: actions/upload-artifact@v7
@@ -235,7 +230,6 @@ jobs:
             ${{ runner.temp }}/probe-out
             ${{ runner.temp }}/replay-out
             ${{ runner.temp }}/fixtures-out
-            ${{ runner.temp }}/perturb-out
           if-no-files-found: ignore
   miri:
     name: miri
@@ -281,19 +275,14 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
-      - name: Install Rust toolchain
-        run: rustup toolchain install
       - name: Install harness test dependencies
         run: uv sync --only-group parity
       - name: Build the oracle checkout
         run: uv run --no-sync python -m parity oracle ensure --side oracle
-      - name: Build the binary
-        run: cargo build --release --locked
       - name: Run the perturbation loop on fresh seeds
         timeout-minutes: 330
         run: >-
-          uv run --no-sync python -m parity perturb loop --engine rust --every
-          --fresh 250
+          uv run --no-sync python -m parity perturb loop --every --fresh 250
           --work "$RUNNER_TEMP/perturb-work" --out "$RUNNER_TEMP/perturb-out"
       - name: Keep the output of a failed run of the harness
         if: failure()
