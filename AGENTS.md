@@ -792,18 +792,22 @@ full-text table, so a binary whose C code does not work leaves none.
   and one that takes a part of a block, such as a line, a field or the lines
   below a key line, gets a kind that names the pool and cuts each block into
   those parts; a function that takes none of them is named in `UNPOOLED` beside
-  the rows, and a run on corpora fails for a function that is neither. The
-  harness compares two answers by their JSON text, so an adapter writes a float
-  with a float's spelling and an integer with an integer's. A function that
-  ports Python's own behavior, with no function of v1 behind it, also gets its
-  function in `OWN` of `parity/plugins/parity_probe.py`. `ProbeOutcome` holds
-  three of the spec's four answers: a value returned, as a JSON value or, as
-  `Written`, as the engine's own JSON text where a JSON value does not hold it;
-  an exception raised where Python raises, named by a variant of
-  `PythonException` that the first function to raise it adds; and a refusal of
-  input outside the supported set with the engine's message. The fourth,
-  `invalid`, is the adapter's `InvalidRequestError` for a request it does not
-  take. No code outside the probe keeps a Python shape for it.
+  the rows, and a run on corpora fails for a function that is neither. A
+  function that walks a tree on disk takes a root of the pool `roots`, which
+  every run that compares it fills with the fixture families and the corpora's
+  snapshots, and is named in `UNDRAWN`: it takes no drawn case, since each would
+  walk a tree and run git again. The harness compares two answers by their JSON
+  text, so an adapter writes a float with a float's spelling and an integer with
+  an integer's. A function that ports Python's own behavior, with no function of
+  v1 behind it, also gets its function in `OWN` of
+  `parity/plugins/parity_probe.py`. `ProbeOutcome` holds three of the spec's
+  four answers: a value returned, as a JSON value or, as `Written`, as the
+  engine's own JSON text where a JSON value does not hold it; an exception
+  raised where Python raises, named by a variant of `PythonException` that the
+  first function to raise it adds; and a refusal of input outside the supported
+  set with the engine's message. The fourth, `invalid`, is the adapter's
+  `InvalidRequestError` for a request it does not take. No code outside the
+  probe keeps a Python shape for it.
 - **The binary runs wiki's own command line, in v1's forms.** Until the binary
   takes the org's command-line behaviors, it prints what v1 prints, so every
   byte of a run can be compared with v1's. The seeded command line stays in the
@@ -1153,6 +1157,22 @@ full-text table, so a binary whose C code does not work leaves none.
   entry covers, since no drawn format and no corpus reaches it. The probe's
   `settings` and `name_violation` hold the check, its warnings, each policy and
   the naming rules to v1's on drawn settings files.
+- **The tree is listed once.** `wiki_core::walk::Listing` lists each folder the
+  first time anything asks about it and keeps the listing, raw names and all,
+  for the walk, the fence's candidates and a planner's view of a folder, where
+  v1 lists a folder each time it asks and the whole tree again for the fence. A
+  folder another process changes during a run is therefore seen as first listed
+  (registry entry D8). `Listing::walk` classifies each entry in v1's order (an
+  index, a dot, a link, a pattern, the fence) and sorts siblings by the code
+  points of their names, a byte that is no UTF-8 read as its surrogate, as
+  Python sorts a folder's paths. It asks git for the fence the first time an
+  entry needs it, as v1 does, so a walk that needs none runs no git and emits no
+  `git_fence_unavailable`. A name the walk would keep that is no UTF-8 is
+  refused (D4), one only a pattern would take out among them, since a pattern is
+  matched against text; a name below an excluded folder or one the fence holds
+  is never decoded. The reads of a file (`wiki_core::read`) give v1's text, v1's
+  line for bytes that are no UTF-8, and a file that is gone as gone where v1
+  tolerates it. The probe's `walk` and `page_text` hold both to v1's.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
