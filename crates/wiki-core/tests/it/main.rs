@@ -5,6 +5,7 @@
 mod asset;
 mod git;
 mod glob;
+mod name;
 mod notice;
 mod root;
 mod search;

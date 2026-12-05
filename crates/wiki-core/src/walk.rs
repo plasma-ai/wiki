@@ -233,6 +233,11 @@ impl<'a> Listing<'a> {
         }
     }
 
+    /// Returns the wiki's root, resolved.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Walks the tree from the folder `scope`, as v1's `_walk` does: each
     /// folder the walk reaches, in pre-order, with the folders and files it
     /// keeps, and the entries it takes out.
@@ -416,8 +421,13 @@ impl<'a> Listing<'a> {
     }
 
     /// Returns whether the fence holds `relative` or a folder above it below
-    /// the root, as v1's `_is_gitignored` does.
-    fn is_gitignored(
+    /// the root, as v1's `_is_gitignored` does, and pushes the notice of a
+    /// fence git cannot draw onto `notices`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of the fence's probe.
+    pub(crate) fn is_gitignored(
         &mut self,
         relative: &[u8],
         context: Context<'_>,
@@ -480,6 +490,26 @@ impl<'a> Listing<'a> {
         Ok(candidates)
     }
 
+    /// Returns the names in the folder `relative`, as `os.listdir` gives
+    /// them, from the listing: none for a folder that is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::ListFolder`] for a folder that cannot be listed.
+    pub(crate) fn names(&mut self, relative: &[u8]) -> Result<Vec<OsString>, WalkError> {
+        let path = self.absolute(relative);
+        match self.list(relative) {
+            Listed::Entries(entries) => {
+                Ok(entries.iter().map(|entry| entry.name.clone()).collect())
+            }
+            Listed::Absent => Ok(Vec::new()),
+            Listed::Failed(error) => Err(WalkError::ListFolder {
+                path,
+                error: copied(error),
+            }),
+        }
+    }
+
     /// Returns what the folder `relative` holds, listing it the first time
     /// it is asked for.
     fn list(&mut self, relative: &[u8]) -> &Listed {
@@ -499,7 +529,7 @@ impl<'a> Listing<'a> {
     ///
     /// Returns [`WalkError::Settings`] where the exclude block fails its
     /// check.
-    fn exclusions(&self) -> Result<&'a Exclusions, WalkError> {
+    pub(crate) fn exclusions(&self) -> Result<&'a Exclusions, WalkError> {
         self.exclusions.clone().map_err(WalkError::Settings)
     }
 
@@ -556,7 +586,7 @@ fn read(path: &Path) -> io::Result<Vec<Entry>> {
 
 /// Returns the path of `name` in the folder `folder`, both relative to the
 /// root.
-fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
+pub(crate) fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
     if folder.is_empty() {
         return name.to_vec();
     }
@@ -568,7 +598,7 @@ fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 /// Returns the folder `relative` is in, empty below the root.
-fn parent(relative: &[u8]) -> &[u8] {
+pub(crate) fn parent(relative: &[u8]) -> &[u8] {
     relative
         .iter()
         .rposition(|&byte| byte == b'/')

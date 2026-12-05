@@ -1,0 +1,304 @@
+//! Tests for the names of a wiki's entries: how a typed name becomes a file
+//! or a folder, and the name, the link target and the page of a path.
+//!
+//! The probe holds every function here to v1's answers on the fixture
+//! families, the probe's own trees and the corpora. These tests hold what
+//! those trees do not show, each with v1's answer for the same tree: a
+//! broken exclude block, a folder that cannot be listed, an interrupt, the
+//! paths that `pathlib` reads by their text, and names that are not UTF-8,
+//! which run on Linux alone, since macOS refuses such names.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use tempfile::TempDir;
+use test_case::test_case;
+use wiki_core::Context;
+use wiki_core::RelativePath;
+use wiki_core::Run;
+use wiki_core::exclusion::Exclusions;
+use wiki_core::git::Git;
+use wiki_core::name;
+use wiki_core::name::ResolveError;
+use wiki_core::settings::Settings;
+use wiki_core::walk::Listing;
+
+use crate::support::TestResult;
+
+/// The flag of a run that is never asked to stop.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// A temporary folder that holds a test's wiki at `w`.
+struct Sandbox {
+    _guard: TempDir,
+    /// The wiki's root, resolved.
+    root: PathBuf,
+}
+
+impl Sandbox {
+    /// Makes a sandbox whose wiki holds `files`, each a path below the root
+    /// and its text, with the folders they are in.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made"
+    )]
+    fn new(files: &[(&str, &str)]) -> TestResult<Self> {
+        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let root = guard.path().canonicalize()?.join("w");
+        fs::create_dir(&root)?;
+        for (relative, text) in files {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap_or(&root))?;
+            fs::write(path, text)?;
+        }
+        Ok(Self {
+            _guard: guard,
+            root,
+        })
+    }
+
+    /// Resolves `typed` as `read` does, under the wiki's own settings, and
+    /// returns the file below the root or the error's text.
+    fn resolve_path(&self, typed: &str, context: Context<'_>) -> Result<String, ResolveError> {
+        let settings = Settings::new(self.root.clone(), Vec::new());
+        let git = git();
+        let mut listing = Listing::new(
+            self.root.clone(),
+            settings.exclude().map(|policy| &policy.exclusions),
+            &git,
+        );
+        let Run { result, .. } = name::resolve_path(&mut listing, typed, context);
+        result.map(|path| {
+            name::relpath(&self.root, &path)
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
+    /// Resolves `typed` as a scope is, under the wiki's own settings.
+    fn resolve_folder(
+        &self,
+        typed: &str,
+        context: Context<'_>,
+    ) -> Result<RelativePath, ResolveError> {
+        let settings = Settings::new(self.root.clone(), Vec::new());
+        let git = git();
+        let mut listing = Listing::new(
+            self.root.clone(),
+            settings.exclude().map(|policy| &policy.exclusions),
+            &git,
+        );
+        name::resolve_folder(&mut listing, typed, context).result
+    }
+}
+
+/// Returns the helper of a run that finds git on the tests' own `PATH`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test finds git on its own `PATH`"
+)]
+fn git() -> Git {
+    Git::new([(
+        OsString::from("PATH"),
+        env::var_os("PATH").unwrap_or_default(),
+    )])
+}
+
+/// Returns the context of a run that is never asked to stop.
+fn running() -> Context<'static> {
+    Context::new(&RUNNING)
+}
+
+/// Checks that an exclude block that fails its check fails a resolution
+/// only where v1 first reads the patterns: never for a name that names a
+/// page, nor for a miss in a root that holds dot entries and its index
+/// alone, but for a miss in a root that holds a page, and for a scope below
+/// the root.
+#[test]
+fn a_broken_exclude_block_fails_only_where_v1_reads_it() -> TestResult {
+    const BROKEN: &str = "The exclude block must be a JSON object in .wiki/settings.json.";
+    let sandbox = Sandbox::new(&[
+        (".wiki/settings.json", r#"{"exclude": 1}"#),
+        ("_index.md", ""),
+    ])?;
+    assert_eq!(
+        sandbox
+            .resolve_path("missing", running())
+            .map_err(|error| error.to_string()),
+        Err("Wiki entry not found: 'missing'".to_owned())
+    );
+    fs::write(sandbox.root.join("page.md"), "")?;
+    fs::create_dir(sandbox.root.join("sub"))?;
+    assert_eq!(sandbox.resolve_path("page", running())?, "page.md");
+    assert_eq!(
+        sandbox
+            .resolve_path("missing", running())
+            .map_err(|error| error.to_string()),
+        Err(BROKEN.to_owned())
+    );
+    assert_eq!(
+        sandbox
+            .resolve_folder("nope", running())
+            .map_err(|error| error.to_string()),
+        Err("Wiki folder not found: 'nope'".to_owned())
+    );
+    assert_eq!(
+        sandbox
+            .resolve_folder("sub", running())
+            .map_err(|error| error.to_string()),
+        Err(BROKEN.to_owned())
+    );
+    Ok(())
+}
+
+/// Checks that a scope below a folder that can be searched but not listed
+/// fails where v1's lookup of its spelling lists that folder, with Python's
+/// line for the error.
+#[test]
+fn a_scope_below_a_folder_that_cannot_be_listed_fails_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new(&[("a/b/page.md", "")])?;
+    let locked = sandbox.root.join("a");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o100))?;
+    let resolved = sandbox.resolve_folder("a/b", running());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(
+        resolved.map_err(|error| error.to_string()),
+        Err(format!(
+            "[Errno 13] Permission denied: '{}'",
+            locked.display()
+        ))
+    );
+    Ok(())
+}
+
+/// Checks that a run asked to stop ends a resolution that walks the tree or
+/// lists a folder, as the run's interrupt.
+#[test]
+fn a_run_asked_to_stop_ends_the_resolution() -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let sandbox = Sandbox::new(&[("a/page.md", "")])?;
+    let stopped = Context::new(&STOPPED);
+    assert!(matches!(
+        sandbox.resolve_path("missing", stopped),
+        Err(ResolveError::Interrupted(_))
+    ));
+    assert!(matches!(
+        sandbox.resolve_folder("a", stopped),
+        Err(ResolveError::Interrupted(_))
+    ));
+    Ok(())
+}
+
+/// Checks that a path is under the root as v1's `_inside_root` reads it, by
+/// the parts `pathlib` parses: a name that only opens with the root's, two
+/// separators that open a path and a relative path are not, and a `.` part
+/// is no part.
+#[test_case("/w", "/w", true; "the root itself")]
+#[test_case("/w", "/w/a", true; "a path below it")]
+#[test_case("/w", "/wx", false; "a name that opens with the root's")]
+#[test_case("/w", "//w/a", false; "two separators")]
+#[test_case("/w", "/w/./a", true; "a dot part")]
+#[test_case("/", "/a", true; "below the file system's root")]
+#[test_case("/w", "w/a", false; "a relative path")]
+fn a_path_is_inside_the_root_by_its_parts(root: &str, path: &str, inside: bool) {
+    assert_eq!(name::inside_root(Path::new(root), Path::new(path)), inside);
+}
+
+/// Checks that a path below the root is spelled by its text past the root,
+/// as v1's `_relpath` spells it.
+#[test_case("/w", "/w/a/b", "a/b"; "a path below it")]
+#[test_case("/w", "/w", ""; "the root itself")]
+#[test_case("/", "/a", "a"; "below the file system's root")]
+fn a_path_below_the_root_is_spelled_past_it(root: &str, path: &str, spelled: &str) {
+    assert_eq!(name::relpath(Path::new(root), Path::new(path)), spelled);
+}
+
+/// Checks that a walk that reaches a folder declaring a wiki of its own is
+/// refused with v1's line, which names that folder, and that the root's own
+/// declaration is none, as a walk that reaches no other is not.
+#[test]
+fn a_walk_that_reaches_a_declared_wiki_is_refused() -> TestResult {
+    let sandbox = Sandbox::new(&[
+        (".wiki/settings.json", "{}"),
+        ("_index.md", ""),
+        ("a/inner/.wiki/settings.json", "{}"),
+        ("a/inner/p.md", ""),
+        ("b/p.md", ""),
+    ])?;
+    let exclusions = Exclusions::new(Vec::new());
+    let git = git();
+    let mut listing = Listing::new(sandbox.root.clone(), Ok(&exclusions), &git);
+    let tree = listing.walk(&RelativePath::root(), running()).result?;
+    assert_eq!(
+        name::refuse_enclosed_wiki(&sandbox.root, &tree).map_err(|error| error.to_string()),
+        Err(format!(
+            "Path encloses the wiki at: {}; run the command from that declared root.",
+            sandbox.root.join("a/inner").display()
+        ))
+    );
+    let tree = listing.walk(&RelativePath::new("b")?, running()).result?;
+    assert_eq!(name::refuse_enclosed_wiki(&sandbox.root, &tree), Ok(()));
+    Ok(())
+}
+
+/// Checks that the root's name is its folder's where its index is missing
+/// or gives none, and that an index that is not UTF-8 fails with v1's line;
+/// and that the root has no link target and is not linked by a stem.
+#[test]
+fn the_roots_name_falls_back_to_its_folder() -> TestResult {
+    let root = RelativePath::root();
+    let missing = Sandbox::new(&[])?;
+    assert_eq!(name::path_to_name(&missing.root, &root)?, "w");
+    let blank = Sandbox::new(&[("_index.md", "---\ndesc: x\n---\n")])?;
+    assert_eq!(name::path_to_name(&blank.root, &root)?, "w");
+    let bad = Sandbox::new(&[])?;
+    fs::write(bad.root.join("_index.md"), b"---\nname: \xe9\n---\n")?;
+    assert_eq!(
+        name::path_to_name(&bad.root, &root).map_err(|error| error.to_string()),
+        Err("_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8".to_owned())
+    );
+    assert_eq!(name::link_target(&root), None);
+    assert!(!name::links_by_stem(&missing.root, &root));
+    Ok(())
+}
+
+/// The names that are not UTF-8, which only a link can bring a typed name
+/// to.
+#[cfg(target_os = "linux")]
+mod not_utf8 {
+    use std::ffi::OsStr;
+    use std::os::unix;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::*;
+
+    /// Checks that a scope a link leads to a folder whose name is not UTF-8
+    /// is refused as the walk refuses such a name (D4), naming the folder
+    /// and the byte, and that a read a link leads to such a file resolves
+    /// to it, as v1's does.
+    #[test]
+    fn a_name_a_link_leads_to_that_is_not_utf8() -> TestResult {
+        let sandbox = Sandbox::new(&[])?;
+        let folder = sandbox.root.join(OsStr::from_bytes(b"caf\xe9"));
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("page.md"), "")?;
+        unix::fs::symlink(OsStr::from_bytes(b"caf\xe9"), sandbox.root.join("cafe"))?;
+        assert_eq!(
+            sandbox.resolve_folder("cafe", running()).map_err(|error| error.to_string()),
+            Err(
+                "caf\\udce9: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            sandbox.resolve_path("cafe/page", running())?,
+            "caf\u{fffd}/page.md"
+        );
+        Ok(())
+    }
+}

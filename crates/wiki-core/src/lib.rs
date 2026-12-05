@@ -8,6 +8,7 @@ mod context;
 pub mod exclusion;
 pub mod git;
 pub mod glob;
+pub mod name;
 pub mod notice;
 mod path_error;
 pub mod read;

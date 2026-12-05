@@ -771,6 +771,7 @@ dependencies = [
  "tempfile",
  "test-case",
  "thiserror",
+ "wiki-format",
  "wiki-pytext",
 ]
 
