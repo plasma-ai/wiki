@@ -29,6 +29,8 @@ __all__ = [
 
 # the names a second side keeps its two caches under
 _OWN = cache.Names(counts='word_counts.own.json', search='search.own.db')
+# the line v1 prints for a cache file it cannot open, around the file's path
+_QUOTED = "Error: [Errno 13] Permission denied: '{}'\n"
 
 # when each side wrote its page, in nanoseconds: two different moments
 _STAMPS = (1_700_000_000_000_000_000, 1_700_000_001_000_000_000)
@@ -225,22 +227,30 @@ def test_lent_caches_stand_under_the_names_of_the_command(
 
 
 @pytest.mark.parametrize(
-    argnames=('printed', 'read'),
+    argnames=('line', 'printed', 'read'),
     argvalues=[
         # a whole path of a side's own file below the cache folder of the wiki
-        ('{cache}/search.own.db', '{cache}/search.db'),
-        ('{cache}/search.own.db-wal', '{cache}/search.db-wal'),
-        ('{cache}/search.own.db-shm', '{cache}/search.db-shm'),
-        ('{cache}/word_counts.own.json', '{cache}/word_counts.json'),
-        ('{real}/search.own.db', '{real}/search.db'),
-        # another file, or a path outside the folder: read as printed
-        ('{cache}/search.own.db.bak', '{cache}/search.own.db.bak'),
-        ('{cache}/search.own.dbx', '{cache}/search.own.dbx'),
-        ('{cache}/search.own.db/page', '{cache}/search.own.db/page'),
-        ('{root}/.wiki/search.own.db', '{root}/.wiki/search.own.db'),
-        ('{nested}/search.own.db', '{nested}/search.own.db'),
-        ('/elsewhere{cache}/search.own.db', '/elsewhere{cache}/search.own.db'),
-        ('.wiki/cache/search.own.db', '.wiki/cache/search.own.db'),
+        (_QUOTED, '{cache}/search.own.db', '{cache}/search.db'),
+        (_QUOTED, '{cache}/search.own.db-wal', '{cache}/search.db-wal'),
+        (_QUOTED, '{cache}/search.own.db-shm', '{cache}/search.db-shm'),
+        (_QUOTED, '{cache}/word_counts.own.json', '{cache}/word_counts.json'),
+        (_QUOTED, '{real}/search.own.db', '{real}/search.db'),
+        # the same path between the other edges of a printed path
+        ('{}: Permission denied\n', '{cache}/search.own.db', '{cache}/search.db'),
+        ('cannot open {}', '{cache}/search.own.db', '{cache}/search.db'),
+        ('cannot open "{}"\n', '{cache}/search.own.db', '{cache}/search.db'),
+        ('cannot open ({})\n', '{cache}/search.own.db', '{cache}/search.db'),
+        # another file, a path outside the folder, or a path that goes on into
+        # other text: read as printed
+        (_QUOTED, '{cache}/search.own.db.bak', '{cache}/search.own.db.bak'),
+        (_QUOTED, '{cache}/search.own.dbx', '{cache}/search.own.dbx'),
+        (_QUOTED, '{cache}/search.own.db/page', '{cache}/search.own.db/page'),
+        (_QUOTED, '{root}/.wiki/search.own.db', '{root}/.wiki/search.own.db'),
+        (_QUOTED, '{nested}/search.own.db', '{nested}/search.own.db'),
+        (_QUOTED, '/elsewhere{cache}/search.own.db', '/elsewhere{cache}/search.own.db'),
+        (_QUOTED, '.wiki/cache/search.own.db', '.wiki/cache/search.own.db'),
+        ('cannot open {}.\n', '{cache}/search.own.db', '{cache}/search.own.db'),
+        ('path={}\n', '{cache}/search.own.db', '{cache}/search.own.db'),
     ],
     ids=[
         'search',
@@ -248,6 +258,10 @@ def test_lent_caches_stand_under_the_names_of_the_command(
         'shm',
         'counts',
         'resolved',
+        'start',
+        'end',
+        'double quotes',
+        'parentheses',
         'suffix',
         'longer',
         'below',
@@ -255,10 +269,13 @@ def test_lent_caches_stand_under_the_names_of_the_command(
         'nested',
         'prefixed',
         'relative',
+        'period',
+        'equals',
     ],
 )
 def test_printed_cache_file_reads_under_v1s_name(
     tmp_path: pathlib.Path,
+    line: str,
     printed: str,
     read: str,
 ) -> None:
@@ -266,12 +283,14 @@ def test_printed_cache_file_reads_under_v1s_name(
 
     An error that names a cache file prints the side's own name where v1
     prints its own, and the two lines compare equal once the side's names
-    read as v1's. The wiki is reached through a link, and the path with
-    the link resolved reads the same way. Every other path stays as
-    printed, so it still differs from v1's line: one that names another
-    file, lies below the file, lies outside the cache folder or below
-    another wiki, ends in the folder's path, or is relative. A side with
-    v1's names reads every line as printed.
+    read as v1's: in quotes, as v1 prints it, and at the start or end of
+    the stream or between the other edges of a printed path. The wiki is
+    reached through a link, and the path with the link resolved reads the
+    same way. Every other path stays as printed, so it still differs from
+    v1's line: one that names another file, lies below the file, lies
+    outside the cache folder or below another wiki, ends in the folder's
+    path, is relative, or runs on into a period or out of an equals sign.
+    A side with v1's names reads every line as printed.
     """
     real = tmp_path / 'real' / 'wiki'
     real.mkdir(parents=True)
@@ -284,7 +303,6 @@ def test_printed_cache_file_reads_under_v1s_name(
         'real': f'{real.resolve() / cache.CACHE}',
         'nested': f'{nested / cache.CACHE}',
     }
-    line = "Error: [Errno 13] Permission denied: '{}'\n"
     stream = line.format(printed.format(**places)).encode('utf-8')
     expected = line.format(read.format(**places)).encode('utf-8')
     assert cache.printed(stream, _OWN, [root]) == expected

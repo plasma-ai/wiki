@@ -1124,17 +1124,21 @@ def run(
             # for a zone on its own search path
             if (engine is not None) and any(kind.zone_file for kind in kinds.values()):
                 unset = work / UNSET / name
+                expecting_unset = Probe(
+                    reference,
+                    work=unset / reference.name,
+                    python=python,
+                    counterparts=behind,
+                    temp=temp,
+                    seed=_SEEDS[0],
+                )
+                answering_unset = Probe(engine, work=unset / engine.name, temp=temp)
+                count = min(cases, _UNSET)
+                cases_unset = _unset(name, kinds, seeds, count=count, seed=seed)
                 again, shown_again = _compare(
-                    _unset(name, kinds, seeds, count=min(cases, _UNSET), seed=seed),
-                    Probe(
-                        reference,
-                        work=unset / reference.name,
-                        python=python,
-                        counterparts=behind,
-                        temp=temp,
-                        seed=_SEEDS[0],
-                    ),
-                    Probe(engine, work=unset / engine.name, temp=temp),
+                    cases=cases_unset,
+                    expecting=expecting_unset,
+                    answering=answering_unset,
                     text=True,
                     kinds=kinds,
                     judge=judge,
@@ -1142,6 +1146,8 @@ def run(
                 )
                 found.extend(again)
                 shown.extend(shown_again)
+                findings.update(expecting_unset.findings)
+                findings.update(answering_unset.findings)
                 # ask each key of the IANA database on the zone files of the
                 # tzdata package, which the judge then searches too
                 keyed = work / TZDATA / name
@@ -1176,6 +1182,8 @@ def run(
                 )
                 found.extend(again)
                 shown.extend(shown_again)
+                findings.update(expecting_keyed.findings)
+                findings.update(answering_keyed.findings)
         else:
             continue
         findings.update(found)
