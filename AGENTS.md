@@ -1029,6 +1029,23 @@ full-text table, so a binary whose C code does not work leaves none.
   backtracking engine, and the parser reads no deeper than `PARSE_LIMIT` (100
   levels), its stack bound; a change to either moves the judge's constants and
   the tests that pin both sides of each in the same commit.
+- **An exclude pattern is a tree, not a regex.** A wiki's `exclude.patterns`
+  enter the engine at one place: `wiki_core::exclusion::Exclusions::new` takes
+  the list the settings check has passed, in its order, and the walk asks
+  `Exclusions::excluded_by` of each path, by its text relative to the root.
+  `wiki_core::glob::translate` takes v1's steps in v1's order and builds a
+  `Glob`, the parts of the regex v1 writes, in place of that regex's text, and
+  reads each class as `re`'s parser reads the class v1 writes. v1 runs a regex
+  for each pattern on each path and each of its ancestors, and a list of
+  thousands of patterns is met in practice: a glob is read once, and matching a
+  path compiles and runs no regex. The lookups v1 builds name the first pattern
+  that holds no wildcard by text, and each glob listed before it is put to the
+  path and its ancestors in one pass over the path's segments. A tree has no
+  text to compare with v1's, so the differential holds `translate` by its
+  verdict on a path, and `exclusion_verdict` by the pattern named for every path
+  of the corpora. `STAR_RUN` and `SET_OPERATOR`, which v1's translation runs on
+  a segment and on a class, are statics of the regex gateway, run once for each
+  pattern.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other
