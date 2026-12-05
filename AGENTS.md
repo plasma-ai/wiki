@@ -827,12 +827,12 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`install.rs`,
-  `read.rs`, `probe.rs`). The parser takes what v1's takes wherever a script
-  could notice: each option overrides itself, `-h` and `--help` print one page,
-  a run with no command prints it on stderr with exit 2, a short option's value
-  given after an `=` in its own argument (`-l=1:2`) keeps the `=`, as click
-  reads it, since the command line is split there before clap reads it, and
-  `--version` prints the bare version; every help text is v1's, given as an
+  `map.rs`, `read.rs`, `probe.rs`). The parser takes what v1's takes wherever a
+  script could notice: each option overrides itself, `-h` and `--help` print one
+  page, a run with no command prints it on stderr with exit 2, a short option's
+  value given after an `=` in its own argument (`-l=1:2`) keeps the `=`, as
+  click reads it, since the command line is split there before clap reads it,
+  and `--version` prints the bare version; every help text is v1's, given as an
   attribute, since clap drops the period of a doc comment's summary, and an
   unknown argument gets clap's own message (D2). A valued option a command adds
   takes `allow_hyphen_values`, as click reads a value that opens with a dash,
@@ -1207,6 +1207,30 @@ full-text table, so a binary whose C code does not work leaves none.
   exclude block the first time it tests an entry against a pattern, which is
   where v1 first reads it, so a command that runs no settings check, such as
   `read`, reads the block and fails on a broken one only where v1 does.
+  `Listing::find_entries` is one folder of the walk, v1's `_find_entries`, for a
+  command that lists only the folders its rows reach.
+- **A wiki's file is written whole or not at all.**
+  `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
+  in the target's folder, named after it with a dot first so a walk passes it
+  by, the target's mode kept or a new file's taken, then a rename. The temporary
+  file is a guard that removes itself on every path that leaves before the
+  rename, an interrupt among them. `clippy.toml` disallows `std::fs::write`; a
+  seed or test function that writes a file of its own tree carries an
+  `#[expect]`. `test_case` keeps no attribute but `allow` on the body of the
+  function it expands, so there each write carries the `#[expect]`.
+- **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
+  counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
+  `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as
+  `json.dumps(..., indent=2, sort_keys=True)` writes it, and never opens v1's
+  file. A refresh is three stages a test runs apart: `survey` (the walk and a
+  stat of each Markdown file), `count` (a read of each stale file, in parallel)
+  and `store` (a write where an entry changed, a failure passed over).
+- **`map` reads each folder its rows reach once.** `wiki_core::map::Indexes`
+  gathers the folders a level of the tree at a time, each level's indexes read
+  in parallel, and keeps a folder's failure with it; the category pass and
+  `render` read what it holds and meet each failure at v1's step, so a run
+  reports v1's failure. A folder no gather reached is read when a pass reaches
+  it, which is the seam the race tests change the tree at.
 - **A path below a root is a `RelativePath`.** `wiki_core::RelativePath` is a
   path as the walk spells it: names joined with `/`, none empty, `.` or `..`,
   empty for the root. The walk takes its scope as one and gives its folders and
@@ -1479,16 +1503,16 @@ codes it allows (`_case` in `parity/matrix.py`), and a search or match draws its
 word from the text the command reads; a new case states both. A side declares
 the names of its two cache files (`Side.caches`, v1's unless stated), and the
 cache rule reads each side in its own: the side that builds the Rust engine
-(`parity/binary.py`) takes the engine's names in the change that first writes a
-cache, and a command that writes a cache file of another side is a difference.
-On stderr a side's own file names read as v1's only in a whole path below the
-cache folder of a wiki the command ran on (`cache.printed`, which `side.run`
-applies), so any other path or name still differs. The harness treats a side as
-a black box, so it imports nothing from `wiki` and nothing from `tests/`: its
-own tests run v1 as a side. Corpus paths come only from the TOML file a run
-names: nothing committed names a wiki the harness ran on, its paths, its sizes
-or its text, and result files stay outside the repository. The harness snapshots
-a checkout and runs only in clones, in a new work folder outside any wiki.
+(`parity/binary.py`) declares `word_counts.v2.json` and `search.v2.db`, and a
+command that writes a cache file of another side is a difference. On stderr a
+side's own file names read as v1's only in a whole path below the cache folder
+of a wiki the command ran on (`cache.printed`, which `side.run` applies), so any
+other path or name still differs. The harness treats a side as a black box, so
+it imports nothing from `wiki` and nothing from `tests/`: its own tests run v1
+as a side. Corpus paths come only from the TOML file a run names: nothing
+committed names a wiki the harness ran on, its paths, its sizes or its text, and
+result files stay outside the repository. The harness snapshots a checkout and
+runs only in clones, in a new work folder outside any wiki.
 
 The oracle is v1 at the commit `parity/oracle.toml` names, the merge base of
 this branch and `dev`. `python -m parity oracle ensure` builds its checkout, a
