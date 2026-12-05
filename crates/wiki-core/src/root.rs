@@ -121,7 +121,7 @@ pub enum ResolveRootError {
 pub enum ResolveWikiError {
     /// The root cannot be found.
     #[error(transparent)]
-    Root(#[from] ResolveRootError),
+    Root(ResolveRootError),
     /// The path is inside a wiki, and [`Inside::Refuse`] refuses it.
     #[error(
         "Path is inside the wiki at: {}; pass --path {} and the root-relative name.",
@@ -174,6 +174,20 @@ pub enum ResolveWikiError {
         /// The hook file.
         path: PathBuf,
     },
+    /// The run was asked to stop during a walk below a folder.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<ResolveRootError> for ResolveWikiError {
+    fn from(error: ResolveRootError) -> Self {
+        match error {
+            ResolveRootError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Root(error),
+        }
+    }
 }
 
 /// The two folders that are never a wiki's root, resolved.
@@ -578,7 +592,7 @@ fn indexed_dir_below(path: &Path, context: Context<'_>) -> Result<Option<PathBuf
 /// # Errors
 ///
 /// Returns [`ResolveWikiError::ListFolder`] for a folder that cannot be
-/// listed, and [`ResolveRootError::Interrupted`] where `context` asks the
+/// listed, and [`ResolveWikiError::Interrupted`] where `context` asks the
 /// run to stop.
 fn island_wiki_root(
     root: &Path,
@@ -586,7 +600,7 @@ fn island_wiki_root(
 ) -> Result<Option<PathBuf>, ResolveWikiError> {
     let mut stack = vec![(root.to_path_buf(), true)];
     while let Some((folder, attached)) = stack.pop() {
-        context.check_interrupt().map_err(ResolveRootError::from)?;
+        context.check_interrupt()?;
         let mut names = list(&folder).map_err(|error| ResolveWikiError::ListFolder {
             text: format!("{}: {}", os_error_text(&error), path::py_repr(&folder)),
         })?;

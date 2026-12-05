@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::interrupt::Interrupt;
 
 mod args;
+mod clock;
 mod install;
 pub(crate) mod outcome;
 pub(crate) mod output;
@@ -48,7 +49,7 @@ pub(crate) fn run(
         Err(error) => return answer(output, error),
     };
     interrupt.watch().map_err(CommandError::WatchSignals)?;
-    if cli.command.is_public() && config.pinned_now()?.is_some() {
+    if cli.command.is_public() && clock::pinned_now(config)?.is_some() {
         output.notice(PINNED_CLOCK_NOTICE)?;
     }
     cli.command.run(output, config, interrupt.context())

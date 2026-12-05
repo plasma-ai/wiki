@@ -7,9 +7,9 @@ use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 
+use crate::app::clock::PinnedClockError;
 use crate::app::output::WriteError;
 use crate::app::probe::ReadStdinError;
-use crate::config::PinnedClockError;
 
 /// A command's own answer, which the exit status reports.
 #[derive(Debug)]
@@ -55,7 +55,7 @@ pub(crate) enum CommandError {
     EmptyPath,
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
-    ResolveWiki(#[from] ResolveWikiError),
+    ResolveWiki(ResolveWikiError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
@@ -73,5 +73,15 @@ pub(crate) enum CommandError {
 impl From<Interrupted> for CommandError {
     fn from(_: Interrupted) -> Self {
         Self::Interrupted
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ResolveWikiError> for CommandError {
+    fn from(error: ResolveWikiError) -> Self {
+        match error {
+            ResolveWikiError::Interrupted(_) => Self::Interrupted,
+            error => Self::ResolveWiki(error),
+        }
     }
 }

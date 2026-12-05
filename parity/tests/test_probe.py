@@ -457,8 +457,8 @@ def test_v1_answers_its_recorded_and_drawn_cases_alike_under_two_seeds(
     case alike under both seeds, so the run shows nothing.
     """
     result = probe.run(
-        engine,
-        None,
+        reference=engine,
+        engine=None,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -504,8 +504,8 @@ def test_faithful_engine_shows_no_difference(
         reason='r',
     )
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -546,8 +546,8 @@ def test_engine_that_answers_otherwise_shows_that_case(
     edits = [(_QUOTE, {'returned': '"%percent"'}), (_REPAIR, raised)]
     second = _engine(tmp_path, engine, named, edits=edits)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -609,8 +609,8 @@ def test_answers_are_held_by_their_json_spelling(
         edits=[(breaks, {'returned': 1}), (words, {'returned': 2.0})],
     )
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=calls,
@@ -647,8 +647,8 @@ def test_engine_that_dies_shows_the_case_and_answers_the_rest(
     dying = {'name': 'quote', 'args': {'value': 'two'}}
     second = _engine(tmp_path, engine, named, listed=['quote'], edits=[(dying, 'die')])
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=calls,
@@ -687,8 +687,8 @@ def test_engine_that_dies_often_is_not_asked_the_rest(
     ]
     second = _engine(tmp_path, engine, named, listed=['quote'], edits=edits)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=calls,
@@ -734,8 +734,8 @@ def test_probe_that_hangs_stops_the_run_and_keeps_its_requests(
         RuntimeError, match=r"'standin': the probe ran past 2 s on request 2 of 3, "
     ) as raised:
         probe.run(
-            engine,
-            second,
+            reference=engine,
+            engine=second,
             python=_python(engine),
             named=named,
             formats=calls,
@@ -782,8 +782,8 @@ def test_refusal_is_excused_only_outside_the_supported_set(
     second = _engine(tmp_path, engine, named, listed=['quote'], edits=edits)
     pattern = inputs.Kind(name='pattern', draw=inputs.line, judged='regex')
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=calls,
@@ -830,8 +830,8 @@ def test_zone_files_show_an_engine_that_reads_them_otherwise(
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones=zones)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         cases=300,
@@ -870,8 +870,8 @@ def test_refusal_of_a_drawn_zone_file_is_a_difference(
     """
     second = _engine(tmp_path, engine, named, listed=['strftime'], zones='refused')
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         cases=300,
@@ -940,8 +940,8 @@ def test_error_of_re_is_held_without_its_words(
         'text': _turns('text', ['x']),
     }
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters={'re_search': row},
@@ -971,8 +971,8 @@ def test_error_of_re_is_held_without_its_words(
         'texts': _turns('texts', [deep['texts']]),
     }
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters={'regex_verdict': row},
@@ -1013,8 +1013,8 @@ def test_syntax_error_of_json_is_held_without_its_words(
     second = _engine(tmp_path, engine, named, listed=['strict_loads'], edits=edits)
     row = {'text': _turns('text', [text for text, _ in drawn], worded='json')}
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters={'strict_loads': row},
@@ -1043,8 +1043,8 @@ def test_request_an_engine_does_not_take_is_a_finding(
     edits = [(_QUOTE, {'invalid': 'the request gives no argument for `text`'})]
     second = _engine(tmp_path, engine, named, listed=['quote'], edits=edits)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -1099,8 +1099,8 @@ def test_recorded_call_that_cannot_be_asked_is_a_finding(
     )
     assert result.report['functions']['quote']['cases'][probe.SUITE] == 0
     routed = probe.run(
-        engine,
-        None,
+        reference=engine,
+        engine=None,
         **arguments,
         routed=['t::two', 't::path', 't::match'],
         work=tmp_path / 'routed',
@@ -1133,8 +1133,8 @@ def test_text_an_engine_cannot_hold_is_not_asked(
     assert result.findings == (probe.Finding('unheld', 'quote', 't::lone'),)
     assert result.report['functions']['quote']['unheld'] == 1
     routed = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         **arguments,
         routed=['t::lone'],
         work=tmp_path / 'routed',
@@ -1155,8 +1155,8 @@ def test_engine_without_its_identity_record_is_a_finding(
     owed = {'engine': 'rust', 'version': '2.0.0', 'build': 'abc'}
     second = _engine(tmp_path, engine, named, listed=['quote'], identity=owed)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -1181,8 +1181,8 @@ def test_probe_that_lists_a_name_twice_or_ends_in_failure_is_a_finding(
     """
     second = _engine(tmp_path, engine, named, listed=['quote'], twice=['quote'], code=1)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -1245,8 +1245,8 @@ def test_stated_parameters_are_held_to_v1(
     """
     second = _engine(tmp_path, engine, named)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters={'quote': {'text': inputs.LINE}},
@@ -1561,8 +1561,8 @@ def test_pattern_is_held_to_what_re_finds_with_its_text(
     )
     rows = {'key_value': {'text': inputs.PASSAGE, 'key': inputs.KEY}}
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=_FORMATS,
@@ -1608,8 +1608,8 @@ def test_pattern_that_finds_otherwise_shows_the_case(
     )
     asked = probe.Case('LINK_ROW', {'text': '[[a|b|c]]: d'}, probe.GIVEN, 'line 1')
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         cases=200,
@@ -1671,8 +1671,8 @@ def test_pattern_answer_is_held_to_its_listing_and_its_template(
         'key': _turns('key', ['k']),
     }
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters={**rows, 'keyed_value': {'key': inputs.KEY}, 'block_body': block},
@@ -1740,8 +1740,8 @@ def test_pattern_built_in_another_form_is_held_to_v1s_text(
         },
     )
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters=inputs.PARAMETERS,
@@ -1795,8 +1795,8 @@ def test_pattern_is_put_to_the_operations_v1_calls_alone(
         'valued_extent', {'text': text, 'key': 'a0'}, probe.GIVEN, 'line 1'
     )
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         parameters=inputs.PARAMETERS,
@@ -1830,8 +1830,8 @@ def test_pattern_no_drawn_case_reaches_is_a_finding(
     asked = probe.Case('LINK_ROW', {'text': '[[a|b]]: c'}, probe.GIVEN, 'line 1')
     for given, matched in (((), 0), ((asked,), 1)):
         result = probe.run(
-            engine,
-            second,
+            reference=engine,
+            engine=second,
             python=_python(engine),
             named=named,
             parameters={**inputs.PARAMETERS, **rows},
@@ -2000,8 +2000,8 @@ def test_every_value_of_a_pool_is_a_case(
     )
     second = _engine(tmp_path, engine, named, listed=list(parameters), edits=[edit])
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         corpora=[_wiki(tmp_path)],
@@ -2034,8 +2034,8 @@ def test_a_tree_is_put_whole_to_its_function(
     log = tmp_path / 'requests.jsonl'
     second = _engine(tmp_path, engine, named, listed=list(parameters), log=log)
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         corpora=[_wiki(tmp_path)],
@@ -2072,8 +2072,8 @@ def test_text_of_a_page_is_every_page_where_the_run_reads_them(
     }
     second = _engine(tmp_path, engine, named, listed=list(parameters))
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         corpora=[_wiki(tmp_path)],
@@ -2139,8 +2139,8 @@ def test_run_gives_every_side_one_folder_for_temporary_files(
     )
     work = tmp_path / 'work'
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         cases=1,
@@ -2413,8 +2413,8 @@ def test_recorded_call_of_a_writer_is_a_case_of_its_checked_form(
     listed = ['restamp_updated', 'restamp_updated_checked']
     second = _engine(tmp_path, engine, named, listed=listed, edits=[(request, answer)])
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         formats=calls,
@@ -2575,8 +2575,8 @@ def test_joint_row_asks_an_engine_the_same_requests_on_every_run(
         listed = ['repair_breaks_frontmatter']
         second = _engine(folder, engine, named, listed=listed, log=log)
         result = probe.run(
-            engine,
-            second,
+            reference=engine,
+            engine=second,
             python=_python(engine),
             named=named,
             parameters=rows,
@@ -2696,8 +2696,8 @@ def test_function_given_no_corpus_case_is_a_finding(
     }
     second = _engine(tmp_path, engine, named, listed=list(parameters))
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         corpora=[_wiki(tmp_path)],
@@ -2729,8 +2729,8 @@ def test_pattern_built_for_a_key_is_given_the_blocks_of_a_corpus(
     second = _engine(tmp_path, engine, named, listed=[], patterns=patterns)
     rows = {'key_value': {'text': inputs.BLOCK, 'key': inputs.KEY}}
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         corpora=[_wiki(tmp_path)],
@@ -2765,8 +2765,8 @@ def test_character_table_is_held_at_every_code_point(
         tables={'WHITESPACE': [0x85, 0x3000], 'DECIMAL_VALUE': []},
     )
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         work=tmp_path / 'work',
@@ -2805,8 +2805,8 @@ def test_given_requests_are_cases_of_their_own(
         tmp_path, engine, named, listed=['yaml_events'], edits=[(requests[1], other)]
     )
     result = probe.run(
-        engine,
-        second,
+        reference=engine,
+        engine=second,
         python=_python(engine),
         named=named,
         cases=5,
@@ -2852,8 +2852,8 @@ def test_given_request_for_a_function_the_run_does_not_compare_is_refused(
     given = [probe.Case(name=name, args={}, source=probe.GIVEN)]
     with pytest.raises(ValueError, match=f'names {name!r}'):
         probe.run(
-            engine,
-            second,
+            reference=engine,
+            engine=second,
             python=_python(engine),
             named=named,
             only=only,

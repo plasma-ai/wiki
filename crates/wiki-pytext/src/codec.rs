@@ -1,6 +1,6 @@
 //! What Python makes of bytes it reads and says of a failed call into the
 //! operating system: a read in text mode, the message of its UTF-8 decoder,
-//! and the text of an `OSError`.
+//! a decode with `surrogateescape`, and the text of an `OSError`.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -129,6 +129,18 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
 /// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
 pub fn read_text(bytes: &[u8]) -> Result<Cow<'_, str>, UnicodeDecodeError> {
     decode_utf8(bytes).map(text::universal_newlines)
+}
+
+/// Returns the code points of the `str` Python decodes `bytes` to with the
+/// `surrogateescape` handler, as it decodes a path or a value of the
+/// environment: UTF-8, with each byte that does not decode read as the
+/// surrogate 0xDC00 plus the byte.
+pub fn decode_surrogateescape(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone {
+    bytes.utf8_chunks().flat_map(|chunk| {
+        let valid = chunk.valid().chars().map(u32::from);
+        let invalid = chunk.invalid().iter().map(|&byte| 0xDC00 + u32::from(byte));
+        valid.chain(invalid)
+    })
 }
 
 /// Returns the message the platform gives for the error number `errno`, as

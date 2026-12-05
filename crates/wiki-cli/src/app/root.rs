@@ -112,16 +112,7 @@ mod tests {
         let wiki = top.join("wiki");
         fs::create_dir(&wiki)?;
         fs::write(wiki.join("_index.md"), "x\n")?;
-        let config = Config {
-            home: Some(top.clone()),
-            user_home: Some(top.clone()),
-            config_dir: None,
-            trace: None,
-            tzpath: Vec::new(),
-            temp: top.clone(),
-            cwd: Ok(top.clone()),
-            freeze_time: None,
-        };
+        let config = config(&top);
         let mut output = Output::new();
         let running = AtomicBool::new(false);
         let context = Context::new(&running);
@@ -146,5 +137,47 @@ mod tests {
                 if path == PathBuf::from(&wiki).join(".wiki/wiki.py")
         ));
         Ok(())
+    }
+
+    /// Checks that a resolution asked to stop during a walk below a folder
+    /// is the run's interrupt, not a wiki that is not found.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves its temporary folder as the engine does"
+    )]
+    fn an_interrupted_resolution_is_the_runs_interrupt() -> anyhow::Result<()> {
+        let folder = TempDir::new()?;
+        let top = folder.path().canonicalize()?;
+        let config = config(&top);
+        let mut output = Output::new();
+        let stopped = AtomicBool::new(true);
+
+        let resolved = resolve(
+            &mut output,
+            &config,
+            None,
+            Inside::Resolve,
+            Context::new(&stopped),
+        );
+        assert!(
+            matches!(resolved, Err(CommandError::Interrupted)),
+            "{resolved:?}"
+        );
+        Ok(())
+    }
+
+    /// Returns a configuration whose home and working folder are `top`.
+    fn config(top: &Path) -> Config {
+        Config {
+            home: Some(top.to_path_buf()),
+            user_home: Some(top.to_path_buf()),
+            config_dir: None,
+            trace: None,
+            tzpath: Vec::new(),
+            temp: top.to_path_buf(),
+            cwd: Ok(top.to_path_buf()),
+            freeze_time: None,
+        }
     }
 }

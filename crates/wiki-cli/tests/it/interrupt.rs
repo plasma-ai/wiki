@@ -42,7 +42,7 @@ const PATIENCE: Duration = Duration::from_millis(300);
 fn sigint_stops_the_run_at_its_next_check_and_exits_130() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    signal(&probe.child, "INT")?;
+    signal::send(&probe.child, "INT")?;
     probe.assert_running()?;
     probe.stdin.write_all(REQUEST.as_bytes())?;
     let (status, stdout, stderr) = probe.finish()?;
@@ -57,7 +57,7 @@ fn sigint_stops_the_run_at_its_next_check_and_exits_130() -> TestResult {
 fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    signal(&probe.child, "TERM")?;
+    signal::send(&probe.child, "TERM")?;
     probe.assert_running()?;
     let (status, stdout, stderr) = probe.finish()?;
     assert_eq!(status.signal(), Some(SIGTERM), "{stderr}");
@@ -84,7 +84,7 @@ fn sigint_exits_130_after_stdout_closes_on_a_held_answer() -> TestResult {
         Ok(())
     });
     thread::sleep(PATIENCE);
-    signal(&child, "INT")?;
+    signal::send(&child, "INT")?;
     thread::sleep(PATIENCE);
     anyhow::ensure!(child.try_wait()?.is_none(), "the run ended");
     drop(stdout);
@@ -104,7 +104,7 @@ fn sigint_exits_1_when_stderr_is_closed() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
     drop(probe.child.stderr.take());
-    signal(&probe.child, "INT")?;
+    signal::send(&probe.child, "INT")?;
     probe.assert_running()?;
     probe.stdin.write_all(REQUEST.as_bytes())?;
     let (status, stdout, _) = probe.finish()?;
@@ -119,9 +119,9 @@ fn sigint_exits_1_when_stderr_is_closed() -> TestResult {
 fn a_second_signal_ends_the_run_at_once() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    signal(&probe.child, "INT")?;
+    signal::send(&probe.child, "INT")?;
     probe.assert_running()?;
-    signal(&probe.child, "INT")?;
+    signal::send(&probe.child, "INT")?;
     let deadline = Instant::now() + 10 * PATIENCE;
     let status = loop {
         if let Some(status) = probe.child.try_wait()? {

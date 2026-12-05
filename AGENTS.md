@@ -554,15 +554,18 @@ change only where no file of the repository's own can hold it, such as a `mod`
 line, an `#[expect]` or a field of the configuration. Wiki's own command line
 (below) changes these seed files besides: the module lists of `wiki-cli`'s
 `src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
-which runs it; `src/config.rs`, for `WIKI_FREEZE_TIME` and its judge and for
-`WIKI_CONFIG_DIR`; and the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and
-the root manifest's `[workspace.dependencies]`, which take `signal-hook` and
-leave out `anstream`, `anstyle` and `clap_complete`, since only the seed files
-it leaves out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table,
-which names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and
-the re-exports of the engine's modules. `cruft update` and `cruft diff` render
-the template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
-`cruft check` does not.
+which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
+`trace`, `tzpath`, `temp`, `cwd` and `freeze_time`, whose judge is
+`src/app/clock.rs`); the `mod` lines of `wiki-cli`'s `tests/it/support.rs`,
+whose helpers of wiki's own are files of `tests/it/support/`; `wiki-core`'s
+`tests/it/support.rs`, which takes `ran`, the helper of its property tests; and
+the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
+`[workspace.dependencies]`, which take `signal-hook` and leave out `anstream`,
+`anstyle` and `clap_complete`, since only the seed files it leaves out use them,
+and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which names those files.
+`wiki-core`'s `src/lib.rs` takes the `mod` lines and the re-exports of the
+engine's modules. `cruft update` and `cruft diff` render the template, whose
+hooks call `cargo fmt`, so they need `cargo` on `PATH`; `cruft check` does not.
 
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
 It reads git's files and never runs git, which refuses a checkout that another
@@ -804,37 +807,42 @@ full-text table, so a binary whose C code does not work leaves none.
 - **The binary runs wiki's own command line, in v1's forms.** Until the binary
   takes the org's command-line behaviors, it prints what v1 prints, so every
   byte of a run can be compared with v1's. The seeded command line stays in the
-  tree unchanged, so a template change still applies to it, and out of the
-  module lists: `src/cli.rs`, `src/command.rs` with `src/command/`, and
-  `src/output.rs`, and the tests `tests/it/help.rs`, `completion.rs` and
-  `install.rs`. `cargo shear` is told they are left out. Wiki's own command line
-  is `src/app.rs` and `src/app/`: `args.rs` holds the parser and the dispatch,
-  `output.rs` the writer, `outcome.rs` `CommandOutcome` and `CommandError`, and
-  each command a module of its own (`install.rs`, `probe.rs`). The parser takes
-  what v1's takes wherever a script could notice: each option overrides itself,
-  `-h` and `--help` print one page, a run with no command prints it on stderr
-  with exit 2, and `--version` prints the bare version; every help text is v1's,
-  given as an attribute, since clap drops the period of a doc comment's summary,
-  and an unknown argument gets clap's own message (D2). A valued option a
-  command adds takes `allow_hyphen_values`, as click reads a value that opens
-  with a dash. The writer has three paths: `data` (and `data_text`, which adds
-  no newline) for a command's product and `status` for its narration, both on
-  stdout, where v1 prints them, and `notice` for what v1 prints on stderr.
-  stdout is buffered and flushed before each notice and once after the command,
-  so the streams keep v1's order; the line that reports how the run ended is
-  written without a second flush, since a failed write keeps its bytes in the
-  buffer. Nothing is stripped from either stream: v1 writes with color on. A
-  failure prints `Error: <message>`, with v1's message and the message of each
-  cause after it, and exits 2; a closed stdout or stderr in a command ends the
-  run with exit 0, and help, the version or the line of a failure that meets a
-  failed write exits 1, as in v1. A command watches for SIGINT and SIGTERM from
-  its start (`src/interrupt.rs`): the first sets a flag that
-  `wiki_core::Context` carries into the engine, which returns `Interrupted` at
-  its next check, and a second ends the process at once. `main` reads the flag
-  before it maps any result: after SIGINT the run prints `Interrupted.` and
-  exits 130, and after SIGTERM it ends by the signal. A public command then
-  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
-  what the parser answers itself and the probe read no clock.
+  tree as the template renders it, byte for byte, so a template change still
+  applies to it, and out of the module lists: `src/cli.rs`, `src/command.rs`
+  with `src/command/`, and `src/output.rs`, and the tests `tests/it/help.rs`,
+  `completion.rs` and `install.rs`. `cargo shear` is told they are left out.
+  Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
+  parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
+  and `CommandError`, and each command a module of its own (`install.rs`,
+  `probe.rs`). The parser takes what v1's takes wherever a script could notice:
+  each option overrides itself, `-h` and `--help` print one page, a run with no
+  command prints it on stderr with exit 2, and `--version` prints the bare
+  version; every help text is v1's, given as an attribute, since clap drops the
+  period of a doc comment's summary, and an unknown argument gets clap's own
+  message (D2). A valued option a command adds takes `allow_hyphen_values`, as
+  click reads a value that opens with a dash. The writer has three paths: `data`
+  (and `data_text`, which adds no newline) for a command's product and `status`
+  for its narration, both on stdout, where v1 prints them, and `notice` for what
+  v1 prints on stderr. stdout is buffered and flushed before each notice and
+  once after the command, so the streams keep v1's order; the line that reports
+  how the run ended is written without a second flush, since a failed write
+  keeps its bytes in the buffer. Nothing is stripped from either stream: v1
+  writes with color on. A failure prints `Error: <message>`, with v1's message
+  and the message of each cause after it, and exits 2; a closed stdout or stderr
+  in a command ends the run with exit 0, and help, the version or the line of a
+  failure that meets a failed write exits 1, as in v1. A command watches for
+  SIGINT and SIGTERM from its start (`src/interrupt.rs`): the first sets a flag
+  that `wiki_core::Context` carries into the engine, which returns `Interrupted`
+  at its next check, and a second ends the process at once. The error of an
+  operation that checks the context has an `Interrupted(#[from] Interrupted)`
+  variant of its own; where it wraps a lower error that has one, its conversion
+  from that error is written by hand and lifts the interrupt to its own variant,
+  and `CommandError`'s conversion from it, written by hand too, sends the
+  variant to `CommandError::Interrupted` (`ResolveWikiError` is the first).
+  `main` reads the flag before it maps any result: after SIGINT the run prints
+  `Interrupted.` and exits 130, and after SIGTERM it ends by the signal. A
+  public command then judges `WIKI_FREEZE_TIME` and opens stderr with v1's line
+  while it is set; what the parser answers itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
@@ -852,9 +860,10 @@ full-text table, so a binary whose C code does not work leaves none.
   (`app::root::refuse_empty_path`), and then calls `app::root::resolve`, which
   runs `wiki_core::root::resolve_wiki`, prints each notice of the resolution on
   stderr, and returns them with the root, for `lint --json` to report among its
-  notes. The resolution is v1's, step for step, and refuses a wiki with a hook
-  (`.wiki/wiki.py`, registry entry D6) once its notices are out; the merge
-  driver never resolves a wiki, and a guest wiki is judged without it, so
+  notes. The resolution ports v1's step for step, held by the Rust tests of
+  `crates/wiki-core/tests/it/root.rs` with v1's answers, and refuses a wiki with
+  a hook (`.wiki/wiki.py`, registry entry D6) once its notices are out; the
+  merge driver never resolves a wiki, and a guest wiki is judged without it, so
   neither refuses a hook. The home directory and the parent of the config home
   (`WIKI_CONFIG_DIR`, or `.wiki` in the home directory) are never a root. The
   user's own home is read as Python reads it, `HOME` or, where it is not set,

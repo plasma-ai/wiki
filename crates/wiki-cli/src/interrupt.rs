@@ -38,15 +38,17 @@ impl Interrupt {
     /// registered twice, the actions would end the process on the first signal.
     pub(crate) fn watch(&self) -> io::Result<()> {
         for signal in [SIGINT, SIGTERM] {
-            // NOTE: the conditional action goes first. Registered after the
-            // flag, it would end the process on the first signal.
+            // NOTE: the actions run in the order they are registered. The
+            // conditional action goes first: after the flag, it would end the
+            // process on the first signal. The number goes before the flag, so
+            // a thread that sees the flag finds the number `main` reports.
             flag::register_conditional_default(signal, Arc::clone(&self.received))?;
-            flag::register(signal, Arc::clone(&self.received))?;
             flag::register_usize(
                 signal,
                 Arc::clone(&self.signal),
                 signal.cast_unsigned() as usize,
             )?;
+            flag::register(signal, Arc::clone(&self.received))?;
         }
         Ok(())
     }
