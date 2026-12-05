@@ -33,9 +33,8 @@ pub(crate) struct Config {
     /// command that resolves none runs in a folder that is gone, and one
     /// that resolves one prints the error's own text.
     pub(crate) cwd: Result<PathBuf, io::Error>,
-    /// The value of `WIKI_FREEZE_TIME`, which
-    /// [`pinned_now`](crate::app::clock::pinned_now) judges as each command
-    /// starts, as v1 does.
+    /// The value of `WIKI_FREEZE_TIME`, which `app::clock::pinned_now` judges
+    /// as each command starts, as v1 does.
     pub(crate) freeze_time: Option<OsString>,
 }
 
