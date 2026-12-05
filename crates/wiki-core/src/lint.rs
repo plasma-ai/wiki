@@ -21,6 +21,17 @@ use wiki_pytext::json::Value;
 
 use crate::relative::RelativePath;
 
+mod file;
+
+pub use crate::lint::file::CheckFileError;
+pub use crate::lint::file::diff;
+pub use crate::lint::file::lint_block;
+pub use crate::lint::file::lint_content_controls;
+pub use crate::lint::file::lint_link_desc;
+pub use crate::lint::file::lint_regions;
+pub use crate::lint::file::lint_unrepairable;
+pub use crate::lint::file::lint_wrap_mangles;
+
 /// One issue of `lint`: the line v1 prints for it, with its kind and the
 /// fields a reader of `lint --json` branches on.
 ///
