@@ -850,9 +850,11 @@ full-text table, so a binary whose C code does not work leaves none.
   driver never resolves a wiki, and a guest wiki is judged without it, so
   neither refuses a hook. The home directory and the parent of the config home
   (`WIKI_CONFIG_DIR`, or `.wiki` in the home directory) are never a root. The
-  engine reads no user database, so where `HOME` is not set, or a path opens
-  with another user's `~name`, the resolution fails with the words of
-  `pathlib`'s own failure to find a home.
+  user's own home is read as Python reads it, `HOME` or, where it is not set,
+  the user database through `std::env::home_dir`; no other user is looked up, so
+  a path that opens with another user's `~name` fails with the words of
+  `pathlib`'s own failure to find a home (registry entry D12, proposed). Each
+  walk below a folder checks the run's `Context` before it lists a folder.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)

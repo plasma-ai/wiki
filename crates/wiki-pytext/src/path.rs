@@ -23,6 +23,8 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::repr;
+
 /// The separator of a path's parts.
 const SEP: char = '/';
 
@@ -210,6 +212,38 @@ enum Pending {
     Part(Vec<u8>),
     /// The link whose target is resolved once the parts above this are read.
     Resolved(Vec<u8>),
+}
+
+/// Returns the text Python writes on stderr for the `str` of `path`: a byte
+/// that is no UTF-8 is the surrogate `os.fsdecode` reads it as, which
+/// stderr's `backslashreplace` writes as `\udcXX`.
+pub fn py_display(path: &Path) -> String {
+    let mut text = String::with_capacity(path.as_os_str().len());
+    for point in code_points(path) {
+        match char::from_u32(point) {
+            Some(c) => text.push(c),
+            // A surrogate is no char: Python's escape names its code point.
+            None => text.push_str(&format!(r"\u{point:04x}")),
+        }
+    }
+    text
+}
+
+/// Returns the text Python's `repr` writes for the `str` of `path`, in which
+/// a byte that is no UTF-8 is the surrogate `os.fsdecode` reads it as.
+pub fn py_repr(path: &Path) -> String {
+    repr::py_repr_code_points(code_points(path))
+}
+
+/// Returns the code points of the `str` Python decodes `path` to: UTF-8,
+/// with `surrogateescape` reading each byte that does not decode as the
+/// surrogate 0xDC00 plus the byte.
+fn code_points(path: &Path) -> impl Iterator<Item = u32> + Clone {
+    path.as_os_str().as_bytes().utf8_chunks().flat_map(|chunk| {
+        let valid = chunk.valid().chars().map(u32::from);
+        let invalid = chunk.invalid().iter().map(|&byte| 0xDC00 + u32::from(byte));
+        valid.chain(invalid)
+    })
 }
 
 /// A path as `pathlib` parses it on a POSIX system: the pure path that

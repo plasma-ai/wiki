@@ -24,6 +24,8 @@ use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::RealpathError;
 
+use crate::context::Context;
+use crate::context::Interrupted;
 use crate::notice::Notice;
 use crate::run::Run;
 
@@ -49,7 +51,8 @@ pub struct Places<'a> {
     /// The working folder, or the error of its read: Python reads it only
     /// where a resolution needs it.
     pub cwd: Result<&'a Path, &'a io::Error>,
-    /// The home directory, which `HOME` names.
+    /// The home directory, as Python's `expanduser` reads `~`: `HOME`, or
+    /// the user's entry in the user database where `HOME` is not set.
     pub home: Option<&'a Path>,
     /// The user's config home, which `WIKI_CONFIG_DIR` names in place of
     /// `.wiki` in the home directory.
@@ -75,8 +78,8 @@ pub enum ResolveRootError {
     /// Two folders of one path declare a wiki's root.
     #[error(
         "Ambiguous wiki root: {} is nested inside the wiki at {} (two .wiki/settings.json markers on one path).",
-        .nearest.display(),
-        .farthest.display()
+        path::py_display(.nearest),
+        path::py_display(.farthest)
     )]
     Ambiguous {
         /// The declared root nearest the path.
@@ -96,15 +99,18 @@ pub enum ResolveRootError {
         /// Python's text for the error.
         text: String,
     },
-    /// A home is needed and none is found: `HOME` is not set, or a path
-    /// names another user's home, which the engine does not look up. The
-    /// text is that of the `RuntimeError` `pathlib` raises where it finds
-    /// none.
+    /// A home is needed and none is found: neither `HOME` nor the user
+    /// database names the user's own, or a path names another user's home,
+    /// which the engine does not look up. The text is that of the
+    /// `RuntimeError` `pathlib` raises where it finds none.
     #[error("Could not determine home directory.")]
     NoHome,
     /// A path holds a NUL.
     #[error(transparent)]
     Realpath(#[from] RealpathError),
+    /// The run was asked to stop during a walk below a folder.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
 }
 
 /// The failure of [`resolve_wiki`].
@@ -119,8 +125,8 @@ pub enum ResolveWikiError {
     /// The path is inside a wiki, and [`Inside::Refuse`] refuses it.
     #[error(
         "Path is inside the wiki at: {}; pass --path {} and the root-relative name.",
-        .enclosing.display(),
-        .enclosing.display()
+        path::py_display(.enclosing),
+        path::py_display(.enclosing)
     )]
     Inside {
         /// The root of the wiki the path is inside.
@@ -129,7 +135,7 @@ pub enum ResolveWikiError {
     /// The folder is neither declared nor indexed.
     #[error(
         "No wiki at: {} (missing .wiki/settings.json and _index.md).",
-        .root.display()
+        path::py_display(.root)
     )]
     NoWiki {
         /// The folder.
@@ -138,7 +144,7 @@ pub enum ResolveWikiError {
     /// The folder is not declared, and a folder below it is.
     #[error(
         "Path encloses the wiki at: {}; run the command from that declared root.",
-        .nested.display()
+        path::py_display(.nested)
     )]
     Encloses {
         /// The declared root below the folder.
@@ -148,8 +154,8 @@ pub enum ResolveWikiError {
     /// reached only through one that is not indexed.
     #[error(
         "Path encloses the wiki at: {}, islanded from this tree by an unindexed folder; run the command with --path {}, or index the folder between them to make it part of this wiki.",
-        .island.display(),
-        .island.display()
+        path::py_display(.island),
+        path::py_display(.island)
     )]
     Islands {
         /// The indexed folder.
@@ -197,16 +203,18 @@ struct Exempt {
 /// # Errors
 ///
 /// Returns [`ResolveWikiError`] where no wiki's root is found, the path or
-/// the root is refused, or the wiki has a hook. The notices emitted before
-/// the failure stay in the [`Run`].
+/// the root is refused, the wiki has a hook, or `context` asks the run to
+/// stop during a walk below a folder. The notices emitted before the
+/// failure stay in the [`Run`].
 pub fn resolve_wiki(
     path: Option<&Path>,
     fallbacks: &[PathBuf],
     inside: Inside,
     places: &Places<'_>,
+    context: Context<'_>,
 ) -> Run<PathBuf, ResolveWikiError> {
     let mut notices = Vec::new();
-    let result = resolve(path, fallbacks, inside, places, &mut notices);
+    let result = resolve(path, fallbacks, inside, places, context, &mut notices);
     Run { result, notices }
 }
 
@@ -223,12 +231,14 @@ pub fn resolve_wiki(
 /// # Errors
 ///
 /// Returns [`ResolveRootError::Ambiguous`] where two ancestors of the
-/// working folder declare a root, and [`ResolveRootError::NotFound`] where
-/// no root is found from it.
+/// working folder declare a root, [`ResolveRootError::NotFound`] where no
+/// root is found from it, and [`ResolveRootError::Interrupted`] where
+/// `context` asks the run to stop during the walk below it.
 pub fn resolve_wiki_root(
     path: Option<&Path>,
     fallbacks: &[PathBuf],
     places: &Places<'_>,
+    context: Context<'_>,
 ) -> Result<PathBuf, ResolveRootError> {
     // An explicit path resolves as it is given.
     if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
@@ -245,7 +255,7 @@ pub fn resolve_wiki_root(
     // An undeclared tree climbs from its nearest indexed ancestor, unless the
     // working folder is a project that holds a wiki of its own.
     let indexed = cwd.join(INDEX).is_file();
-    let climb_from = if !(indexed || indexed_dir_below(&cwd).is_some()) {
+    let climb_from = if !(indexed || indexed_dir_below(&cwd, context)?.is_some()) {
         cwd.ancestors()
             .skip(1)
             .find(|ancestor| ancestor.join(INDEX).is_file())
@@ -293,10 +303,11 @@ fn resolve(
     fallbacks: &[PathBuf],
     inside: Inside,
     places: &Places<'_>,
+    context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<PathBuf, ResolveWikiError> {
     let mut say = |text: String| notices.push(Notice::ResolverNotice { text });
-    let mut wiki_root = resolve_wiki_root(path, fallbacks, places)?;
+    let mut wiki_root = resolve_wiki_root(path, fallbacks, places, context)?;
     let exempt = places.exempt()?;
     // A path inside a declared wiki resolves to that wiki's root; one that
     // is a declared root itself names its own wiki.
@@ -342,10 +353,10 @@ fn resolve(
     // An undeclared root takes in no declared wiki, and no indexed one that
     // a folder that is not indexed cuts off from it.
     if !declared {
-        if let Some(nested) = places.nested_wiki_root(&wiki_root, &exempt)? {
+        if let Some(nested) = places.nested_wiki_root(&wiki_root, &exempt, context)? {
             return Err(ResolveWikiError::Encloses { nested });
         }
-        if let Some(island) = island_wiki_root(&wiki_root)? {
+        if let Some(island) = island_wiki_root(&wiki_root, context)? {
             return Err(ResolveWikiError::Islands { island });
         }
     }
@@ -358,21 +369,21 @@ fn resolve(
         {
             say(format!(
                 "{}: .wiki/settings.json missing; restore it from git, or run `wiki update` to recreate it with default settings",
-                wiki_root.display()
+                path::py_display(&wiki_root)
             ));
         }
     } else if !has_index {
         say(format!(
             "{}: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it",
-            wiki_root.display()
+            path::py_display(&wiki_root)
         ));
     }
     let above = parent(&wiki_root).join(INDEX);
     if declared && above.is_file() {
         say(format!(
             "{} extends above the wiki root at {} (a foreign or damaged outer index; the root is declared by .wiki/settings.json)",
-            above.display(),
-            wiki_root.display()
+            path::py_display(&above),
+            path::py_display(&wiki_root)
         ));
     }
     // v1 runs a hook where this engine refuses the wiki.
@@ -512,8 +523,9 @@ impl Places<'_> {
         &self,
         path: &Path,
         exempt: &Exempt,
+        context: Context<'_>,
     ) -> Result<Option<PathBuf>, ResolveRootError> {
-        walk(path, |folder| self.is_wiki_root(folder, exempt))
+        walk(path, context, |folder| self.is_wiki_root(folder, exempt))
     }
 }
 
@@ -522,8 +534,8 @@ impl Places<'_> {
 fn inside_notice(path: &Path, enclosing: &Path) -> String {
     format!(
         "{}: inside the wiki at {}; using that root",
-        path.display(),
-        enclosing.display()
+        path::py_display(path),
+        path::py_display(enclosing)
     )
 }
 
@@ -550,9 +562,12 @@ fn parent(path: &Path) -> &Path {
 ///
 /// v1 reads the folders in the order of their names, which changes only
 /// which one it finds, and every caller asks only whether there is one.
-fn indexed_dir_below(path: &Path) -> Option<PathBuf> {
-    let found: Result<_, io::Error> = walk(path, |folder| Ok(folder.join(INDEX).is_file()));
-    found.ok().flatten()
+///
+/// # Errors
+///
+/// Returns [`Interrupted`] where `context` asks the run to stop.
+fn indexed_dir_below(path: &Path, context: Context<'_>) -> Result<Option<PathBuf>, Interrupted> {
+    walk(path, context, |folder| Ok(folder.join(INDEX).is_file()))
 }
 
 /// Returns the first indexed folder below `root` that is reached only
@@ -563,17 +578,20 @@ fn indexed_dir_below(path: &Path) -> Option<PathBuf> {
 /// # Errors
 ///
 /// Returns [`ResolveWikiError::ListFolder`] for a folder that cannot be
-/// listed.
-fn island_wiki_root(root: &Path) -> Result<Option<PathBuf>, ResolveWikiError> {
+/// listed, and [`ResolveRootError::Interrupted`] where `context` asks the
+/// run to stop.
+fn island_wiki_root(
+    root: &Path,
+    context: Context<'_>,
+) -> Result<Option<PathBuf>, ResolveWikiError> {
     let mut stack = vec![(root.to_path_buf(), true)];
     while let Some((folder, attached)) = stack.pop() {
+        context.check_interrupt().map_err(ResolveRootError::from)?;
         let mut names = list(&folder).map_err(|error| ResolveWikiError::ListFolder {
-            text: format!(
-                "{}: {}",
-                os_error_text(&error),
-                wiki_pytext::repr::py_repr(&folder.to_string_lossy())
-            ),
+            text: format!("{}: {}", os_error_text(&error), path::py_repr(&folder)),
         })?;
+        // NOTE: The bytes sort as Python sorts the names only where each is
+        // UTF-8: Python sorts a byte that does not decode as its surrogate.
         names.sort();
         for name in names {
             let child = folder.join(&name);
@@ -597,12 +615,15 @@ fn island_wiki_root(root: &Path) -> Result<Option<PathBuf>, ResolveWikiError> {
 /// Each folder's subfolders are put to `found` in the order the folder lists
 /// them, links to folders among them, and the walk then enters each that is
 /// no link, in that order. A folder that cannot be listed is passed over.
-fn walk<E>(
+/// `context` is checked before each folder is listed.
+fn walk<E: From<Interrupted>>(
     top: &Path,
+    context: Context<'_>,
     mut found: impl FnMut(&Path) -> Result<bool, E>,
 ) -> Result<Option<PathBuf>, E> {
     let mut stack = vec![top.to_path_buf()];
     while let Some(folder) = stack.pop() {
+        context.check_interrupt()?;
         let Some(names) = subfolders(&folder) else {
             continue;
         };

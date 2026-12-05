@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Notice;
 use wiki_core::root;
@@ -51,6 +52,7 @@ pub(crate) fn refuse_empty_path(path: Option<&Path>) -> Result<(), CommandError>
 /// `inside` says what becomes of a path inside a wiki: it resolves to the
 /// wiki's root, or, for a command whose argument names a file to write, it
 /// is refused. A wiki with a hook is refused after its notices are printed.
+/// `context` stops the walks below a folder that the resolution may need.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "no command of the binary runs on a wiki yet")
@@ -60,13 +62,14 @@ pub(crate) fn resolve(
     config: &Config,
     path: Option<&Path>,
     inside: Inside,
+    context: Context<'_>,
 ) -> Result<Resolved, CommandError> {
     let places = Places {
         cwd: config.cwd.as_deref(),
-        home: config.home.as_deref(),
+        home: config.user_home.as_deref(),
         config_dir: config.config_dir.as_deref(),
     };
-    let Run { result, notices } = root::resolve_wiki(path, &[], inside, &places);
+    let Run { result, notices } = root::resolve_wiki(path, &[], inside, &places, context);
     for notice in &notices {
         output.notice(&notice.description())?;
     }
@@ -78,6 +81,7 @@ pub(crate) fn resolve(
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
 
@@ -110,6 +114,7 @@ mod tests {
         fs::write(wiki.join("_index.md"), "x\n")?;
         let config = Config {
             home: Some(top.clone()),
+            user_home: Some(top.clone()),
             config_dir: None,
             trace: None,
             tzpath: Vec::new(),
@@ -118,8 +123,10 @@ mod tests {
             freeze_time: None,
         };
         let mut output = Output::new();
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
 
-        let resolved = resolve(&mut output, &config, Some(&wiki), Inside::Resolve)?;
+        let resolved = resolve(&mut output, &config, Some(&wiki), Inside::Resolve, context)?;
         assert_eq!(resolved.root, wiki);
         let texts: Vec<String> = resolved.notices.iter().map(Notice::description).collect();
         assert_eq!(
@@ -132,7 +139,7 @@ mod tests {
 
         fs::create_dir(wiki.join(".wiki"))?;
         fs::write(wiki.join(".wiki/wiki.py"), "")?;
-        let refused = resolve(&mut output, &config, Some(&wiki), Inside::Resolve);
+        let refused = resolve(&mut output, &config, Some(&wiki), Inside::Resolve, context);
         assert!(matches!(
             refused,
             Err(CommandError::ResolveWiki(root::ResolveWikiError::Hook { path }))

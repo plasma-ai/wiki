@@ -9,15 +9,19 @@
 //! reads the user's home.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::slice;
+use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
+use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Notice;
 use wiki_core::root;
@@ -27,6 +31,9 @@ use wiki_core::root::ResolveRootError;
 use wiki_core::root::ResolveWikiError;
 
 use crate::support::TestResult;
+
+/// The flag of a run that is never asked to stop.
+static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// A temporary folder that holds a test's trees, and the home directory the
 /// resolution is given.
@@ -98,6 +105,11 @@ struct Hook {
     refused: bool,
 }
 
+/// Returns the context of a run that is never asked to stop.
+fn running() -> Context<'static> {
+    Context::new(&RUNNING)
+}
+
 /// Resolves the wiki at `path`, or from `places`' working folder where no
 /// path is given, and returns the root and the lines of the notices.
 fn resolve(
@@ -105,7 +117,8 @@ fn resolve(
     fallbacks: &[PathBuf],
     places: &Places<'_>,
 ) -> (Result<PathBuf, ResolveWikiError>, Vec<String>) {
-    let Run { result, notices } = root::resolve_wiki(path, fallbacks, Inside::Resolve, places);
+    let Run { result, notices } =
+        root::resolve_wiki(path, fallbacks, Inside::Resolve, places, running());
     (result, notices.iter().map(Notice::description).collect())
 }
 
@@ -117,7 +130,7 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
     let sandbox = Sandbox::new()?;
     let top = &sandbox.top;
     assert_eq!(
-        root::resolve_wiki_root(Some(top), &[], &sandbox.places(top))?,
+        root::resolve_wiki_root(Some(top), &[], &sandbox.places(top), running())?,
         *top
     );
 
@@ -127,7 +140,7 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
     index(&tree.join("a"))?;
     index(&nested)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&nested))?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&nested), running())?,
         tree
     );
 
@@ -136,14 +149,14 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
     let raw = nested.join("raw/deep");
     fs::create_dir_all(&raw)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&raw))?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&raw), running())?,
         tree
     );
 
     let clean = top.join("clean_project");
     index(&clean.join("wiki"))?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&clean))?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&clean), running())?,
         clean.join("wiki")
     );
     Ok(())
@@ -159,7 +172,7 @@ fn resolve_wiki_root_prefers_declared_marker() -> TestResult {
     declare(&root, true)?;
     index(&nested)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&nested))?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&nested), running())?,
         root
     );
     Ok(())
@@ -174,7 +187,10 @@ fn resolve_wiki_root_falls_back_to_declared_subdir() -> TestResult {
     let wiki = project.join("wiki");
     declare(&wiki, false)?;
     let places = sandbox.places(&project);
-    assert_eq!(root::resolve_wiki_root(None, &[], &places)?, wiki);
+    assert_eq!(
+        root::resolve_wiki_root(None, &[], &places, running())?,
+        wiki
+    );
 
     let (resolved, notices) = resolve(None, &[], &places);
     assert_eq!(resolved?, wiki);
@@ -201,19 +217,25 @@ fn resolve_wiki_root_fallback_nominations() -> TestResult {
     let places = sandbox.places(&project);
     let nominated = [elsewhere.clone()];
     assert_eq!(
-        root::resolve_wiki_root(None, &nominated, &places)?,
+        root::resolve_wiki_root(None, &nominated, &places, running())?,
         elsewhere
     );
 
     let wiki = project.join("wiki");
     index(&wiki)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &nominated, &places)?,
+        root::resolve_wiki_root(None, &nominated, &places, running())?,
         elsewhere
     );
     let missing = [sandbox.top.join("missing/wiki")];
-    assert_eq!(root::resolve_wiki_root(None, &missing, &places)?, wiki);
-    assert_eq!(root::resolve_wiki_root(None, &[], &places)?, wiki);
+    assert_eq!(
+        root::resolve_wiki_root(None, &missing, &places, running())?,
+        wiki
+    );
+    assert_eq!(
+        root::resolve_wiki_root(None, &[], &places, running())?,
+        wiki
+    );
 
     let indexed = sandbox.top.join("indexed");
     index(&indexed)?;
@@ -236,7 +258,7 @@ fn resolver_refuses_ambiguous_root() -> TestResult {
     declare(&outer, true)?;
     declare(&inner, true)?;
     let places = sandbox.places(&deep);
-    let refused = root::resolve_wiki_root(None, &[], &places);
+    let refused = root::resolve_wiki_root(None, &[], &places, running());
     let Err(error @ ResolveRootError::Ambiguous { .. }) = refused else {
         panic!("the resolution should be ambiguous, and gave {refused:?}");
     };
@@ -264,12 +286,14 @@ fn resolve_wiki_corroboration_notices() -> TestResult {
     let places = sandbox.places(&sandbox.top);
     let undeclared = sandbox.top.join("undeclared");
     index(&undeclared)?;
-    let (_, notices) = resolve(Some(&undeclared), &[], &places);
+    let (resolved, notices) = resolve(Some(&undeclared), &[], &places);
+    assert_eq!(resolved?, undeclared);
     assert_eq!(notices, [missing_settings(&undeclared)]);
 
     let damaged = sandbox.top.join("damaged");
     declare(&damaged, false)?;
-    let (_, notices) = resolve(Some(&damaged), &[], &places);
+    let (resolved, notices) = resolve(Some(&damaged), &[], &places);
+    assert_eq!(resolved?, damaged);
     assert_eq!(
         notices,
         [format!(
@@ -282,7 +306,8 @@ fn resolve_wiki_corroboration_notices() -> TestResult {
     let docs = site.join("docs");
     declare(&docs, true)?;
     fs::write(site.join("_index.md"), "foreign\n")?;
-    let (_, notices) = resolve(Some(&docs), &[], &places);
+    let (resolved, notices) = resolve(Some(&docs), &[], &places);
+    assert_eq!(resolved?, docs);
     assert_eq!(
         notices,
         [format!(
@@ -422,7 +447,7 @@ fn a_path_inside_a_wiki_resolves_to_its_root_or_is_refused() -> TestResult {
             )
         );
         let Run { result, notices } =
-            root::resolve_wiki(Some(&inside), &[], Inside::Refuse, &places);
+            root::resolve_wiki(Some(&inside), &[], Inside::Refuse, &places, running());
         assert_eq!(
             result.map_err(|error| error.to_string()),
             Err(format!(
@@ -484,7 +509,7 @@ fn the_homes_are_never_roots() -> TestResult {
     let below = sandbox.home.join("project/a");
     index(&below)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&below))?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&below), running())?,
         below
     );
 
@@ -497,7 +522,7 @@ fn the_homes_are_never_roots() -> TestResult {
         ..sandbox.places(&inside)
     };
     assert!(matches!(
-        root::resolve_wiki_root(None, &[], &places),
+        root::resolve_wiki_root(None, &[], &places, running()),
         Err(ResolveRootError::NotFound)
     ));
     assert_eq!(root::enclosing_wiki_root(&inside, &places)?, None);
@@ -551,8 +576,13 @@ fn a_path_opens_with_the_home_and_needs_what_it_reads() -> TestResult {
             "{spelled}"
         );
     }
-    // A home of `~` alone is no home, and one of separators alone is `/`.
-    for (home, resolved) in [("~/", None), ("//", Some(wiki.clone()))] {
+    // A home of `~` alone is no home, and an empty one, or one of
+    // separators alone, is `/`.
+    for (home, resolved) in [
+        ("~/", None),
+        ("//", Some(wiki.clone())),
+        ("", Some(wiki.clone())),
+    ] {
         let places = Places {
             home: Some(Path::new(home)),
             ..places
@@ -625,6 +655,66 @@ fn a_working_folder_with_no_wiki_is_refused() -> TestResult {
         )
     );
     assert!(notices.is_empty());
+    Ok(())
+}
+
+/// Checks that a run asked to stop ends each walk below a folder before the
+/// walk lists it: the search for a project's wiki below the working folder,
+/// and the searches below an undeclared root.
+#[test]
+fn a_run_asked_to_stop_ends_the_walks_below_a_folder() -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let stopped = Context::new(&STOPPED);
+    let sandbox = Sandbox::new()?;
+    let places = sandbox.places(&sandbox.top);
+    let undeclared = sandbox.top.join("undeclared");
+    index(&undeclared)?;
+    assert!(matches!(
+        root::resolve_wiki_root(None, &[], &places, stopped),
+        Err(ResolveRootError::Interrupted(_))
+    ));
+    let Run { result, notices } =
+        root::resolve_wiki(Some(&undeclared), &[], Inside::Resolve, &places, stopped);
+    assert!(
+        matches!(
+            result,
+            Err(ResolveWikiError::Root(ResolveRootError::Interrupted(_)))
+        ),
+        "{result:?}"
+    );
+    assert!(notices.is_empty());
+    Ok(())
+}
+
+/// Checks that a path that is not UTF-8 is written in a message and in a
+/// notice as Python writes it on stderr: each byte that does not decode as
+/// `\udcXX`.
+#[test]
+fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let places = sandbox.places(&sandbox.top);
+    let missing = sandbox.top.join(OsStr::from_bytes(b"\xffnope"));
+    let (refused, _) = resolve(Some(&missing), &[], &places);
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err(format!(
+            "No wiki at: {}/\\udcffnope (missing .wiki/settings.json and _index.md).",
+            sandbox.top.display()
+        ))
+    );
+
+    let wiki = sandbox.top.join("wiki");
+    declare(&wiki, true)?;
+    let (resolved, notices) = resolve(Some(&wiki.join(OsStr::from_bytes(b"\xe9"))), &[], &places);
+    assert_eq!(resolved?, wiki);
+    assert_eq!(
+        notices,
+        [format!(
+            "{}/\\udce9: inside the wiki at {}; using that root",
+            wiki.display(),
+            wiki.display()
+        )]
+    );
     Ok(())
 }
 
