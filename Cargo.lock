@@ -766,9 +766,11 @@ version = "2.0.0-dev.1"
 dependencies = [
  "anyhow",
  "include_dir",
+ "proptest",
  "rusqlite",
  "tempfile",
  "thiserror",
+ "wiki-pytext",
 ]
 
 [[package]]
