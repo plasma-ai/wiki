@@ -168,6 +168,10 @@ struct Rows {
 /// is the titles policy, `settings` gives the naming policy, and `listed`
 /// names the files whose texts a later step reads.
 ///
+/// The walk may start from any folder, as v1's `_plan` takes any: one below
+/// a link out of the root among them, where a row's page is judged against
+/// the root once every link on its way is resolved.
+///
 /// # Errors
 ///
 /// Returns the failure v1 raises first: a page's, in the walk's order,
@@ -864,6 +868,7 @@ fn propagated(
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Link>, PlanError> {
     let mut propagated = Vec::with_capacity(links.len());
+    let mut plain = HashMap::new();
     for link in links {
         if link.label == PARENT {
             propagated.push(link);
@@ -875,7 +880,7 @@ fn propagated(
             propagated.push(link);
             continue;
         };
-        if !resolves_inside(root, &child) {
+        if !resolves_inside(root, &child, &mut plain) {
             propagated.push(link);
             continue;
         }
@@ -1069,13 +1074,25 @@ fn folded(text: &str) -> String {
     text::split(text).collect::<Vec<_>>().join(" ")
 }
 
-/// Returns whether `child`, a file below `root` that the walk spells, lies
-/// under the root once its links are resolved.
-fn resolves_inside(root: &Path, child: &Path) -> bool {
-    // NOTE: Every folder on the way is one the walk reached and the judge
-    // kept, and so no link: only the file itself may lead elsewhere.
-    if !is_link(child) {
-        return true;
+/// Returns whether `child`, a file below `root`, lies under the root once
+/// its links are resolved, as v1's `resolve().is_relative_to(root)` asks.
+/// `plain` holds, for each folder a file has been asked of, whether it
+/// resolves to itself under the root.
+fn resolves_inside(root: &Path, child: &Path, plain: &mut HashMap<PathBuf, bool>) -> bool {
+    // NOTE: A file that is no link, in a folder that resolves to itself,
+    // resolves to itself, so each folder of an index's rows is resolved
+    // once. Any folder on the way may be a link: one above the walk's
+    // scope, or one swapped in since the judge.
+    if let Some(folder) = child.parent()
+        && !is_link(child)
+    {
+        let resolved = plain.entry(folder.to_path_buf()).or_insert_with(|| {
+            path::realpath(folder, root)
+                .is_ok_and(|resolved| (resolved == folder) && name::inside_root(root, folder))
+        });
+        if *resolved {
+            return true;
+        }
     }
     path::realpath(child, root).is_ok_and(|resolved| name::inside_root(root, &resolved))
 }

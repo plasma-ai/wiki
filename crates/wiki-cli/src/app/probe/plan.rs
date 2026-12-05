@@ -154,7 +154,9 @@ fn plan_page(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
 /// read; each notice of the plan as its kind and its line; and the kind of
 /// each notice the walk and the plan emit as they run, in their order. A
 /// failure of the settings, of the walk or of the plan is answered as v1
-/// raises it.
+/// raises it. `scope` is any folder below the root, as v1's `_plan` takes
+/// one, one below a link out of the root among them: no command's check of
+/// a typed name comes first.
 fn planned_run(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let root = arguments.text("root")?;
     let scope = arguments.relative_path("scope")?;
