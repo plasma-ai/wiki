@@ -20,13 +20,13 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::RealpathError;
 
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::notice::Notice;
+use crate::path_error::os_error_text;
 use crate::run::Run;
 use crate::settings::SETTINGS;
 
@@ -687,14 +687,4 @@ fn list(folder: &Path) -> Result<Vec<OsString>, io::Error> {
 /// that cannot be read is none.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
-}
-
-/// Returns the text Python gives the `OSError` of `error`, without a file:
-/// `[Errno 13] Permission denied`, or the error's own text where it has no
-/// number.
-fn os_error_text(error: &io::Error) -> String {
-    error.raw_os_error().map_or_else(
-        || error.to_string(),
-        |errno| format!("[Errno {errno}] {}", codec::strerror(errno)),
-    )
 }
