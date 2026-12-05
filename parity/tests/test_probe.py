@@ -2014,38 +2014,29 @@ def test_plan_roots_hold_each_root_and_a_copy_with_no_index(
     name opens with a dot, which a walk never enters.
     """
     reference = probe.Probe(
-        engine,
+        item=engine,
         work=tmp_path / 'probe',
         python=_python(engine),
         counterparts=probe.counterparts(named),
     )
     corpus = _wiki(tmp_path)
-    (corpus.checkout / corpus.root / '.wiki' / '_index.md').write_text(
-        '', encoding='utf-8'
-    )
-    held, counts = probe.pools(
-        [corpus], reference, work=tmp_path / 'corpora', roots=True
-    )
+    hidden = corpus.checkout / corpus.root / '.wiki' / '_index.md'
+    hidden.write_text('', encoding='utf-8')
+    work = tmp_path / 'corpora'
+    held, counts = probe.pools([corpus], reference, work=work, roots=True)
     roots = held[inputs.ROOTS]
-    assert [origin for _, origin in roots] == [
-        'small: .',
-        'small: folder',
-        'small: no such folder',
-    ]
+    scopes = ['.', 'folder', 'no such folder']
+    assert [origin for _, origin in roots] == [f'small: {scope}' for scope in scopes]
     assert held[inputs.PLAN_ROOTS][: len(roots)] == roots
     bare = held[inputs.PLAN_ROOTS][len(roots) :]
-    assert [origin for _, origin in bare] == [
-        'small (no indexes): .',
-        'small (no indexes): folder',
-        'small (no indexes): no such folder',
-    ]
+    expected = [f'small (no indexes): {scope}' for scope in scopes]
+    assert [origin for _, origin in bare] == expected
     root = pathlib.Path(json.loads(bare[0][0])['root'])
-    indexes = sorted(
-        path.relative_to(root).as_posix() for path in root.rglob('_index.md')
-    )
+    found = root.rglob('_index.md')
+    indexes = sorted(path.relative_to(root).as_posix() for path in found)
     assert indexes == ['.wiki/_index.md']
     assert (root / 'page.md').is_file()
-    assert counts['small']['plan roots'] == 6
+    assert counts['small']['plan roots'] == len(roots) + len(bare)
 
 
 @_needs_git

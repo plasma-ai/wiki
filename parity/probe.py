@@ -1150,9 +1150,8 @@ def run(
             snapshot.snapshot(family.checkout, bare)
             _unindexed(bare / family.root)
             label = f'{family.label} ({_BARE_LABEL})'
-            held[inputs.PLAN_ROOTS].extend(
-                _roots(label, bare / family.root, levels=None)
-            )
+            planned = _roots(label, bare / family.root, levels=None)
+            held[inputs.PLAN_ROOTS].extend(planned)
         for label, files in _WALKED.items():
             root = work / _TREES / label
             for relative, data in files.items():

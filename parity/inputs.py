@@ -3921,7 +3921,11 @@ WIKI_ROOT = Kind(name='wiki root', draw=wiki_root, pool=ROOTS, cut=cut_wiki_root
 #: a wiki's root on disk as :data:`ROOT` gives one, and a copy of each with
 #: every index deleted, which a plan builds again from the tree
 PLAN_ROOT = Kind(
-    name='plan root', draw=undrawn, pool=PLAN_ROOTS, cut=cut_root, whole=True
+    name='plan root',
+    draw=undrawn,
+    pool=PLAN_ROOTS,
+    cut=cut_root,
+    whole=True,
 )
 ENTRY_NAME = Kind(name='entry name', draw=entry_name, beside='root')
 ENTRY_PATH = Kind(name='entry path', draw=entry_path, beside='root')
