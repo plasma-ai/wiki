@@ -2290,13 +2290,13 @@ reason = "<why the replay cannot hold the tests>"
   of its test is one the entry is about, whether or not two builds of v1 differ
   there.
 
-| Entry | A call the entry is about                                                     |
-| ----- | ----------------------------------------------------------------------------- |
-| D1    | v1's command ends in a library's text behind a wiki-written prefix            |
-| D2    | the command line asks for a help page, or v1 answers it with a usage error    |
-| D3    | v1 ran the command on input outside the supported set (Supported Sets, below) |
-| D6    | the call's trees hold a hook file, or the command is `trust`                  |
-| D10   | the command is `install`                                                      |
+| Entry | A call the entry is about                                                                                                                                                             |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | v1's command ends in a library's text behind a wiki-written prefix                                                                                                                    |
+| D2    | the command line asks for a help page, or v1 answers it with a usage error                                                                                                            |
+| D3    | v1 ran the command on input outside the supported set (Supported Sets, below), or v1 rejects its pattern as invalid in its last line and the judge calls that pattern outside the set |
+| D6    | the call's trees hold a hook file, or the command is `trust`                                                                                                                          |
+| D10   | the command is `install`                                                                                                                                                              |
 
 Behind the malformed-settings prefix, a library's text is the text the judge's
 `json.loads` raises with, as D1's classifier holds it (Classifiers, above). No

@@ -353,7 +353,7 @@ def run(
             )
         # v1 ran the call on input that a second engine refuses, which the
         # call's own mode reports once
-        refused = _is_about(_REFUSAL, item) and (entry != _REFUSAL)
+        refused = _ran_outside(item) and (entry != _REFUSAL)
         if refused and not mode:
             findings.append(Finding('unsupported', call.test, '; '.join(item.outside)))
         if item.problems or item.differences or item.excused:
@@ -1341,7 +1341,8 @@ def _is_about(entry: str, item: _Played) -> bool:
     alone, so it covers the calls that can show it: for D1 a command of
     v1 that ends in a library's text, for D2 one that asks for a help page
     or that v1 answers with a usage error, for D3 one that v1 ran on input
-    outside the supported set, for D6 one
+    outside the supported set or whose pattern v1 rejects and the judge
+    calls outside it, for D6 one
     on a wiki with a hook file or the command that trusts one, and for D10
     the command that installs the skills. No call is about another entry.
     """
@@ -1368,7 +1369,14 @@ def _is_about(entry: str, item: _Played) -> bool:
         failed = (item.call.command == 'match') and (first.outcome.code == 2)
         return named or failed or (classify._QUERY.search(stderr) is not None)
     if entry == _REFUSAL:
-        return bool(item.outside) and (first.outcome.code in _RAN)
+        # v1 rejects the pattern in its last line, behind any hint lines, and
+        # the judge calls it outside the set whatever `re` makes of it
+        stderr = first.outcome.stderr
+        last = stderr[stderr.rfind(b'\n', 0, len(stderr) - 1) + 1 :]
+        rejected = classify._INVALID.match(last) is not None
+        invalid = (first.outcome.code == 2) and rejected
+        judged = any(reason.startswith(classify._PATTERN) for reason in item.outside)
+        return _ran_outside(item) or (invalid and judged)
     if entry == 'D6':
         paths = {*first.before, *first.after}
         hooked = any(f'/{relpath}'.endswith(f'/{_HOOK}') for relpath in paths)
@@ -1376,6 +1384,13 @@ def _is_about(entry: str, item: _Played) -> bool:
     if entry == 'D10':
         return item.call.command == _INSTALL
     return False
+
+
+def _ran_outside(item: _Played) -> bool:
+    """Return whether v1 ran the call of ``item`` on input outside the supported set."""
+    if not item.passes:
+        return False
+    return bool(item.outside) and (item.passes[0].outcome.code in _RAN)
 
 
 def _shown(call: Call, outcome: Outcome) -> dict[str, list[str]]:
@@ -1416,7 +1431,7 @@ def _outside(played: Sequence[_Played]) -> list[dict[str, Any]]:
             'reasons': list(item.outside),
         }
         for item in played
-        if _is_about(_REFUSAL, item)
+        if _ran_outside(item)
     ]
 
 
