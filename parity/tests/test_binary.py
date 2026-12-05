@@ -54,9 +54,8 @@ def test_rust_side_holds_the_binary_to_the_checkout(tmp_path: pathlib.Path) -> N
     rust = binary.side(repo)
     assert rust.name == binary.NAME
     assert rust.identity == {'engine': 'rust', 'version': VERSION, 'build': commit}
-    assert rust.caches == cache.Names(
-        counts='word_counts.v2.json', search='search.v2.db'
-    )
+    caches = cache.Names(counts='word_counts.v2.json', search='search.v2.db')
+    assert rust.caches == caches
     env = side.environment(rust, home, now=NOW)
     outcome = side.run(rust, ['--version'], cwd=home, env=env)
     assert (outcome.stdout, outcome.code) == (f'{VERSION}\n'.encode(), 0)
