@@ -734,11 +734,10 @@ fn a_run_fails_where_v1_fails(
     Ok(())
 }
 
-/// Checks what a survey passes by: a folder gone since its parent's
-/// listing, and a folder swapped for a link since then with every folder
-/// below it; that a page that is not UTF-8 counts no words, as v1 counts
-/// it; and that a root that is a link has no counts and leaves the cache
-/// as it was.
+/// Checks what a survey passes by: a folder gone, and a folder swapped for
+/// a link with every folder below it, since the run's listing found them;
+/// that a page that is not UTF-8 counts no words, as v1 counts it; and that
+/// a root that is a link has no counts and leaves the cache as it was.
 #[test]
 #[expect(
     clippy::disallowed_methods,
