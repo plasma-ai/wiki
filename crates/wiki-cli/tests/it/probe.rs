@@ -269,10 +269,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"NON_PRINTABLE","operations":["search"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::app::clock::PINNED_INSTANT"}
+    {"flags":"","name":"INTEGER","operations":["fullmatch"],"pattern":"([+-]?)0*([0-9]+)","rust":"wiki_cli::app::read::INTEGER"}
     {"flags":"","name":"GLOB_STAR_RUN","operations":["finditer"],"pattern":"\\*{2,}","rust":"wiki_core::glob::STAR_RUN"}
     {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
     {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
     {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
+    {"flags":"","name":"WORD","operations":["finditer"],"pattern":"\\S+","rust":"wiki_core::read::WORD"}
     "#);
     Ok(())
 }
@@ -372,6 +374,8 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
         r#"{"name": "CONTENT_CONTROLS", "args": {"text": "a\u0001b\u007f"}}"#,
         r#"{"name": "JSON_NESTING_TOKEN", "args": {"text": "[\"[\", {\"a\\\"]\": [1]}"}}"#,
         r#"{"name": "PINNED_INSTANT", "args": {"text": "2026-01-02T03:04:05.5+05:30"}}"#,
+        r#"{"name": "INTEGER", "args": {"text": "+007"}}"#,
+        r#"{"name": "WORD", "args": {"text": " a\u00e9\tb"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
         r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
@@ -389,6 +393,8 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
     {"returned":{"finditer":[[[[1,2]],[]],[[[3,4]],[]]],"search":[[[1,2]],[]]}}
     {"returned":{"finditer":[[[[0,1]],[]],[[[1,4]],[]],[[[6,7]],[]],[[[7,13]],[]],[[[15,16]],[]],[[[17,18]],[]],[[[18,19]],[]]]}}
     {"returned":{"fullmatch":[[[0,27]],[]]}}
+    {"returned":{"fullmatch":[[[0,4],[0,1],[3,4]],[]]}}
+    {"returned":{"finditer":[[[[1,3]],[]],[[[4,5]],[]]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)"}}
     {"returned":{"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)"}}

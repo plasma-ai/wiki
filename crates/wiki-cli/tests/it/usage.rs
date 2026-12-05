@@ -20,6 +20,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Commands:
       install  Install the wiki skill for Claude Code and Codex.
+      read     Return content for a named wiki entry.
 
     Options:
           --version  Show the version and exit.
@@ -42,6 +43,33 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
       -h, --help
               Show this message and exit.
     ");
+    assert_snapshot!(sandbox.run(&["read", "--help"])?, @"
+    Return content for a named wiki entry.
+
+    Prints the content verbatim with no appended newline, so redirected output round-trips byte-for-byte for LF files (reads normalize CRLF); a slice keeps the frontmatter and appends a trailing newline.
+
+    Usage: wiki read [OPTIONS] <NAME>
+
+    Arguments:
+      <NAME>
+              File or directory path to read (relative to wiki root).
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+
+      -l, --lines <LINES>
+              Slice the body by line range (0-indexed half-open; e.g. n:m, n:, :m).
+
+      -w, --words <WORDS>
+              Slice the body by word range (0-indexed half-open; e.g. n:m, n:, :m).
+
+      -c, --chars <CHARS>
+              Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m).
+
+      -h, --help
+              Show this message and exit.
+    ");
     Ok(())
 }
 
@@ -50,7 +78,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 #[test]
 fn short_help_prints_the_long_help_page() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for command in [&[][..], &["install"], &["_probe"]] {
+    for command in [&[][..], &["install"], &["read"], &["_probe"]] {
         let short = sandbox.run(&[command, &["-h"]].concat())?;
         let long = sandbox.run(&[command, &["--help"]].concat())?;
         assert_eq!(short.to_string(), long.to_string(), "{command:?}");

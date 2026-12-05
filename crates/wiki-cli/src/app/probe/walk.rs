@@ -31,9 +31,12 @@ use wiki_core::walk::WalkError;
 use wiki_pytext::path;
 
 use crate::app::probe;
+use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
+use crate::app::probe::format::patterns;
+use crate::app::probe::format::patterns::Operation;
 use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
@@ -61,6 +64,16 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: walk_and_read,
     },
 ];
+
+/// The patterns, with the operations v1 calls on each.
+pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
+    name: "WORD",
+    home: "wiki_core::read::WORD",
+    text: Some(|| read::WORD.as_str()),
+    flags: || read::WORD.flags(),
+    operations: &[Operation::Finditer],
+    answer: |arguments| patterns::operated(&read::WORD, &[Operation::Finditer], arguments),
+}];
 
 /// Answers the walk of the wiki at `root` from its folder `scope`, as v1's
 /// `_walk` gives it, and the fence, as v1's `_gitignore_fence` holds it.

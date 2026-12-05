@@ -18,14 +18,14 @@ use crate::config::Config;
 /// The wiki a command runs on: its root, and the notices its resolution
 /// printed, which `lint --json` reports among its notes.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no command of the binary runs on a wiki yet")
-)]
 pub(crate) struct Resolved {
     /// The wiki's root, resolved.
     pub(crate) root: PathBuf,
     /// The notices of the resolution, in the order they were printed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no command of the binary reports its notes yet")
+    )]
     pub(crate) notices: Vec<Notice>,
 }
 
@@ -34,10 +34,6 @@ pub(crate) struct Resolved {
 ///
 /// An empty value taken as no `--path` would send a script whose variable is
 /// unset (`--path "$WIKI"`) to whichever wiki the working folder resolves to.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no command of the binary takes `--path` yet")
-)]
 pub(crate) fn refuse_empty_path(path: Option<&Path>) -> Result<(), CommandError> {
     match path {
         Some(path) if path.as_os_str().is_empty() => Err(CommandError::EmptyPath),
@@ -53,10 +49,6 @@ pub(crate) fn refuse_empty_path(path: Option<&Path>) -> Result<(), CommandError>
 /// wiki's root, or, for a command whose argument names a file to write, it
 /// is refused. A wiki with a hook is refused after its notices are printed.
 /// `context` stops the walks below a folder that the resolution may need.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no command of the binary runs on a wiki yet")
-)]
 pub(crate) fn resolve(
     output: &mut Output,
     config: &Config,

@@ -284,6 +284,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(cli::PATTERNS)
         .chain(glob::PATTERNS)
         .chain(settings::PATTERNS)
+        .chain(walk::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a

@@ -27,3 +27,10 @@ function = "wiki.cli.cmd.wiki.install._install"
 text = "f'Installed {skill.name} -> {dest}.'"
 command = "install"
 route = "narration"
+
+# read: the entry's text, or the slice of it
+[[site]]
+function = "wiki.cli.cmd.wiki.read._read"
+text = "content"
+command = "read"
+route = "product"

@@ -63,6 +63,7 @@ __all__ = [
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
     'test_every_mode_replays_each_engine_call_in_its_other_modes',
+    'test_side_s_own_version_line_reads_as_any_version',
     'test_entry_with_a_flag_takes_the_calls_that_pass_it',
     'test_side_that_leaves_another_tree_is_a_difference',
     'test_registry_entry_excuses_nothing_between_two_builds_of_v1',
@@ -723,6 +724,27 @@ import os, subprocess, sys
 done = subprocess.run(sys.argv[1:], capture_output=True)
 mark = b'1' if os.environ.get('WIKI_THREADS') == '1' else b''
 sys.stdout.buffer.write(done.stdout + mark)
+sys.stderr.buffer.write(done.stderr)
+sys.exit(done.returncode)
+"""
+
+# a CLI test that asks for the version
+_VERSION = """
+from .conftest import _wiki
+
+
+def test_version(tmp_path):
+    assert _wiki(tmp_path, '--version').returncode == 0
+"""
+
+# a side that runs the command it is given and prints a version of its own
+_VERSIONED = """
+import subprocess, sys
+done = subprocess.run(sys.argv[1:], capture_output=True)
+stdout = done.stdout
+if sys.argv[-1:] == ['--version']:
+    stdout = b'9.9.9' + bytes([10])
+sys.stdout.buffer.write(stdout)
 sys.stderr.buffer.write(done.stderr)
 sys.exit(done.returncode)
 """
@@ -1542,6 +1564,43 @@ def test_every_mode_replays_each_engine_call_in_its_other_modes(
                 'tests/test_core/test_calls.py::test_every_command',
             )
             assert kinds == {unfaithful}
+
+
+@pytest.mark.parametrize(
+    argnames=('stated', 'differs'),
+    argvalues=[('9.9.9', False), ('', True)],
+    ids=["the side's own version", 'no version stated'],
+)
+def test_side_s_own_version_line_reads_as_any_version(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    stated: str,
+    differs: bool,
+) -> None:
+    """A stdout that is a side's own version line reads as any version.
+
+    The second engine is v1 behind a wrapper that prints a version of its
+    own. Where the run states that version for it, the call of
+    ``--version`` agrees with v1's; where it states none, the stdout
+    differs.
+    """
+    recording = _record(tmp_path, engine, cli=_VERSION)
+    script = tmp_path / 'versioned.py'
+    script.write_text(_VERSIONED, encoding='utf-8')
+    argv = (sys.executable, f'{script}', *engine.argv)
+    versioned = side.Side(name='versioned', argv=argv)
+    env = side.environment(engine, tmp_path, now='')
+    own = side.run(engine, ['--version'], cwd=tmp_path, env=env).stdout.decode().strip()
+    result = replay.run(
+        recording,
+        [engine, versioned],
+        commands=['--version'],
+        second=True,
+        versions={engine.name: own, versioned.name: stated},
+    )
+    assert len(result.report['calls']) == 1
+    shown = {(found.run, found.aspect) for found in result.differences}
+    assert shown == ({('versioned', 'stdout')} if differs else set())
 
 
 def test_entry_with_a_flag_takes_the_calls_that_pass_it(

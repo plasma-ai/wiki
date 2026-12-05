@@ -218,3 +218,133 @@ exit = 0
 [[case]]
 args = ["--", "install", "--help"]
 exit = 0
+
+# read: the page whole and each slice option, in each spelling; a slice with
+# neither bound, which v1 reads as no slice; a negative bound and a value that
+# opens with a dash; an empty slice, two slice options together and a repeated
+# one; a short option's value after an `=`, which v1 reads with the `=`; an
+# empty `--path`, a `--path` whose value opens with a dash, and a name that
+# opens with a dash
+[[case]]
+args = ["read", "page"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "--lines", "1:3"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-l", "1:"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "--words", ":4"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-w", "2:5"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "--chars", "3:9"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-c", ":0"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-l", ":"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-l", "-2:"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "--words=-3:-1"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-c-4:"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "--lines", ""]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-w", ""]
+exit = 2
+
+[[case]]
+args = ["read", "page", "--chars="]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-l", "0:1", "-w", "0:1"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-l", "", "-c", "0:1"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-l", "0:1", "-l", "1:2"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "-l", "1"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-w", "+1:9223372036854775808"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-l=1:2"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-c=", "--lines", "0:1"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "-l", "-l=1:2"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "--path", ""]
+exit = 2
+
+[[case]]
+args = ["read", "page", "--path="]
+exit = 2
+
+[[case]]
+args = ["read", "page", "--path", "-l=1:2"]
+exit = 0
+
+[[case]]
+args = ["read", "--", "-page"]
+exit = 2
+
+[[case]]
+args = ["read", "-page"]
+exit = 2
+
+[[case]]
+args = ["read"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "extra"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "--lines"]
+exit = 2
+
+[[case]]
+args = ["read", "--help"]
+exit = 0

@@ -1106,7 +1106,7 @@ operations = ["match"]
 [[pattern]]
 literal = '\S+'
 sites = ["wiki.core.wiki.Wiki._slice"]
-rust = "wiki_core"
+rust = "wiki_core::read::WORD"
 probe = "WORD"
 operations = ["finditer"]
 
@@ -1201,7 +1201,7 @@ sites = [
     "wiki.cli.utils._INTEGER",
     "wiki.cli.utils.parse_int",
 ]
-rust = "wiki_cli"
+rust = "wiki_cli::app::read::INTEGER"
 probe = "INTEGER"
 operations = ["fullmatch"]
 
