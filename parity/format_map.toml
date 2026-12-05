@@ -1077,7 +1077,7 @@ note = "The pattern a wiki's settings give for page names, compiled by the regex
 literal = '%.?'
 flags = "DOTALL"
 sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
-rust = "wiki_core"
+rust = "wiki_core::settings::TIMESTAMP_DIRECTIVE"
 probe = "TIMESTAMP_DIRECTIVE"
 operations = ["finditer"]
 
@@ -1085,7 +1085,7 @@ operations = ["finditer"]
 literal = '%.|[^%]'
 flags = "DOTALL"
 sites = ["wiki.core.wiki.Wiki._timestamp_policy"]
-rust = "wiki_core"
+rust = "wiki_core::settings::TIMESTAMP_TOKEN"
 probe = "TIMESTAMP_TOKEN"
 operations = ["finditer"]
 

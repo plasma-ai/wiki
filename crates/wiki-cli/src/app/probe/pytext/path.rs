@@ -178,7 +178,7 @@ fn build(root: &str, tree: &[Vec<&str>]) -> Result<(), InvalidRequestError> {
 
 /// Returns `resolved` with [`ROOT`] in place of the folder `real` where it
 /// opens with that folder.
-fn rooted(resolved: &str, real: &str) -> String {
+pub(in crate::app::probe) fn rooted(resolved: &str, real: &str) -> String {
     match resolved.strip_prefix(real) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{ROOT}{rest}"),
         _ => resolved.to_owned(),
@@ -186,7 +186,7 @@ fn rooted(resolved: &str, real: &str) -> String {
 }
 
 /// Makes a folder of its own in `temp` and returns it.
-fn fresh(temp: &Path) -> io::Result<PathBuf> {
+pub(in crate::app::probe) fn fresh(temp: &Path) -> io::Result<PathBuf> {
     let mut count = 0_u32;
     loop {
         let folder = temp.join(format!("wiki-probe-{}-{count}", process::id()));

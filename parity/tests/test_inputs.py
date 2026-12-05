@@ -86,6 +86,8 @@ __all__ = [
     'test_markdown_meets_what_the_masks_and_the_scans_tell_apart',
     'test_unmasked_text_keeps_the_lines_of_its_masked_one',
     'test_notices_are_of_every_kind_with_the_fields_of_their_kind',
+    'test_settings_files_meet_each_block_each_refusal_and_unknown_keys',
+    'test_policy_names_are_cut_to_the_subject_of_a_pattern',
 ]
 
 # how many values a test draws, and how many patterns one that looks for each
@@ -1949,3 +1951,78 @@ def test_notices_are_of_every_kind_with_the_fields_of_their_kind() -> None:
     assert held['title'] == {'str', 'empty', 'NoneType', 'missing'}
     assert held['reason'] >= {'str', 'missing'}
     assert held['count'] == {'int'}
+
+
+def test_settings_files_meet_each_block_each_refusal_and_unknown_keys() -> None:
+    """A drawn settings file meets every block, a value of the wrong kind and an unknown key.
+
+    Now and then the file is one the reader refuses; otherwise it is a JSON
+    object of up to three blocks, each now and then no object, with keys
+    now and then of the wrong kind of value, now and then a key no block
+    reads, and now and then a key that names no block. A file of
+    ``name_violation`` most often holds a naming block alone.
+    """
+    generator = random.Random('0/f')
+    drawn = [bytes(inputs.settings_file(generator, ())) for _ in range(_DRAWS)]
+    read = []
+    for data in drawn:
+        try:
+            read.append(json.loads(data))
+        except ValueError:
+            continue
+    refused = len(drawn) - len(read)
+    assert _DRAWS * 0.01 < refused < _DRAWS * 0.06
+    files = [value for value in read if isinstance(value, dict)]
+    blocks = collections.Counter(key for value in files for key in value)
+    assert set(inputs._SETTINGS_EXTRA) & set(blocks)
+    known = {'naming', 'timestamp', 'map', 'titles', 'lint', 'exclude', 'links'}
+    assert known <= set(blocks)
+    assert any(len(value) == 3 for value in files)
+    assert any(not isinstance(value.get('map', {}), dict) for value in files)
+    leaves = [
+        leaf
+        for value in files
+        for block in value.values()
+        if isinstance(block, dict)
+        for leaf in block
+    ]
+    assert set(inputs._SETTINGS_UNKNOWN) & set(leaves)
+    wrong = [
+        value['titles']['required']
+        for value in files
+        if isinstance(value.get('titles'), dict) and ('required' in value['titles'])
+    ]
+    assert any(not isinstance(value, bool) for value in wrong)
+    assert any(isinstance(value, bool) for value in wrong)
+    externals = [
+        value['links'].get('external')
+        for value in files
+        if isinstance(value.get('links'), dict)
+    ]
+    climbs = [
+        folder
+        for external in externals
+        if isinstance(external, list)
+        for folder in external
+        if isinstance(folder, str) and folder.startswith('../' * 10)
+    ]
+    assert climbs
+    naming = [bytes(inputs.naming_file(generator, ())) for _ in range(_DRAWS)]
+    alone = [data for data in naming if data.lstrip(b'{\r\n ').startswith(b'"naming"')]
+    assert len(alone) > _DRAWS * 0.75
+
+
+def test_policy_names_are_cut_to_the_subject_of_a_pattern() -> None:
+    """A name a naming pattern runs over is no longer than a subject of the pattern.
+
+    A file with no pattern leaves the names whole, among them v1's tests'
+    and a long one.
+    """
+    generator = random.Random('0/f')
+    plain = list(b'{"naming": {}}')
+    whole = [inputs.policy_names(generator, (), plain) for _ in range(_DRAWS)]
+    assert any(len(name) > inputs._SUBJECT_LENGTH for names in whole for name in names)
+    assert {'123start', 'caf\xe9'} <= {name for names in whole for name in names}
+    nested = list(b'{"naming": {"pattern": "(a*)*b"}}')
+    cut = [inputs.policy_names(generator, (), nested) for _ in range(_DRAWS)]
+    assert all(len(name) <= inputs._EMPTY_LENGTH for names in cut for name in names)

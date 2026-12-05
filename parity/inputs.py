@@ -366,6 +366,74 @@ _ODD_ZONES = (
     'zone1970.tab', 'tzdata.zi', 'iso3166.tab', 'leapseconds', '+VERSION', 'localtime',
     'Nope/Zone', 'UTC\x00', ' UTC', 'utc', 'europe/paris',
 )  # fmt: skip
+# the bytes of a settings file the reader refuses before it reads a block,
+# or reads as no object: a byte order mark, bytes that are not UTF-8, JSON of
+# another kind, broken JSON, and each refusal of the strict reader
+_SETTINGS_FILES = (
+    b'\xef\xbb\xbf{}', b'\xff{}', b'{"naming": "\xc3"}', b'', b'{', b'{} x', b'[]',
+    b'1', b'"x"', b'null', b'{"a": NaN}', b'{"a": -Infinity}', b'{"a": 1e400}',
+    b'{"a": "\\ud800"}', b'{"a": 1, "a": 2}', b'[' * 128 + b']' * 128,
+    b'{"naming": ' + b'[' * 126 + b']' * 126 + b'}', b'{}\r\n', b'{\r"map": {}\r}',
+)  # fmt: skip
+# what a key of a settings file may hold that the key does not take: JSON of
+# every kind, among it values an error prints cut short
+_SETTINGS_ODD = (
+    None, True, False, 0, 1, -1, -2, 2**70, -(2**70), 10**300, 0.0, -0.0, 1.0, 0.5,
+    1e-07, 1e300, '', 'x', '\xe9', '中\U0001f600', '"q"\\', '\x00\x1f\x7f',
+    'x' * 79, 'x' * 80, '\xe9' * 30, [], [1], ['a'], [None, [True]], {}, {'a': 1},
+    {'\xe9': ['x' * 90]},
+)  # fmt: skip
+# the keys a block holds that no block reads, and the keys a file holds that
+# name no block
+_SETTINGS_UNKNOWN = ('foo', 'Validate', 'patterns ', 'timezone', 'strict', '')
+_SETTINGS_EXTRA = ('nmaing', 'extra', 'Naming', 'search', '')
+# the values of the naming block: its rules, characters, patterns, lengths
+# and names, valid and not
+_NAMING_RULES = ('ascii', 'alpha', 'alphanum', 'identifier')
+_NAMING_ODD_RULES = ('Alpha', 'digit', '', 1, None, ['ascii'])
+_NAMING_CHARACTERS = '-_ $.\xe9\t#/*'
+_NAMING_PATTERNS = (
+    '[a-z]+(_[a-z]+)*', r'\w+', '.*', '', '[', '(?P<a>', 'a{99999999999}',
+    'a{' + '9' * 5000 + '}', '(' * 30 + 'a' + ')' * 30, '(' * 1000 + ')' * 1000,
+    r'\N{LATIN SMALL LETTER A}+', '(?<=a)b', 'a**', r'(a)\1', '(?i)[A-Z]+', '(a*)*b',
+)  # fmt: skip
+_NAMING_LENGTHS = (None, 1, 2, 3, 5, 8, 0, -1, True, 1.5, 10**30, '3')
+_NAMING_NAMES = ('drafts', '_index', 'a', 'Index', '\xe9', '')
+# the values of the timestamp block: formats no draw of a format reaches,
+# and keys of zones the system's database holds files of that are no zone
+_SETTINGS_FORMATS = (
+    '', ' ', '\t\x1c', 'a\nb', '%Y\r', '%Y\x00', '%', '%Y%', '%j', '%%Y', '%Y%Y',
+    '%z5', '%z%H', '%z %H', '%m%d', '%d%m', '%Y%m%d%H%M%S', '%H:%M', 'plain',
+    '%Y-%m-%dT%H:%M:%SZ', '%Y-%m-%dT%H:%M:%S%z', '%Y-%m-%d', '%%', '%Y %Y',
+)  # fmt: skip
+# the values of the map block's texts
+_MAP_TEXTS = ('', ' ', '  ', '\t', '→ ', '...', '…')
+# the patterns of the exclude block that its check refuses, and ones it takes
+# with a space at an end, which draw a warning
+_EXCLUDE_ODD = (
+    '', ' ', '!a', 'a\\b', '[^a]', 'a//b', './a', 'a/..', '/', '//', 'a/', '/a',
+    ' a', 'a ', ' ', '\t',
+)  # fmt: skip
+# the folders of the links block that its check refuses: blank, absolute,
+# unlinkable, broken into empty or dot segments, climbing late, and inside
+# the root
+_LINKS_ODD = (
+    '', ' ', '/abs', '~/x', 'a\\b', '#x', 'x|y', '[x]', '../\x00x', '../a//b', '../.',
+    '../a/../b', '..', '../', '../x/', 'a', 'a/b', '..//x', '../../',
+)  # fmt: skip
+_LINKS_NAMES = ('x', 'y', 'shared', '\xe9', 'a b')
+# how many `..` segments a drawn link folder climbs at most: enough to reach
+# the filesystem's root from a folder for temporary files
+_LINKS_CLIMB = 14
+# the names a naming policy is put to: v1's tests', and ones each rule and
+# each structural character refuses
+_POLICY_NAMES = (
+    '', 'a', 'ab', 'abc', 'abcdef', 'good_name', 'BadName', '123start', 'caf\xe9',
+    'spin-lock', 'pri$e', 'drafts', '_index', '.hidden', 'a/b', 'a*b', 'a\\b',
+    'a[b', 'a|b', 'a#b', 'a\tb', '\x07', 'Machine Learning', 'x' * 300,
+    '日本', 'ǅ', '١٢', '_', '__init__', 'MyPage', 'a.b',
+)  # fmt: skip
+_POLICY_NAME_COUNT = 6
 # the parts of a drawn path: names that a dot splits where pathlib reads a
 # suffix and where it does not, names past ASCII in both normal forms, one
 # that holds a NUL, and parts that are no name; the separators between them,
@@ -1253,8 +1321,9 @@ class Kind:
             page in place of the indexes. Empty for a parameter that takes
             ``pool`` alone.
         judged: The input of the registry's refusal entry the parameter is,
-            as the judge names it (``regex`` or ``zone``): an engine may
-            refuse a value the judge calls outside the supported set.
+            as the judge names it (``regex``, ``zone`` or ``settings``, the
+            bytes of a settings file): an engine may refuse a value the
+            judge calls outside the supported set.
             ``flags`` for a parameter that gives the flag letters a pattern
             of the same call is judged under. Empty for any other
             parameter, which no engine may refuse.
@@ -2258,6 +2327,69 @@ def stamp(generator: random.Random, known: Sequence[Any], format: str) -> str:
     for _ in range(generator.choice((0, 0, 1, 1, 2, 3))):
         text = _stamp_changed(generator, text)
     return text
+
+
+def settings_file(generator: random.Random, known: Sequence[Any]) -> list[int]:
+    """Draw the bytes of a settings file, as a list of integers.
+
+    Now and then the file is one the reader refuses or reads as no object.
+    Otherwise it holds a few blocks in any order, each now and then no
+    object, with a few of its keys in any order, each now and then holding
+    a value of the wrong kind, and now and then a key no block reads or a
+    key that names no block. The text is written with or without escapes
+    past ASCII and an indent, and now and then with Windows line ends.
+    """
+    if generator.random() < 0.04:
+        return list(generator.choice(_SETTINGS_FILES))
+    blocks = {
+        'naming': _naming_block,
+        'timestamp': _timestamp_block,
+        'map': _map_block,
+        'titles': lambda generator: {'required': generator.random() < 0.5},
+        'lint': lambda generator: {'strict': generator.random() < 0.5},
+        'exclude': _exclude_block,
+        'links': _links_block,
+    }
+    drawn: dict[str, Any] = {}
+    for name in generator.sample(sorted(blocks), generator.randint(0, 3)):
+        if generator.random() < 0.05:
+            drawn[name] = _settings_value(generator)
+        else:
+            drawn[name] = _settings_leaves(generator, blocks[name](generator))
+    if generator.random() < 0.08:
+        drawn[generator.choice(_SETTINGS_EXTRA)] = _settings_value(generator)
+    return list(_settings_bytes(generator, drawn))
+
+
+def naming_file(generator: random.Random, known: Sequence[Any]) -> list[int]:
+    """Draw the bytes of a settings file that holds a naming block, most often alone.
+
+    Now and then it is any file :func:`settings_file` draws.
+    """
+    if generator.random() < 0.15:
+        return settings_file(generator, known)
+    drawn = {'naming': _settings_leaves(generator, _naming_block(generator))}
+    return list(_settings_bytes(generator, drawn))
+
+
+def policy_names(
+    generator: random.Random, known: Sequence[Any], data: list[int]
+) -> list[str]:
+    """Draw the names a naming policy is put to, beside the bytes of its settings file.
+
+    A name is one of v1's tests', one each rule or structural character
+    refuses, or a drawn page name. Where the file's naming block holds a
+    pattern, each name is cut to the length a text that pattern runs over
+    holds, as a subject of a pattern is.
+    """
+    names = []
+    for _ in range(generator.randint(1, _POLICY_NAME_COUNT)):
+        if generator.random() < 0.6:
+            names.append(generator.choice(_POLICY_NAMES))
+        else:
+            names.append(name(generator, known))
+    limit = _policy_length(bytes(data))
+    return [drawn[:limit] for drawn in names]
 
 
 def lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
@@ -3372,6 +3504,12 @@ ZONE = Kind(name='zone', draw=zone, judged='zone', zone_file=tzif.read)
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
 #: the bytes of a zone file, whole or with faults
 ZONE_DATA = Kind(name='zone data', draw=zone_data)
+#: the bytes of a settings file, any or one that holds a naming block, which
+#: an engine may refuse where the judge calls its pattern or its zone outside
+#: the supported set, and the names a naming policy is put to
+SETTINGS_FILE = Kind(name='settings file', draw=settings_file, judged='settings')
+NAMING_FILE = Kind(name='naming file', draw=naming_file, judged='settings')
+POLICY_NAMES = Kind(name='policy names', draw=policy_names, beside='data')
 #: a kind of v1's notices, and the fields of a notice of it, drawn beside it
 NOTICE_KIND = Kind(name='notice kind', draw=notice_kind)
 NOTICE_FIELDS = Kind(name='notice fields', draw=notice_fields, beside='kind')
@@ -3643,6 +3781,8 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     ),
     'find_heading': {'text': MARKDOWN},
     'notice': {'kind': NOTICE_KIND, 'fields': NOTICE_FIELDS},
+    'settings': {'data': SETTINGS_FILE},
+    'name_violation': {'data': NAMING_FILE, 'names': POLICY_NAMES},
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3711,6 +3851,8 @@ UNPOOLED = frozenset({
     'yaml_resolve',
     'yaml_constructs',
     'notice',
+    'settings',
+    'name_violation',
 })  # fmt: skip
 
 
@@ -4842,6 +4984,159 @@ def _instant(year: int, month: int, day: int, hour: int, minute: int) -> int:
 
 
 @functools.cache
+def _policy_length(data: bytes) -> Optional[int]:
+    """Return how long a name the naming pattern of the settings file ``data`` runs over may be.
+
+    ``None`` where the file holds no pattern; the length is
+    :func:`_length`'s for a pattern ``re`` parses, and the shortest for one
+    it does not.
+    """
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    naming = value.get('naming') if isinstance(value, dict) else None
+    held = naming.get('pattern') if isinstance(naming, dict) else None
+    if not isinstance(held, str):
+        return None
+    try:
+        return _length(held, ('',))
+    except (ValueError, RecursionError):
+        return _EMPTY_LENGTH
+
+
+def _settings_value(generator: random.Random, depth: int = 2) -> Any:
+    """Draw a JSON value no key of a settings file takes, or a list or object of them."""
+    drawn = generator.random()
+    if (depth > 0) and (drawn < 0.1):
+        count = generator.randint(0, 3)
+        return [_settings_value(generator, depth - 1) for _ in range(count)]
+    if (depth > 0) and (drawn < 0.2):
+        count = generator.randint(0, 3)
+        keys = generator.sample(_SETTINGS_UNKNOWN, count)
+        return {key: _settings_value(generator, depth - 1) for key in keys}
+    return generator.choice(_SETTINGS_ODD)
+
+
+def _settings_leaves(
+    generator: random.Random, leaves: dict[str, Any]
+) -> dict[str, Any]:
+    """Return a few of a block's keys in any order, now and then a value of the wrong kind or a key no block reads."""
+    count = generator.randint(0, len(leaves))
+    chosen = {}
+    for key in generator.sample(sorted(leaves), count):
+        if generator.random() < 0.12:
+            chosen[key] = _settings_value(generator)
+        else:
+            chosen[key] = leaves[key]
+    if generator.random() < 0.08:
+        chosen[generator.choice(_SETTINGS_UNKNOWN)] = _settings_value(generator)
+    return chosen
+
+
+def _settings_bytes(generator: random.Random, drawn: dict[str, Any]) -> bytes:
+    """Return the bytes of a settings file that holds ``drawn``."""
+    text = json.dumps(
+        drawn,
+        ensure_ascii=generator.random() < 0.5,
+        indent=generator.choice((None, 2)),
+    )
+    if generator.random() < 0.03:
+        text = text.replace('\n', '\r\n')
+    return text.encode('utf-8')
+
+
+def _naming_block(generator: random.Random) -> dict[str, Any]:
+    """Draw a value of each key of a naming block, now and then one its check refuses."""
+    rules = generator.sample(_NAMING_RULES, generator.randint(0, 3))
+    if generator.random() < 0.1:
+        rules.insert(
+            generator.randint(0, len(rules)), generator.choice(_NAMING_ODD_RULES)
+        )
+    reserved: list[Any] = generator.sample(_NAMING_NAMES, generator.randint(0, 2))
+    if generator.random() < 0.1:
+        reserved.append(generator.choice(_SETTINGS_ODD))
+    if generator.random() < 0.5:
+        drawn_pattern = generator.choice(_NAMING_PATTERNS)
+    else:
+        drawn_pattern = pattern(generator, ())
+    return {
+        'validate': rules,
+        'allow': _digits(generator, 0, 3, _NAMING_CHARACTERS),
+        'deny': _digits(generator, 0, 3, _NAMING_CHARACTERS),
+        'pattern': None if generator.random() < 0.3 else drawn_pattern,
+        'min_length': generator.choice(_NAMING_LENGTHS),
+        'max_length': generator.choice(_NAMING_LENGTHS),
+        'leading_digits': generator.random() < 0.5,
+        'reserved': reserved,
+    }
+
+
+def _timestamp_block(generator: random.Random) -> dict[str, Any]:
+    """Draw a format and the key of a zone, now and then ones the check refuses."""
+    if generator.random() < 0.4:
+        drawn_format = generator.choice(_SETTINGS_FORMATS)
+    else:
+        drawn_format = stamp_format(generator, ())
+    drawn = generator.random()
+    if drawn < 0.3:
+        key = generator.choice((None, ''))
+    elif drawn < 0.8:
+        key = generator.choice(zone_keys())
+    else:
+        key = generator.choice(_ODD_ZONES)
+    return {'timezone': key, 'format': drawn_format}
+
+
+def _map_block(generator: random.Random) -> dict[str, Any]:
+    """Draw a value of each key of a map block, now and then one the check refuses."""
+    limit = generator.choice((None, -1, 0, -2, generator.randint(1, 200)))
+    return {
+        'desc_limit': limit,
+        'indent': generator.choice(_MAP_TEXTS),
+        'ellipsis': generator.choice(_MAP_TEXTS),
+    }
+
+
+def _exclude_block(generator: random.Random) -> dict[str, Any]:
+    """Draw a list of exclude patterns, now and then one the check refuses or warns of."""
+    patterns: list[Any] = []
+    for _ in range(generator.randint(0, 4)):
+        drawn = generator.random()
+        if drawn < 0.15:
+            patterns.append(generator.choice(_EXCLUDE_ODD))
+        elif drawn < 0.18:
+            patterns.append(generator.choice(_SETTINGS_ODD))
+        else:
+            patterns.append(glob(generator, ()))
+    return {'patterns': patterns}
+
+
+def _links_block(generator: random.Random) -> dict[str, Any]:
+    """Draw a list of link folders, now and then one the check refuses.
+
+    A folder climbs out of the root by up to :data:`_LINKS_CLIMB` segments
+    and names a folder there, so some climb to the filesystem's root and
+    some spell one folder twice.
+    """
+    folders: list[Any] = []
+    for _ in range(generator.randint(0, 3)):
+        drawn = generator.random()
+        if drawn < 0.2:
+            folders.append(generator.choice(_LINKS_ODD))
+        elif drawn < 0.23:
+            folders.append(generator.choice(_SETTINGS_ODD))
+        else:
+            climb = '../' * generator.randint(1, _LINKS_CLIMB)
+            count = generator.randint(0, 2)
+            names = [generator.choice(_LINKS_NAMES) for _ in range(count)]
+            folder = climb + '/'.join(names)
+            if names and (generator.random() < 0.2):
+                folder += '/'
+            folders.append(folder)
+    return {'external': folders}
+
+
 def zone_keys() -> tuple[str, ...]:
     """Return the keys of the zones of the IANA database, as the committed list names them."""
     return tuple(_ZONES.read_text(encoding='utf-8').splitlines())

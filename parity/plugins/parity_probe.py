@@ -654,6 +654,90 @@ def notice(kind: str, fields: dict[str, Any]) -> tuple[str, dict[str, Any], str]
     return event.description, row, logging.getLevelName(level)
 
 
+def settings(data: list[int]) -> list[Any]:
+    """Return what v1's check makes of the settings file of the bytes ``data``.
+
+    The bytes are written as the settings file of a wiki of its own, which
+    is removed once v1 has read it. v1 checks every block, as a command
+    that reads policy does before anything else (``_validate_settings``),
+    and then says its warnings (``_warn_settings``). The value lists each
+    warning as its key and its reason, and then each policy as v1 holds
+    it: the naming policy's rules, allowed and denied characters, pattern
+    text, least and greatest lengths, flag and reserved names, each set
+    sorted; the timestamp policy's format and the key of its zone, ``None``
+    for UTC; the map policy's desc limit, indent and ellipsis; the titles
+    and lint flags; the exclude patterns as written; and each link folder
+    as written with the folder it names, ``<root>`` for the wiki's
+    resolved root.
+
+    Raises:
+        ValueError: If v1's check fails the file.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    root = tempfile.mkdtemp()
+    try:
+        wiki = _settled(engine, root, data)
+        warnings: list[Any] = []
+        wiki.on_settings_warning = lambda **fields: warnings.append(
+            [fields['key'], fields['reason']]
+        )
+        wiki._validate_settings()
+        wiki._warn_settings()
+        naming = wiki._naming_policy
+        stamps = wiki._timestamp_policy
+        shown = wiki._map_policy
+        real = f'{wiki._root}'
+        return [
+            warnings,
+            [
+                naming['validate'],
+                sorted(naming['allow']),
+                sorted(naming['deny']),
+                None if naming['pattern'] is None else naming['pattern'].pattern,
+                naming['min_length'],
+                naming['max_length'],
+                naming['leading_digits'],
+                sorted(naming['reserved']),
+            ],
+            [stamps['format'], getattr(stamps['zone'], 'key', None)],
+            [shown['desc_limit'], shown['indent'], shown['ellipsis']],
+            wiki._titles_required,
+            wiki._lint_strict,
+            [pattern for pattern, _compiled in wiki._exclude_policy],
+            [
+                [folder, _rooted(f'{joined}', real)]
+                for folder, joined in wiki._links_policy
+            ],
+        ]
+    finally:
+        shutil.rmtree(root)
+
+
+def name_violation(data: list[int], names: list[str]) -> list[Optional[str]]:
+    """Return the rule each name of ``names`` breaks under the settings file of the bytes ``data``.
+
+    The bytes are written as the settings file of a wiki of its own, which
+    is removed once v1 has judged the names. A valid name is ``None``, as
+    v1's ``_name_violation`` answers it.
+
+    Raises:
+        ValueError: If v1's check fails the naming block.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    root = tempfile.mkdtemp()
+    try:
+        wiki = _settled(engine, root, data)
+        return [wiki._name_violation(name) for name in names]
+    finally:
+        shutil.rmtree(root)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -708,6 +792,8 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'yaml_constructs': yaml_constructs,
     'exclusion_verdict': exclusion_verdict,
     'notice': notice,
+    'settings': settings,
+    'name_violation': name_violation,
 }
 
 
@@ -1131,6 +1217,14 @@ def _event(event: Any) -> list[Any]:
 def _mark(mark: Any) -> Any:
     """Return a mark of the C parser as its index, line and column."""
     return None if mark is None else [mark.index, mark.line, mark.column]
+
+
+def _settled(engine: Any, root: str, data: list[int]) -> Any:
+    """Return v1's engine on the folder ``root``, its settings file the bytes ``data``."""
+    folder = pathlib.Path(root) / '.wiki'
+    folder.mkdir()
+    (folder / 'settings.json').write_bytes(bytes(data))
+    return engine.Wiki(root)
 
 
 def _rooted(resolved: str, real: str) -> str:

@@ -21,6 +21,7 @@ lists to the format map, and :func:`run` makes the whole comparison.
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import itertools
 import json
@@ -2147,6 +2148,9 @@ def _outside(case: Case, kinds: Mapping[str, Kind], judge: Optional[Judge]) -> b
             verdict = judge.ask(kind='regex', pattern=value, flags=letters)
         elif kind.judged == 'zone':
             verdict = judge.ask(kind='zone', key=value)
+        elif kind.judged == 'settings':
+            data = base64.b64encode(bytes(value)).decode('ascii')
+            verdict = judge.ask(kind='settings', data=data)
         else:
             continue
         if verdict['outside']:

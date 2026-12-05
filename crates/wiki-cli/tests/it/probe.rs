@@ -194,6 +194,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"literal","rust":"wiki_core::glob::literal"}
     {"name":"exclusion_verdict","rust":"wiki_core::exclusion::Exclusions::excluded_by"}
     {"name":"notice","rust":"wiki_core::notice::Notice::row"}
+    {"name":"settings","rust":"wiki_core::settings::Settings::validate"}
+    {"name":"name_violation","rust":"wiki_core::settings::Settings::name_violation"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -256,6 +258,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::app::clock::PINNED_INSTANT"}
     {"flags":"","name":"GLOB_STAR_RUN","operations":["finditer"],"pattern":"\\*{2,}","rust":"wiki_core::glob::STAR_RUN"}
     {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
+    {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
+    {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
     "#);
     Ok(())
 }
@@ -1608,5 +1612,57 @@ fn a_glob_answers_as_python_does() -> TestResult {
     {"returned":{"finditer":[[[[1,4]],[]],[[[5,7]],[]]]}}
     {"returned":{"finditer":[[[[1,2],[1,2]],[]],[[[2,3],[2,3]],[]],[[[4,5],[4,5]],[]],[[[5,6],[5,6]],[]]]}}
     "#);
+    Ok(())
+}
+
+/// Checks that a settings file answers v1's check of it: the warnings and
+/// each policy of a file that passes, v1's error for one that fails, a
+/// refusal for a naming pattern outside the regex gateway's set and for a
+/// zone no folder of the search path holds a file of, and the rule each
+/// name breaks. The two patterns of the check answer as Python's do.
+#[test]
+fn a_settings_file_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let files: [&[u8]; 7] = [
+        br#"{"naming": {"validate": ["ascii"], "leading_digits": false, "deny": "$"}, "x": 1, "exclude": {"patterns": [" a"]}}"#,
+        br#"{"map": {"desc_limit": 3}, "links": {"external": ["../x", "../x/"]}, "lint": {"strict": true}}"#,
+        br#"{"timestamp": {"format": "%Y %j"}}"#,
+        br#"{"map": {"indent": ["0123456789012345678901234567890123456789", "0123456789012345678901234567890123456789"]}}"#,
+        br#"{"naming": {"pattern": "\\N{LATIN SMALL LETTER A}"}}"#,
+        br#"{"timestamp": {"timezone": "No/Such_Zone"}}"#,
+        b"\xef\xbb\xbf{}",
+    ];
+    let listed = |data: &[u8]| {
+        let bytes: Vec<String> = data.iter().map(ToString::to_string).collect();
+        format!("[{}]", bytes.join(", "))
+    };
+    let mut requests: Vec<String> = files
+        .iter()
+        .map(|data| {
+            format!(
+                r#"{{"name": "settings", "args": {{"data": {}}}}}"#,
+                listed(data)
+            )
+        })
+        .collect();
+    requests.push(format!(
+        r#"{{"name": "name_violation", "args": {{"data": {}, "names": ["ok", "1x", "a-b", "_index", ".x", "", "a$"]}}}}"#,
+        listed(br#"{"naming": {"validate": ["identifier"]}}"#)
+    ));
+    requests.push(r#"{"name": "TIMESTAMP_DIRECTIVE", "args": {"text": "%Y%%%"}}"#.to_owned());
+    requests.push(r#"{"name": "TIMESTAMP_TOKEN", "args": {"text": "a%zb%"}}"#.to_owned());
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":[[["naming.leading_digits", "naming.leading_digits is false without 'identifier' in naming.validate (it has no effect)"], ["x", "unknown key 'x' (ignored)"], ["exclude.patterns", "exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)"]], [["ascii"], [], ["#", "$", "*", "/", "[", "\\", "]", "|"], null, 1, null, false, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [-1, "  ", "..."], false, false, [" a"], []]}
+    {"returned":[[], [[], [], ["#", "*", "/", "[", "\\", "]", "|"], null, 1, null, true, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [3, "  ", "..."], false, true, [], [["../x", "[ROOT]/tmp/x"]]]}
+    {"raised":"ValueError","text":"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got \"%Y %j\" in .wiki/settings.json."}
+    {"raised":"ValueError","text":"map.indent must be a string, got [\"0123456789012345678901234567890123456789\", \"0123456789012345678901234567890123... in .wiki/settings.json."}
+    {"refused":"naming.pattern in .wiki/settings.json is a regex this engine does not run: unsupported construct: named character"}
+    {"refused":"Unknown timestamp.timezone 'No/Such_Zone' in .wiki/settings.json."}
+    {"raised":"ValueError","text":"Cannot read .wiki/settings.json (it starts with a byte-order mark; remove the mark)."}
+    {"returned":[null, null, "fails the 'identifier' rule", "a reserved name", "non-printable or a leading-dot name", "shorter than 1 character(s)", "fails the 'identifier' rule"]}
+    {"returned":{"finditer":[[[[0,2]],[]],[[[2,4]],[]],[[[4,5]],[]]]}}
+    {"returned":{"finditer":[[[[0,1]],[]],[[[1,3]],[]],[[[3,4]],[]]]}}
+    "##);
     Ok(())
 }

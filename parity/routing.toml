@@ -307,8 +307,8 @@ tests = [
     "tests/test_core/test_wiki.py::test_validate_name_strict_via_settings",
 ]
 to = "probe"
-crate = "wiki_core"
-reason = "The test asks the engine object whether a name is valid under the wiki's naming settings. No command answers that by itself."
+target = "name_violation"
+reason = "The test asks the engine object whether a name is valid under the wiki's naming settings. No command answers that by itself, and the probe names the rule a name breaks, which the verdict follows."
 
 [[route]]
 tests = [

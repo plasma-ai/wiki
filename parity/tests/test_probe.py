@@ -759,28 +759,44 @@ def test_probe_that_hangs_stops_the_run_and_keeps_its_requests(
 
 
 @_needs_git
+@pytest.mark.parametrize(
+    argnames=('judged', 'outside', 'inside'),
+    argvalues=[
+        ('regex', '(?a)x', 'x+'),
+        (
+            'settings',
+            list(b'{"naming": {"pattern": "(?a)x"}}'),
+            list(b'{"naming": {"pattern": "x+"}}'),
+        ),
+    ],
+    ids=['pattern', 'settings file'],
+)
 def test_refusal_is_excused_only_outside_the_supported_set(
     tmp_path: pathlib.Path,
     engine: side.Side,
     named: formatmap.Map,
+    judged: str,
+    outside: Any,
+    inside: Any,
 ) -> None:
     """A refusal is a difference unless the judge calls the input outside the set.
 
-    The engine refuses two values of a parameter that takes a pattern. v1's
+    The engine refuses two values of a parameter that takes a pattern, or
+    the bytes of a settings file whose naming pattern the judge reads. v1's
     own parser calls one outside the supported set, for a flag no engine
     takes, so that refusal is excused and counted. The other pattern is
     inside the set: the engine has to run it, and the refusal shows.
     """
     calls = [
-        {**_FORMATS[0], 'args': [value], 'tests': [f't::{value}']}
-        for value in ('(?a)x', 'x+')
+        {**_FORMATS[0], 'args': [value], 'tests': [f't::{number}']}
+        for number, value in enumerate((outside, inside))
     ]
     edits = [
         ({'name': 'quote', 'args': {'value': value}}, {'refused': 'not supported'})
-        for value in ('(?a)x', 'x+')
+        for value in (outside, inside)
     ]
     second = _engine(tmp_path, engine, named, listed=['quote'], edits=edits)
-    pattern = inputs.Kind(name='pattern', draw=inputs.line, judged='regex')
+    pattern = inputs.Kind(name='pattern', draw=inputs.line, judged=judged)
     result = probe.run(
         reference=engine,
         engine=second,
@@ -791,7 +807,7 @@ def test_refusal_is_excused_only_outside_the_supported_set(
         work=tmp_path / 'work',
     )
     (item,) = result.differences
-    assert item.case.args == {'value': 'x+'}
+    assert item.case.args == {'value': inside}
     assert item.got == {'refused': 'not supported'}
     assert result.report['functions']['quote']['excused'] == 1
     assert result.findings == ()
