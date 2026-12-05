@@ -18,6 +18,7 @@ use std::io;
 use std::os::unix;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::panic;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -147,14 +148,15 @@ fn paths<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> HashSet<Vec<u8>> {
     paths.into_iter().map(<[u8]>::to_vec).collect()
 }
 
-/// Returns whether a process `pid` exists.
+/// Sends `signal` to the process `pid`, and returns whether it was sent:
+/// with `-0`, whether the process exists.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test asks `kill` on its own `PATH` whether a process exists"
+    reason = "the test signals a process through `kill` on its own `PATH`"
 )]
-fn exists(pid: &str) -> TestResult<bool> {
+fn kill(signal: &str, pid: &str) -> TestResult<bool> {
     let mut command = Command::new("kill");
-    command.args(["-0", pid]).env_clear();
+    command.args([signal, pid]).env_clear();
     if let Some(path) = env::var_os("PATH") {
         command.env("PATH", path);
     }
@@ -583,12 +585,64 @@ fn a_failed_pipe_reads_as_pythons_os_error_alone() {
     assert!(error.source().is_none());
 }
 
+/// How a test calls git.
+#[derive(Debug, Clone, Copy)]
+enum Call {
+    /// `Git::run`.
+    Run,
+    /// `Git::read`.
+    Read,
+    /// `git::gitignore_matches`.
+    Fence,
+}
+
+/// Checks that a run asked to stop while git runs fails as interrupted
+/// whatever git does: one that ends with an answer, with a failure, by the
+/// same Ctrl-C, or by itself while the run waits for it to end.
+#[test_case(Call::Run, "exit 0\n"; "run, an answer")]
+#[test_case(Call::Run, "exit 2\n"; "run, a failure")]
+#[test_case(Call::Run, "kill -INT $$\n"; "run, the same Ctrl-C")]
+#[test_case(Call::Run, "/bin/sleep 0.1\n"; "run, ending by itself")]
+#[test_case(Call::Read, "exit 0\n"; "read, an answer")]
+#[test_case(Call::Read, "exit 2\n"; "read, a failure")]
+#[test_case(Call::Read, "kill -INT $$\n"; "read, the same Ctrl-C")]
+#[test_case(Call::Fence, "exit 0\n"; "fence, an answer")]
+#[test_case(Call::Fence, "exit 2\n"; "fence, a failure")]
+#[test_case(Call::Fence, "kill -INT $$\n"; "fence, the same Ctrl-C")]
+fn a_git_that_ends_after_an_interrupt_is_the_interrupt(call: Call, script: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    // In a repository, a fence probe that git fails reads as unavailable.
+    fs::create_dir(sandbox.path(".git"))?;
+    let git = sandbox.stand_in(script, &[])?;
+    let stopped = AtomicBool::new(true);
+    let context = Context::new(&stopped);
+
+    let ran = match call {
+        Call::Run => git.run(&sandbox.top, &["status"], None, context).map(drop),
+        Call::Read => git.read(&sandbox.top, &["status"], context).map(drop),
+        Call::Fence => git::gitignore_matches(&git, &sandbox.top, [b"page.md"], context).map(drop),
+    };
+
+    assert!(matches!(ran, Err(RunChildError::Interrupted(_))));
+    Ok(())
+}
+
+/// Returns the process id a stand-in wrote to `path`.
+fn read_pid(path: &Path) -> TestResult<String> {
+    let written = String::from_utf8(fs::read(path)?)?;
+    Ok(written.split('\n').next().unwrap_or_default().to_owned())
+}
+
 /// Checks that an interrupt while git runs stops it, whether it still
-/// holds its pipes or has closed them: the run fails as interrupted, and the
-/// child is gone.
-#[test_case(""; "with its pipes")]
-#[test_case("exec >&- 2>&-\n"; "with its pipes closed")]
-fn an_interrupt_stops_a_running_git_and_leaves_no_process(closing: &str) -> TestResult {
+/// holds its pipes or has closed them, and whether the same Ctrl-C reached
+/// it too: the run fails as interrupted, and the child is gone.
+#[test_case("", false; "with its pipes")]
+#[test_case("exec >&- 2>&-\n", false; "with its pipes closed")]
+#[test_case("", true; "by the same Ctrl-C")]
+fn an_interrupt_stops_a_running_git_and_leaves_no_process(
+    closing: &str,
+    ctrl_c: bool,
+) -> TestResult {
     let sandbox = Sandbox::new()?;
     let pid = sandbox.path("pid");
     let script = format!(
@@ -599,21 +653,27 @@ fn an_interrupt_stops_a_running_git_and_leaves_no_process(closing: &str) -> Test
     let stopped = AtomicBool::new(false);
 
     let started = Instant::now();
-    let ran = thread::scope(|scope| {
-        scope.spawn(|| {
+    let (ran, signalled) = thread::scope(|scope| {
+        let signaller = scope.spawn(|| -> TestResult {
             // The flag is set once git runs, or at the deadline, so the run
             // below always ends.
             while !pid.exists() && (started.elapsed() < DEADLINE) {
                 thread::sleep(Duration::from_millis(10));
             }
             stopped.store(true, Ordering::Release);
+            if ctrl_c {
+                let sent = kill("-INT", &read_pid(&pid)?)?;
+                anyhow::ensure!(sent, "git should still run to get the Ctrl-C");
+            }
+            Ok(())
         });
-        git.run(&sandbox.top, &["status"], None, Context::new(&stopped))
+        let ran = git.run(&sandbox.top, &["status"], None, Context::new(&stopped));
+        (ran, signaller.join())
     });
 
+    signalled.unwrap_or_else(|payload| panic::resume_unwind(payload))?;
     assert!(matches!(ran, Err(RunChildError::Interrupted(_))));
     assert!(started.elapsed() < DEADLINE, "git should have started");
-    let pid = String::from_utf8(fs::read(&pid)?)?;
-    assert!(!exists(pid.split('\n').next().unwrap_or_default())?);
+    assert!(!kill("-0", &read_pid(&pid)?)?);
     Ok(())
 }

@@ -878,12 +878,18 @@ full-text table, so a binary whose C code does not work leaves none.
   its own and reads stdout and stderr on two more, so a child that fills one
   pipe never waits on the run. The run's thread does not block on the child: it
   checks the `Context` at least every 20 ms, and once the run is asked to stop
-  it kills the child, reaps it and returns `RunChildError::Interrupted`. A child
-  that closes its stdin before it has read it all is no failure; its status says
-  what it did. `RunChildError` keeps Python's `OSError` text as its whole
-  message, with no `source`, where the subprocess convention keeps the
-  `io::Error` as the source: a renderer that prints each cause would print the
-  cause twice.
+  it gives the child Python's 0.25 s to end by itself, kills it if it has not,
+  reaps it and returns `RunChildError::Interrupted`. The run checks the
+  `Context` again once the child has ended, so a child killed by the same Ctrl-C
+  is the interrupt, whatever its status, and never an answer. The kill is
+  SIGKILL: a child that outlives the 0.25 s has no chance to clean up and leaves
+  its lock or half-written file behind, so the kill is safe only for a child
+  that takes no lock and writes no file, and the first child that writes needs a
+  stop that lets it clean up. A child that closes its stdin before it has read
+  it all is no failure; its status says what it did. `RunChildError` keeps
+  Python's `OSError` text as its whole message, with no `source`, where the
+  subprocess convention keeps the `io::Error` as the source: a renderer that
+  prints each cause would print the cause twice.
 - **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
   v1's scrub of the environment: every `GIT_*` variable is dropped but
   `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git. A

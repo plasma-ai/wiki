@@ -24,6 +24,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
+use std::time::Instant;
 
 use wiki_pytext::codec;
 use wiki_pytext::codec::OSError;
@@ -38,6 +39,10 @@ const POLL: Duration = Duration::from_millis(20);
 /// The first pause of the wait for a child that has closed its pipes but is
 /// not reaped yet; each pause doubles, up to [`POLL`].
 const FIRST_PAUSE: Duration = Duration::from_micros(50);
+
+/// How long a child the run stops has to end by itself before it is killed,
+/// as Python's `subprocess` waits after a `KeyboardInterrupt`.
+const GRACE: Duration = Duration::from_millis(250);
 
 /// A child that ran to its end.
 #[derive(Debug)]
@@ -70,7 +75,7 @@ pub enum RunChildError {
     /// A pipe to or from the child, or the wait for it, failed.
     #[error("{}", os_error_text(.0))]
     Io(io::Error),
-    /// The run was asked to stop while the child ran. The child is killed
+    /// The run was asked to stop while the child ran. The child is stopped
     /// and reaped.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -89,7 +94,7 @@ pub enum RunChildError {
 /// Returns [`RunChildError::Spawn`] where the program cannot be started,
 /// [`RunChildError::Io`] where a pipe or the wait fails, and
 /// [`RunChildError::Interrupted`] where `context` asks the run to stop
-/// before the child ends.
+/// while the child runs, whatever the status the child ends with.
 #[expect(
     clippy::disallowed_methods,
     reason = "this is the one place that starts a process"
@@ -148,6 +153,10 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         }
     }
     let status = wait(&mut child, context)?;
+    // NOTE: A Ctrl-C reaches the child too, and a child it killed has ended
+    // by the time the run reads the flag, so its status is the interrupt's
+    // and no answer; a pipe it broke is the interrupt's too.
+    context.check_interrupt()?;
     let stdout = joined(stdout).map_err(RunChildError::Io)?;
     let stderr = joined(stderr).map_err(RunChildError::Io)?;
     if let Some(writer) = writer {
@@ -202,11 +211,27 @@ fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildE
     }
 }
 
-/// Kills `child` and reaps it, and returns the error the run then fails
+/// Stops `child` and reaps it, and returns the error the run then fails
 /// with: `interrupted`, or the error of the kill or of the wait.
+///
+/// The child has [`GRACE`] to end by itself, as a child that the same
+/// Ctrl-C reached does, cleaning up after itself; a child that has not
+/// ended by then is killed, with no chance to clean up.
 fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
-    match child.kill().and_then(|()| child.wait()) {
-        Ok(_) => RunChildError::Interrupted(interrupted),
+    let deadline = Instant::now() + GRACE;
+    let mut pause = FIRST_PAUSE;
+    let stopped = loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(pause);
+                pause = (pause * 2).min(POLL);
+            }
+            Ok(None) => break child.kill().and_then(|()| child.wait()).map(drop),
+            ended => break ended.map(drop),
+        }
+    };
+    match stopped {
+        Ok(()) => RunChildError::Interrupted(interrupted),
         Err(error) => RunChildError::Io(error),
     }
 }
