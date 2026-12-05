@@ -162,7 +162,10 @@ _TREES = 'trees'
 # resolves among: pages whose names hold a dot, a page beside a folder of its
 # stem, one leaf in two folders, a link of a page's stem to another folder,
 # to a file and to nothing, a folder an exclude pattern takes out, a folder
-# that opens with a dot, and a wiki declared below the root
+# that opens with a dot, and a wiki declared below the root; and a wiki
+# whose link folders are that tree, a folder that is absent, and a link
+# beside the root that leads back into it, which the one path that climbs
+# out of its root writes
 _WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
     'folded': {
         '.wiki/settings.json': b'{}\n',
@@ -193,6 +196,14 @@ _WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
         '.hidden/page.md': b'',
         'inner/.wiki/settings.json': b'{}\n',
         'inner/area/page.md': b'',
+    },
+    'aliased': {
+        '.wiki/settings.json': (
+            b'{"links": {"external": ["../named", "../absent", "../aliased-link"]}}\n'
+        ),
+        '_index.md': b'',
+        'page.md': b'',
+        '../aliased-link': fixtures.Link('aliased'),
     },
 }
 # the folder below a root that a walk is put to as one that is not there

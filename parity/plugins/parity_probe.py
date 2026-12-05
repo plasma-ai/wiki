@@ -939,6 +939,115 @@ def target_page(root: str, target: str) -> Optional[str]:
     return _rooted(f'{page}', f'{wiki._root}')
 
 
+def link_folders(root: str) -> list[Any]:
+    """Return what v1 makes of the link folders of the wiki at ``root``.
+
+    The value lists the text of the error ``_refuse_aliased_link_folders``
+    raises for a folder an alias leads back into the wiki, or ``None``, and
+    each entry ``_warn_missing_link_folders`` notes as absent from this
+    machine, as written, in its order.
+
+    Raises:
+        ValueError: If the links block fails its check, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki = engine.Wiki(root)
+    # read the policy first, so its own error is raised, never caught as the
+    # refusal of an alias
+    wiki._links_policy  # noqa: B018
+    try:
+        wiki._refuse_aliased_link_folders()
+    except ValueError as error:
+        refusal = f'{error}'
+    else:
+        refusal = None
+    missing: list[str] = []
+
+    def noted(*, folder: str, **fields: Any) -> None:
+        missing.append(folder)
+
+    wiki.on_link_folder_missing = noted
+    wiki._warn_missing_link_folders()
+    return [refusal, missing]
+
+
+def external_target(root: str, target: str) -> list[Any]:
+    """Return what v1 makes of the link target ``target`` below the wiki at ``root``, joined onto the root as ``lint`` joins it.
+
+    The value lists the folder ``_external_folder`` finds for it, spelled
+    from the root, or ``None``; for a target outside the root that no
+    folder holds, the entry ``_outside_entry`` names; the spelling
+    ``_external_spelling`` gives; for a target under a folder on this
+    machine, the index ``_external_index_target`` names; each ``None``
+    where v1 has none; and the kind of each notice v1 emits, a wiki it
+    judges among them, in its order.
+
+    Raises:
+        ValueError: If the links block fails its check, or a wiki the
+            target needs has settings that fail, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki, notices = _funneled(engine, root)
+    joined = pathlib.Path(os.path.normpath(wiki._root / target))
+    folder = wiki._external_folder(joined)
+    entry = None
+    if (folder is None) and not wiki._inside_root(joined):
+        entry = wiki._outside_entry(joined)
+    spelling = wiki._external_spelling(joined)
+    index = None
+    if (folder is not None) and os.path.isdir(folder):
+        index = wiki._external_index_target(joined)
+    held = None if folder is None else os.path.relpath(folder, wiki._root)
+    return [held, entry, spelling, index, notices]
+
+
+def skip_cause(root: str, target: str) -> list[Any]:
+    """Return why v1's walk of the wiki at ``root`` takes out the target ``target`` of an index row.
+
+    The value lists the cause, as v1 asks in turn ``_is_symlink_skipped``
+    (``link``), ``_target_excluded_by`` (``pattern``) and
+    ``_target_gitignored`` (``gitignore``), or ``None``; the pattern of the
+    second, or ``None``; and the kind of each notice v1 emits, in its order.
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki, notices = _funneled(engine, root)
+    if wiki._is_symlink_skipped(target):
+        return ['link', None, notices]
+    if pattern := wiki._target_excluded_by(target):
+        return ['pattern', pattern, notices]
+    if wiki._target_gitignored(target):
+        return ['gitignore', None, notices]
+    return [None, None, notices]
+
+
+def canonical_link_target(root: str, path: str, target: str) -> list[Any]:
+    """Return the target from the root v1 gives the link target ``target`` below the wiki at ``root``.
+
+    The value lists ``_root_relative_form`` of the target read from the
+    root, where it lands inside it, else ``None``; ``_canonical_link_target``
+    of it read from the folder of the page ``path``, spelled as a walk
+    spells it; and the kind of each notice v1 emits, in its order.
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    wiki, notices = _funneled(engine, root)
+    joined = pathlib.Path(os.path.normpath(wiki._root / target))
+    form = None
+    if wiki._inside_root(joined):
+        form = wiki._root_relative_form(joined)
+    canonical = wiki._canonical_link_target(wiki._root / path, target)
+    return [form, canonical, notices]
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -1002,6 +1111,10 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'resolve_folder': resolve_folder,
     'path_to_name': path_to_name,
     'target_page': target_page,
+    'link_folders': link_folders,
+    'external_target': external_target,
+    'skip_cause': skip_cause,
+    'canonical_link_target': canonical_link_target,
 }
 
 
@@ -1468,6 +1581,23 @@ def _noticed(engine: Any, root: str) -> tuple[Any, list[str]]:
         notices.append('git_fence_unavailable')
 
     wiki.on_git_fence_unavailable = unavailable
+    return wiki, notices
+
+
+def _funneled(engine: Any, root: str) -> tuple[Any, list[str]]:
+    """Return v1's wiki at ``root``, and the list the kind of each notice it emits is added to.
+
+    The notices are read from the wiki's funnel, which a wiki it judges for
+    a link's target takes as its own.
+    """
+    wiki = engine.Wiki(root)
+    notices: list[str] = []
+
+    def noticed(event: Any, **fields: Any) -> Any:
+        notices.append(event.name.removesuffix('_EVENT').lower())
+        return event
+
+    wiki.on_notice = noticed
     return wiki, notices
 
 

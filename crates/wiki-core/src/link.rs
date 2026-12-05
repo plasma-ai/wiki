@@ -1,0 +1,749 @@
+//! The folders outside a wiki that its links may reach, `links.external`,
+//! and the wikis there, as v1's `Wiki` reads them: the folder that holds a
+//! target, the wiki that encloses one, the fix a link's issue names, and
+//! the cause of a row's target that the walk takes out (`_external_folder`,
+//! `_link_wiki` and the functions they call).
+//!
+//! A link means what its text says: a target is joined onto the root by its
+//! text and never resolved, and only the questions put to the file system
+//! follow a link on its path. A target inside the walked tree has no link on
+//! its path, which the walk never follows, so it resolves to itself; only a
+//! folder outside the tree is resolved, where v1 resolves one.
+//!
+//! A guest wiki is another root, with settings and a tree of its own, that
+//! encloses an external target. It is judged once a run, by its own exclude
+//! patterns and its own fence: its settings are read as the host's are,
+//! without their warnings, and its hook is never loaded or refused, since
+//! the engine judges it without resolving it as a command's wiki. Its fence's
+//! notices are the host's, and a failure of its settings is the host's too,
+//! behind a prefix that names it.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+
+use wiki_pytext::codec;
+use wiki_pytext::path;
+use wiki_pytext::repr;
+
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::git::Git;
+use crate::name;
+use crate::notice::Notice;
+use crate::relative::RelativePath;
+use crate::root::Exempt;
+use crate::root::Places;
+use crate::root::ResolveRootError;
+use crate::settings::CheckSettingsError;
+use crate::settings::LinkFolder;
+use crate::settings::LinkReason;
+use crate::settings::SETTINGS;
+use crate::settings::Settings;
+use crate::walk::Listing;
+use crate::walk::PatternSource;
+use crate::walk::WalkError;
+
+/// The control folder that declares a wiki's root.
+const WIKI_DIR: &str = ".wiki";
+
+/// The index of every folder of a wiki.
+const INDEX: &str = "_index.md";
+
+/// The suffix of a page.
+const PAGE_SUFFIX: &str = ".md";
+
+/// Why the walk takes out the target of an index row that is still on
+/// disk, in the order v1 asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipCause {
+    /// The target is a link.
+    Link,
+    /// The exclude pattern, as written, that names the target or a folder
+    /// above it.
+    Pattern(String),
+    /// The fence holds the target or a folder above it.
+    Gitignore,
+}
+
+/// The failure of a question about an external target that needs the wiki
+/// enclosing it.
+#[derive(Debug, thiserror::Error)]
+pub enum LinkWikiError {
+    /// The settings of a guest wiki cannot be read or fail their check: the
+    /// message the host's own would give, behind the guest's folder. v1
+    /// raises it as a `ValueError`.
+    #[error("links.external wiki {}: {failure}", repr::py_repr(.folder))]
+    Settings {
+        /// The guest's folder, relative to the host's root.
+        folder: String,
+        /// The failure, in v1's words for the host's own, which the message
+        /// holds whole.
+        failure: CheckSettingsError,
+    },
+    /// No home is found for the two folders that are never a wiki's root.
+    #[error(transparent)]
+    Home(ResolveRootError),
+    /// The guest's fence cannot be drawn.
+    #[error(transparent)]
+    Walk(WalkError),
+    /// The run was asked to stop.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<WalkError> for LinkWikiError {
+    fn from(error: WalkError) -> Self {
+        match error {
+            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Walk(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<ResolveRootError> for LinkWikiError {
+    fn from(error: ResolveRootError) -> Self {
+        match error {
+            ResolveRootError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Home(error),
+        }
+    }
+}
+
+/// The link folders of a wiki for one run, with the wikis that enclose its
+/// external targets, each judged once, as v1's `_link_wikis` holds them.
+///
+/// A folder is judged once a run however many targets reach it, and the
+/// verdict is shared by every question that follows; a failure is not kept,
+/// so a later question judges the folder again, as v1 does.
+#[derive(Debug)]
+pub struct Links<'a> {
+    /// The wiki's root, resolved.
+    root: &'a Path,
+    /// The wiki's link folders, as its settings give them.
+    folders: &'a [LinkFolder],
+    /// What the run reads of the user's homes.
+    places: Places<'a>,
+    /// The folders a zone's file is looked for in, for a guest's settings.
+    tzpath: &'a [PathBuf],
+    /// How the run runs git, for a guest's fence.
+    git: &'a Git,
+    /// The two folders that are never a wiki's root, once a folder that
+    /// holds a control folder asks.
+    exempt: OnceLock<Exempt>,
+    /// The verdict on each folder judged so far: the guest rooted there, or
+    /// `None` for a plain folder.
+    judged: Mutex<HashMap<PathBuf, Option<Arc<Guest>>>>,
+}
+
+/// A wiki that encloses an external target, as v1's plain `Wiki` of its
+/// root reads it.
+#[derive(Debug)]
+struct Guest {
+    /// Its root, resolved.
+    root: PathBuf,
+    /// Its settings, whose exclude block is checked when it is judged.
+    settings: Settings,
+    /// Its fence, once git is asked.
+    fence: Mutex<Option<Arc<HashSet<Vec<u8>>>>>,
+}
+
+impl<'a> Links<'a> {
+    /// Returns the link folders `folders` of the wiki at `root`, a resolved
+    /// path, with `places` the homes the run reads, `tzpath` the search path
+    /// of a guest's zone and `git` how the run runs git. Nothing is judged
+    /// yet.
+    pub fn new(
+        root: &'a Path,
+        folders: &'a [LinkFolder],
+        places: Places<'a>,
+        tzpath: &'a [PathBuf],
+        git: &'a Git,
+    ) -> Self {
+        Self {
+            root,
+            folders,
+            places,
+            tzpath,
+            git,
+            exempt: OnceLock::new(),
+            judged: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Returns the folder that holds `path`, a normalized absolute path, as
+    /// v1's `_external_folder` does (see [`external_folder`]).
+    pub fn external_folder(&self, path: &Path) -> Option<&'a LinkFolder> {
+        external_folder(self.folders, path)
+    }
+
+    /// Returns the target a link to the folder `joined` takes where the wiki
+    /// that encloses it indexes it, as v1's `_external_index_target` does:
+    /// the folder's index, spelled from the root, less its suffix. `None`
+    /// where no wiki encloses the folder, the folder holds no index, or the
+    /// enclosing wiki's walk never reaches it, by that wiki's own rules.
+    ///
+    /// `joined` is an external target joined onto the root, normalized and
+    /// never resolved. The guest's fence is drawn where a folder on the path
+    /// needs it, and its notices are pushed onto `notices`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkWikiError::Settings`] where the enclosing wiki's settings
+    /// cannot be read or fail their check, and the other errors of judging it
+    /// and of its fence.
+    pub fn external_index_target(
+        &self,
+        joined: &Path,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<Option<String>, LinkWikiError> {
+        let Some((guest_root, guest)) = self.link_wiki(joined, context)? else {
+            return Ok(None);
+        };
+        let index = joined.join(INDEX);
+        if !is_file(&index) {
+            return Ok(None);
+        }
+        // NOTE: The folder is read again from the guest's resolved root, the
+        // base its questions contain against, while `joined` keeps the text
+        // the link wrote. Its names are bytes: a guest above the root reads
+        // names of the root's own path.
+        let inner = name::relpath(&guest_root, joined).as_bytes();
+        if !guest.is_indexed_dir(inner, self.git, context, notices)? {
+            return Ok(None);
+        }
+        let spelled = relpath(&index, self.root);
+        Ok(Some(
+            spelled
+                .strip_suffix(PAGE_SUFFIX)
+                .unwrap_or(&spelled)
+                .to_owned(),
+        ))
+    }
+
+    /// Returns the spelling from the root of the file, page or folder an
+    /// external target `reading` names, as v1's `_external_spelling` does:
+    /// the target where a page names it by its stem, the index of a folder
+    /// the wiki enclosing it indexes, then the target where anything is
+    /// there. `None` for a target inside the root, under no link folder of
+    /// this machine, or that reaches nothing.
+    ///
+    /// `reading` is normalized and absolute. A guest whose settings fail
+    /// gives no spelling, and the run goes on: only a link whose own verdict
+    /// needs that wiki fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Links::external_index_target`] but
+    /// [`LinkWikiError::Settings`].
+    pub fn external_spelling(
+        &self,
+        reading: &Path,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<Option<String>, LinkWikiError> {
+        if name::inside_root(self.root, reading) {
+            return Ok(None);
+        }
+        let Some(folder) = self.external_folder(reading) else {
+            return Ok(None);
+        };
+        if !is_dir(&folder.joined) {
+            return Ok(None);
+        }
+        // The ladder a link is read by: a page by its stem, a folder another
+        // wiki indexes by its index, then the file or folder itself.
+        let spelling = relpath(reading, self.root);
+        if exists(&suffixed(reading)) {
+            return Ok(Some(spelling));
+        }
+        match self.external_index_target(reading, context, notices) {
+            Ok(Some(index_target)) => return Ok(Some(index_target)),
+            Ok(None) => {}
+            Err(LinkWikiError::Settings { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        Ok(exists(reading).then_some(spelling))
+    }
+
+    /// Returns the wiki that encloses the external path `path`, as v1's
+    /// `_link_wiki` finds it: the nearest folder on its path, from the
+    /// deepest that exists up to the file system's root, that holds a
+    /// wiki's settings file, with the guest rooted there.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of judging a folder.
+    fn link_wiki(
+        &self,
+        path: &Path,
+        context: Context<'_>,
+    ) -> Result<Option<(PathBuf, Arc<Guest>)>, LinkWikiError> {
+        // NOTE: A target thousands of names long, an unclosed link that
+        // swallows a page, is never spelled whole for each of its folders:
+        // the deepest that exists is found from the root down.
+        let (anchor, names) = name::parts(path.as_os_str().as_bytes());
+        let mut deepest = PathBuf::from(OsStr::from_bytes(anchor));
+        for part in names {
+            let candidate = deepest.join(OsStr::from_bytes(part));
+            if !is_dir(&candidate) {
+                break;
+            }
+            deepest = candidate;
+        }
+        let mut judged = self
+            .judged
+            .lock()
+            .expect("judged lock should not be poisoned");
+        for folder in deepest.ancestors() {
+            context.check_interrupt()?;
+            let guest = match judged.get(folder) {
+                Some(guest) => guest.clone(),
+                None => {
+                    let guest = self.judge(folder)?;
+                    judged.insert(folder.to_path_buf(), guest.clone());
+                    guest
+                }
+            };
+            if let Some(guest) = guest {
+                return Ok(Some((folder.to_path_buf(), guest)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns the guest rooted at `folder`, or `None` for a plain folder, as
+    /// v1's `_judge_link_wiki` does: the guest's exclude block is read and
+    /// checked now, so its failure names the guest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkWikiError::Settings`] for a settings file that cannot be
+    /// read or fails its check, and [`LinkWikiError::Home`] where the homes
+    /// the question needs are not found.
+    fn judge(&self, folder: &Path) -> Result<Option<Arc<Guest>>, LinkWikiError> {
+        let failed = |failure| LinkWikiError::Settings {
+            folder: relpath(folder, self.root),
+            failure,
+        };
+        let marked = self
+            .is_link_wiki_root(folder)
+            .map_err(|error| match error {
+                Marker::Unreadable(reason) => failed(CheckSettingsError::Unreadable(reason)),
+                Marker::Home(error) => LinkWikiError::from(error),
+            })?;
+        if !marked {
+            return Ok(None);
+        }
+        let root = resolved(folder);
+        let settings = Settings::new(root.clone(), self.tzpath.to_vec());
+        settings.exclude().map_err(failed)?;
+        Ok(Some(Arc::new(Guest {
+            root,
+            settings,
+            fence: Mutex::new(None),
+        })))
+    }
+
+    /// Returns whether `path` holds another wiki's settings file, as v1's
+    /// `_is_link_wiki_root` decides: its control folder is there, it is
+    /// neither the home directory nor the parent of the config home, where
+    /// the user's config file has the settings file's name, and the
+    /// settings file is a regular file.
+    ///
+    /// The control folder is asked about first, so the homes are read only
+    /// for a folder that holds one.
+    fn is_link_wiki_root(&self, path: &Path) -> Result<bool, Marker> {
+        if !is_dir(&path.join(WIKI_DIR)) {
+            return Ok(false);
+        }
+        let exempt = match self.exempt.get() {
+            Some(exempt) => exempt,
+            None => {
+                let exempt = self.places.exempt().map_err(Marker::Home)?;
+                self.exempt.get_or_init(|| exempt)
+            }
+        };
+        if resolved(path) == exempt.home {
+            return Ok(false);
+        }
+        if resolved(&path.join(WIKI_DIR)) == exempt.config_home {
+            return Ok(false);
+        }
+        // A settings file that is not there makes a plain folder, and one
+        // that cannot be asked about is the caller's to report.
+        match fs::metadata(path.join(SETTINGS)) {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(Marker::Unreadable(
+                error
+                    .raw_os_error()
+                    .map_or_else(|| error.to_string(), codec::strerror),
+            )),
+        }
+    }
+}
+
+/// Why a folder's settings file cannot be asked about.
+#[derive(Debug)]
+enum Marker {
+    /// The file system cannot say what it is: why, in the platform's words.
+    Unreadable(String),
+    /// No home is found for the two folders that are never a wiki's root.
+    Home(ResolveRootError),
+}
+
+impl Guest {
+    /// Returns whether the guest's walk reaches the folder `relative` below
+    /// its root, as v1's `_is_indexed_dir` of the guest decides, by its own
+    /// exclude patterns and its own fence, which git is asked for once.
+    fn is_indexed_dir(
+        &self,
+        relative: &[u8],
+        git: &Git,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<bool, WalkError> {
+        let mut fence = self
+            .fence
+            .lock()
+            .expect("fence lock should not be poisoned");
+        let mut listing = Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(&self.settings),
+            git,
+        )
+        .with_fence(fence.clone());
+        let indexed = listing.is_indexed_dir(relative, context, notices);
+        *fence = listing.drawn_fence();
+        indexed
+    }
+}
+
+/// Returns `target`, a link's text, joined onto the folder `base` and
+/// normalized as v1 joins a target, `os.path.normpath` of `pathlib`'s join:
+/// an absolute target in place of the folder, each `..` taking out the
+/// name before it, and never resolved.
+pub fn joined(base: &Path, target: &str) -> PathBuf {
+    let (anchor, names) = name::parts(target.as_bytes());
+    let (anchor, mut kept) = if anchor.is_empty() {
+        name::parts(base.as_os_str().as_bytes())
+    } else {
+        (anchor, Vec::new())
+    };
+    for part in names {
+        if part == b".." {
+            kept.pop();
+        } else {
+            kept.push(part);
+        }
+    }
+    let mut bytes = anchor.to_vec();
+    bytes.extend(kept.join(&b'/'));
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+/// Returns the link folder that holds `path`, a normalized absolute path, as
+/// v1's `_external_folder` does: of the folders that open its parts, the one
+/// of the most parts, so a folder beside an absent one never answers for
+/// its targets. The containment is by the text of the parts, as every link's
+/// is.
+pub fn external_folder<'f>(folders: &'f [LinkFolder], path: &Path) -> Option<&'f LinkFolder> {
+    // NOTE: The folders are read last first, so the first of the most parts
+    // wins, as Python's `max` keeps it.
+    folders
+        .iter()
+        .rev()
+        .filter(|folder| name::inside_root(&folder.joined, path))
+        .max_by_key(|folder| folder.joined.components().count())
+}
+
+/// Refuses a link folder of the wiki at `root` that a link on its path
+/// leads back into the root, as v1's `_refuse_aliased_link_folders` does:
+/// the one check of the settings that follows a path in the checkout, so it
+/// is `lint`'s and `init`'s, never the settings check's.
+///
+/// # Errors
+///
+/// Returns [`CheckSettingsError::LinkFolder`] for the first such folder.
+pub fn refuse_aliased_link_folders(
+    root: &Path,
+    folders: &[LinkFolder],
+) -> Result<(), CheckSettingsError> {
+    for folder in folders {
+        if name::inside_root(root, &resolved(&folder.joined)) {
+            return Err(CheckSettingsError::LinkFolder {
+                folder: folder.folder.clone(),
+                reason: LinkReason::Alias,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Returns the note of each link folder that names no folder on this
+/// machine, as v1's `_warn_missing_link_folders` emits them: once a run,
+/// whatever links reach it.
+pub fn missing_link_folders(folders: &[LinkFolder]) -> Vec<Notice> {
+    folders
+        .iter()
+        .filter(|folder| !is_dir(&folder.joined))
+        .map(|folder| Notice::LinkFolderMissing {
+            folder: folder.folder.clone(),
+        })
+        .collect()
+}
+
+/// Returns the link folder that would admit `joined`, an external target of
+/// the wiki at `root` that no link folder holds, spelled from the root, as
+/// v1's `_outside_entry` words it: the target where a folder is there, else
+/// the folder above it, or the folder above the file on its path that can
+/// never become a folder. `None` where no entry could admit it: the
+/// target's folder is the file system's root, its spelling holds a NUL or a
+/// backslash, which the settings refuse, or it resolves inside the root.
+pub fn outside_entry(root: &Path, joined: &Path) -> Option<String> {
+    let holder = if is_dir(joined) {
+        joined.to_path_buf()
+    } else {
+        let holder = parent(joined);
+        // NOTE: The nearest folder on disk is found from the root down, as
+        // `Links::link_wiki` finds its deepest.
+        let (anchor, names) = name::parts(holder.as_os_str().as_bytes());
+        let mut nearest = PathBuf::from(OsStr::from_bytes(anchor));
+        for part in names {
+            let candidate = nearest.join(OsStr::from_bytes(part));
+            if !exists(&candidate) {
+                break;
+            }
+            nearest = candidate;
+        }
+        if is_dir(&nearest) {
+            holder.to_path_buf()
+        } else {
+            parent(&nearest).to_path_buf()
+        }
+    };
+    if parent(&holder) == holder {
+        return None;
+    }
+    let spelling = relpath(&holder, root);
+    if spelling.contains(['\0', '\\']) {
+        return None;
+    }
+    if name::inside_root(root, &resolved(&holder)) {
+        return None;
+    }
+    Some(spelling)
+}
+
+/// Returns why the walk takes out the target `target` of an index row of
+/// the wiki the listing is of, where it is still on disk, as v1 asks in
+/// turn its `_is_symlink_skipped`, `_target_excluded_by` and
+/// `_target_gitignored`: the first cause that holds, `None` where none does.
+///
+/// Each asks about the target as written and with `.md` added, as a row
+/// spells a page, each joined onto the root by its text, never resolved,
+/// and passes over one that leaves the root. The fence's notices are pushed
+/// onto `notices`.
+///
+/// # Errors
+///
+/// Returns [`WalkError::Settings`] where the exclude block fails its check,
+/// and the errors of the fence's probe.
+pub fn skip_cause(
+    listing: &mut Listing<'_>,
+    target: &str,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Option<SkipCause>, WalkError> {
+    let root = listing.root().to_path_buf();
+    let probes: Vec<PathBuf> = [target.to_owned(), format!("{target}{PAGE_SUFFIX}")]
+        .iter()
+        .map(|name| joined(&root, name))
+        .filter(|probe| name::inside_root(&root, probe))
+        .collect();
+    if probes.iter().any(|probe| is_link(probe)) {
+        return Ok(Some(SkipCause::Link));
+    }
+    for probe in probes.iter().filter(|probe| exists(probe)) {
+        let relative = name::relpath(&root, probe).as_bytes();
+        if let Some(pattern) = listing.excluded_by(relative)? {
+            return Ok(Some(SkipCause::Pattern(pattern.to_owned())));
+        }
+    }
+    for probe in probes.iter().filter(|probe| exists(probe)) {
+        let relative = name::relpath(&root, probe).as_bytes();
+        if listing.is_gitignored(relative, context, notices)? {
+            return Ok(Some(SkipCause::Gitignore));
+        }
+    }
+    Ok(None)
+}
+
+/// Returns the target from the root that a link to `resolved`, a
+/// normalized path inside the root of the wiki the listing is of, takes, as
+/// v1's `_root_relative_form` does: the index for the root, the page by its
+/// stem, the index of a folder the walk reaches, then any other folder or
+/// file as it is. `None` where nothing is there.
+///
+/// # Errors
+///
+/// Returns the errors of [`Listing::is_indexed_dir`].
+pub fn root_relative_form(
+    listing: &mut Listing<'_>,
+    resolved: &Path,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Option<String>, WalkError> {
+    // NOTE: The root is linked by its index even before `update` makes one:
+    // its bare form is the relative link's issue, and its stem would name a
+    // file beside the wiki.
+    if resolved.as_os_str() == listing.root().as_os_str() {
+        return Ok(Some(
+            INDEX.strip_suffix(PAGE_SUFFIX).unwrap_or(INDEX).to_owned(),
+        ));
+    }
+    let relative = text(name::relpath(listing.root(), resolved)).to_owned();
+    if exists(&suffixed(resolved)) {
+        return Ok(Some(relative));
+    }
+    if is_dir(resolved) && listing.is_indexed_dir(relative.as_bytes(), context, notices)? {
+        let stem = INDEX.strip_suffix(PAGE_SUFFIX).unwrap_or(INDEX);
+        return Ok(Some(format!("{relative}/{stem}")));
+    }
+    Ok(exists(resolved).then_some(relative))
+}
+
+/// Returns the target from the root that `target`, read from the folder of
+/// the page `page`, takes, as v1's `_canonical_link_target` does: the form
+/// [`root_relative_form`] gives where the target lands inside the root,
+/// `None` where it leaves it.
+///
+/// # Errors
+///
+/// Returns the errors of [`root_relative_form`].
+pub fn canonical_link_target(
+    listing: &mut Listing<'_>,
+    page: &RelativePath,
+    target: &str,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Option<String>, WalkError> {
+    let root = listing.root().to_path_buf();
+    let path = if page.is_root() {
+        root.clone()
+    } else {
+        root.join(page.as_str())
+    };
+    let resolved = joined(parent(&path), target);
+    if !name::inside_root(&root, &resolved) {
+        return Ok(None);
+    }
+    root_relative_form(listing, &resolved, context, notices)
+}
+
+/// Returns `path` spelled from the folder `start`, both normalized and
+/// absolute, as `os.path.relpath` spells it, by their names alone.
+///
+/// The names it holds past the two paths' shared ones come from a link's
+/// text, never from a root's, so the spelling is text.
+fn relpath(path: &Path, start: &Path) -> String {
+    let names = |path: &'_ Path| -> Vec<Vec<u8>> {
+        path.as_os_str()
+            .as_bytes()
+            .split(|&byte| byte == b'/')
+            .filter(|name| !name.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let path = names(path);
+    let start = names(start);
+    let shared = path
+        .iter()
+        .zip(&start)
+        .take_while(|(theirs, ours)| theirs == ours)
+        .count();
+    let mut spelled: Vec<Vec<u8>> = vec![b"..".to_vec(); start.len() - shared];
+    spelled.extend(path[shared..].iter().cloned());
+    if spelled.is_empty() {
+        return ".".to_owned();
+    }
+    text(OsStr::from_bytes(&spelled.join(&b'/'))).to_owned()
+}
+
+/// Returns `path`, the spelling of a path past a root, as text.
+///
+/// # Panics
+///
+/// Panics if `path` is not UTF-8: its names come from a link's text or a
+/// page's walked path.
+fn text(path: &OsStr) -> &str {
+    path.to_str()
+        .expect("a path spelled past a root should be a link's text")
+}
+
+/// Returns the folder `path`, a normalized path, is in, as `pathlib`'s
+/// `parent` gives it: the anchor for the anchor itself.
+fn parent(path: &Path) -> &Path {
+    let bytes = path.as_os_str().as_bytes();
+    let (anchor, _) = name::parts(bytes);
+    let cut = bytes
+        .iter()
+        .rposition(|&byte| byte == b'/')
+        .unwrap_or_default()
+        .max(anchor.len());
+    Path::new(OsStr::from_bytes(&bytes[..cut]))
+}
+
+/// Returns `path`, a normalized path, with `.md` added to its last name, as
+/// v1 spells the page of a target.
+fn suffixed(path: &Path) -> PathBuf {
+    let mut bytes = path.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(PAGE_SUFFIX.as_bytes());
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+/// Returns `path`, an absolute path that holds no NUL, with every link on it
+/// resolved, as `os.path.realpath` does.
+fn resolved(path: &Path) -> PathBuf {
+    path::realpath(path, Path::new("/"))
+        .expect("a path the file system was asked about should hold no NUL")
+}
+
+/// Returns whether anything is at `path`, a link to it followed, as
+/// `os.path.exists` asks.
+fn exists(path: &Path) -> bool {
+    fs::metadata(path).is_ok()
+}
+
+/// Returns whether `path` is a folder, a link to one followed, as
+/// `os.path.isdir` asks.
+fn is_dir(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// Returns whether `path` is a regular file, a link to one followed, as
+/// `os.path.isfile` asks.
+fn is_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Returns whether `path` is a link, as `os.path.islink` asks.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
