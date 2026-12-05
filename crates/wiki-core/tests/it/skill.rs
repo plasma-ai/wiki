@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::fs::Permissions;
 use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -35,8 +37,13 @@ fn install_copies_the_bundled_skills_and_replaces_an_earlier_copy() -> TestResul
     Ok(())
 }
 
-/// Checks that agent directories linked to one place receive one copy.
+/// Checks that agent directories linked to one place receive one copy, and
+/// one link.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test resolves the source folder as the installer does"
+)]
 fn install_writes_linked_agent_directories_once() -> TestResult {
     let (_guard, root) = temp_root()?;
     let claude = root.join(".claude/skills");
@@ -50,6 +57,35 @@ fn install_writes_linked_agent_directories_once() -> TestResult {
     for skill in &installed {
         assert_eq!(skill.path.parent(), Some(claude.as_path()));
     }
+    let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
+    assert_eq!(link(&source, &root)?, installed);
+    Ok(())
+}
+
+/// Checks that a skills directory that cannot be written to is a typed
+/// failure that names the skill, for a copy and for a link.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test resolves the source folder as the installer does"
+)]
+fn a_skills_directory_that_cannot_be_written_fails_with_the_skill() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
+    let claude = root.join(".claude/skills");
+    fs::create_dir_all(&claude)?;
+    fs::set_permissions(&claude, Permissions::from_mode(0o555))?;
+    let installed = install(&root);
+    let linked = link(&source, &root);
+    fs::set_permissions(&claude, Permissions::from_mode(0o755))?;
+    assert!(
+        matches!(&installed, Err(InstallSkillsError::WriteSkill { name, .. }) if name == "wiki"),
+        "{installed:?}"
+    );
+    assert!(
+        matches!(&linked, Err(LinkSkillsError::LinkSkill { name, .. }) if name == "wiki"),
+        "{linked:?}"
+    );
     Ok(())
 }
 

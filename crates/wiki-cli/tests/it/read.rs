@@ -1,9 +1,11 @@
-//! Tests for the `read` command that v1's tests do not hold: a long page
-//! whose reader stops reading, a notice of the walk, and the refusals that
-//! differ from v1 (D6, and D4 on Linux).
+//! Tests for the `read` command.
 //!
-//! v1's own tests of `read` run against the binary through the parity
-//! harness.
+//! The first are v1's tests of the slice options, named as v1 names them:
+//! each slice form and unit, the short options, and the order of the checks.
+//! The rest are tests v1's do not hold: a slice with neither bound, a long
+//! page whose reader stops reading or is interrupted, a notice of the walk,
+//! and the refusals that differ from v1 (D6, and D4 on Linux). Every test of
+//! v1's also runs against the binary through the parity harness.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -26,6 +28,236 @@ const LONG_SIZE: usize = 4_000_000;
 
 /// How long a signal is given to arrive.
 const PATIENCE: Duration = Duration::from_millis(300);
+
+/// The text of the page the slice tests read, as `update` leaves it: the
+/// frontmatter, then a body of a heading and two lines of prose.
+const DESIGN: &str = "---\nname: design\ndesc: A design document about widgets.\n---\n\n\
+    # design\n\nThe widget subsystem handles rendering.\nWidgets matter.\n";
+
+/// Checks each form of a slice in each unit: a negative bound counts from
+/// the end, a bound past the end is taken at the end, a stop before the
+/// start takes nothing, and the frontmatter is kept above the slice. A
+/// file that is not Markdown has no frontmatter, so its slice is the body
+/// alone.
+#[test]
+fn read_slice_forms() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(
+        &sandbox,
+        &[
+            ("design.md", DESIGN),
+            ("snippet.txt", "widget appears in plain code here\n"),
+        ],
+    )?;
+    let path = root.display().to_string();
+    let read = |name: &str, args: &[&str]| {
+        let mut argv = vec!["read", name, "--path", &path];
+        argv.extend(args);
+        sandbox.run(&argv)
+    };
+    assert_snapshot!(read("design", &["--words", "0:2"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    # design
+    ");
+    assert_snapshot!(read("design", &["--words", "2:"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    The widget subsystem handles rendering.
+    Widgets matter.
+    ");
+    assert_snapshot!(read("design", &["--words", ":3"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    # design
+
+    The
+    ");
+    assert_snapshot!(read("design", &["--words", "-2:"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    Widgets matter.
+    ");
+    assert_snapshot!(read("design", &["--lines", "1:3"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+
+    The widget subsystem handles rendering.
+    ");
+    assert_snapshot!(read("design", &["--lines", "-1:"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    Widgets matter.
+    ");
+    assert_snapshot!(read("design", &["--chars", "-4:"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    ter.
+    ");
+    assert_snapshot!(read("design", &["--chars", "007:0010"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+
+    n
+    ");
+    assert_snapshot!(read("design", &["--lines", "5:2"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+    ");
+    assert_snapshot!(read("design", &["--chars", "100:"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+    ");
+    assert_snapshot!(read("design", &["--words", "-1:-2"])?, @"
+    ---
+    name: design
+    desc: A design document about widgets.
+    ---
+    ");
+    assert_snapshot!(read("snippet.txt", &["--words", "1:3"])?, @"appears in");
+    Ok(())
+}
+
+/// Checks that each short slice option reads as its long form.
+#[test]
+fn read_slice_short_aliases() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox, &[("design.md", DESIGN)])?;
+    let path = root.display().to_string();
+    for (short, long) in [("-l", "--lines"), ("-w", "--words"), ("-c", "--chars")] {
+        let spelled = sandbox.run(&["read", "design", long, "0:2", "--path", &path])?;
+        let alias = sandbox.run(&["read", "design", short, "0:2", "--path", &path])?;
+        assert!(spelled.status.success(), "{spelled}");
+        assert_eq!(alias.to_string(), spelled.to_string(), "{short}");
+    }
+    Ok(())
+}
+
+/// Checks that a malformed slice is reported as one whatever `--path`
+/// names, and that a well-formed one leaves the missing wiki as the error.
+#[test]
+fn read_checks_its_slice_before_the_wiki() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let missing = sandbox.work().join("nonexistent").display().to_string();
+    assert_snapshot!(sandbox.run(&["read", "a/p", "--path", &missing, "--lines", "zz"])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: 'zz' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["read", "a/p", "--path", &missing, "--lines", "0:1"])?, @"
+    ------- stderr -------
+    Error: No wiki at: [ROOT]/work/nonexistent (missing .wiki/settings.json and _index.md).
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
+/// Checks the slices v1 refuses, each with v1's message: a value with no
+/// `:`, a bound past 64 bits, in value or in digits, or outside v1's form, an empty value, two
+/// slice options together, and a short option's value after an `=`, which
+/// keeps the `=`.
+#[test]
+fn read_errors() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox, &[("design.md", DESIGN)])?;
+    let path = root.display().to_string();
+    let read = |args: &[&str]| {
+        let mut argv = vec!["read", "design", "--path", &path];
+        argv.extend(args);
+        sandbox.run(&argv)
+    };
+    assert_snapshot!(read(&["-l", "1"])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: '1' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-w", "+1:9223372036854775808"])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: '+1:9223372036854775808' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-l", "0:12345678901234567890"])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: '0:12345678901234567890' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-c", "1_0:"])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: '1_0:' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-l", ""])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: '' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-l", "0:1", "-w", "0:1"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --lines and --words are mutually exclusive.
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-l", "", "-c", "0:1"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --lines and --chars are mutually exclusive.
+    [exit status: 2]
+    ");
+    assert_snapshot!(read(&["-l=1:2"])?, @"
+    ------- stderr -------
+    Error: Invalid value: Invalid slice format: '=1:2' (expected n:m, n:, or :m).
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
+/// Checks that a slice with neither bound, in any unit and as the last of a
+/// repeated option, prints the file as it is, as no slice does: v1 slices
+/// only where a bound is given.
+#[test]
+fn a_slice_with_neither_bound_prints_the_file_as_it_is() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox, &[("design.md", DESIGN)])?;
+    let path = root.display().to_string();
+    let whole = sandbox.run(&["read", "design", "--path", &path])?;
+    assert_eq!(whole.to_string(), DESIGN);
+    for args in [
+        &["-l", ":"][..],
+        &["-w", ":"],
+        &["-c", ":"],
+        &["-l", "1:", "-l", ":"],
+    ] {
+        let mut argv = vec!["read", "design", "--path", &path];
+        argv.extend(args);
+        assert_eq!(sandbox.run(&argv)?.to_string(), DESIGN, "{args:?}");
+    }
+    Ok(())
+}
 
 /// Checks that a reader that closes stdout in the middle of a long page ends
 /// the run with exit 0 and nothing on stderr.
@@ -52,7 +284,7 @@ fn a_reader_that_closes_stdout_in_a_long_page_ends_the_run_silently() -> TestRes
 
 /// Checks that SIGINT in the middle of a long page prints `Interrupted.` and
 /// exits 130, as v1 does, once the write the signal met has ended, and that
-/// what reached stdout is the start of the page.
+/// what reached stdout is the start of the page, cut short.
 #[test]
 fn sigint_in_a_long_page_exits_130() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -82,6 +314,7 @@ fn sigint_in_a_long_page_exits_130() -> TestResult {
         page.as_bytes().starts_with(&shown),
         "not the start of the page"
     );
+    assert!(shown.len() < page.len(), "the whole page");
     Ok(())
 }
 

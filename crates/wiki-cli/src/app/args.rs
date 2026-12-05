@@ -191,11 +191,57 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use super::*;
 
     /// Checks that clap accepts the argument definitions.
     #[test]
     fn argument_definitions_are_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// Checks that only a short option whose value follows it after an `=`
+    /// is split, with the `=` kept in the value, and that an option's value
+    /// and an argument after `--` are kept whole.
+    #[test]
+    fn a_short_options_value_after_an_equals_sign_is_split_off() {
+        let mut command = Cli::command();
+        command.build();
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["read", "p", "-l=1:2"], &["read", "p", "-l", "=1:2"]),
+            (&["read", "p", "-c="], &["read", "p", "-c", "="]),
+            (
+                &["read", "p", "-l", "-w=1:2"],
+                &["read", "p", "-l", "-w=1:2"],
+            ),
+            (
+                &["read", "p", "--path", "-l=1:2"],
+                &["read", "p", "--path", "-l=1:2"],
+            ),
+            (&["read", "--", "-l=1:2"], &["read", "--", "-l=1:2"]),
+            (&["read", "p", "-l1:2"], &["read", "p", "-l1:2"]),
+            (&["read", "p", "-hl=1:2"], &["read", "p", "-hl", "=1:2"]),
+            (
+                &["read", "p", "--lines=1:2", "-w=0:"],
+                &["read", "p", "--lines=1:2", "-w", "=0:"],
+            ),
+            (&["read", "p", "-x=1"], &["read", "p", "-x=1"]),
+            (&["-q", "install", "-p"], &["-q", "install", "-p"]),
+        ];
+        for (given, split) in cases {
+            let args = iter::once("wiki")
+                .chain(given.iter().copied())
+                .map(OsString::from);
+            let expected: Vec<OsString> = iter::once("wiki")
+                .chain(split.iter().copied())
+                .map(OsString::from)
+                .collect();
+            assert_eq!(
+                separate_attached_values(&command, args),
+                expected,
+                "{given:?}"
+            );
+        }
     }
 }
