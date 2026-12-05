@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::iter;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::str;
@@ -42,6 +43,10 @@ pub(crate) static INTEGER: LazyLock<Pattern> = LazyLock::new(|| {
 /// of the largest magnitude a signed 64-bit integer holds.
 const INT64_DIGITS: usize = 19;
 
+/// The most bytes of the text written at once: a write waits while the
+/// reader takes nothing, and an interrupt is seen between two writes.
+const PART: usize = 1 << 16;
+
 /// The arguments of `read`.
 #[derive(Debug, Args)]
 #[command(
@@ -52,6 +57,8 @@ const INT64_DIGITS: usize = 19;
         slice keeps the frontmatter and appends a trailing newline."
 )]
 pub(crate) struct ReadArgs {
+    // The name is taken as UTF-8, as the resolution reads it, so a name
+    // that is not is a usage error where v1 resolves it.
     #[arg(help = "File or directory path to read (relative to wiki root).")]
     name: String,
     // An empty value is taken, so the command refuses it in v1's words.
@@ -94,7 +101,8 @@ pub(crate) struct ReadArgs {
 /// The options are checked in v1's order, before the wiki is found: an empty
 /// `--path`, then two slice options given together, then the slice. A
 /// notice of a warning's level prints on stderr as v1's logging prints it
-/// where no handler is set.
+/// where no handler is set. The text is written in parts, so an interrupt
+/// stops it between two, as it stops v1's write.
 pub(crate) fn run(
     output: &mut Output,
     args: &ReadArgs,
@@ -122,8 +130,25 @@ pub(crate) fn run(
             output.notice(&notice.description())?;
         }
     }
-    output.data_text(&result?)?;
+    for part in parts(&result?) {
+        context.check_interrupt()?;
+        output.data_text(part)?;
+    }
     Ok(CommandOutcome::Success)
+}
+
+/// Returns `text` in parts of at most [`PART`] bytes, each cut on a
+/// character's boundary.
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (part, after) = rest.split_at(rest.floor_char_boundary(PART));
+        rest = after;
+        Some(part)
+    })
 }
 
 /// Returns the slice the options name, or `None` where none is given.
