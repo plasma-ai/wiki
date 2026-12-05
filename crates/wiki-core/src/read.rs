@@ -1,23 +1,98 @@
 //! The reads of a wiki's files, as v1's `Wiki` reads them (`_read_text`,
 //! `_has_crlf` and `_current_text`): text as UTF-8 with every line end
 //! written as `\n`, and the bytes of a file only where a carriage return in
-//! them is asked about.
+//! them is asked about. And the `read` operation, v1's `Wiki.read` with its
+//! `_slice`: the text of the entry a name names, whole or a slice of it.
 //!
 //! A file is named by its path below the wiki's root, as v1's walk spells
 //! it. A message names the file so, and a plan's staged text is found under
 //! that spelling.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::ops::Range;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::str;
+use std::sync::LazyLock;
 
 use wiki_pytext::codec;
 use wiki_pytext::path;
+use wiki_pytext::path::PurePath;
+use wiki_pytext::re::Flags;
+use wiki_pytext::re::Pattern;
+use wiki_pytext::text;
 
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::name;
+use crate::name::ResolveNameError;
 use crate::path_error::os_error_text;
 use crate::relative::RelativePath;
+use crate::run::Run;
+use crate::walk::Listing;
+use crate::walk::WalkError;
+
+/// A word of a page's body, as `read` slices the body by words: a run of
+/// characters that are not white space.
+pub static WORD: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(r"\S+", Flags::default()).expect("the gateway should compile the word")
+});
+
+/// What `read` slices the body of an entry by, as v1's `on` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// Lines, each ended by `\n` alone.
+    Lines,
+    /// Words, each a match of [`WORD`]; the text between the first word
+    /// and the last keeps its white space.
+    Words,
+    /// Characters, each a code point.
+    Chars,
+}
+
+/// The part of an entry's body `read` returns: the units from `start` up to
+/// `stop`, as a slice of Python's takes them, a negative bound counted from
+/// the end and a bound past either end taken at that end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice {
+    /// What the bounds count.
+    pub unit: Unit,
+    /// The first unit, or the first of the body where `None`.
+    pub start: Option<i64>,
+    /// The unit after the last, or the end of the body where `None`.
+    pub stop: Option<i64>,
+}
+
+/// The failure of [`read`].
+#[derive(Debug, thiserror::Error)]
+pub enum ReadEntryError {
+    /// The name resolves to no file, or to one whose path is not UTF-8,
+    /// which is refused as the walk refuses such a name (D4).
+    #[error(transparent)]
+    Resolve(ResolveNameError),
+    /// The file cannot be read, or its bytes are not UTF-8.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// The run was asked to stop.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<ResolveNameError> for ReadEntryError {
+    fn from(error: ResolveNameError) -> Self {
+        match error {
+            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Resolve(error),
+        }
+    }
+}
 
 /// The failure of a read of a wiki's file.
 #[derive(Debug, thiserror::Error)]
@@ -103,4 +178,124 @@ pub fn current_text(
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Returns the text of the entry `name` names in the wiki `listing` lists,
+/// as v1's `Wiki.read` does: the file [`name::resolve_path`] resolves the
+/// name to, read as [`read_text`] reads it, whole, or the part of its body
+/// `slice` names.
+///
+/// A slice keeps a Markdown file's frontmatter: the block, an empty line and
+/// the slice, then a line break. The body is cut out of the text without
+/// the white space around it, so the bounds count from its first unit.
+///
+/// # Errors
+///
+/// Returns the errors of [`name::resolve_path`] and of [`read_text`]. A
+/// resolved file whose path below the root is not UTF-8 is refused as
+/// [`WalkError::NotUtf8`], and [`ReadEntryError::Interrupted`] is returned
+/// where `context` asks the run to stop before the text is sliced. The
+/// notices of the resolution stay in the [`Run`].
+pub fn read(
+    listing: &mut Listing<'_>,
+    name: &str,
+    slice: Option<Slice>,
+    context: Context<'_>,
+) -> Run<String, ReadEntryError> {
+    let Run { result, notices } = name::resolve_path(listing, name, context);
+    let result = result
+        .map_err(ReadEntryError::from)
+        .and_then(|path| read_entry(listing.root(), &path, slice, context));
+    Run { result, notices }
+}
+
+/// Reads the resolved file `path` below the wiki's root `root`, and slices
+/// it as [`read`] does.
+fn read_entry(
+    root: &Path,
+    path: &Path,
+    slice: Option<Slice>,
+    context: Context<'_>,
+) -> Result<String, ReadEntryError> {
+    let spelled = name::relpath(root, path).as_bytes();
+    let relative = match str::from_utf8(spelled) {
+        // The path is spelled from a resolved file inside the root, so it
+        // has no empty name, `.` or `..`.
+        Ok(text) => RelativePath::new(text)
+            .expect("a resolved file inside the root should be a path below it"),
+        Err(error) => {
+            return Err(ReadEntryError::Resolve(ResolveNameError::Walk(
+                WalkError::NotUtf8 {
+                    path: PathBuf::from(OsString::from_vec(spelled.to_vec())),
+                    at: error.valid_up_to(),
+                },
+            )));
+        }
+    };
+    let content = read_text(root, &relative)?;
+    let Some(slice) = slice else {
+        return Ok(content);
+    };
+    context.check_interrupt()?;
+    Ok(sliced(&content, &relative, slice))
+}
+
+/// Returns the part of `content`, the text of the file `path`, that `slice`
+/// names, as v1's `_slice` does.
+fn sliced(content: &str, path: &RelativePath, slice: Slice) -> String {
+    // A Markdown file's frontmatter is lifted off, so the slice is put back
+    // below it as a valid page.
+    let (frontmatter, body) = if PurePath::new(path.as_str()).suffix() == ".md" {
+        let (frontmatter, body) = wiki_format::parse_page(content);
+        (frontmatter.map(|block| block.as_str().to_owned()), body)
+    } else {
+        (None, content)
+    };
+    let body = text::strip(body);
+    let result = match slice.unit {
+        Unit::Lines => {
+            let lines: Vec<&str> = text::split_lines(body).collect();
+            lines[bounds(lines.len(), slice)].join("\n")
+        }
+        Unit::Words => {
+            // The text from the first chosen word to the last keeps its
+            // spacing.
+            let words: Vec<Range<usize>> = WORD.finditer(body).map(|word| word.range()).collect();
+            let chosen = &words[bounds(words.len(), slice)];
+            match (chosen.first(), chosen.last()) {
+                (Some(first), Some(last)) => body[first.start..last.end].to_owned(),
+                _ => String::new(),
+            }
+        }
+        Unit::Chars => {
+            let chosen = bounds(text::len(body), slice);
+            let start = text::offset(body, chosen.start);
+            let end = text::offset(body, chosen.end);
+            body[start..end].to_owned()
+        }
+    };
+    let parts: Vec<&str> = [frontmatter.as_deref().unwrap_or_default(), result.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join("\n\n") + "\n"
+}
+
+/// Returns the indices of a sequence of `len` items that `slice` takes, as
+/// a slice of Python's with a step of 1 does: a negative bound counts from
+/// the end, a bound outside the sequence is taken at its nearer end, and a
+/// stop before the start takes nothing.
+fn bounds(len: usize, slice: Slice) -> Range<usize> {
+    let clamp = |bound: i64| -> usize {
+        let len = i64::try_from(len).expect("a sequence in memory should be shorter than i64::MAX");
+        let index = if bound < 0 {
+            (bound + len).max(0)
+        } else {
+            bound.min(len)
+        };
+        usize::try_from(index).expect("a clamped bound should be an index of the sequence")
+    };
+    let start = slice.start.map_or(0, clamp);
+    let stop = slice.stop.map_or(len, clamp);
+    start..stop.max(start)
 }
