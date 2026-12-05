@@ -1951,8 +1951,8 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
 
     A file below a folder whose name opens with a dot is not read, and
     neither is a link. A file with no block gives none, and a file that is
-    no UTF-8 text is counted and gives nothing. The pool of pages is empty
-    unless the run asks for it. The pool of trees puts the wiki's exclude
+    no UTF-8 text is counted and gives nothing. The pools of pages and of
+    roots are empty unless the run asks for them. The pool of trees puts the wiki's exclude
     patterns beside every path below its root, in the order of a walk.
     """
     reference = probe.Probe(
@@ -1974,7 +1974,15 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         ('---\nname: folder\n---\n# folder\n', 'small: folder/_index.md'),
     ]
     assert held[inputs.PAGES] == []
-    counted = {'files': 5, 'unread': 1, 'blocks': 3, 'indexes': 2, 'trees': 10}
+    assert held[inputs.ROOTS] == []
+    counted = {
+        'files': 5,
+        'unread': 1,
+        'blocks': 3,
+        'indexes': 2,
+        'trees': 10,
+        'roots': 0,
+    }
     assert counts == {'small': {**counted, 'pages': 0}}
     every, counts = probe.pools(
         [_wiki(tmp_path / 'again')], reference, work=tmp_path / 'every', pages=True
@@ -2064,6 +2072,62 @@ def test_a_tree_is_put_whole_to_its_function(
     asked = [json.loads(line)['args'] for line in log.read_text().splitlines()]
     runs = [_TREE[start : start + 4] for start in (0, 4, 8)]
     assert asked == [{'patterns': _EXCLUDED, 'paths': run} for run in runs]
+
+
+@_needs_git
+def test_a_walk_is_put_to_every_root_of_its_pool_alone(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+) -> None:
+    """A walk is put to each root of a corpus and of each fixture family, and to no drawn case.
+
+    A corpus gives its root from the root itself, from each folder of the
+    first level and from a folder that is not there, and a family the same
+    from each of its folders. Each case names a root both sides read at one
+    absolute path, a difference names the case's root and folder, and the
+    trees are removed when the run ends.
+    """
+    parameters = {'walk': inputs.PARAMETERS['walk']}
+    work = tmp_path / 'work'
+    root = work / 'corpora' / 'small' / 'wiki'
+    asked = {'name': 'walk', 'args': {'root': f'{root}', 'scope': 'folder'}}
+    log = tmp_path / 'requests.jsonl'
+    second = _engine(
+        tmp_path,
+        engine,
+        named,
+        listed=list(parameters),
+        edits=[(asked, {'returned': []})],
+        log=log,
+    )
+    result = probe.run(
+        reference=engine,
+        engine=second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        parameters=parameters,
+        cases=10,
+        work=work,
+    )
+    assert result.findings == ()
+    (item,) = result.differences
+    assert (item.case.source, item.case.origin) == (probe.CORPUS, 'small: folder')
+    tally = result.report['functions']['walk']['cases']
+    assert tally[probe.GENERATED] == 0
+    requests = [json.loads(line)['args'] for line in log.read_text().splitlines()]
+    assert tally[probe.CORPUS] == len(requests)
+    scopes = {request['scope'] for request in requests if request['root'] == f'{root}'}
+    assert scopes == {'', 'folder', 'no such folder'}
+    families = {
+        pathlib.Path(request['root']).relative_to(work / 'families').parts[0]
+        for request in requests
+        if request['root'] != f'{root}'
+    }
+    assert {'names', 'nested', 'plain'} <= families
+    assert not (work / 'families').exists()
+    assert not (work / 'corpora').exists()
 
 
 @pytest.mark.parametrize(('pages', 'paged'), [(False, 2), (True, 4)])

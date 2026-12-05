@@ -3494,6 +3494,29 @@ turns on something its arguments do not hold shows as a difference.
   names, cut to the length a pattern's subject is where the file holds a
   pattern.
 
+- **Walk.** v1's walk of a wiki's tree stands behind `walk`, which takes `root`,
+  the absolute path of a wiki's root on disk, which both sides are given alike,
+  and `scope`, the folder below it a walk starts from, empty for the root. It
+  returns a list of four: each folder v1's `_walk` reaches, in its order, as its
+  path, whether it holds its index, its folders and its files, as
+  `_find_entries` lists them; each entry of those folders that v1 takes out, as
+  its path, its cause and the pattern that names it or null, the cause the first
+  test of v1's that holds (`index`, `dot`, `link`, `pattern`, `gitignore`); the
+  paths `_gitignore_fence` holds, in the order of their bytes; and the kind of
+  each notice v1 emits, in its order. A path is relative to the root, as v1's
+  walk spells it, and one that is no UTF-8 is the list of its bytes. A walk
+  reads a tree and runs git, so `walk` is put to the cases of its pool alone
+  (`UNDRAWN` of `parity/inputs.py`): `roots`, which every run that compares it
+  fills with the fixture families the file system holds (Fixture Families), each
+  root beside each folder of it and a folder that is not there, and with
+  `--corpora` with each corpus's snapshot, its root beside each folder of the
+  first level. Those trees are removed when the run ends. An engine refuses a
+  tree that holds a name it would manage that is no UTF-8 (D4), which no tree of
+  the pool holds. `page_text` takes `data`, bytes, which each side writes as a
+  page below a wiki's root of its own, and returns the page's text as v1's
+  `_current_text` reads it and whether its bytes hold a carriage return
+  (`_has_crlf`), or v1's `PageDecodeError` with its text.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of
@@ -3576,15 +3599,17 @@ turns on something its arguments do not hold shows as a difference.
   walk that sorts each folder: the wiki's exclude patterns, as its settings list
   them, beside the run. Such a value is a whole case, which gives every
   parameter its argument (`whole`), so each corpus's patterns meet every path of
-  its tree. `--pages` with no `--corpora` exits 2. A kind may cut each value of
-  its pool into the parts its parameter takes, such as the lines of a block or
-  its fields: the parameter is then given every distinct part of the pool once,
-  with the file of the first value that holds it as its origin, and the values a
-  draw changes are the parts of the sample. A file that is no UTF-8 text is
-  counted and gives nothing. The pools are read only when a function of the run
-  has such a parameter. A function with a row that is given no value of a pool
-  is a finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as
-  one that takes no block and no index: a row that states a block as plain text
+  its tree. `roots` holds a wiki's root beside each folder a walk starts from,
+  as the Walk paragraph above states, and keeps the snapshot until the run ends.
+  `--pages` with no `--corpora` exits 2. A kind may cut each value of its pool
+  into the parts its parameter takes, such as the lines of a block or its
+  fields: the parameter is then given every distinct part of the pool once, with
+  the file of the first value that holds it as its origin, and the values a draw
+  changes are the parts of the sample. A file that is no UTF-8 text is counted
+  and gives nothing. The pools are read only when a function of the run has such
+  a parameter. A function with a row that is given no value of a pool is a
+  finding (`unpooled`), unless `UNPOOLED` of `parity/inputs.py` names it as one
+  that takes no block and no index: a row that states a block as plain text
   fails the run and does not pass with no corpus case.
 
 - **Given cases.** `--requests FILE` names a JSON Lines file of requests, each

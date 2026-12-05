@@ -84,6 +84,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
+    use wiki_core::git::Git;
 
     use super::*;
 
@@ -178,6 +179,7 @@ mod tests {
             temp: top.to_path_buf(),
             cwd: Ok(top.to_path_buf()),
             freeze_time: None,
+            git: Git::new([]),
         }
     }
 }

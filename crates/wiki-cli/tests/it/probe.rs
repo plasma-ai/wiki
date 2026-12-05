@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::fs::File;
+use std::os::unix;
 
 use insta::assert_snapshot;
 
@@ -196,6 +197,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"notice","rust":"wiki_core::notice::Notice::row"}
     {"name":"settings","rust":"wiki_core::settings::Settings::validate"}
     {"name":"name_violation","rust":"wiki_core::settings::Settings::name_violation"}
+    {"name":"walk","rust":"wiki_core::walk::Listing<'_>::walk"}
+    {"name":"page_text","rust":"wiki_core::read::current_text"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -1558,6 +1561,45 @@ fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
     let mut command = sandbox.command(&["_probe"]);
     command.stdin(File::open(path)?);
     sandbox.observe(command)
+}
+
+/// Checks that a walk answers as v1's does: the folders it reaches with what
+/// each keeps, the entries it takes out for each cause, the fence and the
+/// notices, from the root, from a folder and from a folder that is not
+/// there; and that a page reads as v1 reads it, or fails with v1's line.
+#[test]
+fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::create_dir_all(root.join("a"))?;
+    fs::create_dir_all(root.join("skip"))?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        r#"{"exclude": {"patterns": ["skip"]}}"#,
+    )?;
+    for page in ["_index.md", "a/p.md", "a-b.md", "skip/q.md"] {
+        fs::write(root.join(page), "")?;
+    }
+    unix::fs::symlink("a/p.md", root.join("link.md"))?;
+    let root = root.to_string_lossy();
+    let walks: Vec<String> = ["", "a", "gone"]
+        .iter()
+        .map(|scope| {
+            format!(r#"{{"name": "walk", "args": {{"root": "{root}", "scope": "{scope}"}}}}"#)
+        })
+        .collect();
+    let mut requests: Vec<&str> = walks.iter().map(String::as_str).collect();
+    requests.push(r#"{"name": "page_text", "args": {"data": [104, 105, 13, 10]}}"#);
+    requests.push(r#"{"name": "page_text", "args": {"data": [104, 255]}}"#);
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[[["",true,["a"],["a-b.md"]],["a",false,[],["a/p.md"]]],[[".wiki","dot",null],["_index.md","index",null],["link.md","link",null],["skip","pattern","skip"]],[],[]]}
+    {"returned":[[["a",false,[],["a/p.md"]]],[],[],[]]}
+    {"returned":[[],[],[],[]]}
+    {"returned":["hi\n",true]}
+    {"raised":"PageDecodeError","text":"page.md: not valid UTF-8 at byte 1; re-save the file as UTF-8"}
+    "#);
+    Ok(())
 }
 
 /// Checks that a glob answers as v1's regex for it does: whether it matches a

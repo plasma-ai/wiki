@@ -35,7 +35,7 @@ import subprocess
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import formatmap, inputs, replay, side, snapshot, tables, tzif
+from . import fixtures, formatmap, inputs, replay, side, snapshot, tables, tzif
 from .classify import Judge
 from .formatmap import Map
 from .inputs import Kind
@@ -150,6 +150,10 @@ _UNSET = 1_000
 _TZDATA = 10_000
 # what prints the folder of the zone files of the `tzdata` package
 _PACKAGED = 'import importlib.resources as r; print(r.files("tzdata") / "zoneinfo")'
+# the folder of a run that holds the fixture families a walk is put to
+_FAMILIES = 'families'
+# the folder below a root that a walk is put to as one that is not there
+_MISSING = 'no such folder'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -776,11 +780,12 @@ def pools(
     *,
     work: pathlib.Path,
     pages: bool = False,
+    roots: bool = False,
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, dict[str, int]]]:
-    """Read the pools of the corpora: blocks, indexes, pages if asked, and trees.
+    """Read the pools of the corpora: blocks, indexes, pages if asked, trees, and roots if asked.
 
     Each corpus is snapshotted and read from the snapshot, which is removed
-    once the pools hold its values. A pool holds a value for every Markdown
+    once the pools hold its values, unless the pool of roots names it. A pool holds a value for every Markdown
     file below the wiki root that is UTF-8 text, outside the folders whose
     names open with a dot: the frontmatter block the reference side cuts
     from the file, where it cuts one, the whole text of an index, and with
@@ -788,13 +793,18 @@ def pools(
     wiki's exclude patterns beside every path below its root, folders and
     links among them, outside the folders git keeps its own data in, in
     runs of :data:`parity.inputs.TREE_RUN` paths, each run a JSON text of
-    ``patterns`` and ``paths``.
+    ``patterns`` and ``paths``. With ``roots`` the pool of roots holds the
+    wiki's root in the snapshot beside the root itself, each folder of the
+    first level below it and a folder that is not there, each a JSON text
+    of ``root`` and ``scope``, and the snapshot is the caller's to remove.
 
     Args:
         corpora: The corpora.
         reference: The probe of the reference side, which cuts the blocks.
         work: New folder for the snapshots.
         pages: Whether the pool of pages holds every file's text; empty
+            where not.
+        roots: Whether the pool of roots holds each wiki's root; empty
             where not.
 
     Returns:
@@ -845,9 +855,14 @@ def pools(
         trees, paths = _trees(corpus, root)
         held[inputs.TREES].extend(trees)
         count[inputs.TREES] = paths
+        if roots:
+            rooted = _roots(corpus.label, root, levels=1)
+            held[inputs.ROOTS].extend(rooted)
+            count[inputs.ROOTS] = len(rooted)
         counts[corpus.label] = count
-    for tree in snapshots.values():
-        shutil.rmtree(tree)
+    if not roots:
+        for tree in snapshots.values():
+            shutil.rmtree(tree)
     return held, counts
 
 
@@ -1041,10 +1056,21 @@ def run(
     )
     findings.update(found)
     pooled = any(kind.pool for kinds in drawn.values() for kind in kinds.values())
+    rooted = any(
+        kind.pool == inputs.ROOTS for kinds in drawn.values() for kind in kinds.values()
+    )
     held: dict[str, list[tuple[str, str]]] = {name: [] for name in inputs.POOLS}
     counts: dict[str, dict[str, int]] = {}
     if corpora and pooled:
-        held, counts = pools(corpora, expecting, work=work / 'corpora', pages=pages)
+        held, counts = pools(
+            corpora, expecting, work=work / 'corpora', pages=pages, roots=rooted
+        )
+    # a function that walks a tree walks each fixture family's whole, from
+    # every folder of it, besides the corpora's
+    if rooted:
+        for family in fixtures.generate(work / _FAMILIES):
+            root = family.checkout / family.root
+            held[inputs.ROOTS].extend(_roots(family.label, root, levels=None))
     charted = [name for name in chosen if name in _charts()]
     charts = tables.read(reference) if charted else {}
     judge = Judge(reference.judge, env=expecting.env) if reference.judge else None
@@ -1115,10 +1141,16 @@ def run(
                 findings.add(Finding('unmatched', name, detail))
         elif name in known:
             seeds = _seeds(recorded.get(name, ()), kinds, held, seed=seed)
+            drawn_count = 0 if name in inputs.UNDRAWN else cases
             stream = itertools.chain(
                 recorded.get(name, ()),
                 _generated(
-                    name, kinds, seeds, count=cases, seed=seed, reference=expecting
+                    name,
+                    kinds,
+                    seeds,
+                    count=drawn_count,
+                    seed=seed,
+                    reference=expecting,
                 ),
                 _pooled(name, kinds, seeds, held, seed=seed, reference=expecting),
                 (case for case in given if case.name == name),
@@ -1208,6 +1240,12 @@ def run(
                 findings.add(Finding('unpooled', name, detail))
     findings.update(expecting.findings)
     findings.update(answering.findings)
+    # the trees a walk read are many and large: the run's result holds what
+    # it found in them
+    if rooted:
+        shutil.rmtree(work / _FAMILIES)
+        if corpora:
+            shutil.rmtree(work / 'corpora')
     report = {
         'seed': seed,
         'drawn': cases,
@@ -1971,6 +2009,41 @@ def _trees(corpus: Corpus, root: pathlib.Path) -> tuple[list[tuple[str, str]], i
         value = json.dumps({'patterns': patterns, 'paths': run})
         values.append((value, f'{corpus.label}: {run[0]}'))
     return values, len(paths)
+
+
+def _roots(
+    label: str, root: pathlib.Path, *, levels: Optional[int]
+) -> list[tuple[str, str]]:
+    """Return the values of the pool of roots at ``root``: its absolute path beside each folder a walk starts from.
+
+    The folders are the root itself, each folder below it that a walk that
+    follows no link and enters no folder whose name opens with a dot
+    reaches, to ``levels`` below the root or to every depth where
+    ``levels`` is ``None``, and a folder that is not there, which a walk
+    reads as absent. A folder whose name is no UTF-8 is left out: a scope
+    is a text a user typed.
+    """
+    absolute = root.absolute()
+    scopes = ['']
+    for folder, folders, _ in os.walk(absolute):
+        below = pathlib.Path(folder).relative_to(absolute)
+        reached = (levels is None) or (len(below.parts) < levels)
+        folders[:] = sorted(
+            name
+            for name in folders
+            if reached
+            and not (name.startswith('.') or os.path.islink(os.path.join(folder, name)))
+        )
+        for name in folders:
+            scope = (below / name).as_posix()
+            if inputs.held(scope):
+                scopes.append(scope)
+    scopes.append(_MISSING)
+    values = []
+    for scope in scopes:
+        value = json.dumps({'root': f'{absolute}', 'scope': scope})
+        values.append((value, f'{label}: {scope or "."}'))
+    return values
 
 
 def _parts(kind: Kind, value: str) -> Sequence[Any]:

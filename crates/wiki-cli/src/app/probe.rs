@@ -29,6 +29,7 @@ mod notice;
 mod pytext;
 mod request;
 mod settings;
+mod walk;
 mod yaml;
 
 /// The key that marks a value JSON has no form for, as the spec states: a
@@ -128,6 +129,9 @@ enum PythonException {
     /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
     /// error.
     JSONDecodeError,
+    /// v1's `PageDecodeError`, which a read of a wiki's file raises for
+    /// bytes that do not decode.
+    PageDecodeError,
 }
 
 impl PythonException {
@@ -139,6 +143,7 @@ impl PythonException {
             Self::UnicodeDecodeError => "UnicodeDecodeError",
             Self::ValueError => "ValueError",
             Self::JSONDecodeError => "JSONDecodeError",
+            Self::PageDecodeError => "PageDecodeError",
         }
     }
 }
@@ -184,7 +189,7 @@ pub(crate) fn run(
             return Ok(CommandOutcome::Success);
         }
         context.check_interrupt()?;
-        let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config) {
+        let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config, context) {
             Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}).to_string(),
             Ok(ProbeOutcome::Written(text)) => format!(r#"{{"returned":{text}}}"#),
             Ok(ProbeOutcome::Raised { exception, text }) => {
@@ -229,6 +234,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(glob::ENTRIES)
         .chain(notice::ENTRIES)
         .chain(settings::ENTRIES)
+        .chain(walk::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints
@@ -244,7 +250,11 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
 
 /// Answers the request one line of stdin holds, for a function or for a
 /// pattern.
-fn answer(line: &[u8], config: &Config) -> Result<ProbeOutcome, InvalidRequestError> {
+fn answer(
+    line: &[u8],
+    config: &Config,
+    context: Context<'_>,
+) -> Result<ProbeOutcome, InvalidRequestError> {
     let request = Request::parse(line)?;
     let function = entries()
         .find(|entry| entry.name == request.name())
@@ -255,7 +265,13 @@ fn answer(line: &[u8], config: &Config) -> Result<ProbeOutcome, InvalidRequestEr
     let answer = function
         .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
-    let mut arguments = request.arguments(&config.tzpath, &config.temp, config.cwd.as_deref().ok());
+    let mut arguments = request.arguments(
+        &config.tzpath,
+        &config.temp,
+        config.cwd.as_deref().ok(),
+        &config.git,
+        context,
+    );
     let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)

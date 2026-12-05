@@ -158,7 +158,7 @@ fn in_wiki(
 
 /// Returns the answer of a settings error: a refusal for input the engine
 /// does not run, and v1's `ValueError` for any other.
-fn failed(error: &CheckSettingsError) -> ProbeOutcome {
+pub(in crate::app::probe) fn failed(error: &CheckSettingsError) -> ProbeOutcome {
     match error {
         CheckSettingsError::UnsupportedPattern(_)
         | CheckSettingsError::UnreadFormat { .. }
