@@ -155,15 +155,14 @@ _FAMILIES = 'families'
 # the folder of a run that holds the walk's own trees
 _TREES = 'trees'
 # the probe's own trees, each the files and links below a wiki's root by
-# path, which no fixture family holds. One has a folder whose index is
-# spelled in another case, which a file system that folds case reads as its
-# index and one that keeps case as a page; v1's commands on it differ under
-# two hash seeds where case folds, so it is no family. The other has the
-# names a typed name resolves among: pages whose names hold a dot, a page
-# beside a folder of its stem, the same leaf in two folders and in one, a
-# link of a page's stem to another folder, to a file and to nothing, a
-# folder an exclude pattern takes out, a folder that opens with a dot, and
-# a wiki declared below the root
+# path, which no fixture family holds: a folder whose index is spelled in
+# another case, which a file system that folds case reads as its index and
+# one that keeps case as a page (v1's commands on it differ under two hash
+# seeds where case folds, so it is no family); and the names a typed name
+# resolves among: pages whose names hold a dot, a page beside a folder of its
+# stem, one leaf in two folders, a link of a page's stem to another folder,
+# to a file and to nothing, a folder an exclude pattern takes out, a folder
+# that opens with a dot, and a wiki declared below the root
 _WALKED: Mapping[str, Mapping[str, Union[bytes, fixtures.Link]]] = {
     'folded': {
         '.wiki/settings.json': b'{}\n',

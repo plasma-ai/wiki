@@ -2163,7 +2163,8 @@ def test_a_name_is_resolved_below_every_root_and_drawn_no_more_than_its_cap(
     assert (result.findings, result.differences) == ((), ())
     tally = result.report['functions']['resolve_path']['cases']
     assert tally[probe.GENERATED] == 3
-    requests = [json.loads(line)['args'] for line in log.read_text().splitlines()]
+    lines = log.read_text(encoding='utf-8').splitlines()
+    requests = [json.loads(line)['args'] for line in lines]
     assert len(requests) == tally[probe.GENERATED] + tally[probe.CORPUS]
     roots = [pathlib.Path(request['root']) for request in requests]
     drawn = roots[: tally[probe.GENERATED]]
