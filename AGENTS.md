@@ -171,6 +171,9 @@ uv run --no-sync python -m parity gate full --corpora <file> --cache <dir> --wor
 # run a command in the Linux container, on a clone of HEAD (needs Docker)
 uv run --no-sync python -m parity container -- <command>
 
+# write a converged wiki of a given size, for timing the engine (never in CI)
+uv run --no-sync python -m parity scale --files <n> [--seed <n>] --work <dir>
+
 # check what a wheel and an sdist built at HEAD keep for whoever installs them
 uvx maturin@1.16.0 sdist --out <dist>
 uvx maturin@1.16.0 build --release --locked --out <dist>
@@ -1662,6 +1665,14 @@ thing each of twelve checks holds; for `sdist` that is the empty build id, with
 a stand-in in the sdist's place. No test builds the sdist or runs `pipx`,
 `upgrade` or `lock`, which fetch pipx, v1's packages and a Rust toolchain: only
 the job's real runs hold those.
+
+`python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
+Fixtures in the spec): a converged wiki of a given count of managed files, drawn
+from a seed with invented text and committed, for timing the Rust engine at
+sizes no corpus reaches. No comparison runs on one, and CI never writes one; a
+timing run writes each size once under the work root and keeps it. The probe's
+`floor`, the walk and the reads of every file a search reads, is the bare cost
+the engine's own work on such a tree is measured against.
 
 `python -m parity container` runs one command in the Linux container
 (`parity/container.py`, `parity/Dockerfile`): the Ubuntu release of the CI

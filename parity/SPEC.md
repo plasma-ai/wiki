@@ -69,6 +69,9 @@ python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 # hold a built wheel and sdist to what the package keeps for whoever installs it
 python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
 
+# write a converged wiki of a given size, for timing an engine
+python -m parity scale --files N [--seed N] --work DIR
+
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
 
@@ -900,6 +903,32 @@ trees; on the other two v1 runs, and the refusal is the second engine's own.
 | `refused-folder`  | a managed folder                            | The same for the page inside it. `update` exits 2 with the codec error where it would write the folder's index, with the pages before it already written.                                                                                                                                                                                                    |
 | `refused-pattern` | a page that only an exclude pattern removes | The pattern is matched against the name as text, and every command runs as on a wiki without the page.                                                                                                                                                                                                                                                       |
 | `refused-file`    | a file of a managed folder that is no page  | `update` exits 0: it names the skip, gives the file no row, and changes no file, because a file that is no page gets no `name`. A second `update --check` finds nothing to do, and `search` runs. `lint` exits 1 on every run with one issue, the invalid name, and no invalid YAML, in a JSON document that holds the byte itself and so is no valid UTF-8. |
+
+## Scale Fixtures
+
+A scale fixture is a converged wiki of tens or hundreds of thousands of managed
+files, which times an engine at sizes no corpus reaches.
+`python -m parity scale --files N --seed S --work DIR` writes one as the
+checkout `DIR/scale-N-S`, whose wiki root is `wiki`; the generator is
+`parity/scale.py`. No run compares on a scale fixture, and CI never writes one:
+it is for timing the Rust engine on the dev machine, under the work root, where
+a fixture is written once and kept.
+
+- **Converged.** The wiki is as the Python engine leaves one: every folder has
+  its index, every index the row of each folder and page in it, sorted by label,
+  and every page its name, desc and stamps. v1's `update --check` finds nothing
+  to do and `lint` nothing to report, which the tests hold at a small size.
+- **Size.** It holds exactly `N` managed files, an index or a page: a folder for
+  about every nine of them (`PER_FOLDER`), the tree grown breadth first with one
+  to six children to a folder, and the pages shared out among the folders by a
+  weight drawn for each.
+- **Text.** Every name and text is drawn from a vocabulary of invented words: a
+  name is one or two words, a desc a short sentence, and a body a heading and
+  two to five paragraphs, three bodies in ten ending with a link to a page of
+  the wiki by its full name. No text comes from a wiki.
+- **Same from one seed.** The same `N` and seed give the same bytes, the same
+  modification time at every path and the same commit on every host, as a
+  fixture family does (Fixture Families), and another seed another tree.
 
 ## Perturbation
 
