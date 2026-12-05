@@ -228,6 +228,13 @@ pub fn lint_wrap_mangles(
     masked: &str,
     suppressed: &BTreeSet<usize>,
 ) -> Vec<Issue> {
+    let dangles = wiki_format::hyphen_dangle_lines(masked);
+    let markers = wiki_format::wrapped_marker_lines(masked, file.text);
+    if dangles.is_empty() && markers.is_empty() {
+        return Vec::new();
+    }
+    // Bound the scope: the desc's lines and the unsuppressed lines below
+    // the block.
     let lines: Vec<&str> = masked.split('\n').collect();
     let mut in_scope = file
         .block
@@ -237,7 +244,7 @@ pub fn lint_wrap_mangles(
     in_scope.extend((block_end + 1..=lines.len()).filter(|line| !suppressed.contains(line)));
     let path = file.path.as_str();
     let mut issues = Vec::new();
-    for line in wiki_format::hyphen_dangle_lines(masked) {
+    for line in dangles {
         if in_scope.contains(&line) && in_scope.contains(&(line + 1)) {
             let text = format!(
                 "{path}: Hyphen dangle (line {line}): the line break splits a hyphenated word; \
@@ -246,7 +253,7 @@ pub fn lint_wrap_mangles(
             issues.push(Issue::new(IssueKind::HyphenDangle, path, text).with("line", line));
         }
     }
-    for line in wiki_format::wrapped_marker_lines(masked, file.text) {
+    for line in markers {
         if in_scope.contains(&line) && in_scope.contains(&(line - 1)) {
             let text = format!(
                 "{path}: Wrapped list marker (line {line}): the line reads as a list item; rejoin \
