@@ -156,7 +156,9 @@ fn target_page(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
 }
 
 /// Returns the argument `root`, resolved as v1 resolves a wiki's root.
-fn root(arguments: &mut Arguments<'_>) -> Result<PathBuf, InvalidRequestError> {
+pub(in crate::app::probe) fn root(
+    arguments: &mut Arguments<'_>,
+) -> Result<PathBuf, InvalidRequestError> {
     let root = arguments.text("root")?;
     let cwd = arguments.cwd().ok_or_else(|| {
         InvalidRequestError::Unbuilt(io::Error::other("the working folder cannot be read"))
@@ -166,7 +168,7 @@ fn root(arguments: &mut Arguments<'_>) -> Result<PathBuf, InvalidRequestError> {
 }
 
 /// Returns the kind of each of `notices`, in their order.
-fn kinds(notices: &[Notice]) -> Vec<&'static str> {
+pub(in crate::app::probe) fn kinds(notices: &[Notice]) -> Vec<&'static str> {
     notices.iter().map(Notice::kind).collect()
 }
 

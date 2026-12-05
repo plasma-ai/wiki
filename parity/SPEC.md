@@ -3598,6 +3598,40 @@ turns on something its arguments do not hold shows as a difference.
   and normal form, so a run on macOS and one on Linux each hold the engine to v1
   on their own host.
 
+- **Link folders.** v1's reading of the folders outside a wiki its links may
+  reach, `links.external`, stands behind four functions, each of which takes
+  `root`, a wiki's root on disk from the pool `roots`. `link_folders` returns
+  the text of the error `_refuse_aliased_link_folders` raises for a folder an
+  alias leads back into the wiki, or null, and each entry
+  `_warn_missing_link_folders` notes as absent, as written; it fails with v1's
+  `ValueError` where the links block fails its check, and takes the roots of its
+  pool alone. `external_target` takes `target`, the text of a link, which it
+  joins onto the root as `lint` does, and returns the folder `_external_folder`
+  finds, spelled from the root; for a target outside the root that no folder
+  holds, the entry `_outside_entry` names; the spelling `_external_spelling`
+  gives; for a target under a folder on this machine, the index
+  `_external_index_target` names; each null where v1 has none; and the kind of
+  each notice, read from the wiki's funnel, which a wiki it judges shares. A
+  wiki the target needs whose settings fail raises v1's `ValueError`.
+  `skip_cause` takes `target`, a row's target as `link_target` draws it, and
+  returns the first cause v1 asks in turn, `link` (`_is_symlink_skipped`),
+  `pattern` with its pattern (`_target_excluded_by`) or `gitignore`
+  (`_target_gitignored`), or null, and the notices' kinds.
+  `canonical_link_target` takes `path`, a page as a walk spells it, and
+  `target`, and returns `_root_relative_form` of the target read from the root,
+  where it lands inside, `_canonical_link_target` of it read from the page's
+  folder, and the notices' kinds. A drawn `target` names a folder the root's
+  settings list, or an entry below one, through the `..` the setting writes,
+  about half the time; else a folder no setting names, beside the root or above
+  it, or an entry below the root, through `./` or the root's own folder now and
+  then; and then may lose or gain `.md`, end in `/`, be spelled from the file
+  system's root, or change as a typed name does. Each draws at most
+  `DRAWN_ON_DISK` cases. The fixture family `links` and the probe's third tree
+  of its own hold their folders: the tree's settings name the probe's second
+  tree, which declares a wiki with an exclude pattern, a folder that is absent,
+  and a link beside the root that leads back into it, the one path of the
+  probe's trees that climbs out of a root.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of

@@ -478,6 +478,22 @@ _TREE_PATH_PARTS = 5
 _ENTRY_ODD = ('', ' ', '\t', '.', './', '..', '../', '/', '//', '/usr', '../outside.md')
 _ENTRY_MISSING = 'no such entry'
 _ENTRY_CHANGES = 2
+# the link texts that name no entry of a tree: blank ones, the root by a dot
+# and by a climb, the file system's root, a NUL and a backslash, which no
+# folder of the settings may hold, and climbs to the file system's root and
+# past it; and the folder no setting names, beside the root and above it
+_LINK_ODD = (
+    '',
+    '.',
+    '..',
+    '../',
+    '/',
+    '//',
+    'a\x00b',
+    '..\\x',
+    '../' * 40 + 'x',
+)
+_LINK_ELSEWHERE = 'elsewhere'
 # the pieces of a drawn glob: its wildcards; classes of fnmatch's form, with
 # `!`, a `]` first, ranges in order and reversed, set operators, a `/`, a `[`
 # with no `]` and the `[^` form v1 refuses; the characters a drawn class
@@ -2765,6 +2781,55 @@ def link_target(generator: random.Random, known: Sequence[Any], root: str) -> st
     return _changed_entry(generator, target, root)
 
 
+def link_text(generator: random.Random, known: Sequence[Any], root: str) -> str:
+    """Draw the target of a link a page writes below the wiki's root ``root``, written beside it.
+
+    About half name a folder the settings of the wiki list in
+    ``links.external``, or an entry below it, spelled through the ``..``
+    the setting writes; some leave the root for a folder no setting names,
+    beside the root or above it; the rest name an entry of the tree below
+    the root, now and then through ``./`` or the root's own folder. Each
+    then may lose or gain ``.md``, end in ``/``, be spelled from the file
+    system's root, or change as a typed name is (:func:`entry_name`). A few
+    name no entry at all.
+    """
+    folders = _link_folders(root)
+    drawn = generator.random()
+    if drawn < 0.05:
+        return generator.choice(_LINK_ODD)
+    if folders and (drawn < 0.5):
+        folder = generator.choice(folders).removesuffix('/')
+        entries = _entries(os.path.normpath(os.path.join(root, folder)))
+        if entries and (generator.random() < 0.85):
+            entry, _ = generator.choice(entries)
+            target = f'{folder}/{entry}'
+        else:
+            target = folder
+    elif drawn < 0.6:
+        climbs = ['..'] * generator.randint(1, 3)
+        target = '/'.join([*climbs, _LINK_ELSEWHERE, 'page'])
+    else:
+        entries = _entries(root)
+        if not entries:
+            return generator.choice(_LINK_ODD)
+        target, _ = generator.choice(entries)
+        if generator.random() < 0.3:
+            above = f'../{os.path.basename(root)}/{target}'
+            target = generator.choice((f'./{target}', above))
+    changed = generator.random()
+    if changed < 0.4:
+        return target.removesuffix('.md')
+    if changed < 0.5:
+        return f'{target}.md'
+    if changed < 0.55:
+        return f'{target}/'
+    if changed < 0.6:
+        return os.path.normpath(os.path.join(root, target))
+    if changed < 0.7:
+        return _changed_entry(generator, target, root)
+    return target
+
+
 def undrawn(generator: random.Random, known: Sequence[Any], *beside: Any) -> Any:
     """Refuse to draw a value of a function :data:`UNDRAWN` names.
 
@@ -3640,6 +3705,9 @@ WIKI_ROOT = Kind(name='wiki root', draw=wiki_root, pool=ROOTS, cut=cut_wiki_root
 ENTRY_NAME = Kind(name='entry name', draw=entry_name, beside='root')
 ENTRY_PATH = Kind(name='entry path', draw=entry_path, beside='root')
 LINK_TARGET = Kind(name='link target', draw=link_target, beside='root')
+#: beside a wiki's root on disk, the target of a link a page writes, which
+#: may leave the root for a folder its settings list in ``links.external``
+LINK_TEXT = Kind(name='link text', draw=link_text, beside='root')
 #: the value of a scalar
 SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
@@ -3895,6 +3963,14 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     'resolve_folder': {'root': WIKI_ROOT, 'name': ENTRY_NAME},
     'path_to_name': {'root': WIKI_ROOT, 'path': ENTRY_PATH},
     'target_page': {'root': WIKI_ROOT, 'target': LINK_TARGET},
+    'link_folders': {'root': WIKI_ROOT},
+    'external_target': {'root': WIKI_ROOT, 'target': LINK_TEXT},
+    'skip_cause': {'root': WIKI_ROOT, 'target': LINK_TARGET},
+    'canonical_link_target': {
+        'root': WIKI_ROOT,
+        'path': ENTRY_PATH,
+        'target': LINK_TEXT,
+    },
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -3979,6 +4055,10 @@ DRAWN_ON_DISK: Mapping[str, int] = {
     'resolve_folder': 2_000,
     'path_to_name': 2_000,
     'target_page': 2_000,
+    'link_folders': 0,
+    'external_target': 2_000,
+    'skip_cause': 2_000,
+    'canonical_link_target': 2_000,
 }
 
 
@@ -5069,6 +5149,25 @@ def _entries(root: str) -> tuple[tuple[str, str], ...]:
             if held(path):
                 entries.append((path, kind))
     return tuple(entries)
+
+
+@functools.cache
+def _link_folders(root: str) -> tuple[str, ...]:
+    """Return the folders the settings of the wiki at ``root`` list in ``links.external``, as written.
+
+    A file that is not there, or does not read as such a list, lists none.
+    """
+    try:
+        with open(
+            os.path.join(root, '.wiki', 'settings.json'), encoding='utf-8'
+        ) as handle:
+            settings = json.load(handle)
+        folders = settings['links']['external']
+    except (OSError, ValueError, KeyError, TypeError):
+        return ()
+    if not isinstance(folders, list):
+        return ()
+    return tuple(folder for folder in folders if isinstance(folder, str))
 
 
 def _changed_entry(generator: random.Random, name: str, root: str) -> str:
