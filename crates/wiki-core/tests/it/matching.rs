@@ -2,7 +2,7 @@
 //! test that changes the tree in the middle of a run, under v1's name less
 //! `test_`, through the stages a run is made of; a page of one very long
 //! line; the order of the lines whatever the thread count; and a run asked
-//! to stop in the middle of a search.
+//! to stop in the middle of a search, between lines or inside one.
 
 use std::env;
 use std::ffi::OsString;
@@ -15,6 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::git::Git;
@@ -224,20 +225,25 @@ fn the_lines_come_in_the_walks_order_on_any_pool() -> TestResult {
     Ok(())
 }
 
-/// Checks that a run asked to stop while it searches a page stops at the
-/// line it has reached, with the interrupt: the page is the one file, so
-/// only a check between its lines sees the flag, which another thread sets
-/// once the search is under way. The whole page takes some seconds to
-/// search in a debug build, and the flag is set well before.
-#[test]
-fn a_run_asked_to_stop_in_the_middle_of_a_search_stops() -> TestResult {
-    let line = format!("{} q!", "a".repeat(40));
-    let body = format!("{line}\n").repeat(MANY_LINES);
+/// Checks that a run asked to stop while it searches a page stops, with the
+/// interrupt, where the page is the one file: at the line it has reached,
+/// and in the middle of one line the backtracking engine would take ages
+/// over, between the rounds of its search. Another thread sets the flag
+/// once the search is under way, well before the page's search would end.
+/// The filter keeps each line, and the backtracking engine tries each way
+/// to split the run of `a` before the lookaround fails.
+#[test_case(" q!", MANY_LINES, r"\w*\w* q(?=c)"; "between lines")]
+#[test_case("", 1, r"(\w+\s?)+(?<!\w)$"; "inside a line")]
+fn a_run_asked_to_stop_in_the_middle_of_a_search_stops(
+    tail: &str,
+    lines: usize,
+    pattern: &str,
+) -> TestResult {
+    let line = format!("{}{tail}", "a".repeat(40));
+    let body = format!("{line}\n").repeat(lines);
     let sandbox = Sandbox::new(&[("long.md", &body)])?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
-    // The filter keeps every line, and on each the backtracking engine
-    // tries each way to split the run of `a` before the lookahead fails.
-    let search = matching::compile(&settings, r"\w*\w* q(?=c)", false)?;
+    let search = matching::compile(&settings, pattern, false)?;
     let files = [RelativePath::new("long.md")?];
     let stop = AtomicBool::new(false);
     let result = thread::scope(|scope| {

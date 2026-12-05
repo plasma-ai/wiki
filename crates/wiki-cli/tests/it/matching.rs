@@ -1,11 +1,14 @@
 //! Tests for the `match` command that v1's tests do not hold: each output
 //! form over the files a search reads and passes by, the fields of a
 //! block, the hint lines and where they stand against an error, the
-//! refusals that differ from v1 (D3), and a search that SIGINT stops. Every
-//! test of v1's also runs against the binary through the parity harness.
+//! refusals that differ from v1 (D3), and a search that a signal stops,
+//! between lines or inside one. Every test of v1's also runs against the
+//! binary through the parity harness.
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
+use std::process::Output;
 use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
@@ -22,6 +25,17 @@ const PATIENCE: Duration = Duration::from_millis(300);
 
 /// The lines of the page SIGINT stops in the middle of.
 const MANY_LINES: usize = 4_000;
+
+/// The number of SIGTERM.
+const SIGTERM: i32 = 15;
+
+/// A pattern the backtracking engine takes time exponential in the length
+/// of a run of `a` to answer no for: the filter keeps the run, and the
+/// engine tries each way to split it before the look-behind fails.
+const ENDLESS: &str = r"(\w+\s?)+(?<!\w)$";
+
+/// A line [`ENDLESS`] would take ages over.
+const ENDLESS_LINE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
 
 /// The pages of the wiki most tests search: a page with a block, a page
 /// that is not UTF-8, a file that is no page with a `---` pair, and one
@@ -228,21 +242,57 @@ fn sigint_in_the_middle_of_a_search_exits_130() -> TestResult {
     // The filter keeps every line, and on each the backtracking engine
     // tries each way to split the run of `a` before the lookahead fails.
     let page = format!("{} q!\n", "a".repeat(40)).repeat(MANY_LINES);
-    let path = wiki(&sandbox, &[("long.md", page.as_bytes())])?
+    let output = search_until(&sandbox, &page, r"\w*\w* q(?=c)", "INT")?;
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    Ok(())
+}
+
+/// Checks that SIGINT in the middle of the search of one line, which the
+/// backtracking engine would take ages over, prints `Interrupted.` and
+/// exits 130, as v1 does: the run stops between the rounds of the line's
+/// search.
+#[test]
+fn sigint_in_the_middle_of_a_long_line_exits_130() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = search_until(&sandbox, ENDLESS_LINE, ENDLESS, "INT")?;
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    Ok(())
+}
+
+/// Checks that SIGTERM in the middle of the search of one line, which the
+/// backtracking engine would take ages over, ends the run by the signal,
+/// with nothing printed.
+#[test]
+fn sigterm_in_the_middle_of_a_long_line_ends_the_run_by_the_signal() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = search_until(&sandbox, ENDLESS_LINE, ENDLESS, "TERM")?;
+    assert_eq!(output.status.signal(), Some(SIGTERM));
+    assert_eq!(String::from_utf8(output.stderr)?, "");
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    Ok(())
+}
+
+/// Runs `match` with `pattern` over a wiki whose one page holds `page`,
+/// sends it the signal `name` once the search is under way, and returns
+/// what the run printed and how it ended, which is long before the search
+/// would end.
+fn search_until(sandbox: &Sandbox, page: &str, pattern: &str, name: &str) -> TestResult<Output> {
+    let path = wiki(sandbox, &[("long.md", page.as_bytes())])?
         .display()
         .to_string();
-    let mut command = sandbox.command(&["match", r"\w*\w* q(?=c)", "--path", &path]);
+    let mut command = sandbox.command(&["match", pattern, "--path", &path]);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let started = Instant::now();
     let child = command.spawn()?;
     thread::sleep(PATIENCE);
-    signal::send(&child, "INT")?;
+    signal::send(&child, name)?;
     let output = child.wait_with_output()?;
-    assert_eq!(output.status.code(), Some(130));
-    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
-    assert_eq!(String::from_utf8(output.stdout)?, "");
     assert!(started.elapsed() < PATIENCE * 10, "{:?}", started.elapsed());
-    Ok(())
+    Ok(output)
 }
 
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an

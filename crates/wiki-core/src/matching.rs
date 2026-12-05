@@ -326,7 +326,8 @@ fn found(
 /// lines as [`match_lines`] does: the body, or the lines of `fields`.
 ///
 /// The run's interrupt is checked before each line, so a long file stops
-/// at the line it has reached.
+/// at the line it has reached, and between the rounds of a long search of
+/// one line, so a line the backtracking engine takes long over stops too.
 fn search_file(
     root: &Path,
     path: &RelativePath,
@@ -350,9 +351,9 @@ fn search_file(
     } else {
         None
     };
-    let found = |line: &str| {
+    let found = |line: &str| -> Result<bool, MatchError> {
         search
-            .try_is_match(line)
+            .try_is_match_checking(line, || context.check_interrupt())?
             .map_err(|error| MatchError::Search {
                 pattern: search.pattern().as_str().to_owned(),
                 path: path.clone(),

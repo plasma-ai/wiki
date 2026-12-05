@@ -1215,10 +1215,13 @@ full-text table, so a binary whose C code does not work leaves none.
   walk's order, each file's notice and failure kept until the files before it
   are taken. `find_lines` is the seam the race test changes the tree at. A line
   ends at `\n` alone, a final one opening none, and the run's interrupt is
-  checked before each line. The command learns from `compile` whether the engine
-  runs the pattern before it prints a hint line: a refusal (D3) prints none,
-  since the one line that refuses the pattern stands for v1's hint lines and its
-  error.
+  checked before each line and between the rounds of a line's search on the
+  backtracking engine: `LineSearch::try_is_match_checking` runs that search with
+  a count of backtracks it gives up past, doubled each round, since one call of
+  the engine cannot be stopped and Python's stops at a signal. The command
+  learns from `compile` whether the engine runs the pattern before it prints a
+  hint line: a refusal (D3) prints none, since the one line that refuses the
+  pattern stands for v1's hint lines and its error.
 - **A path below a root is a `RelativePath`.** `wiki_core::RelativePath` is a
   path as the walk spells it: names joined with `/`, none empty, `.` or `..`,
   empty for the root. The walk takes its scope as one and gives its folders and
