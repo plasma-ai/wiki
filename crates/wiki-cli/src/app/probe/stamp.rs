@@ -10,6 +10,8 @@
 //! `IndexError`.
 
 use std::any;
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 use serde_json::json;
@@ -44,6 +46,11 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         name: "settle_stamps",
         home: || any::type_name_of_val(&stamp::settle_stamps),
         answer: settle_stamps,
+    },
+    ProbeEntry {
+        name: "last_write_stamped",
+        home: || any::type_name_of_val(&stamp::last_write_stamped),
+        answer: last_write_stamped,
     },
 ];
 
@@ -148,5 +155,40 @@ fn settle_stamps(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
     Ok(match stamp::settle_stamps(base, ours, theirs, &policy) {
         Ok((ours, theirs)) => ProbeOutcome::Returned(json!([ours, theirs])),
         Err(StampError::NoKeyLine { .. }) => probe::past_list(),
+    })
+}
+
+/// Answers whether a file whose `updated` stamp is `stamp`, last written
+/// `seconds` and `nanoseconds` after the epoch, was last written by the
+/// write that stamped it, under the request's policy; `None` where the
+/// time, or the stamp's moment with the grace after it, falls outside the
+/// years Python's `datetime` holds, where v1 raises.
+fn last_write_stamped(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let stamp = arguments.text("stamp")?;
+    let seconds = arguments.wide_integer("seconds")?;
+    let nanoseconds = arguments.wide_integer("nanoseconds")?;
+    let fraction = u32::try_from(nanoseconds)
+        .ok()
+        .filter(|&fraction| fraction < 1_000_000_000)
+        .ok_or(InvalidRequestError::WrongType {
+            name: "nanoseconds",
+            expected: "a count of nanoseconds below a second",
+        })?;
+    // NOTE: A time of the system's clock holds 64 bits of seconds either
+    // side of the epoch, and a fraction of a second.
+    let whole = Duration::from_secs(seconds.unsigned_abs());
+    let second = if seconds < 0 {
+        UNIX_EPOCH - whole
+    } else {
+        UNIX_EPOCH + whole
+    };
+    let modified = second + Duration::from_nanos(u64::from(fraction));
+    let policy = match policy(arguments)? {
+        Ok(policy) => policy,
+        Err(outcome) => return Ok(outcome),
+    };
+    Ok(match stamp::last_write_stamped(stamp, modified, &policy) {
+        Ok(stamped) => ProbeOutcome::Returned(json!(stamped)),
+        Err(_) => ProbeOutcome::Returned(Value::Null),
     })
 }

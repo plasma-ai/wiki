@@ -11,7 +11,6 @@
 
 use std::any;
 use std::fs;
-use std::io;
 
 use serde_json::Value;
 use serde_json::json;
@@ -103,12 +102,10 @@ fn plan_page(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
     let folder = tree::fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;
     let outcome = (|| {
         let page = folder.join(path.as_str());
-        if let Some(parent) = page.parent() {
-            fs::create_dir_all(parent).map_err(InvalidRequestError::Unbuilt)?;
-        }
+        fs::create_dir_all(page.parent().unwrap_or(&folder))
+            .map_err(InvalidRequestError::Unbuilt)?;
         fs::write(&page, b"").map_err(InvalidRequestError::Unbuilt)?;
-        let name = name::path_to_name(&folder, &path)
-            .map_err(|error| InvalidRequestError::Unbuilt(io::Error::other(error.to_string())))?;
+        let name = name::entry_name(&folder, &path);
         let planned = match plan::plan_page(&path, &name, text, &now, titles_required) {
             Ok(planned) => planned,
             Err(PlanPageError::NoKeyLine { .. }) => return Ok(probe::past_list()),

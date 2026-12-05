@@ -92,13 +92,6 @@ impl From<RepairError> for PlanPageError {
     }
 }
 
-impl From<ReadFieldError> for PlanPageError {
-    fn from(error: ReadFieldError) -> Self {
-        let ReadFieldError::NoKeyLine(key) = error;
-        Self::NoKeyLine { key }
-    }
-}
-
 /// What stage A hands on of one page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageStage {
@@ -189,6 +182,11 @@ pub fn plan_page(
 /// the wiki at `root`, a resolved path, on the ambient pool, and returns
 /// what each hands on in the walk's order.
 ///
+/// `tree` is the walk after its folders are judged again, as v1 judges
+/// them before its page pass: the stage judges a page, not the folders
+/// above it, so a folder a link has taken the place of since the walk
+/// would lead its reads outside the root.
+///
 /// A page is a file of the walk whose suffix is `.md`. The n-th of them
 /// stands at `Position::Page(n)`, and its answer is the n-th: `None` for a
 /// page that is gone since the walk, or that a link or something other than
@@ -196,8 +194,9 @@ pub fn plan_page(
 /// it. Each page is read once: its text and whether its bytes hold a
 /// carriage return come from the one read, its plan and the scan for merge
 /// conflict markers are made from that text, and the texts a later step
-/// reads are kept ([`Kept::admit`], with whether `listed` holds the page). Each page's notices are kept with its
-/// record, for the pass after the stages to emit in v1's order.
+/// reads are kept ([`Kept::admit`], with whether `listed` holds the page).
+/// Each page's notices are kept with its record, for the pass after the
+/// stages to emit in v1's order.
 ///
 /// # Errors
 ///
@@ -399,7 +398,9 @@ fn finished(
         None => frontmatter.restamp_updated(now)?,
     };
     let written = as_written(&frontmatter, restamped);
-    let title = written.title()?;
+    let title = written
+        .title()
+        .map_err(|ReadFieldError::NoKeyLine(key)| PlanPageError::NoKeyLine { key })?;
     let heading = if title.is_empty() { name } else { &title };
     let content = wiki_format::replace_heading(content, heading);
     let text = wiki_format::render_page(&frontmatter, &content);

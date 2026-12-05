@@ -3720,7 +3720,7 @@ turns on something its arguments do not hold shows as a difference.
   `conflicted` whether `_refuse_conflicted` refuses a plan of one page that
   holds the text.
 
-- **Stamps.** v1's readers of the stamps a block holds stand behind three names,
+- **Stamps.** v1's readers of the stamps a block holds stand behind four names,
   each of which takes `format` and `zone` as a timestamp policy, but
   `updated_stamp`, which takes `text`, a page as `plan_page` takes one, and
   returns the `updated` stamp `_updated_stamp` reads of it. `stamp_instant`
@@ -3736,6 +3736,18 @@ turns on something its arguments do not hold shows as a difference.
   valueless or missing, and now and then a side has no block. A policy's format
   names no directive twice, as the settings check refuses such a format, and its
   zone is drawn as `plan_page`'s or, for `stamp_instant`, as `strftime`'s.
+  `last_write_stamped` takes `stamp`, a file's `updated` stamp, and `seconds`
+  and `nanoseconds`, the time of the file's last write since the epoch, and
+  returns whether `_edited_since_stamp` counts that write as the one that
+  stamped the file: the reference side sets the time on a scratch file and runs
+  the check's own lines on its `st_mtime`, and either side returns null where
+  the time, or the stamp's moment with the grace after it, falls outside the
+  years `datetime` holds, where v1 raises. The stamp is most often one of the
+  instants of a merge's sides written at an offset, and the write falls near
+  that instant, at it, within the grace, past it, or an hour or a day away, now
+  and then moved by the offset, or is drawn beside the zone as an instant is,
+  inside the years a file system holds; its nanoseconds are most often ones a
+  read to the microsecond rounds at an edge.
 
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package

@@ -9,6 +9,7 @@
 
 use std::fs;
 use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -301,6 +302,34 @@ fn the_stage_reports_the_first_failure_in_the_walks_order() -> TestResult {
             assert_eq!(
                 error.to_string(),
                 "c.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"
+            );
+        }
+        other => anyhow::bail!("{other:?} should be the read's failure"),
+    }
+    Ok(())
+}
+
+/// Checks that a page the stage may not read fails it with the error of
+/// the read, named by the page's path, as Python words it.
+#[test]
+fn a_page_that_cannot_be_read_fails_the_stage() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let tree = sandbox.tree(&[("shut.md", b"# A\n")])?;
+    let shut = sandbox.root.join("shut.md");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000))?;
+    let failed = stage_on(
+        1,
+        &sandbox.root,
+        &tree,
+        &Listed::default(),
+        Context::new(&RUNNING),
+    );
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o644))?;
+    match failed? {
+        Err(PlanError::Read(error @ ReadError::Os { .. })) => {
+            assert_eq!(
+                error.to_string(),
+                format!("[Errno 13] Permission denied: '{}'", shut.display())
             );
         }
         other => anyhow::bail!("{other:?} should be the read's failure"),

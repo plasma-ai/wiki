@@ -215,6 +215,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"updated_stamp","rust":"wiki_core::stamp::updated_stamp"}
     {"name":"stamp_instant","rust":"wiki_core::stamp::stamp_instant"}
     {"name":"settle_stamps","rust":"wiki_core::stamp::settle_stamps"}
+    {"name":"last_write_stamped","rust":"wiki_core::stamp::last_write_stamped"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -2244,11 +2245,15 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
 
 /// Checks that the plan of a page answers as v1's does: a bare page adopted
 /// with the title its heading seeds, or a heading of its name, a byte order
-/// mark dropped; a block repaired, its unset title and category removed and
-/// the placeholder title seeded where titles are required; a block that
-/// never closes, that is no mapping or whose keys no writer reaches, kept
-/// as it is written; a block a line of byte order marks opens, which raises
-/// v1's `IndexError`; and a stamp in a format of its own.
+/// mark dropped, where its heading is blank too; a block repaired, its
+/// unset title and category removed and the placeholder title seeded where
+/// titles are required and the block holds none; a block that never closes,
+/// that is no mapping, whose keys no writer reaches or whose repair would
+/// break it, kept as it is written; a block a line of byte order marks
+/// opens, which raises v1's `IndexError`; a repair that drops the mark
+/// before a fence inside the block, so an index reads the block the fence
+/// closes; and a stamp in a format of its own. A zone no folder holds is
+/// refused, and an instant `WIKI_FREEZE_TIME` may not pin is no request.
 #[test]
 fn a_page_plan_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -2262,6 +2267,12 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
         r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\nname: 'a\nb: c\n---\n", "path": "g.md"}}"##,
         r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\n\ufeff\ufeff\ufeff\nname: n\n---\n", "path": "h.md"}}"##,
         r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%d.%m.%Y %H:%M %z", "zone": null, "titles_required": false, "text": "---\ntitle: Mine\n---\n\n# Other\n", "path": "i.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\ntags: [a,\ndesc: d\nk: v]\n---\n", "path": "j.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "#  \n\nBody.\n", "path": "k.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": true, "text": "---\nname: l\ntitle: Mine\n---\n\n# Mine\n", "path": "l.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\nname: x\n\ufeff---\ndesc: d\n---\n", "path": "m.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": "Parity/None", "titles_required": false, "text": "# O\n", "path": "o.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 253402300800, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "# P\n", "path": "p.md"}}"##,
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r##"
     {"returned":["2026-01-02T03:04:05Z","---\nname: notes/a\ntitle: A heading\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# A heading\n\nBody.\n",[["page_adopt","Adopted bare page: notes/a.md (frontmatter added; title: seeded from its H1)"]],[["returned",""],["returned","..."],["returned","..."]]]}
@@ -2273,6 +2284,129 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
     {"returned":["2026-01-02T03:04:05Z","---\nname: g\ndesc: ...\nb: c\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":["02.01.2026 03:04 +0000","---\nname: i\ntitle: Mine\ndesc: ...\ncreated: 02.01.2026 03:04 +0000\nupdated: 02.01.2026 03:04 +0000\n---\n\n# Mine\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\ntags: [a,\ndesc: d\nk: v]\n---\n",[["frontmatter_malformed","Malformed frontmatter (its repair would break the YAML) in j.md"]],[["returned",""],["returned","d"],["returned","d"]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: k\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# k\n\nBody.\n",[["page_adopt","Adopted bare page: k.md (frontmatter added)"]],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: l\ntitle: Mine\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# Mine\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: m\n---\ndesc: d\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned",null],["returned",null]]]}
+    {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
+    {"invalid":"the argument for `instant` is not an instant WIKI_FREEZE_TIME may pin"}
+    "##);
+    Ok(())
+}
+
+/// Checks that the readers of a block's stamps answer as v1's do, each
+/// under CPython 3.14.6 and the same search path: the `updated` stamp of no
+/// text, of a text with no block, of a block and of a field whose key line
+/// holds no colon, which raises v1's `IndexError`; the moment of a stamp
+/// with no offset inside the hour a zone's spring skips and the hour its
+/// autumn repeats, at the offset before each, of a stamp with an offset,
+/// whose zone is the policy's only where it is UTC's, and of a stamp that
+/// does not read; a zone no folder holds, refused, a zone file v1 refuses,
+/// a key `zoneinfo` takes for no zone, and a format v1 does not take; the
+/// stamps a merge settles, where the later by the clock wins across the
+/// hour the spring skips; and whether a file's last write is the stamping
+/// write, across the hour the autumn repeats, to the microsecond with a
+/// fraction carried into the next second, and before the epoch.
+#[test]
+fn a_stamp_reads_back_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let zones = sandbox.work().join("zones");
+    fs::create_dir_all(zones.join("Parity"))?;
+    // A zone of TZif data seven hours west of UTC, and six from the spring
+    // of 2020 to its autumn: the two transitions, the type each leads to,
+    // and the two types.
+    let mut zone = b"TZif".to_vec();
+    zone.extend([0; 16]);
+    for count in [0_u32, 0, 0, 2, 2, 8] {
+        zone.extend(count.to_be_bytes());
+    }
+    for instant in [1_583_658_000_i32, 1_604_217_600] {
+        zone.extend(instant.to_be_bytes());
+    }
+    zone.extend([1, 0]);
+    zone.extend((-25_200_i32).to_be_bytes());
+    zone.extend([0, 0]);
+    zone.extend((-21_600_i32).to_be_bytes());
+    zone.extend(b"\x01\x04MST\x00MDT\x00");
+    fs::write(zones.join("Parity/Shifting"), &zone)?;
+    fs::write(zones.join("Parity/Text"), "no zone")?;
+    let requests = [
+        r##"{"name": "updated_stamp", "args": {"text": null}}"##,
+        r##"{"name": "updated_stamp", "args": {"text": "Text.\n"}}"##,
+        r##"{"name": "updated_stamp", "args": {"text": "---\nname: page\nupdated: u\n---\n"}}"##,
+        r##"{"name": "updated_stamp", "args": {"text": "---\n\ufeff\ufeff\ufeff\nupdated:\n  - a\n---\n"}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2020-03-08T02:30:00", "format": "%Y-%m-%dT%H:%M:%S", "zone": "Parity/Shifting"}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2020-11-01T01:30:00", "format": "%Y-%m-%dT%H:%M:%S", "zone": "Parity/Shifting"}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2026-01-02T03:04:05+0530", "format": "%Y-%m-%dT%H:%M:%S%z", "zone": null}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2026-01-02T03:04:05+0000", "format": "%Y-%m-%dT%H:%M:%S%z", "zone": null}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "yesterday", "format": "%Y-%m-%d", "zone": null}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2026-01-02", "format": "%Y-%m-%d", "zone": "Parity/None"}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2026-01-02", "format": "%Y-%m-%d", "zone": "Parity/Text"}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2026-01-02", "format": "%Y-%m-%d", "zone": "Parity/../Parity/Shifting"}}"##,
+        r##"{"name": "stamp_instant", "args": {"stamp": "2026-01-02", "format": "%j", "zone": null}}"##,
+        r##"{"name": "settle_stamps", "args": {"base": "---\nname: page\nupdated: 2026-01-01T00:00:00Z\n---\n", "ours": "---\nname: page\ncreated: 2026-01-02T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n", "theirs": "---\nname: page\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-02T00:00:00Z\n---\n", "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null}}"##,
+        r##"{"name": "settle_stamps", "args": {"base": "---\nupdated: 2020-03-08T02:30:00\n---\n", "ours": "---\nupdated: 2020-03-08T02:30:00\n---\n", "theirs": "---\nupdated: 2020-03-08T03:10:00\n---\n", "format": "%Y-%m-%dT%H:%M:%S", "zone": "Parity/Shifting"}}"##,
+        r##"{"name": "settle_stamps", "args": {"base": "---\nupdated: 2026-01-01T00:00:00Z\n---\n", "ours": "---\n\ufeff\ufeff\ufeff\nupdated: 2026-01-01T00:00:00Z\n---\n", "theirs": "---\nupdated: 2026-01-02T00:00:00Z\n---\n", "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null}}"##,
+        r##"{"name": "last_write_stamped", "args": {"stamp": "2020-11-01T01:30:00", "seconds": 1604219410, "nanoseconds": 0, "format": "%Y-%m-%dT%H:%M:%S", "zone": "Parity/Shifting"}}"##,
+        r##"{"name": "last_write_stamped", "args": {"stamp": "2020-01-01T07:00:00", "seconds": 1577862059, "nanoseconds": 999999000, "format": "%Y-%m-%dT%H:%M:%S", "zone": null}}"##,
+        r##"{"name": "last_write_stamped", "args": {"stamp": "2020-01-01T07:00:00", "seconds": 1577862059, "nanoseconds": 999999600, "format": "%Y-%m-%dT%H:%M:%S", "zone": null}}"##,
+        r##"{"name": "last_write_stamped", "args": {"stamp": "1969-12-31T23:59:30", "seconds": -2, "nanoseconds": 500000000, "format": "%Y-%m-%dT%H:%M:%S", "zone": null}}"##,
+        r##"{"name": "last_write_stamped", "args": {"stamp": "2020-01-01", "seconds": 1577862000, "nanoseconds": 0, "format": "%Y-%m-%d", "zone": "Parity/None"}}"##,
+        r##"{"name": "last_write_stamped", "args": {"stamp": "2020-01-01", "seconds": 0, "nanoseconds": 1000000000, "format": "%Y-%m-%d", "zone": null}}"##,
+    ];
+    let path = sandbox.work().join("requests");
+    fs::write(&path, requests.join("\n") + "\n")?;
+    let mut command = sandbox.command(&["_probe"]);
+    command.env("PYTHONTZPATH", &zones).stdin(File::open(path)?);
+    assert_snapshot!(sandbox.observe(command)?, @r##"
+    {"returned":null}
+    {"returned":null}
+    {"returned":"u"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":[[2020,3,8,2,30,0],-25200000000,1583659800000000,true]}
+    {"returned":[[2020,11,1,1,30,0],-21600000000,1604215800000000,true]}
+    {"returned":[[2026,1,2,3,4,5],19800000000,1767303245000000,false]}
+    {"returned":[[2026,1,2,3,4,5],0,1767323045000000,true]}
+    {"returned":null}
+    {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
+    {"raised":"ValueError","text":"it holds no TZif data"}
+    {"returned":null}
+    {"invalid":"the argument for `format` is not a format of the directives v1 takes"}
+    {"returned":["---\nname: page\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-02T00:00:00Z\n---\n","---\nname: page\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-02T00:00:00Z\n---\n"]}
+    {"returned":["---\nupdated: 2020-03-08T03:10:00\n---\n","---\nupdated: 2020-03-08T03:10:00\n---\n"]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":true}
+    {"returned":true}
+    {"returned":false}
+    {"returned":true}
+    {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
+    {"invalid":"the argument for `nanoseconds` is not a count of nanoseconds below a second"}
+    "##);
+    Ok(())
+}
+
+/// Checks that the scan of a page for merge conflict markers answers as
+/// v1's does: the lines a marker opens, inside fenced code too, but not a
+/// line of six; whether a page holds a conflict, which a `no-lint` region
+/// hides and fenced code does not; and the pattern a marker line matches.
+#[test]
+fn a_conflict_scan_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "conflict_marker_lines", "args": {"text": "# C\n\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch\n<<<<<<\n```\n<<<<<<<\n```\n"}}"##,
+        r##"{"name": "conflicted", "args": {"text": "# C\n\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch\n"}}"##,
+        r##"{"name": "conflicted", "args": {"text": "# T\n\n<!-- start: no-lint -->\n<<<<<<< HEAD\n<!-- end: no-lint -->\n"}}"##,
+        r##"{"name": "conflicted", "args": {"text": "# T\n\n```\n<<<<<<< HEAD\n```\n"}}"##,
+        r##"{"name": "CONFLICT_MARKER", "args": {"text": "<<<<<<< HEAD"}}"##,
+        r##"{"name": "CONFLICT_MARKER", "args": {"text": "<<<<<<"}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":[3,7,10]}
+    {"returned":true}
+    {"returned":false}
+    {"returned":true}
+    {"returned":{"match":[[[0,8],[0,7],[7,8]],[]]}}
+    {"returned":{"match":null}}
     "##);
     Ok(())
 }

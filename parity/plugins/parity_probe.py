@@ -1246,6 +1246,61 @@ def settle_stamps(
         shutil.rmtree(root)
 
 
+def last_write_stamped(
+    stamp: str,
+    seconds: int,
+    nanoseconds: int,
+    format: str,
+    zone: Optional[str],
+) -> Optional[bool]:
+    """Return whether v1's check of a file edited since its stamp counts the file's last write as the write that stamped it.
+
+    The file is a scratch file whose time of last write is set to
+    ``seconds`` and ``nanoseconds`` since the epoch, and whose ``updated``
+    stamp, on both sides of the check, is ``stamp``. The judgement is the
+    one of ``_edited_since_stamp`` once it has HEAD's text, line for line:
+    the file's ``st_mtime`` read in the zone of the policy of ``format`` in
+    ``zone`` writes the stamp, or falls within ``_STAMP_GRACE`` after the
+    moment ``_stamp_instant`` reads of it. ``zone`` is the key of a
+    ``timestamp.timezone``, or ``None`` for UTC. ``None`` where v1 knows no
+    zone of the key, or where the time, or the stamp's moment with the
+    grace after it, falls outside the years ``datetime`` holds: v1 raises
+    there.
+
+    Raises:
+        ValueError: If v1 finds that the zone file of the key cannot be
+            used, with the reason alone, as ``strftime`` raises it.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    tz = dt.UTC
+    if zone is not None:
+        tz = _zone(zone)
+        if tz is None:
+            return None
+    policy = {'format': format, 'zone': tz}
+    root = tempfile.mkdtemp()
+    try:
+        path = pathlib.Path(root, 'page.md')
+        path.write_bytes(b'')
+        written = seconds * 1_000_000_000 + nanoseconds
+        os.utime(path, ns=(written, written))
+        mtime = path.stat().st_mtime
+        try:
+            modified = dt.datetime.fromtimestamp(mtime, policy['zone'])
+            if modified.strftime(policy['format']) == stamp:
+                return True
+            start = engine._stamp_instant(stamp, policy)
+            grace = engine._STAMP_GRACE
+            return (start is not None) and (start <= modified < start + grace)
+        except (ValueError, OverflowError, OSError):
+            return None
+    finally:
+        shutil.rmtree(root)
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -1319,6 +1374,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'updated_stamp': updated_stamp,
     'stamp_instant': stamp_instant,
     'settle_stamps': settle_stamps,
+    'last_write_stamped': last_write_stamped,
 }
 
 

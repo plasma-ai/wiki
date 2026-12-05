@@ -348,6 +348,19 @@ _MERGE_INSTANTS = (
     1_772_960_400, 1_772_960_400, 1_772_962_200, 1_772_964_000, 1_773_046_800,
     1_772_874_000,
 )  # fmt: skip
+# the seconds of a file's last write a file system holds: from the first
+# second before the epoch that 32 bits of seconds hold to the last second
+# that 64 bits of nanoseconds hold
+_WRITE_FIRST = -2_147_483_648
+_WRITE_LAST = 9_223_372_035
+# how far a file's last write falls from the instant of its stamp, in
+# seconds: at it, within the grace and past it, before it, and an hour or a
+# day away, as a change of the clock or a stamp of the date alone puts it
+_WRITE_SHIFTS = (0, 0, 1, 30, 59, 60, 61, -1, -60, 3600, -3600, 3660, 86_400, -86_400)
+# the fractions of a second of a file's last write, in nanoseconds: none,
+# half of one, and those a read to the microsecond rounds down, half to
+# even, up and up into the next second
+_WRITE_FRACTIONS = (0, 0, 500_000_000, 500, 999_999_499, 999_999_500, 999_999_600)
 # instants far past the years `datetime` holds that 64 bits still hold: the
 # two ends of a signed 64-bit integer and the halfway marks, past which the C
 # library's `gmtime` overflows
@@ -3529,6 +3542,36 @@ def merge_side(generator: random.Random, known: Sequence[Any], format: str) -> s
     return _NEWLINE.join(lines) + '\n\n# Page\n'
 
 
+def written_stamp(generator: random.Random, known: Sequence[Any], format: str) -> str:
+    """Draw the ``updated`` stamp of a file, written in ``format``: one of the instants of a merge's sides written at an offset, or a stamp drawn as one is."""
+    if generator.random() < 0.2:
+        return stamp(generator, (), format)
+    seconds = generator.choice(_MERGE_INSTANTS)
+    offset = dt.timedelta(minutes=generator.choice(_RENDER_OFFSETS))
+    return dt.datetime.fromtimestamp(seconds, tz=dt.timezone(offset)).strftime(format)
+
+
+def write_second(
+    generator: random.Random,
+    known: Sequence[Any],
+    zone: Optional[str] = None,
+) -> int:
+    """Draw the second of a file's last write, beside the key of a zone: one near an instant of a merge's sides, now and then moved by the offset a stamp is written at, or one drawn as an instant is, inside the years a file system holds."""
+    if generator.random() < 0.8:
+        offset = 60 * generator.choice(_RENDER_OFFSETS)
+        moved = generator.choice((0, offset)) + generator.choice(_WRITE_SHIFTS)
+        return generator.choice(_MERGE_INSTANTS) + moved
+    moment = instant(generator, known, zone)
+    return min(max(moment, _WRITE_FIRST), _WRITE_LAST)
+
+
+def write_nanoseconds(generator: random.Random, known: Sequence[Any]) -> int:
+    """Draw the nanoseconds of the second of a file's last write: most often one a read to the microsecond rounds at an edge, else any."""
+    if generator.random() < 0.7:
+        return generator.choice(_WRITE_FRACTIONS)
+    return generator.randrange(1_000_000_000)
+
+
 def file_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
     """Draw the lines of a file, a text split at its newlines: a known one's with a fence or a blank line put in, or a page's."""
     if known and (generator.random() < 0.4):
@@ -3821,6 +3864,12 @@ CONFLICTED_PAGE = Kind(
 #: side of a merge of a page, its stamps drawn beside that format
 POLICY_FORMAT = Kind(name='policy format', draw=policy_format)
 MERGE_SIDE = Kind(name='merge side', draw=merge_side, beside='format')
+#: the ``updated`` stamp of a file, written beside the format; the second of
+#: its last write, near the instant of its stamp or beside the key of a
+#: zone; and the nanoseconds of that second
+WRITTEN_STAMP = Kind(name='written stamp', draw=written_stamp, beside='format')
+WRITE_SECOND = Kind(name='write second', draw=write_second, beside='zone')
+WRITE_NANOSECONDS = Kind(name='write nanoseconds', draw=write_nanoseconds)
 #: the bytes of a zone file, whole or with faults
 ZONE_DATA = Kind(name='zone data', draw=zone_data)
 #: the bytes of a settings file, any or one that holds a naming block, which
@@ -4150,6 +4199,13 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'format': POLICY_FORMAT,
         'zone': PLAN_ZONE,
     },
+    'last_write_stamped': {
+        'stamp': WRITTEN_STAMP,
+        'seconds': WRITE_SECOND,
+        'nanoseconds': WRITE_NANOSECONDS,
+        'format': POLICY_FORMAT,
+        'zone': PLAN_ZONE,
+    },
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -4223,6 +4279,7 @@ UNPOOLED = frozenset({
     'page_text',
     'stamp_instant',
     'settle_stamps',
+    'last_write_stamped',
 })  # fmt: skip
 #: the functions that walk a tree on disk, each put to the cases of its pool
 #: alone: a drawn case would walk a tree the pool walks already, at the cost

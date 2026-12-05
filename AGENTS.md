@@ -1334,11 +1334,13 @@ full-text table, so a binary whose C code does not work leaves none.
   one worker plans it (`plan::plan_page`), scans it for merge conflict markers
   (`wiki_core::conflict`) and reads the three fields its index reads, so
   `Staged` and `ChildFields` are all that outlive the worker but the texts
-  `Kept::admit` keeps. A page's name is `name::entry_name`, which asks the file
-  system as v1's `_path_to_name` does. A field the plan reads or writes has a
-  key of the schema, so no pattern is built for a key a page holds. A key line
-  with no colon ends the plan as `PlanPageError::NoKeyLine`, whose message is
-  Python's `list index out of range`, as v1's `IndexError` ends the command.
+  `Kept::admit` keeps. Its tree is the walk after the folders are judged again:
+  the stage judges a page, not the folders above it. A page's name is
+  `name::entry_name`, which asks the file system as v1's `_path_to_name` does. A
+  field the plan reads or writes has a key of the schema, so no pattern is built
+  for a key a page holds. A key line with no colon ends the plan as
+  `PlanPageError::NoKeyLine`, whose message is Python's
+  `list index out of range`, as v1's `IndexError` ends the command.
 - **The clock is read once, through `wiki_core::clock`.** `clock::now` is v1's
   `_now`, the one read of the wall clock: it takes the instant
   `WIKI_FREEZE_TIME` pins, which the command line judges (`src/app/clock.rs`),
