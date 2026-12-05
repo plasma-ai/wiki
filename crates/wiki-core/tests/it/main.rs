@@ -6,6 +6,7 @@ mod asset;
 mod floor;
 mod git;
 mod glob;
+mod lint;
 mod name;
 mod notice;
 mod parallel;

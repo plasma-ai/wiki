@@ -9,6 +9,7 @@ pub mod exclusion;
 pub mod floor;
 pub mod git;
 pub mod glob;
+pub mod lint;
 pub mod name;
 pub mod notice;
 pub mod parallel;
