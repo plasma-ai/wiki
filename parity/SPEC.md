@@ -956,14 +956,17 @@ edits is what the run compares.
   index has a closed block. Each has its row in the index of its folder, and
   that folder its row in the index above, up to the root: a converged wiki lists
   what it manages, and a file that its settings exclude or that git ignores has
-  no row. The operators that rewrite a block, a body under a kept stamp or a row
-  each take a file that no other of them has taken. Those that add a link to a
-  body or a row to an index draw among all, and their changes add up. A tree
-  that runs short gets new pages and folders, in the form the engine writes
-  under its default settings. Dot folders, symlinks, a wiki declared inside the
-  wiki and names that open with a dash are never drawn, and neither is a folder
-  whose index is a symlink, with its pages. A file is read and written with its
-  line ends and its bytes as they are.
+  no row. An index may still list a symlink, or a page an exclude pattern or git
+  takes out, and a change to that row shows nothing: a row an operator changes
+  or takes out names such a page or folder, or a file that is no symlink. The
+  operators that rewrite a block, a body under a kept stamp or a row each take a
+  file that no other of them has taken. Those that add a link to a body or a row
+  to an index draw among all, and their changes add up. A tree that runs short
+  gets new pages and folders, in the form the engine writes under its default
+  settings. Dot folders, symlinks, a wiki declared inside the wiki and names
+  that open with a dash are never drawn, and neither is a folder whose index is
+  a symlink, with its pages. A file is read and written with its line ends and
+  its bytes as they are.
 - **Writes.** Every file a perturbation writes goes through one function, which
   refuses a path that leads out of the checkout (Snapshots, Links out of a
   clone). The wiki root is checked the same way, before a folder is renamed or
@@ -1064,8 +1067,8 @@ edits is what the run compares.
 | `region-marker`     | adds the end of a region that never started to a body                                                                                                                                                                                                                                                |                          | `region_marker`          |
 | `invalid-page`      | adds a page whose name ends in `[`                                                                                                                                                                                                                                                                   | `name_skip`              | `invalid_page_name`      |
 | `invalid-folder`    | adds a folder whose name ends in `[`, with a page inside                                                                                                                                                                                                                                             | `name_skip`              | `invalid_folder_name`    |
-| `drift-row`         | changes the desc of a row of an index: a row whose page has a desc of its own, which the engine writes over the row's                                                                                                                                                                                | `desc_overwrite`         | `requires_update`        |
-| `drop-row`          | takes a row out of an index: a row whose entry stands, so the engine adds it again                                                                                                                                                                                                                   | `link_add`               | `requires_update`        |
+| `drift-row`         | changes the desc of a row of an index: a row whose page the engine manages and has a desc of its own, which the engine writes over the row's                                                                                                                                                         | `desc_overwrite`         | `requires_update`        |
+| `drop-row`          | takes a row out of an index: a row whose entry stands and the engine manages, so the engine adds it again                                                                                                                                                                                            | `link_add`               | `requires_update`        |
 | `broken-row`        | adds a row for a page that does not exist to an index                                                                                                                                                                                                                                                | `link_prune`             | `broken_link`            |
 | `symlink-row`       | adds a symlink to a page, and a row for it                                                                                                                                                                                                                                                           | `symlink_skip`           | `symlink_link_target`    |
 | `excluded-row`      | adds a page, a row for it, and an exclude pattern that names the page to the wiki's settings, which it makes if absent                                                                                                                                                                               | `exclude_skip`           | `excluded_link_target`   |
