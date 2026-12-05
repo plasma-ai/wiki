@@ -457,6 +457,7 @@ fn draft_index(
     now: &str,
     titles_required: bool,
 ) -> Result<IndexDraft, PlanError> {
+    // Read the index once, and name it.
     let path = index_of(folder);
     let source = read_index(root, &path)?;
     let parsed = source
@@ -477,6 +478,8 @@ fn draft_index(
         name::entry_name(root, folder)
     };
     let conflicted = source.text.as_deref().is_some_and(conflict::is_conflicted);
+    // Keep a block no writer can edit as it is written, repair any other,
+    // and build one where the index is absent.
     let (frontmatter, restamped, links, user_content) = match parsed {
         Some(index) => {
             let Some(read) = index.frontmatter else {
@@ -532,6 +535,8 @@ fn draft_index(
             (fresh, None, Vec::new(), String::new())
         }
     };
+    // Seed the title, and read the heading and the fields the parent's index
+    // reads from the block as a write leaves it.
     let (frontmatter, written) = settled(frontmatter, restamped, now, titles_required);
     let heading = written
         .as_ref()
