@@ -31,7 +31,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 
 use wiki_pytext::codec;
 use wiki_pytext::path;
@@ -307,7 +306,10 @@ impl<'a> Links<'a> {
             }
             deepest = candidate;
         }
-        let mut judged = self.judged.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut judged = self
+            .judged
+            .lock()
+            .expect("judged lock should not be poisoned");
         for folder in deepest.ancestors() {
             context.check_interrupt()?;
             let guest = match judged.get(folder) {
@@ -417,7 +419,10 @@ impl Guest {
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<bool, WalkError> {
-        let mut fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut fence = self
+            .fence
+            .lock()
+            .expect("fence lock should not be poisoned");
         let mut listing = Listing::new(
             self.root.clone(),
             PatternSource::Settings(&self.settings),
