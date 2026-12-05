@@ -117,7 +117,10 @@ reason = "The Rust engine never runs Python."
 status = "approved"
 question = [2, 7]
 check = "test"
-tests = []
+tests = [
+    "wiki-core::it root::a_wiki_with_a_hook_is_refused_and_left_untouched",
+    "wiki-core::it root::only_a_hook_that_exists_refuses_its_wiki",
+]
 
 [D7]
 scope = """

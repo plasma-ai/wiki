@@ -191,15 +191,39 @@ reason = "The test runs `install` over the copy an earlier `install` left. v1 re
 
 # a test calls a function of the CLI in process, and the engine's own tests take its place
 [[route]]
-tests = [
-    "tests/test_cli/test_utils.py::test_resolve_wiki_corroboration_notices",
-    "tests/test_cli/test_utils.py::test_resolve_wiki_root_fallback_nominations",
-    "tests/test_cli/test_utils.py::test_resolve_wiki_root_falls_back_to_declared_subdir",
-    "tests/test_cli/test_utils.py::test_resolve_wiki_root_prefers_declared_marker",
-    "tests/test_cli/test_utils.py::test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir",
-    "tests/test_cli/test_utils.py::test_resolver_refuses_ambiguous_root",
-]
+tests = ["tests/test_cli/test_utils.py::test_resolve_wiki_corroboration_notices"]
 to = "rust"
+target = "crates/wiki-core/tests/it/root.rs::resolve_wiki_corroboration_notices"
+reason = "The test calls the function that finds a wiki's root from a path or from the working directory, in process. A command finds the root the same way, and the tests of a second engine run commands from each of those places."
+
+[[route]]
+tests = ["tests/test_cli/test_utils.py::test_resolve_wiki_root_fallback_nominations"]
+to = "rust"
+target = "crates/wiki-core/tests/it/root.rs::resolve_wiki_root_fallback_nominations"
+reason = "The test calls the function that finds a wiki's root from a path or from the working directory, in process. A command finds the root the same way, and the tests of a second engine run commands from each of those places."
+
+[[route]]
+tests = ["tests/test_cli/test_utils.py::test_resolve_wiki_root_falls_back_to_declared_subdir"]
+to = "rust"
+target = "crates/wiki-core/tests/it/root.rs::resolve_wiki_root_falls_back_to_declared_subdir"
+reason = "The test calls the function that finds a wiki's root from a path or from the working directory, in process. A command finds the root the same way, and the tests of a second engine run commands from each of those places."
+
+[[route]]
+tests = ["tests/test_cli/test_utils.py::test_resolve_wiki_root_prefers_declared_marker"]
+to = "rust"
+target = "crates/wiki-core/tests/it/root.rs::resolve_wiki_root_prefers_declared_marker"
+reason = "The test calls the function that finds a wiki's root from a path or from the working directory, in process. A command finds the root the same way, and the tests of a second engine run commands from each of those places."
+
+[[route]]
+tests = ["tests/test_cli/test_utils.py::test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir"]
+to = "rust"
+target = "crates/wiki-core/tests/it/root.rs::resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir"
+reason = "The test calls the function that finds a wiki's root from a path or from the working directory, in process. A command finds the root the same way, and the tests of a second engine run commands from each of those places."
+
+[[route]]
+tests = ["tests/test_cli/test_utils.py::test_resolver_refuses_ambiguous_root"]
+to = "rust"
+target = "crates/wiki-core/tests/it/root.rs::resolver_refuses_ambiguous_root"
 reason = "The test calls the function that finds a wiki's root from a path or from the working directory, in process. A command finds the root the same way, and the tests of a second engine run commands from each of those places."
 
 [[route]]
