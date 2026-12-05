@@ -94,8 +94,9 @@ args = ["--help", "install"]
 exit = 0
 
 # the parser's order: a help or the version option before an option v1
-# refuses, and a first `--` before help or the version, which registry entry
-# D2 excuses; beside each, a shape that keeps v1's answer
+# refuses, an `h` before the letter v1 refuses in a short cluster, and a first
+# `--` before help or the version, which registry entry D2 excuses; beside
+# each, a shape that keeps v1's answer
 [[case]]
 args = ["--help", "--bogus"]
 exit = 2
@@ -113,6 +114,18 @@ args = ["--help", "install", "--bogus"]
 exit = 0
 
 [[case]]
+args = ["-hx"]
+exit = 2
+
+[[case]]
+args = ["-hh"]
+exit = 0
+
+[[case]]
+args = ["-xh"]
+exit = 2
+
+[[case]]
 args = ["--", "--version"]
 exit = 0
 
@@ -122,6 +135,10 @@ exit = 0
 
 [[case]]
 args = ["--", "-h"]
+exit = 0
+
+[[case]]
+args = ["--", "-hh"]
 exit = 0
 
 [[case]]
@@ -171,11 +188,31 @@ args = ["install", "--bogus", "--help"]
 exit = 2
 
 [[case]]
+args = ["install", "-hp"]
+exit = 2
+
+[[case]]
+args = ["install", "-h=x"]
+exit = 2
+
+[[case]]
+args = ["install", "-xh"]
+exit = 2
+
+[[case]]
 args = ["install", "extra", "--help"]
 exit = 0
 
 [[case]]
 args = ["install", "--help", "extra"]
+exit = 0
+
+[[case]]
+args = ["install", "--project", "extra", "--help"]
+exit = 0
+
+[[case]]
+args = ["install", "-", "--help"]
 exit = 0
 
 [[case]]

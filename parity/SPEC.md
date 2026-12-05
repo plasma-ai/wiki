@@ -1408,11 +1408,11 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                       |
-| ----- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                    |
-| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help` or `-h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty. The exit code: one of the three shapes of the parser's order, below.                         |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field. |
+| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                         |
+| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                      |
+| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help`, `-h` or a short cluster with `h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty. The exit code: one of the three shapes of the parser's order, below. |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field.   |
 
 - **D1, prefixes.** A text may follow four prefixes.
   `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
@@ -1433,8 +1433,9 @@ harness did not choose: D1, D2 and D3.
   argument, compiled with the flag `i` under `--ignore-case`. The pattern of the
   settings file is its `naming.pattern`.
 - **D2, usage errors.** v1 prints `Usage:`, a `Try '... --help' for help.` line,
-  an empty line and `Error: <message>`. Two messages of its parser come with no
-  frame, the `Error: ` line alone: `Option '<option>' requires an argument.` (or
+  an empty line and `Error: <message>`; a command with no help option (`_merge`)
+  has no `Try` line. Two messages of its parser come with no frame, the
+  `Error: ` line alone: `Option '<option>' requires an argument.` (or
   `requires <n> arguments.`) and `Option '<option>' does not take a value.` A
   message that opens with `Invalid value: ` was raised by wiki's own code: the
   other side's stderr, without its empty lines and the lines that open with
@@ -1447,7 +1448,9 @@ harness did not choose: D1, D2 and D3.
 - **D2, the parser's order.** v1's parser reads a whole command line before it
   acts on `--help`, `-h` or `--version`, and checks for arguments a command does
   not take after that. A second engine's parser acts on each argument as it
-  reaches it. In the three shapes below the two answer differently, and the
+  reaches it. A help option here is `--help`, `-h`, or a short cluster (one `-`
+  and letters, `-hx`) that holds `h`: both parsers read a cluster one letter at
+  a time. In the three shapes below the two answer differently, and the
   classifier excuses the exit code and both streams there, and nothing else. A
   `--` that is not first ends the arguments the first two shapes read. Every
   other command line keeps v1's answer: an unknown option before a help option,
@@ -1457,15 +1460,18 @@ harness did not choose: D1, D2 and D3.
   whose message names an option it refuses: `No such option: <option>`, or
   `Option '<option>' does not take a value.` A help option, or `--version`
   before any command, stands before the argument that spells that option (alone
-  or as `<option>=<value>`), and no command stands between the two. The other
-  side exits 0 with an empty stderr and prints the page, or for `--version` one
-  line.
+  or as `<option>=<value>`), and no command stands between the two; or, where v1
+  refuses one letter `-<c>` of a short cluster, an `h` stands before `<c>` in
+  that cluster. The other side exits 0 with an empty stderr and prints the page,
+  or for `--version` one line.
 - **D2, an argument too many first.** v1 exits 0 with an empty stderr and prints
   the help page of the command the first argument names. Between the command and
-  its first help option stand only arguments that are no option, more of them
-  than the usage line of that page names; a usage line that names `...` takes
-  any number. The other side exits 2 with an empty stdout and something on
-  stderr.
+  its first help option stand only arguments that are no option and flags that
+  page lists under `Options:` (a name with no metavar), and the arguments are
+  more than the usage line of that page names; a usage line that names `...`
+  takes any number. A lone `-` is an argument; any other option might take the
+  next argument as its value, so the shape does not hold. The other side exits 2
+  with an empty stdout and something on stderr.
 - **D2, a `--` first.** The first argument is `--`, and v1 exits 0 with an empty
   stderr: it prints a help page that a help option behind the `--` asks for, or
   the version, one line, where `--version` is the next argument. The other side
@@ -1632,38 +1638,41 @@ arguments, so one corpus proves them.
 - **Stand-in.** An edit whose expression matches nothing fails the stand-in: a
   stand-in that prints the real side's words would prove nothing.
 
-| Fixture                                  | Entry | Tree        | Command                                     | The stand-in                             | Must show as                             |
-| ---------------------------------------- | ----- | ----------- | ------------------------------------------- | ---------------------------------------- | ---------------------------------------- |
-| `pattern text`                           | D1    | `snapshot`  | `match (`                                   | prints another text after the pattern    | registered                               |
-| `query text`                             | D1    | `snapshot`  | `search '"' --raw`                          | prints another text after the query      | registered                               |
-| `settings text`                          | D1    | `malformed` | `lint`                                      | prints another text after the prefix     | registered                               |
-| `changed prefix`                         | D1    | `malformed` | `update --check`                            | changes the wiki-written prefix          | `stderr`                                 |
-| `naming text`                            | D1    | `pattern`   | `lint`                                      | prints another text after the prefix     | registered                               |
-| `parser message`                         | D2    | `snapshot`  | `lint` with an unknown option               | prints the usage error in another layout | registered                               |
-| `parameter message`                      | D2    | `snapshot`  | `search --limit 0`                          | keeps the message line in another layout | registered                               |
-| `changed parameter message`              | D2    | `snapshot`  | `map --depth -1`                            | changes the message line                 | `stderr`                                 |
-| `help page`                              | D2    | `snapshot`  | `lint --help`                               | prints another page                      | registered                               |
-| `help before an unknown option`          | D2    | `snapshot`  | `--help --parity`, from the root            | prints a help page                       | registered                               |
-| `version before an unknown option`       | D2    | `snapshot`  | `--version --parity`, from the root         | prints a version                         | registered                               |
-| `command help before an unknown option`  | D2    | `snapshot`  | `install --help --parity`, from the root    | prints a help page                       | registered                               |
-| `help before a flag given a value`       | D2    | `snapshot`  | `install --help --project=x`, from the root | prints a help page                       | registered                               |
-| `short help before a flag given a value` | D2    | `snapshot`  | `install -h --link=1`, from the root        | prints a help page                       | registered                               |
-| `unknown option before help`             | D2    | `snapshot`  | `install --parity --help`, from the root    | prints a help page                       | `stdout`, `stderr`, `exit`, `unexpected` |
-| `extra argument before help`             | D2    | `snapshot`  | `install extra --help`, from the root       | refuses the argument                     | registered                               |
-| `help before an extra argument`          | D2    | `snapshot`  | `install --help extra`, from the root       | refuses the argument                     | `stdout`, `stderr`, `exit`, `unexpected` |
-| `separator before command help`          | D2    | `snapshot`  | `-- install --help`, from the root          | refuses the command                      | registered                               |
-| `separator before the version`           | D2    | `snapshot`  | `-- --version`, from the root               | refuses the option                       | registered                               |
-| `separator before a command`             | D2    | `snapshot`  | `-- lint`, from the root                    | refuses the command                      | `stdout`, `stderr`, `exit`, `unexpected` |
-| `regex construct`                        | D3    | `snapshot`  | `match` with a possessive `*+`              | refuses                                  | registered                               |
-| `supported construct`                    | D3    | `snapshot`  | `match` with a greedy `+`                   | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `regex nesting`                          | D3    | `snapshot`  | `match` with groups 21 deep                 | refuses                                  | registered                               |
-| `supported nesting`                      | D3    | `snapshot`  | `match` with groups 20 deep                 | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `named character`                        | D3    | `snapshot`  | `match` with `\N{...}`                      | refuses                                  | registered                               |
-| `commented name`                         | D3    | `snapshot`  | `match` with `(?#\N{...})`                  | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `rejected name`                          | D3    | `snapshot`  | `match '[\N{EM DASH}--]'`                   | refuses                                  | registered                               |
-| `rejected pattern`                       | D3    | `snapshot`  | `match '[a--]('`                            | refuses                                  | `stderr`                                 |
-| `named zone`                             | D3    | `zone`      | `lint`                                      | refuses in a line that names the field   | registered                               |
-| `unnamed field`                          | D3    | `zone`      | `map`                                       | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
+| Fixture                                    | Entry | Tree        | Command                                         | The stand-in                             | Must show as                             |
+| ------------------------------------------ | ----- | ----------- | ----------------------------------------------- | ---------------------------------------- | ---------------------------------------- |
+| `pattern text`                             | D1    | `snapshot`  | `match (`                                       | prints another text after the pattern    | registered                               |
+| `query text`                               | D1    | `snapshot`  | `search '"' --raw`                              | prints another text after the query      | registered                               |
+| `settings text`                            | D1    | `malformed` | `lint`                                          | prints another text after the prefix     | registered                               |
+| `changed prefix`                           | D1    | `malformed` | `update --check`                                | changes the wiki-written prefix          | `stderr`                                 |
+| `naming text`                              | D1    | `pattern`   | `lint`                                          | prints another text after the prefix     | registered                               |
+| `parser message`                           | D2    | `snapshot`  | `lint` with an unknown option                   | prints the usage error in another layout | registered                               |
+| `parameter message`                        | D2    | `snapshot`  | `search --limit 0`                              | keeps the message line in another layout | registered                               |
+| `changed parameter message`                | D2    | `snapshot`  | `map --depth -1`                                | changes the message line                 | `stderr`                                 |
+| `help page`                                | D2    | `snapshot`  | `lint --help`                                   | prints another page                      | registered                               |
+| `help before an unknown option`            | D2    | `snapshot`  | `--help --parity`, from the root                | prints a help page                       | registered                               |
+| `version before an unknown option`         | D2    | `snapshot`  | `--version --parity`, from the root             | prints a version                         | registered                               |
+| `command help before an unknown option`    | D2    | `snapshot`  | `install --help --parity`, from the root        | prints a help page                       | registered                               |
+| `help before a flag given a value`         | D2    | `snapshot`  | `install --help --project=x`, from the root     | prints a help page                       | registered                               |
+| `short help before a flag given a value`   | D2    | `snapshot`  | `install -h --link=1`, from the root            | prints a help page                       | registered                               |
+| `unknown option before help`               | D2    | `snapshot`  | `install --parity --help`, from the root        | prints a help page                       | `stdout`, `stderr`, `exit`, `unexpected` |
+| `extra argument before help`               | D2    | `snapshot`  | `install extra --help`, from the root           | refuses the argument                     | registered                               |
+| `help before an extra argument`            | D2    | `snapshot`  | `install --help extra`, from the root           | refuses the argument                     | `stdout`, `stderr`, `exit`, `unexpected` |
+| `help before the letter a cluster refuses` | D2    | `snapshot`  | `install -hp`, from the root                    | prints a help page                       | registered                               |
+| `flag before an extra argument`            | D2    | `snapshot`  | `install --project extra --help`, from the root | refuses the argument                     | registered                               |
+| `lone dash before help`                    | D2    | `snapshot`  | `install - --help`, from the root               | refuses the argument                     | registered                               |
+| `separator before command help`            | D2    | `snapshot`  | `-- install --help`, from the root              | refuses the command                      | registered                               |
+| `separator before the version`             | D2    | `snapshot`  | `-- --version`, from the root                   | refuses the option                       | registered                               |
+| `separator before a command`               | D2    | `snapshot`  | `-- lint`, from the root                        | refuses the command                      | `stdout`, `stderr`, `exit`, `unexpected` |
+| `regex construct`                          | D3    | `snapshot`  | `match` with a possessive `*+`                  | refuses                                  | registered                               |
+| `supported construct`                      | D3    | `snapshot`  | `match` with a greedy `+`                       | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `regex nesting`                            | D3    | `snapshot`  | `match` with groups 21 deep                     | refuses                                  | registered                               |
+| `supported nesting`                        | D3    | `snapshot`  | `match` with groups 20 deep                     | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `named character`                          | D3    | `snapshot`  | `match` with `\N{...}`                          | refuses                                  | registered                               |
+| `commented name`                           | D3    | `snapshot`  | `match` with `(?#\N{...})`                      | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `rejected name`                            | D3    | `snapshot`  | `match '[\N{EM DASH}--]'`                       | refuses                                  | registered                               |
+| `rejected pattern`                         | D3    | `snapshot`  | `match '[a--]('`                                | refuses                                  | `stderr`                                 |
+| `named zone`                               | D3    | `zone`      | `lint`                                          | refuses in a line that names the field   | registered                               |
+| `unnamed field`                            | D3    | `zone`      | `map`                                           | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 
 | Tree        | Sets in the settings file                  |
 | ----------- | ------------------------------------------ |

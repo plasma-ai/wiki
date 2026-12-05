@@ -36,9 +36,10 @@ _QUERY = re.compile(
     rb'^Error: Invalid FTS5 query (?:\'(?:[^\'\\\n]|\\.)*\'|"(?:[^"\\\n]|\\.)*"): ',
     re.MULTILINE,
 )
-# a usage error as v1 prints it, and the message of one wiki's own code raises
+# a usage error as v1 prints it, with no `Try` line for a command that has no
+# help option, and the message of one wiki's own code raises
 _USAGE = re.compile(
-    rb"\AUsage: [^\n]*\nTry '[^\n]*' for help\.\n\nError: (?P<message>.*)\n\Z",
+    rb"\AUsage: [^\n]*\n(?:Try '[^\n]*' for help\.\n)?\nError: (?P<message>.*)\n\Z",
     re.DOTALL,
 )
 _PARAMETER = b'Invalid value: '
@@ -64,6 +65,12 @@ _REFUSED_OPTION = re.compile(
 # the first line of a command's help page as v1 prints it: the command, and
 # the metavar of each argument it takes
 _USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.*)')
+# the heading of a help page's options, an option line under it that names a
+# flag (its names, with no metavar before the gap to its help text), and what
+# parts the names of one option
+_OPTIONS = b'\nOptions:\n'
+_FLAG_LINE = re.compile(rb'^  (?P<names>-\S*(?:(?:, | / )-\S*)*)(?:  |$)', re.MULTILINE)
+_FLAG_NAMES = re.compile(rb', | / ')
 # a refusal: one error line
 _REFUSAL = re.compile(rb'\AError: [^\n]+\n\Z')
 # the options of `match` that take a value
@@ -183,7 +190,7 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
     if 'exit' in command.aspects:
         return _reordered(command)
     if command.aspects == {'stdout'}:
-        asked = any(option in command.args for option in _HELP)
+        asked = any(_asks(arg) for arg in command.args)
         shown = asked and (first.code == second.code == 0)
         return shown and first.stdout.startswith(b'Usage: ') and bool(second.stdout)
     if (command.aspects != {'stderr'}) or not (first.code == second.code == 2):
@@ -532,17 +539,18 @@ def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
     if refused is None:
         return False
     option = (refused['unknown'] or refused['flag']).decode('utf-8', 'surrogateescape')
-    # the argument that spells the refused option, alone or with its value
+    # the argument that spells the refused option: alone, with its value, or
+    # as a letter of a short cluster behind the `h` that asks for help
     spelled = [
         index
         for index, arg in enumerate(head)
-        if (arg == option) or arg.startswith(f'{option}=')
+        if (arg == option) or arg.startswith(f'{option}=') or _clustered(arg, option)
     ]
     # the version is the root's option: no command stands before it
     asked = [
         index
         for index, arg in enumerate(head)
-        if (arg in _HELP) or ((arg == _VERSION) and not _commanded(head[:index]))
+        if _asks(arg) or ((arg == _VERSION) and not _commanded(head[:index]))
     ]
     if (not spelled) or (not asked) or (asked[0] > spelled[0]):
         return False
@@ -558,17 +566,21 @@ def _extra(head: Sequence[str], page: bytes) -> bool:
 
     The arguments it takes are those the usage line of v1's help page
     ``page`` names; one that takes any number takes no argument too many.
+    The flags the page lists take no value, so they are no arguments; any
+    other option might take the next argument as its value.
     """
     usage = _USAGE_LINE.match(page)
     if (usage is None) or (not head):
         return False
     if usage['command'] != head[0].encode('utf-8', 'surrogateescape'):
         return False
-    asked = [index for index, arg in enumerate(head) if arg in _HELP]
+    asked = [index for index, arg in enumerate(head) if _asks(arg)]
     if not asked:
         return False
-    given = head[1 : asked[0]]
-    if any(arg.startswith('-') for arg in given):
+    flags = _flags(page)
+    given = [arg for arg in head[1 : asked[0]] if arg not in flags]
+    # a lone `-` is an argument, standing for a standard stream
+    if any(arg.startswith('-') and (arg != '-') for arg in given):
         return False
     taken = usage['taken'].split()
     if any(name.endswith(b'...') for name in taken):
@@ -587,8 +599,43 @@ def _separated(rest: Sequence[str], shown: bytes) -> bool:
     if list(rest[:1]) == [_VERSION]:
         return _one_line(shown)
     head = rest[: rest.index(_END)] if _END in rest else rest
-    asked = any(arg in _HELP for arg in head)
+    asked = any(_asks(arg) for arg in head)
     return asked and shown.startswith(b'Usage: ')
+
+
+def _asks(arg: str) -> bool:
+    """Return whether ``arg`` asks for a help page.
+
+    A short cluster that holds ``h`` asks for it too: v1's parser reads the
+    cluster one letter at a time, and a second engine's prints the page as
+    it reaches the ``h``.
+    """
+    if arg in _HELP:
+        return True
+    short = arg.startswith('-') and not arg.startswith(_END)
+    return short and ('h' in arg)
+
+
+def _clustered(arg: str, option: str) -> bool:
+    """Return whether the short cluster ``arg`` holds ``h`` before ``option``.
+
+    v1 names a letter of a cluster it refuses as a short option, ``-<letter>``.
+    """
+    if (len(option) != 2) or (option == _END) or not _asks(arg):
+        return False
+    cut = arg.find(option[1], 1)
+    return (cut > 0) and ('h' in arg[1:cut])
+
+
+def _flags(page: bytes) -> frozenset[str]:
+    """Return the names of the flags v1's help page ``page`` lists under its options."""
+    options = page.partition(_OPTIONS)[2]
+    names = [
+        name
+        for line in _FLAG_LINE.finditer(options)
+        for name in _FLAG_NAMES.split(line['names'])
+    ]
+    return frozenset(name.decode('utf-8', 'surrogateescape') for name in names)
 
 
 def _commanded(args: Sequence[str]) -> bool:

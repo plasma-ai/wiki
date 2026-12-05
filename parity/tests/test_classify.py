@@ -70,6 +70,12 @@ _ROOT_UNKNOWN = (
     b'Error: No such option: --parity\n'
 )
 _PAGE = b'Usage: wiki install [OPTIONS]\n\n  Install.\n'
+# the help page of `install` with its options: a flag, an option that takes a
+# value, and the help option
+_FLAGGED = (
+    b'Usage: wiki install [OPTIONS]\n\n  Install.\n\nOptions:\n'
+    b'  --project   In the project.\n  --path <str>  Root.\n  -h, --help  Help.\n'
+)
 _UNKNOWN = (
     b"Usage: wiki install [OPTIONS]\nTry 'wiki install -h' for help.\n\n"
     b'Error: No such option: --parity (Possible options: --project)\n'
@@ -79,6 +85,13 @@ _MISSING = (
     b"Usage: wiki install [OPTIONS]\nTry 'wiki install -h' for help.\n\n"
     b"Error: Missing argument 'NAME'.\n"
 )
+# v1's refusal of a letter of a short cluster, and the usage error of a command
+# that has no help option, with no `Try` line
+_CLUSTERED = (
+    b"Usage: wiki install [OPTIONS]\nTry 'wiki install -h' for help.\n\n"
+    b'Error: No such option: -x\n'
+)
+_BARE = b"Usage: wiki _merge [OPTIONS] BASE\n\nError: Missing argument 'BASE'.\n"
 _UNEXPECTED = b"error: unexpected argument 'extra' found\n"
 # a settings file whose `timestamp.timezone` is outside the supported set
 _ZONE = b'{"timestamp": {"timezone": "Parity/Other"}}'
@@ -621,6 +634,14 @@ def _record(
             'D2',
         ),
         (
+            ('_merge',),
+            None,
+            (b'', _BARE, 2),
+            (b'', b"error: the argument '<BASE>' is required\n", 2),
+            (),
+            'D2',
+        ),
+        (
             ('read', 'page'),
             None,
             (b'', b'Error: No wiki found.\n', 2),
@@ -663,6 +684,22 @@ def _record(
             (b'page\n', b'', 0),
             (),
             'D2',
+        ),
+        (
+            ('install', '--project', '-hx'),
+            None,
+            (b'', _CLUSTERED, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '-xh'),
+            None,
+            (b'', _CLUSTERED, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
         ),
         (
             ('--version', '--parity'),
@@ -778,6 +815,30 @@ def _record(
             None,
         ),
         (
+            ('install', '--project', 'extra', '-hh'),
+            None,
+            (_FLAGGED, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '--path', 'extra', '--help'),
+            None,
+            (_FLAGGED, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('install', '-', '--help'),
+            None,
+            (_FLAGGED, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
             ('install', '--help', 'extra'),
             None,
             (_PAGE, b'', 0),
@@ -806,6 +867,14 @@ def _record(
             ('--', '--version'),
             None,
             (b'1.0\n', b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('--', '-hh'),
+            None,
+            (_ROOT_PAGE, b'', 0),
             (b'', _UNEXPECTED, 2),
             (),
             'D2',
@@ -869,6 +938,7 @@ def _record(
         'parser message',
         'parser message with no words',
         'parser message with no frame',
+        'parser message with no help option',
         'error of a command with no frame',
         'help page',
         'page without help',
@@ -882,6 +952,8 @@ def _record(
         'help page as an error with no words',
         'help before an unknown option',
         'short help before a flag given a value',
+        'help before the letter a cluster refuses',
+        'letter a cluster refuses before help',
         'version before an unknown option',
         'version in two lines',
         'unknown option before help',
@@ -895,11 +967,15 @@ def _record(
         'argument past the optional one',
         'argument the command takes',
         'root page',
-        'option among the arguments',
+        'option the page does not list among the arguments',
+        'flag among the arguments',
+        'option with a value among the arguments',
+        'lone dash as an argument',
         'help before an argument too many',
         'refused argument that printed',
         'separator before command help',
         'separator before the version',
+        'separator before a short cluster',
         'separator before a command',
         'help behind a second separator',
     ],
@@ -930,9 +1006,11 @@ def test_classifier_excuses_only_its_own_frame(
     shown, and a help page as the usage error of a command line that holds
     a command. Where the parsers read in another order, a page or a
     version stands for v1's usage error only behind a help or the version
-    option that comes first at the refused option's level, a refusal for
-    v1's help page only past the arguments its usage line names, and a
-    refusal of a first ``--`` only where v1 printed a page or the version.
+    option that comes first at the refused option's level, or an ``h``
+    that comes first in the refused letter's cluster; a refusal for v1's
+    help page only past the arguments its usage line names, beside the
+    flags its page lists and before any other option; and a refusal of a
+    first ``--`` only where v1 printed a page or the version.
     Every neighbor stays a difference. The pattern of a ``match``
     command is found as the command line finds it.
     """
