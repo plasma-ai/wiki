@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil;
+use jiff::tz::AmbiguousOffset;
 use jiff::tz::Offset;
 
 use crate::re::CompileError;
@@ -181,6 +182,40 @@ impl DateTime {
             }
         }
         Ok(text)
+    }
+
+    /// Returns the datetime in the zone `tz`, its date and time of day as
+    /// they are, as `replace(tzinfo=tz)` gives it with its `fold` left at
+    /// 0: a time a change of the clock skips or repeats takes the offset in
+    /// force before the change.
+    #[must_use]
+    pub fn replace_tzinfo(&self, tz: &TzInfo) -> Self {
+        let offset = match tz.zone().to_ambiguous_timestamp(self.civil).offset() {
+            AmbiguousOffset::Unambiguous { offset }
+            | AmbiguousOffset::Gap { before: offset, .. }
+            | AmbiguousOffset::Fold { before: offset, .. } => offset,
+        };
+        Self {
+            civil: self.civil,
+            offset: Some(UtcOffset(i64::from(offset.seconds()) * MICROSECONDS)),
+        }
+    }
+
+    /// Returns the date and the time of day in microseconds since midnight
+    /// of 1970-01-01 on the datetime's own clock, offset aside: what Python
+    /// compares of two datetimes that share a `tzinfo`, or are both naive.
+    pub fn naive_micros(&self) -> i64 {
+        let epoch = civil::date(1970, 1, 1).at(0, 0, 0, 0);
+        let micros = self.civil.duration_since(epoch).as_micros();
+        i64::try_from(micros).expect("the years 1 to 9999 should hold in 64 bits of microseconds")
+    }
+
+    /// Returns the instant an aware datetime stands for, in microseconds
+    /// since the epoch, or `None` for a naive one: what Python compares of
+    /// two aware datetimes whose `tzinfo` differ.
+    pub fn timestamp_micros(&self) -> Option<i64> {
+        self.offset
+            .map(|offset| self.naive_micros() - offset.microseconds())
     }
 
     /// Returns the year, from 1 to 9999.
