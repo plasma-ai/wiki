@@ -1,0 +1,269 @@
+//! The checks of a run that plans a sweep of the tree, `update` whether it
+//! writes or checks and `lint`: the refusals of a wiki the sweep would run on
+//! defaults for, v1's `_refuse_legacy_layout` and `_refuse_lost_settings`,
+//! and the note of each indexed path this machine's git ignores, v1's
+//! `_warn_untrackable_rows`.
+//!
+//! The commands that only read, `read`, `search`, `match` and `map`, make
+//! none of these checks, so a wiki either refusal stops stays readable.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+
+use wiki_pytext::path;
+
+use crate::child::RunChildError;
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::git;
+use crate::git::Git;
+use crate::notice::Notice;
+use crate::settings::SETTINGS;
+use crate::walk::Tree;
+
+/// The settings file of a wiki of the legacy layout, which no run reads.
+const LEGACY_SETTINGS: &str = "_config/settings.json";
+
+/// The index of every folder of a wiki.
+const INDEX: &str = "_index.md";
+
+/// The arguments of the first probe of the untrackable check: the patterns
+/// of every ignore file, the user's own excludes file among them, for each
+/// path on stdin, each NUL-separated.
+const PATTERNS_PROBE: [&str; 5] = [
+    "--no-optional-locks",
+    "check-ignore",
+    "-z",
+    "--stdin",
+    "--no-index",
+];
+
+/// The arguments of the second probe of the untrackable check: the first
+/// probe's hits, judged against git's index, so a tracked file is no hit,
+/// each with the pattern that matches it.
+const INDEX_PROBE: [&str; 5] = ["--no-optional-locks", "check-ignore", "-z", "-v", "--stdin"];
+
+/// The failure of a check of a run that plans a sweep, in v1's words.
+#[derive(Debug, thiserror::Error)]
+pub enum SweepError {
+    /// The wiki holds the settings file of the legacy layout, which no run
+    /// reads: a sweep would run on defaults and index the legacy folder as
+    /// content.
+    #[error(
+        "Legacy wiki layout. Please perform the following migration:\n  (1) move \
+        `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  (2) run `wiki \
+        config`\n  (3) run `wiki update`"
+    )]
+    LegacyLayout,
+    /// The settings file is missing and git still holds it: a sweep would
+    /// run on defaults and adopt every page its exclude patterns kept out.
+    #[error(
+        "{SETTINGS} is missing, but git still holds it. Restore it from git and rerun: \
+        the file is recreated with default settings only when git does not hold it."
+    )]
+    LostSettings,
+    /// git is found but cannot be run, or a pipe to it fails.
+    #[error(transparent)]
+    Git(RunChildError),
+    /// The run was asked to stop.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<RunChildError> for SweepError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Git(error),
+        }
+    }
+}
+
+/// Refuses a sweep of the wiki at `root` where it holds the settings file
+/// of the legacy layout, as v1's `_refuse_legacy_layout` does.
+///
+/// # Errors
+///
+/// Returns [`SweepError::LegacyLayout`] where that file is a file, or a link
+/// to one.
+pub fn refuse_legacy_layout(root: &Path) -> Result<(), SweepError> {
+    if fs::metadata(root.join(LEGACY_SETTINGS)).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(SweepError::LegacyLayout);
+    }
+    Ok(())
+}
+
+/// Refuses a sweep of the wiki at `root` whose settings file is missing
+/// while git holds it, as v1's `_refuse_lost_settings` does: lost, not left
+/// out. A missing file git does not hold is one a writing run restores.
+///
+/// Only a path that holds nothing is a missing file, and git is asked about
+/// nothing else: a file that cannot be reached for another reason is the
+/// settings check's to report.
+///
+/// # Errors
+///
+/// Returns [`SweepError::LostSettings`] where git holds the missing file, and
+/// the errors of [`settings_in_git`].
+pub fn refuse_lost_settings(
+    git: &Git,
+    root: &Path,
+    context: Context<'_>,
+) -> Result<(), SweepError> {
+    match fs::metadata(root.join(SETTINGS)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if settings_in_git(git, root, context)? {
+                return Err(SweepError::LostSettings);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Returns whether git holds the settings file of the wiki at `root`, as
+/// v1's `_settings_in_git` does: whether HEAD's tree or the index names the
+/// path, at any merge stage, whatever a sparse checkout or a flag of the
+/// index leaves out of the working tree. No blob is read. False outside a
+/// repository and where git gives no answer.
+///
+/// # Errors
+///
+/// Returns [`RunChildError`] where git is found but cannot be started, where
+/// a pipe fails, or where `context` asks the run to stop.
+pub fn settings_in_git(
+    git: &Git,
+    root: &Path,
+    context: Context<'_>,
+) -> Result<bool, RunChildError> {
+    if !git::in_repository(git, root) {
+        return Ok(false);
+    }
+    // git runs in a folder that exists: the root, or the nearest folder
+    // above a root the working tree lacks too.
+    let mut folder = root;
+    while !fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) {
+        let Some(parent) = folder.parent() else {
+            break;
+        };
+        folder = parent;
+    }
+    let settings = root.join(SETTINGS);
+    let relative = settings.strip_prefix(folder).unwrap_or(&settings);
+    // The path goes as a literal `./<path>`, so no name of a folder reads as
+    // pathspec magic or as a glob that matches a sibling.
+    let mut pathspec = b"./".to_vec();
+    pathspec.extend_from_slice(relative.as_os_str().as_bytes());
+    let pathspec = OsStr::from_bytes(&pathspec);
+    let listing = |with_tree: bool| {
+        let mut args = vec![
+            OsStr::new("--no-optional-locks"),
+            OsStr::new("--literal-pathspecs"),
+            OsStr::new("ls-files"),
+            OsStr::new("-z"),
+        ];
+        if with_tree {
+            args.push(OsStr::new("--with-tree=HEAD"));
+        }
+        args.extend([OsStr::new("--"), pathspec]);
+        git.run(folder, &args, None, context)
+    };
+    let mut finished = listing(true)?;
+    // A repository without a commit has no tree to lay over the index, and
+    // git refuses the listing: the index answers alone.
+    if finished
+        .as_ref()
+        .is_some_and(|finished| !finished.status.success())
+    {
+        finished = listing(false)?;
+    }
+    Ok(finished.is_some_and(|finished| finished.status.success() && !finished.stdout.is_empty()))
+}
+
+/// Returns a `path_untrackable` notice for each path the walk `tree` of the
+/// wiki at `root` indexes that this machine's git ignores, as v1's
+/// `_warn_untrackable_rows` does: each folder's index, whether it exists or
+/// not, and every file the walk keeps.
+///
+/// The fence reads the repository's own patterns alone, so every clone
+/// indexes alike, but a pattern of the user's own excludes file still keeps
+/// a file out of their commits: its row would ship where the file cannot.
+/// A first probe reads the patterns alone and keeps the hits; a second asks
+/// git's index about the hits, so a tracked file is no hit, and names the
+/// pattern of each. A probe that fails ends the check with no notice. A hit
+/// whose last pattern is a negation is a file git takes back, so it draws
+/// none. The caller runs the check inside a repository alone.
+///
+/// # Errors
+///
+/// Returns [`RunChildError`] where git is found but cannot be started, where
+/// a pipe fails, or where `context` asks the run to stop.
+pub fn untrackable_rows(
+    git: &Git,
+    root: &Path,
+    tree: &Tree,
+    context: Context<'_>,
+) -> Result<Vec<Notice>, RunChildError> {
+    // Each path goes as `./<path>`, as the fence's do, so a name that opens
+    // with `:` never reads as pathspec magic.
+    let mut payload = Vec::new();
+    for folder in &tree.folders {
+        let index = if folder.path.is_root() {
+            INDEX.to_owned()
+        } else {
+            format!("{}/{INDEX}", folder.path)
+        };
+        let files = folder.files.iter().map(|file| file.as_str());
+        for path in [index.as_str()].into_iter().chain(files) {
+            payload.extend_from_slice(b"./");
+            payload.extend_from_slice(path.as_bytes());
+            payload.push(0);
+        }
+    }
+    if payload.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The probe against the index reads the whole index once per path, so
+    // the probe of the patterns alone narrows the paths first, and git
+    // writes its hits back in the framing of its input.
+    let Some(hits) = git
+        .run(root, &PATTERNS_PROBE, Some(payload), context)?
+        .filter(|finished| finished.status.success())
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(judged) = git
+        .run(root, &INDEX_PROBE, Some(hits.stdout), context)?
+        .filter(|finished| matches!(finished.status.code(), Some(0 | 1)))
+    else {
+        return Ok(Vec::new());
+    };
+    // `-v -z` frames each hit as its source, its line, its pattern and its
+    // path, and an empty field is dropped before the fields are counted off.
+    let fields: Vec<&[u8]> = judged
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|field| !field.is_empty())
+        .collect();
+    let mut notices = Vec::new();
+    for &[source, line, pattern, path] in fields.as_chunks::<4>().0 {
+        if pattern.starts_with(b"!") {
+            continue;
+        }
+        let path = path.strip_prefix(b"./").unwrap_or(path);
+        notices.push(Notice::PathUntrackable {
+            path: path::py_display(Path::new(OsStr::from_bytes(path))),
+            source: path::py_display(Path::new(OsStr::from_bytes(source))),
+            line: String::from_utf8_lossy(line)
+                .parse()
+                .expect("git should number the line of a pattern in decimal"),
+            pattern: String::from_utf8_lossy(pattern).into_owned(),
+        });
+    }
+    Ok(notices)
+}

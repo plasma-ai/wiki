@@ -281,6 +281,11 @@ impl<'a> Listing<'a> {
         &self.root
     }
 
+    /// Returns how the run runs git.
+    pub(crate) fn git(&self) -> &'a Git {
+        self.git
+    }
+
     /// Returns the fence, where git has been asked for it, for a later
     /// listing of the same wiki to share.
     pub(crate) fn drawn_fence(&self) -> Option<Arc<HashSet<Vec<u8>>>> {
