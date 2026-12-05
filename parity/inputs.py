@@ -2388,7 +2388,7 @@ def glob(generator: random.Random, known: Sequence[Any]) -> str:
 
 
 def root_path(generator: random.Random, known: Sequence[Any], pattern: str) -> str:
-    """Draw a root-relative path a glob is matched against, written beside the glob ``pattern``.
+    """Draw a root-relative path, written beside the glob ``pattern``.
 
     Most are drawn to match it (:func:`_filled`); the rest are folder names
     alone. Either may take a folder below it, and either may open or end
@@ -2409,10 +2409,10 @@ def root_path(generator: random.Random, known: Sequence[Any], pattern: str) -> s
 
 
 def globs(generator: random.Random, known: Sequence[Any]) -> list[str]:
-    """Draw a wiki's exclude patterns: globs, and globs that hold no wildcard, now and then one listed twice.
+    """Draw a wiki's exclude patterns, now and then one listed twice.
 
-    Now and then the patterns are some of those a corpus lists, where the
-    run reads one.
+    They are globs, and globs that hold no wildcard. Now and then they are
+    some of those a corpus lists, where the run reads one.
     """
     lists = [held for held in known if held]
     if lists and (generator.random() < 0.2):
@@ -2434,9 +2434,11 @@ def globs(generator: random.Random, known: Sequence[Any]) -> list[str]:
 
 
 def root_paths(
-    generator: random.Random, known: Sequence[Any], patterns: list[str]
+    generator: random.Random,
+    known: Sequence[Any],
+    patterns: list[str],
 ) -> list[str]:
-    """Draw the root-relative paths of a tree, written beside a wiki's exclude patterns ``patterns``.
+    """Draw the paths of a tree, written beside the exclude patterns ``patterns``.
 
     Each is spelled as a walk spells a path: no part is empty, ``.`` or
     ``..``. Most are drawn to match one of the patterns (:func:`_filled`);
@@ -2462,7 +2464,7 @@ def root_paths(
 
 
 def cut_tree(value: str) -> list[dict[str, Any]]:
-    """Return the one case a value of :data:`TREES` gives: its ``patterns`` and its ``paths``."""
+    """Return the case a value of :data:`TREES` gives: its patterns and paths."""
     return [json.loads(value)]
 
 

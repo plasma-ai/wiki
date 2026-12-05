@@ -584,7 +584,7 @@ def yaml_constructs(value: str) -> Optional[str]:
 
 #: Python's own behavior, under the names a second engine's probe answers
 def exclusion_verdict(patterns: list[str], paths: list[str]) -> list[Optional[str]]:
-    """Return the pattern of ``patterns`` that v1 names as excluding each path of ``paths``, or ``None``.
+    """Return the pattern v1 names as excluding each path of ``paths``, or ``None``.
 
     ``patterns`` are a wiki's ``exclude.patterns`` in their order, and each
     path is relative to the wiki's root, as v1's walk spells it. v1's
@@ -840,9 +840,10 @@ def _functions(path: pathlib.Path) -> dict[str, Callable[..., Any]]:
 
     A function of :data:`LOADED` is given its loader, one of :data:`BYTED`
     its bytes, and one of :data:`MATCHED` answers whether the regex it
-    writes matches, where the file gives the function. A writer of :data:`CHECKED` is checked where the file
-    gives it and the check, and the repair of :data:`REPAIRED` is planned
-    where the file gives it and every function of :data:`_PLANNED`.
+    writes matches, where the file gives the function. A writer of
+    :data:`CHECKED` is checked where the file gives it and the check, and
+    the repair of :data:`REPAIRED` is planned where the file gives it and
+    every function of :data:`_PLANNED`.
 
     Raises:
         ValueError: If the file at ``path`` gives a name of :data:`OWN`, of
@@ -921,7 +922,7 @@ def _byted(function: Callable[..., Any], parameter: str) -> Callable[..., Any]:
 
 
 def _matched(function: Callable[..., str], parameter: str) -> Callable[..., bool]:
-    """Return ``function`` as whether the regex it writes matches the text of ``parameter``.
+    """Return whether the regex ``function`` writes matches the text of ``parameter``.
 
     The function returned has the parameters of ``function`` and then
     ``parameter``, and answers whether ``re.match`` finds the regex at the
@@ -934,17 +935,15 @@ def _matched(function: Callable[..., str], parameter: str) -> Callable[..., bool
     @functools.wraps(function)
     def matched(*args: Any, **kwargs: Any) -> bool:
         bound = stated.bind(*args, **kwargs)
-        given = {
-            name: value for name, value in bound.arguments.items() if name != parameter
-        }
+        given = dict(bound.arguments)
+        text = given.pop(parameter)
         inner = inspect.BoundArguments(signature, given)  # type: ignore[arg-type]
         regex = function(*inner.args, **inner.kwargs)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', FutureWarning)
-            return re.match(regex, bound.arguments[parameter]) is not None
+            return re.match(regex, text) is not None
 
-    # NOTE: the signature set here is the one `inspect` reads, ahead of the
-    #   wrapped function's
+    # NOTE: `inspect` reads the signature set here ahead of the wrapped one
     matched.__signature__ = stated  # type: ignore[attr-defined]
     return matched
 

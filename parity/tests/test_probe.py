@@ -1830,7 +1830,7 @@ _TREE = [
 
 
 def _wiki(tmp_path: pathlib.Path) -> runner.Corpus:
-    """Return a corpus of five Markdown files, three of them with a block, and two exclude patterns."""
+    """Return a corpus of five Markdown files, three of them with a block."""
     root = tmp_path / 'checkout' / 'wiki'
     (root / 'folder').mkdir(parents=True)
     (root / '.wiki').mkdir()
@@ -1870,9 +1870,8 @@ def test_pools_hold_every_block_and_every_index_and_every_page_if_asked(
         counterparts=probe.counterparts(named),
     )
     held, counts = probe.pools([_wiki(tmp_path)], reference, work=tmp_path / 'corpora')
-    assert held[inputs.TREES] == [
-        (json.dumps({'patterns': _EXCLUDED, 'paths': _TREE}), 'small: .wiki')
-    ]
+    tree = json.dumps({'patterns': _EXCLUDED, 'paths': _TREE})
+    assert held[inputs.TREES] == [(tree, 'small: .wiki')]
     assert held[inputs.BLOCKS] == [
         ('---\nname: wiki\n---', 'small: _index.md'),
         ('---\nname: page\n---', 'small: page.md'),
@@ -1949,7 +1948,7 @@ def test_a_tree_is_put_whole_to_its_function(
     named: formatmap.Map,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A value of the pool of trees is a whole case: the wiki's exclude patterns beside a run of its paths.
+    """A value of the pool of trees is a whole case: exclude patterns beside paths.
 
     Each run is put to the function once, with both arguments from the
     pool, so every path of the tree meets the patterns its wiki lists.
@@ -1971,10 +1970,8 @@ def test_a_tree_is_put_whole_to_its_function(
     assert (result.findings, result.differences) == ((), ())
     assert result.report['functions']['exclusion_verdict']['cases'][probe.CORPUS] == 3
     asked = [json.loads(line)['args'] for line in log.read_text().splitlines()]
-    assert asked == [
-        {'patterns': _EXCLUDED, 'paths': _TREE[start : start + 4]}
-        for start in (0, 4, 8)
-    ]
+    runs = [_TREE[start : start + 4] for start in (0, 4, 8)]
+    assert asked == [{'patterns': _EXCLUDED, 'paths': run} for run in runs]
 
 
 @pytest.mark.parametrize(('pages', 'paged'), [(False, 2), (True, 4)])

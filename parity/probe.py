@@ -769,7 +769,7 @@ def pools(
     work: pathlib.Path,
     pages: bool = False,
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[str, dict[str, int]]]:
-    """Read the pools of the corpora: every block and every index, every page if asked, and every tree.
+    """Read the pools of the corpora: blocks, indexes, pages if asked, and trees.
 
     Each corpus is snapshotted and read from the snapshot, which is removed
     once the pools hold its values. A pool holds a value for every Markdown
@@ -1860,12 +1860,12 @@ def _joined(
 
 
 def _trees(corpus: Corpus, root: pathlib.Path) -> tuple[list[tuple[str, str]], int]:
-    """Return the values of the pool of trees that the wiki at ``root`` gives, with where each comes from, and how many paths they hold.
+    """Return the values of the pool of trees at ``root``, and how many paths they hold.
 
-    Each is a JSON text of the wiki's exclude patterns, as its settings list
-    them, and a run of the paths below ``root``, relative to it, in the order
-    of a walk that sorts each folder and does not enter a folder git keeps
-    its own data in.
+    Each value is a JSON text, with where it comes from: the wiki's exclude
+    patterns, as its settings list them, and a run of the paths below
+    ``root``, relative to it, in the order of a walk that sorts each folder
+    and does not enter a folder git keeps its own data in.
 
     Raises:
         ValueError: If the settings give exclude patterns that are no list
@@ -1877,12 +1877,10 @@ def _trees(corpus: Corpus, root: pathlib.Path) -> tuple[list[tuple[str, str]], i
     if settings.is_file():
         stated = json.loads(settings.read_text(encoding='utf-8'))
         patterns = stated.get('exclude', {}).get('patterns', [])
-    if not (
-        isinstance(patterns, list) and all(isinstance(item, str) for item in patterns)
-    ):
-        raise ValueError(
-            f'Corpus {corpus.label!r} gives exclude patterns that are no list of texts.'
-        )
+    listed = isinstance(patterns, list)
+    if not (listed and all(isinstance(item, str) for item in patterns)):
+        message = f'Corpus {corpus.label!r} lists exclude patterns that are no texts.'
+        raise ValueError(message)
     paths = []
     for folder, folders, names in os.walk(root):
         folders[:] = sorted(name for name in folders if name != '.git')
