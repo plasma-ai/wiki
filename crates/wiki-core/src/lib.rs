@@ -6,6 +6,7 @@ pub mod asset;
 pub mod child;
 mod context;
 pub mod exclusion;
+pub mod filesystem;
 pub mod floor;
 pub mod git;
 pub mod glob;

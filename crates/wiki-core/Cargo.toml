@@ -13,6 +13,7 @@ workspace = true
 include_dir.workspace = true
 rayon.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
+tempfile.workspace = true
 thiserror.workspace = true
 wiki-format.workspace = true
 wiki-pytext.workspace = true
@@ -20,5 +21,4 @@ wiki-pytext.workspace = true
 [dev-dependencies]
 anyhow.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 test-case.workspace = true

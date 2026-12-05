@@ -284,15 +284,34 @@ tests = [
     "tests/test_util/test_dict.py::test_merge_copies_by_default",
     "tests/test_util/test_dict.py::test_merge_inplace_mutates_and_returns_data",
     "tests/test_util/test_dict.py::test_merge_recurses_into_dicts_and_replaces_other_values",
-    "tests/test_util/test_filesystem.py::test_write_atomic_failure_discards_temp",
-    "tests/test_util/test_filesystem.py::test_write_atomic_preserves_mode",
-    "tests/test_util/test_filesystem.py::test_write_atomic_unencodable_discards_temp",
-    "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
-    "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
     "wiki/util/dict.py::wiki.util.dict.merge",
 ]
 to = "rust"
-reason = "The test calls a helper of v1 in process: the merge of two JSON objects, or the atomic write of a file. A second engine has its own helper for each, with its own tests."
+reason = "The test calls a helper of v1 in process: the merge of two JSON objects. A second engine has its own helper, with its own tests."
+
+[[route]]
+tests = [
+    "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
+    "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
+]
+to = "rust"
+target = "crates/wiki-core/tests/it/filesystem.rs::write_atomic_writes_the_bytes_as_given"
+reason = "The test calls v1's atomic write of a file in process. The engine's test holds its own writer to the same bytes."
+
+[[route]]
+tests = ["tests/test_util/test_filesystem.py::test_write_atomic_preserves_mode"]
+to = "rust"
+target = "crates/wiki-core/tests/it/filesystem.rs::write_atomic_preserves_mode"
+reason = "The test calls v1's atomic write of a file in process. The engine's test holds its own writer to the same mode."
+
+[[route]]
+tests = [
+    "tests/test_util/test_filesystem.py::test_write_atomic_failure_discards_temp",
+    "tests/test_util/test_filesystem.py::test_write_atomic_unencodable_discards_temp",
+]
+to = "rust"
+target = "crates/wiki-core/tests/it/filesystem.rs::a_write_that_fails_leaves_no_temp_file"
+reason = "The test makes v1's atomic write fail in process, through a function it patches or text it cannot encode. The engine's test makes its own writer fail at its rename and after its temporary file is written."
 
 [[route]]
 tests = ["tests/test_util/test_git.py::test_optional_lock_setting_reaches_git"]

@@ -97,7 +97,7 @@ mod tests {
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves its temporary folder as the engine does"
+        reason = "the test resolves its temporary folder as the engine does, and writes the files of its tree"
     )]
     fn resolution_keeps_its_notices_and_fails_after_them() -> anyhow::Result<()> {
         let folder = TempDir::new()?;

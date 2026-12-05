@@ -20,6 +20,10 @@ use crate::support::TestResult;
 /// Checks that an install copies the bundled skills for both agents, and that
 /// a second install restores a changed copy.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn install_copies_the_bundled_skills_and_replaces_an_earlier_copy() -> TestResult {
     let (_guard, root) = temp_root()?;
     let bundled = read_tree(Path::new(skill::SOURCE_DIR))?;

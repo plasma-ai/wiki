@@ -129,6 +129,10 @@ fn a_failed_write_to_stdout_is_an_error() -> TestResult {
 /// it, and places none for the other. The run prints an `Error:` line and
 /// exits 2, where v1's own status is 120.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_stdout_open_for_reading_fails_the_first_line_and_stops_the_command() -> TestResult {
     let sandbox = Sandbox::new()?;
     let readable = sandbox.work().join("readable");

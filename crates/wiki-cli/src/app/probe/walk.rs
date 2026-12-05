@@ -178,6 +178,10 @@ fn walk_and_read(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
 ///
 /// The page is written below a wiki's root of its own, which is removed
 /// once it is read.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the probe writes a file of a tree of its own, which nothing reads yet"
+)]
 fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let data = arguments.bytes("data")?;
     let folder = tree::fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;

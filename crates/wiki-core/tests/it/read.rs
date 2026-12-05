@@ -24,7 +24,7 @@ use crate::support::TestResult;
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made, and finds git on its own `PATH`"
+    reason = "the test resolves a temporary directory it has just made, writes the files of its tree, and finds git on its own `PATH`"
 )]
 fn a_run_asked_to_stop_ends_the_read() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);

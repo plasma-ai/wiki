@@ -133,6 +133,10 @@ fn name_violation(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
 /// Writes `data` as the settings file of a wiki of its own below the folder
 /// for temporary files, answers what `read` makes of the wiki's settings and
 /// its resolved root, and removes the wiki.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the probe writes a file of a tree of its own, which nothing reads yet"
+)]
 fn in_wiki(
     arguments: &Arguments<'_>,
     data: &[u8],

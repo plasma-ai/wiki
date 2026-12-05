@@ -341,6 +341,10 @@ fn a_warning_of_the_walk_prints_bare_before_the_error() -> TestResult {
 /// names the hook, and left as it was (D6), and that the same wiki with no
 /// hook is read.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[("page.md", "text\n")])?;
@@ -416,6 +420,10 @@ fn long_page() -> String {
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an
 /// index and the pages `pages`, each a name and its text, and returns its
 /// root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn wiki(sandbox: &Sandbox, pages: &[(&str, &str)]) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

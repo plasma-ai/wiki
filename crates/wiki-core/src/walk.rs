@@ -790,6 +790,10 @@ mod tests {
     /// is listed itself walks as absent, with nothing below it, and stays
     /// among its parent's folders, as v1's walk gives it.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn a_folder_gone_before_its_own_listing_walks_as_absent() -> anyhow::Result<()> {
         static RUNNING: AtomicBool = AtomicBool::new(false);
         let temp = tempfile::tempdir()?;
