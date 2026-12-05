@@ -312,6 +312,11 @@ def families() -> tuple[Family, ...]:
             alone=True,
         ),
         Family(
+            name='links',
+            tree=_links,
+            stages=_stages(['links/prose.md', 'links/linked.md'], ['linkword']),
+        ),
+        Family(
             name='stamps-zone',
             tree=lambda: _stamps(
                 {
@@ -791,6 +796,79 @@ def _nested() -> _Tree:
     tree[_path(f'{bare}/{WIKI_SETTINGS}')] = b'{}\n'
     tree[_path(f'{bare}/page.md')] = _raw('desc: A page of a bare wiki.', 'Nestword.')
     tree[_path('nested/area/page.md')] = _raw('desc: A page between.', 'Nestword.')
+    return tree
+
+
+def _links() -> _Tree:
+    """Return the links family: folders outside the wiki that its links reach.
+
+    Beside the wiki the checkout holds another wiki, with settings, an
+    exclude pattern, a gitignored folder, a hook and a link folder of its
+    own that names the wiki back; a plain folder; and a link to that
+    wiki's folder. The wiki's settings name those folders, one inside
+    another, and one that is absent. A page links into each, in each form a
+    link takes from the root, and the links index rows a link, an exclude
+    pattern and the fence each take out.
+    """
+    settings = {
+        'exclude': {'patterns': ['links/drafts/']},
+        'links': {'external': ['../guest', '../guest/area', '../shelf', '../absent']},
+    }
+    tree = _base('links', 'Folders outside the wiki.', settings=settings)
+    rows = [
+        '[[links/drafts/page|page]]: A page an exclude pattern takes out.',
+        '[[links/fenced/page|page]]: A page git ignores.',
+        '[[links/linked|linked]]: A page that is a link.',
+        '[[links/sound|sound]]: A sound page beside the odd ones.',
+    ]
+    tree[_path('links/_index.md')] = _index('links', 'Folders outside the wiki.', rows)
+    for name in ('drafts/page', 'fenced/page'):
+        page = _raw('desc: A page out of the walk.', 'Linkword.')
+        tree[_path(f'links/{name}.md')] = page
+    tree[_path('links/linked.md')] = Link('../core/design.md')
+    tree[_path('links/to-guest')] = Link('../../guest/area')
+    links = (
+        '../guest/area',
+        '../guest/area/page',
+        '../guest/area/page.md',
+        '../guest/drafts',
+        '../guest/ignored',
+        '../guest/.hidden',
+        '../guest/plain',
+        '../guest/missing',
+        '../guest/area/|aliased',
+        '../guest#heading',
+        '../shelf/notes',
+        '../shelf/sub',
+        '../shelf/file.txt',
+        '../shelf/file.txt/below',
+        '../absent/page',
+        '../elsewhere/page',
+        '../../far/page',
+        './guides/setup',
+        '../wiki/core/design',
+        '../wiki',
+        'links/to-guest',
+    )
+    lines = '\n'.join(f'- [[{link}]]' for link in links)
+    body = f'# prose\n\nA linkword page of links out of the wiki.\n\n{lines}'
+    tree[_path('links/prose.md')] = _raw('desc: Links out of the wiki.', body)
+    guest = {
+        'exclude': {'patterns': ['drafts/']},
+        'links': {'external': ['../wiki']},
+    }
+    text = json.dumps(guest, indent=2) + '\n'
+    tree[b'guest/' + WIKI_SETTINGS.encode()] = text.encode('utf-8')
+    tree[b'guest/.wiki/wiki.py'] = b"raise SystemExit('a guest wiki runs no hook')\n"
+    tree[b'guest/_index.md'] = _index('guest', 'Another wiki.', [])
+    for folder in ('area', 'drafts', 'ignored', '.hidden'):
+        tree[f'guest/{folder}/_index.md'.encode()] = _index(folder, 'A folder.', [])
+        tree[f'guest/{folder}/page.md'.encode()] = _raw('desc: A page.', 'Linkword.')
+    tree[b'guest/plain/page.md'] = _raw('desc: A page of no index.', 'Linkword.')
+    tree[b'shelf/notes.md'] = _raw('desc: A note beside the wiki.', 'Linkword.')
+    tree[b'shelf/sub/_index.md'] = _index('sub', 'A folder of no wiki.', [])
+    tree[b'shelf/file.txt'] = b'A file beside the wiki.\n'
+    tree[b'.gitignore'] = f'/guest/ignored/\n/{_ROOT}/links/fenced/\n'.encode()
     return tree
 
 
