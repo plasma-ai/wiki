@@ -808,23 +808,23 @@ def _links() -> _Tree:
     wiki's folder. The wiki's settings name those folders, one inside
     another, and one that is absent. A page links into each, in each form a
     link takes from the root, and the links index rows a link, an exclude
-    pattern and the fence each take out.
+    pattern and the fence each take out, the last two at the third level.
     """
     settings = {
-        'exclude': {'patterns': ['links/drafts/']},
+        'exclude': {'patterns': ['links/out/drafts/']},
         'links': {'external': ['../guest', '../guest/area', '../shelf', '../absent']},
     }
     tree = _base('links', 'Folders outside the wiki.', settings=settings)
     rows = [
-        '[[links/drafts/page|page]]: A page an exclude pattern takes out.',
-        '[[links/fenced/page|page]]: A page git ignores.',
+        '[[links/out/drafts/page|page]]: A page an exclude pattern takes out.',
+        '[[links/out/fenced/page|page]]: A page git ignores.',
         '[[links/linked|linked]]: A page that is a link.',
         '[[links/sound|sound]]: A sound page beside the odd ones.',
     ]
     tree[_path('links/_index.md')] = _index('links', 'Folders outside the wiki.', rows)
     for name in ('drafts/page', 'fenced/page'):
         page = _raw('desc: A page out of the walk.', 'Linkword.')
-        tree[_path(f'links/{name}.md')] = page
+        tree[_path(f'links/out/{name}.md')] = page
     tree[_path('links/linked.md')] = Link('../core/design.md')
     tree[_path('links/to-guest')] = Link('../../guest/area')
     links = (
@@ -868,7 +868,7 @@ def _links() -> _Tree:
     tree[b'shelf/notes.md'] = _raw('desc: A note beside the wiki.', 'Linkword.')
     tree[b'shelf/sub/_index.md'] = _index('sub', 'A folder of no wiki.', [])
     tree[b'shelf/file.txt'] = b'A file beside the wiki.\n'
-    tree[b'.gitignore'] = f'/guest/ignored/\n/{_ROOT}/links/fenced/\n'.encode()
+    tree[b'.gitignore'] = f'/guest/ignored/\n/{_ROOT}/links/out/fenced/\n'.encode()
     return tree
 
 
