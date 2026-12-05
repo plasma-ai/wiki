@@ -14,6 +14,10 @@ use crate::support::TestResult;
 /// the fence, the walk that waits for it, then the reads. Each names its
 /// stage and its wall time in seconds, and the child its arguments.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;

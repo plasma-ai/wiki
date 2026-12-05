@@ -204,6 +204,10 @@ fn remove(path: &Path) -> Result<(), PathError> {
 }
 
 /// Writes the embedded directory `dir`, with everything in it, under `root`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the installer writes each file of a skill into a folder it has just made, as v1 copies the tree"
+)]
 fn write_tree(dir: &Dir<'_>, root: &Path) -> Result<(), PathError> {
     let path = root.join(dir.path());
     fs::create_dir(&path).with_path(&path)?;

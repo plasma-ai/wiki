@@ -79,6 +79,10 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox with its zone files.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the zone files of the folder it builds, which nothing reads yet"
+    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let zones = guard.path().join("zones");
@@ -175,6 +179,10 @@ fn update_reads_a_stamp_period_in_the_policy_zone(hours: i64, restamped: bool) -
     let policy = sandbox.policy("%Y-%m-%d")?;
     let block = wiki_format::build_frontmatter("notes/edited", "2020-01-01", "2020-01-01", "...");
     let page = sandbox.guard.path().join("edited.md");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the page it edits, which nothing reads yet"
+    )]
     fs::write(
         &page,
         format!("{}\n\n# notes/edited\n\nEdited.\n", block.as_str()),

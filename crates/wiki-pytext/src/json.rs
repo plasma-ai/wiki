@@ -154,6 +154,14 @@ impl From<usize> for Int {
     }
 }
 
+impl From<u64> for Int {
+    fn from(value: u64) -> Self {
+        Self {
+            decimal: value.to_string(),
+        }
+    }
+}
+
 impl From<i64> for Int {
     fn from(value: i64) -> Self {
         Self {

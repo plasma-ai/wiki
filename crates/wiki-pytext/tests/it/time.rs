@@ -189,6 +189,10 @@ fn a_zone_file_reads_as_zoneinfo_reads_it(
     expected: Option<&str>,
 ) -> TestResult {
     let folder = tempfile::tempdir()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fs::write(folder.path().join("Zone"), tzif(transitions, types, footer))?;
     let tz = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()])?;
     let format = Format::new(format)?;
@@ -205,6 +209,10 @@ fn a_zone_file_reads_as_zoneinfo_reads_it(
 /// reason; and that a file that does not read is refused with v1's reason,
 /// the platform's text for the error.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
     let folder = tempfile::tempdir()?;
     let tzpath = [folder.path().to_owned()];
@@ -284,6 +292,10 @@ fn a_zone_file_zoneinfo_reads_otherwise_is_refused(
     expected: UnusableError,
 ) -> TestResult {
     let folder = tempfile::tempdir()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fs::write(
         folder.path().join("Zone"),
         tzif(transitions, types, Some(footer)),
@@ -342,6 +354,10 @@ fn a_zone_file_is_read_by_the_versions_zoneinfo_reads(
     data[4] = first;
     data[later + 4] = second;
     let folder = tempfile::tempdir()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fs::write(folder.path().join("Zone"), data)?;
     let read = match TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
         Ok(tz) => {
@@ -427,6 +443,10 @@ proptest! {
     /// gives each instant a datetime or none: at its transitions, across a
     /// year, and at the first and the last instant Python holds.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn any_zone_file_reads_or_fails(
         transitions in prop::collection::vec((any::<i32>(), 0..4_u8), 0..4),
         types in prop::collection::vec((-90_000..90_000_i32, any::<bool>()), 1..4),

@@ -54,7 +54,7 @@ impl Sandbox {
     /// and its text, beside its settings.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and finds git on its own `PATH`"
+        reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
     )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

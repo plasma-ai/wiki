@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 
 mod asset;
+mod filesystem;
 mod floor;
 mod git;
 mod glob;
 mod link;
 mod lint;
+mod map;
 mod matching;
 mod name;
 mod notice;

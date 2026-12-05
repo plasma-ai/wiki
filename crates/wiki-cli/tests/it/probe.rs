@@ -282,6 +282,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
     {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
     {"flags":"","name":"WORD","operations":["finditer"],"pattern":"\\S+","rust":"wiki_core::read::WORD"}
+    {"flags":"","name":"LINK_ROW_SHAPE","operations":["match"],"pattern":"^\\[\\[.+?\\|.+?\\]\\](?::\\s*.*)?$","rust":"wiki_core::marker::LINK_ROW_SHAPE"}
+    {"flags":"","name":"CATEGORY_LABEL","operations":["match"],"pattern":"^\\[([^\\]]+)\\] (.+)$","rust":"wiki_core::map::CATEGORY_LABEL"}
     {"flags":"","name":"CONFLICT_MARKER","operations":["match"],"pattern":"^(<{7,}|>{7,})( |$)","rust":"wiki_core::conflict::CONFLICT_MARKER"}
     "#);
     Ok(())
@@ -384,6 +386,8 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
         r#"{"name": "PINNED_INSTANT", "args": {"text": "2026-01-02T03:04:05.5+05:30"}}"#,
         r#"{"name": "INTEGER", "args": {"text": "+007"}}"#,
         r#"{"name": "WORD", "args": {"text": " a\u00e9\tb"}}"#,
+        r#"{"name": "LINK_ROW_SHAPE", "args": {"text": "[[a|\u00e9]]: c"}}"#,
+        r#"{"name": "CATEGORY_LABEL", "args": {"text": "[st\u00e9] db/"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
         r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
@@ -403,6 +407,8 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
     {"returned":{"fullmatch":[[[0,27]],[]]}}
     {"returned":{"fullmatch":[[[0,4],[0,1],[3,4]],[]]}}
     {"returned":{"finditer":[[[[1,3]],[]],[[[4,5]],[]]]}}
+    {"returned":{"match":[[[0,10]],[]]}}
+    {"returned":{"match":[[[0,9],[1,4],[6,9]],[]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)"}}
     {"returned":{"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)"}}
@@ -1285,6 +1291,10 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
 /// bytes of a zone file and none for bytes it can use, and a request the
 /// probe does not take for a format v1 does not take.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_timestamp_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let zones = sandbox.work().join("zones");
@@ -1388,6 +1398,10 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
 /// for a relative path for `relpath`, for a tree entry that is no folder, file
 /// or link, and for a tree that is no list of lists.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_path_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let requests = [
@@ -1579,6 +1593,10 @@ fn a_notice_answers_as_v1_does() -> TestResult {
 }
 
 /// Runs the probe on `requests`, one line each.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
     let path = sandbox.work().join("requests");
     fs::write(&path, requests.join("\n") + "\n")?;
@@ -1592,6 +1610,10 @@ fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
 /// notices, from the root, from a folder and from a folder that is not
 /// there; and that a page reads as v1 reads it, or fails with v1's line.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1634,6 +1656,10 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
 /// a root whose settings fail and that holds a page the walk judges, a folder
 /// the walk cannot list and a root that holds a NUL answer as a walk does.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_floor_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1702,6 +1728,10 @@ fn a_floor_answers_as_v1_does() -> TestResult {
 /// that is a loop of links, with Python's words and the sandbox's root
 /// written as `[ROOT]`.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_walk_that_cannot_run_answers_why() -> TestResult {
     let sandbox = Sandbox::new()?;
     let broken = sandbox.work().join("broken");
@@ -1764,6 +1794,10 @@ fn a_walk_that_cannot_run_answers_why() -> TestResult {
 /// same requests on the same tree, from the reference side, are the ones
 /// below.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1879,6 +1913,10 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
 /// v1's answers to the same requests, from the reference side, are the ones
 /// below, the sandbox's root written as `[ROOT]`.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -1998,6 +2036,10 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
 /// the wiki's own. v1's answers to the same requests on the same
 /// tree, from the reference side, are the ones below.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_link_folder_and_a_target_answer_as_v1_answers_them() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -2308,6 +2350,10 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
 /// write, across the hour the autumn repeats, to the microsecond with a
 /// fraction carried into the next second, and before the epoch.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_stamp_reads_back_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let zones = sandbox.work().join("zones");

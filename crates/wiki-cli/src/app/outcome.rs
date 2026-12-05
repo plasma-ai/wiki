@@ -5,6 +5,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
+use wiki_core::map::MapError;
 use wiki_core::matching::MatchError;
 use wiki_core::read::ReadEntryError;
 use wiki_core::root::ResolveWikiError;
@@ -74,6 +75,15 @@ pub(crate) enum CommandError {
         /// The value, as given.
         value: OsString,
     },
+    /// A number option is given a value below the least it takes, which v1
+    /// refuses in its parser's words.
+    #[error("Invalid value: {option} must be >= {bound}.")]
+    BelowBound {
+        /// The option.
+        option: &'static str,
+        /// The least value it takes.
+        bound: i64,
+    },
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
@@ -83,6 +93,9 @@ pub(crate) enum CommandError {
     /// The lines `match` searches cannot be searched.
     #[error(transparent)]
     Match(MatchError),
+    /// The tree `map` draws cannot be drawn.
+    #[error(transparent)]
+    Map(MapError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
@@ -132,6 +145,16 @@ impl From<MatchError> for CommandError {
         match error {
             MatchError::Interrupted(_) => Self::Interrupted,
             error => Self::Match(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<MapError> for CommandError {
+    fn from(error: MapError) -> Self {
+        match error {
+            MapError::Interrupted(_) => Self::Interrupted,
+            error => Self::Map(error),
         }
     }
 }

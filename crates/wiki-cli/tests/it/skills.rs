@@ -45,6 +45,10 @@ fn link_points_the_agents_at_the_development_clone() -> TestResult {
 /// Checks that a failure prints one `Error:` line, with the message of each
 /// cause after it, and exits 2.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_failure_prints_one_error_line() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::write(

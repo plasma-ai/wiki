@@ -3,7 +3,7 @@
 
 # the calls a second engine takes, each entry a command or a command and the
 # one flag a call of it must hold (`update --check`); v1 takes every other call
-commands = ["--version", "read", "match"]
+commands = ["--version", "map", "match", "read"]
 
 # the crates whose port is complete, as Rust paths name them: under
 # `probe --every` a function or a pattern of the format map, or a routed test,

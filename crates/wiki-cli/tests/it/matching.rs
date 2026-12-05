@@ -205,6 +205,10 @@ fn a_pattern_outside_the_supported_set_is_refused_in_one_line() -> TestResult {
 /// Checks that the settings are checked before the pattern is compiled,
 /// after the hint lines, as v1 checks them in its engine.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn the_settings_are_checked_after_the_hints_and_before_the_pattern() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[("page.md", b"text\n")])?;
@@ -298,6 +302,10 @@ fn search_until(sandbox: &Sandbox, page: &str, pattern: &str, name: &str) -> Tes
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an
 /// index and the files `files`, each a path below the root and its bytes,
 /// and returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn wiki(sandbox: &Sandbox, files: &[(&str, &[u8])]) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;
