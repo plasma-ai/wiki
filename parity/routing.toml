@@ -30,19 +30,19 @@ reason = "The test changes the tree between two steps of one call, through a fun
 [[route]]
 tests = ["tests/test_core/test_map.py::test_map_survives_page_deleted_mid_count"]
 to = "rust"
-target = "crates/wiki-core/tests/it/map.rs::test_map_survives_page_deleted_mid_count"
+target = "crates/wiki-core/tests/it/map.rs::map_survives_page_deleted_mid_count"
 reason = "The test changes the tree between the stat of a page and the read that counts it, through a function it patches. The engine's test runs the stages of a run in turn and changes the tree between the two."
 
 [[route]]
 tests = ["tests/test_core/test_map.py::test_map_survives_index_deleted_mid_render"]
 to = "rust"
-target = "crates/wiki-core/tests/it/map.rs::test_map_survives_index_deleted_mid_render"
+target = "crates/wiki-core/tests/it/map.rs::map_survives_index_deleted_mid_render"
 reason = "The test changes the tree between the row that judges a folder indexed and the read of its index, through a function it patches. The engine's test runs the stages of a run in turn and changes the tree between the two."
 
 [[route]]
 tests = ["tests/test_core/test_map.py::test_map_survives_folder_deleted_mid_probe"]
 to = "rust"
-target = "crates/wiki-core/tests/it/map.rs::test_map_survives_folder_deleted_mid_probe"
+target = "crates/wiki-core/tests/it/map.rs::map_survives_folder_deleted_mid_probe"
 reason = "The test changes the tree between the row that judges a folder indexed and its listing, through a function it patches. The engine's test runs the stages of a run in turn and changes the tree between the two."
 
 [[route]]

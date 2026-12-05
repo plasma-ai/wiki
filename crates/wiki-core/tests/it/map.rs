@@ -1,6 +1,6 @@
 //! Tests for `map` and the counts it reads that the parity harness does not
 //! hold: v1's tests that change the tree in the middle of a run, under v1's
-//! names, through the stages a run is made of; a write of the counts that
+//! names less `test_`, through the stages a run is made of; a write of the counts that
 //! fails or is asked to stop; the freshness of an entry as Python compares
 //! its numbers; and rows that lead back above themselves.
 
@@ -198,7 +198,7 @@ fn stale(path: &Path) -> TestResult {
 /// the other pages with their counts, as v1's
 /// `test_map_survives_page_deleted_mid_count` holds.
 #[test]
-fn test_map_survives_page_deleted_mid_count() -> TestResult {
+fn map_survives_page_deleted_mid_count() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design", "doomed"])])?;
     sandbox.map(&plain(), Context::new(&RUNNING)).result?;
     stale(&sandbox.path("core/doomed.md"))?;
@@ -229,7 +229,7 @@ fn test_map_survives_page_deleted_mid_count() -> TestResult {
 /// rest of the tree as before, as v1's
 /// `test_map_survives_index_deleted_mid_render` holds.
 #[test]
-fn test_map_survives_index_deleted_mid_render() -> TestResult {
+fn map_survives_index_deleted_mid_render() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"]), ("doomed", &["gone"])])?;
     let mut indexes = Indexes::new();
     sandbox.gather_root(&mut indexes)?;
@@ -253,7 +253,7 @@ fn test_map_survives_index_deleted_mid_render() -> TestResult {
 /// with no lines below it, as v1's
 /// `test_map_survives_folder_deleted_mid_probe` holds.
 #[test]
-fn test_map_survives_folder_deleted_mid_probe() -> TestResult {
+fn map_survives_folder_deleted_mid_probe() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
     let mut indexes = Indexes::new();
     sandbox.gather_root(&mut indexes)?;

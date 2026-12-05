@@ -219,15 +219,19 @@ pub(crate) fn run(
 ///
 /// # Errors
 ///
-/// Returns v1's message for a value that is no number of the form.
-fn integer(value: &OsStr) -> Result<i64, String> {
-    read::parse_int(value.as_bytes()).ok_or_else(|| {
-        format!(
-            "{} is not a valid integer.",
-            repr::py_repr_code_points(codec::decode_surrogateescape(value.as_bytes()))
-        )
-    })
+/// Returns [`NotAnIntegerError`] for a value that is no number of the form.
+fn integer(value: &OsStr) -> Result<i64, NotAnIntegerError> {
+    read::parse_int(value.as_bytes()).ok_or_else(|| NotAnIntegerError(value.to_owned()))
 }
+
+/// A value of a number option that is no number of the form v1 takes, in
+/// v1's words.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{} is not a valid integer.",
+    repr::py_repr_code_points(codec::decode_surrogateescape(.0.as_bytes()))
+)]
+struct NotAnIntegerError(OsString);
 
 /// Returns what a pair of flags says: yes for the first, no for the second,
 /// and nothing for neither; the last of them given wins.

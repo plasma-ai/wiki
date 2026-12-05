@@ -1170,13 +1170,14 @@ def test_registry_row_covers_the_calls_its_entry_is_about(
     about = [
         (row['test'], row['command']) for row in result.report['calls'] if row['about']
     ]
-    assert about == [
+    expected = [
         (library, 'match'),
         (malformed, 'lint'),
         (install, 'install'),
         (trust, 'trust'),
         (usage, 'map'),
     ]
+    assert about == expected
     unneeded = replay.unneeded(explained, result.report)
     assert [finding.subject for finding in unneeded] == [refused]
     explained = {library: 'D10', install: 'D6', trust: 'D1', usage: 'D6'}

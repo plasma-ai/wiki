@@ -1353,9 +1353,8 @@ def _is_about(entry: str, item: _Played) -> bool:
         argv = list(item.call.argv)
         head = argv[: argv.index(_END)] if _END in argv else argv
         stderr = first.outcome.stderr
-        refused = (first.outcome.code == 2) and bool(
-            classify._USAGE.match(stderr) or classify._UNFRAMED.match(stderr)
-        )
+        usage = classify._USAGE.match(stderr) or classify._UNFRAMED.match(stderr)
+        refused = (first.outcome.code == 2) and (usage is not None)
         return refused or any(classify._asks(arg) for arg in head)
     if entry == 'D1':
         stderr = first.outcome.stderr
