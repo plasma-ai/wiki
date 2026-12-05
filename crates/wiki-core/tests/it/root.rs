@@ -676,10 +676,7 @@ fn a_run_asked_to_stop_ends_the_walks_below_a_folder() -> TestResult {
     let Run { result, notices } =
         root::resolve_wiki(Some(&undeclared), &[], Inside::Resolve, &places, stopped);
     assert!(
-        matches!(
-            result,
-            Err(ResolveWikiError::Root(ResolveRootError::Interrupted(_)))
-        ),
+        matches!(result, Err(ResolveWikiError::Interrupted(_))),
         "{result:?}"
     );
     assert!(notices.is_empty());

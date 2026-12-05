@@ -26,7 +26,9 @@ impl<'a> Context<'a> {
     ///
     /// Returns [`Interrupted`] once it has.
     pub fn check_interrupt(&self) -> Result<(), Interrupted> {
-        if self.interrupted.load(Ordering::Relaxed) {
+        // NOTE: `Acquire` pairs with the store that sets the flag, so what
+        // the run recorded before it, such as the signal's number, is seen.
+        if self.interrupted.load(Ordering::Acquire) {
             Err(Interrupted)
         } else {
             Ok(())
