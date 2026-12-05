@@ -123,6 +123,9 @@ uv run --no-sync python -m parity oracle check
 # hold the format map (parity/format_map.toml) to v1 at the oracle commit
 uv run --no-sync python -m parity formatmap
 
+# hold the narration table (parity/narration.toml) to v1 at the oracle commit
+uv run --no-sync python -m parity narration
+
 # hold the character tables of wiki-pytext to the oracle's interpreter
 uv run --no-sync python -m parity tables
 
@@ -145,6 +148,10 @@ uv run --no-sync python -m parity suite --engine rust --work <dir> --out <dir>
 
 # record the calls of v1's core and CLI tests and replay them as commands
 uv run --no-sync python -m parity replay --work <dir> --out <dir>
+
+# run the command lines of the argv table on v1 and on the binary
+cargo build --release --locked
+uv run --no-sync python -m parity argv --engine rust --work <dir> --out <dir>
 
 # write the fixture families and run the matrix on each
 uv run --no-sync python -m parity fixtures --work <dir> --out <dir>
@@ -1257,6 +1264,15 @@ call on an instance is resolved by name, so the walk does not follow a method to
 its callers. Where a template hides a pattern the engine ports, extend the walk
 to follow it instead of giving the template a row.
 
+`python -m parity narration` holds `parity/narration.toml` to v1
+(`parity/narration.py`): each call site of v1 that writes to stdout, marked as a
+command's product or as narration, which 2.0 writes on stderr from the switch.
+It walks v1's sources at the oracle commit as `formatmap` does, and fails for a
+call site of a ported command or of no command with no row, and for a row with
+no call site. A change that ports a command adds a row for each of its call
+sites, and a sync that moves or rewords one changes its row. The `suite` job
+runs it.
+
 `python -m parity tables` holds the character tables of the Rust engine to the
 oracle's interpreter (`parity/tables.py`, and Character Tables in the spec). It
 builds each table from what the oracle side's `points` command answers for every
@@ -1368,6 +1384,22 @@ not leave the identity record of the side it went to. `parity/plugins/` holds
 only what the oracle's interpreter loads, so nothing else may be added to that
 folder.
 
+`python -m parity argv` runs the argv table, `parity/argv.toml`, on v1 and on
+the side `--engine` names (`parity/argv.py`): command lines that put the parser
+to work, each run from the root of one small wiki on a fresh copy of it, and
+compared on both streams, the exit code and the tree it leaves. Every row goes
+to the engine, where the suite routes a call by its first argument, so the table
+is where a command line that opens with an option, or that two parsers read in
+another order, is compared. A change that ports a command adds its rows: each
+paired flag, a negative number, an empty value and a value that starts with a
+dash, each in a command line whose output or tree shows how the parser read it.
+A row states the exit code v1 ends with; a row that pins a clause of a registry
+entry that no classifier holds names the entry instead, and the engine must
+refuse it as a usage error. A stdout that is the version a side's identity
+states reads as any version. With no `--engine` the table runs v1 against itself
+and ends with a control, an engine that runs one command line as another, which
+must be reported. The `suite` job runs the table with `--engine rust`.
+
 `python -m parity replay` runs v1's core and CLI tests under a recorder
 (`parity/plugins/parity_record.py`) and then runs each call they made again as a
 command line, on a copy of the tree the call found (`parity/replay.py`). The
@@ -1379,11 +1411,14 @@ names the test with the check that holds it in the replay's place. A row for a
 test the replay holds is a finding too, so the table stays as short as the
 replay allows. The recorder also keeps the format calls of the format tests
 (`test_format.py` and the two tests of `test_update.py` that `parity/record.py`
-names), which the replay makes again in v1. A change to a recorded method's
-command line, to a row of the fidelity table or to a rule of the replay changes
-the spec and its test in `parity/tests/test_replay.py` in the same commit; a
-change to a rule the table's loader refuses on changes
-`parity/tests/test_routing.py`.
+names), which the replay makes again in v1. Each call is recorded in the output
+mode that prints the most, and `--every-mode`, which the nightly `replay` job
+passes, also replays each call of an engine method in every other mode of its
+command (`MODES` in `parity/replay.py`): a mode v1 gains gets its option there
+and its row in the spec. A change to a recorded method's command line, to a row
+of the fidelity table or to a rule of the replay changes the spec and its test
+in `parity/tests/test_replay.py` in the same commit; a change to a rule the
+table's loader refuses on changes `parity/tests/test_routing.py`.
 
 A whole replay of v1 alone ends with an account of v1 itself. Every test v1
 collects has one home (`parity/homes.py`): the CLI suite, the replay, the format

@@ -106,6 +106,16 @@ _REFUSED_ZONE = {
     'stderr': [_KEPT, r'\1Error: timestamp.timezone refused by the stand-in.\n'],
     'exit': 2,
 }
+# what a parser that acts on each argument as it reaches it answers where v1's
+# reads the whole command line first: a help page, the version, or a refusal
+# of an argument, framed as its usage error, behind any notice
+_PAGE = {
+    'stdout': [_WHOLE, 'Install the wiki skill.\n\nUsage: wiki install [OPTIONS]\n'],
+    'stderr': [_WHOLE, ''],
+    'exit': 0,
+}
+_VERSIONED = {'stdout': [_WHOLE, '2.0.0\n'], 'stderr': [_WHOLE, ''], 'exit': 0}
+_UNEXPECTED = "\\1error: unexpected argument '{arg}' found" + _REFRAMED
 # a pattern of groups nested as deep as a second engine compiles them
 _NESTED = '(' * judge.NESTING_LIMIT + _ABSENT + ')' * judge.NESTING_LIMIT
 # a named character, which a pattern holds or a comment group of it hides
@@ -167,6 +177,9 @@ class Fixture:
             :mod:`parity.standin` reads it.
         codes: The exit codes the real side may end the command with.
         notice: Whether the command reads the clock.
+        inside: Folder below the wiki root to run from, with no ``--path``,
+            as for a case; ``None`` runs from a neutral folder with
+            ``--path``.
         shows: For a negative fixture, a difference just outside the
             entry's scope: the aspect and detail of each difference the
             harness must report. Empty for a fixture the classifier must
@@ -181,6 +194,7 @@ class Fixture:
     edit: Mapping[str, Any]
     codes: frozenset[int]
     notice: bool = True
+    inside: Optional[str] = None
     shows: tuple[tuple[str, str], ...] = ()
 
 
@@ -264,6 +278,179 @@ FIXTURES = (
         edit={'stdout': [_WHOLE, f'Check wiki health.{_REFRAMED}']},
         codes=frozenset({0}),
         notice=False,
+    ),
+    # D2: where the parsers read one command line in another order, a help
+    # page, the version or a refusal, and beside each a shape that keeps the
+    # answer v1 gives
+    Fixture(
+        name='help before an unknown option',
+        entry='D2',
+        tree='snapshot',
+        args=('--help', '--parity'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='version before an unknown option',
+        entry='D2',
+        tree='snapshot',
+        args=('--version', '--parity'),
+        edit=_VERSIONED,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='command help before an unknown option',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '--help', '--parity'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='help before a flag given a value',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '--help', '--project=x'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='short help before a flag given a value',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '-h', '--link=1'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='unknown option before help',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '--parity', '--help'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 0')),
+    ),
+    Fixture(
+        name='extra argument before help',
+        entry='D2',
+        tree='snapshot',
+        args=('install', 'extra', '--help'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='extra')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='help before an extra argument',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '--help', 'extra'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='extra')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
+    ),
+    Fixture(
+        name='help before the letter a cluster refuses',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '-hp'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='flag before an extra argument',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '--project', 'extra', '--help'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='extra')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='lone dash before help',
+        entry='D2',
+        tree='snapshot',
+        args=('install', '-', '--help'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='-')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='separator before command help',
+        entry='D2',
+        tree='snapshot',
+        args=('--', 'install', '--help'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='install')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='separator before the version',
+        entry='D2',
+        tree='snapshot',
+        args=('--', '--version'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='--version')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='separator before a command',
+        entry='D2',
+        tree='snapshot',
+        args=('--', 'lint'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='lint')],
+            'exit': 2,
+        },
+        codes=frozenset({0, 1}),
+        inside='',
+        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
     ),
     # D3: a refusal of input that v1 runs
     Fixture(
@@ -569,6 +756,7 @@ def fixtures(
         Case(
             name=fixture.name,
             args=fixture.args,
+            inside=fixture.inside,
             codes=fixture.codes,
             notice=fixture.notice,
         )

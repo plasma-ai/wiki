@@ -35,7 +35,10 @@ python -m parity registry --side NAME [--sides SIDES] \
 python -m parity suite [--engine NAME] [--sides SIDES] --work DIR --out DIR
 
 # record the calls of v1's tests and replay them as command lines
-python -m parity replay [--engine NAME] [--sides SIDES] --work DIR --out DIR
+python -m parity replay [--engine NAME] [--sides SIDES] [--every-mode] --work DIR --out DIR
+
+# run the command lines of the argv table on v1 and on a second engine
+python -m parity argv [--engine NAME] [--sides SIDES] --work DIR --out DIR
 
 # write the fixture families and run the matrix on each
 python -m parity fixtures [--engine NAME] [--sides SIDES] [--every] --work DIR --out DIR
@@ -68,6 +71,9 @@ python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR -
 
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
+
+# hold the narration table to v1 at the oracle commit
+python -m parity narration
 
 # hold the character tables of the Rust engine to the oracle's interpreter
 python -m parity tables [--write]
@@ -191,12 +197,26 @@ ends: an error of the table leaves the tests' result behind.
 below). It exits 0 when the sides differ in nothing and it has no finding, and 1
 otherwise. It exits 2 with a message, before it runs a test, on what `suite`
 refuses, on a routing table that breaks a rule of Routing and on a kind list
-that breaks a rule of Kinds. `--test` and `--jobs` are those of `suite`. It
-makes `<work>/replay`, which must not exist beforehand, and removes it when the
-run passed. It writes `<out>/replay.json`, what pytest printed as
-`<out>/replay/pytest.txt`, the recorded format calls as
-`<out>/replay/formats.jsonl`, and both streams of every run of each call that
-differs or is unfaithful under `<out>/replay/`.
+that breaks a rule of Kinds. `--test` and `--jobs` are those of `suite`.
+`--every-mode` also replays each call of an engine method in every other output
+mode of its command (Replay, Modes). It makes `<work>/replay`, which must not
+exist beforehand, and removes it when the run passed. It writes
+`<out>/replay.json`, what pytest printed as `<out>/replay/pytest.txt`, the
+recorded format calls as `<out>/replay/formats.jsonl`, and both streams of every
+run of each call that differs or is unfaithful under `<out>/replay/`, the mode
+in the name of a call replayed in another mode than its own.
+
+`argv` takes no corpus: it makes one small wiki (Argv Table, below). It exits 0
+when no case differs and, with no `--engine`, its control is reported, and 1
+otherwise. It exits 2 with a message, before it runs a case: on an `--engine`
+that is the v1 side itself or that no file declares, on a table that breaks a
+rule of Argv Table, on a side that cannot be started or does not prove its
+identity, and on a work folder it refuses as `suite` does. It makes
+`<work>/argv`, which must not exist beforehand, and removes it when the run
+passed. It writes `<out>/argv.json`: the sides, each case with every side's exit
+code and the size and sha256 of both streams, the differences, the excused
+commands and the control; and both streams of every side on each case that
+differs or is excused, under `<out>/argv/`, by the case's number in the table.
 
 `fixtures` takes no corpus: it writes its own (Fixture Families, below) and runs
 each as `matrix` runs a corpus. It exits 0 when no family shows a difference,
@@ -319,9 +339,9 @@ under `<out>/contracts/<check>/`.
 The sections below are the rules of the harness, one part each: the oracle,
 sides, snapshots, comparison, caches, the matrix, the partial engine, the
 fixture families, the perturbation, the merge history, the interpreters run, the
-registry, the self-check, the CLI suite, the replay, with the account a whole
-replay gives of v1's tests and kinds, the gates, the container, and the
-contracts.
+registry, the self-check, the CLI suite, the argv table, the replay, with the
+account a whole replay gives of v1's tests and kinds, the gates, the container,
+and the contracts.
 
 ## Oracle
 
@@ -1388,11 +1408,11 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                             | Holds when                                                                                                                                                                                                                                                                                                                                                                       |
-| ----- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1    | `stderr` alone                                                      | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                    |
-| D2    | `stderr` alone, or `stdout` alone                                   | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error. `stdout`: the arguments hold `--help`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty.                                                                                                                                                                |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected` | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field. |
+| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                         |
+| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                      |
+| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help`, `-h` or a short cluster with `h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty. The exit code: one of the three shapes of the parser's order, below. |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field.   |
 
 - **D1, prefixes.** A text may follow four prefixes.
   `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
@@ -1413,12 +1433,49 @@ harness did not choose: D1, D2 and D3.
   argument, compiled with the flag `i` under `--ignore-case`. The pattern of the
   settings file is its `naming.pattern`.
 - **D2, usage errors.** v1 prints `Usage:`, a `Try '... --help' for help.` line,
-  an empty line and `Error: <message>`. A message that opens with
-  `Invalid value: ` was raised by wiki's own code: the other side's stderr,
-  without its empty lines and the lines that open with `Usage:`, `Try '` or
-  `For more information`, must be `Error: <message>` and nothing else. Any other
-  message is the parser's own, and the other side's stderr only has to hold
-  something.
+  an empty line and `Error: <message>`; a command with no help option (`_merge`)
+  has no `Try` line. Two messages of its parser come with no frame, the
+  `Error: ` line alone: `Option '<option>' requires an argument.` (or
+  `requires <n> arguments.`) and `Option '<option>' does not take a value.` A
+  message that opens with `Invalid value: ` was raised by wiki's own code: the
+  other side's stderr, without its empty lines and the lines that open with
+  `Usage:`, `Try '` or `For more information`, must be `Error: <message>` and
+  nothing else. Any other message is the parser's own, and the other side's
+  stderr only has to hold something.
+- **D2, a run with no command.** v1 prints its help page on stderr, as the usage
+  error of an empty command line and of a lone `--`, and exits 2. The other
+  side's stderr only has to hold something.
+- **D2, the parser's order.** v1's parser reads a whole command line before it
+  acts on `--help`, `-h` or `--version`, and checks for arguments a command does
+  not take after that. A second engine's parser acts on each argument as it
+  reaches it. A help option here is `--help`, `-h`, or a short cluster (one `-`
+  and letters, `-hx`) that holds `h`: both parsers read a cluster one letter at
+  a time. In the three shapes below the two answer differently, and the
+  classifier excuses the exit code and both streams there, and nothing else. A
+  `--` that is not first ends the arguments the first two shapes read. Every
+  other command line keeps v1's answer: an unknown option before a help option,
+  a help option before an argument too many, and a `--` before a command that
+  runs are reported.
+- **D2, a help or the version option first.** v1 exits 2 with a usage error
+  whose message names an option it refuses: `No such option: <option>`, or
+  `Option '<option>' does not take a value.` A help option, or `--version`
+  before any command, stands before the argument that spells that option (alone
+  or as `<option>=<value>`), and no command stands between the two; or, where v1
+  refuses one letter `-<c>` of a short cluster, an `h` stands before `<c>` in
+  that cluster. The other side exits 0 with an empty stderr and prints the page,
+  or for `--version` one line.
+- **D2, an argument too many first.** v1 exits 0 with an empty stderr and prints
+  the help page of the command the first argument names. Between the command and
+  its first help option stand only arguments that are no option and flags that
+  page lists under `Options:` (a name with no metavar), and the arguments are
+  more than the usage line of that page names; a usage line that names `...`
+  takes any number. A lone `-` is an argument; any other option might take the
+  next argument as its value, so the shape does not hold. The other side exits 2
+  with an empty stdout and something on stderr.
+- **D2, a `--` first.** The first argument is `--`, and v1 exits 0 with an empty
+  stderr: it prints a help page that a help option behind the `--` asks for, or
+  the version, one line, where `--version` is the next argument. The other side
+  exits 2 with an empty stdout and something on stderr.
 - **D2, help.** The classifier excuses the layout of a help page. That its
   commands, options, defaults and sentences are v1's is a test's to check.
 - **D3, inputs.** The settings file's `naming.pattern` and `timestamp.timezone`,
@@ -1483,15 +1540,16 @@ The supported set, as the judge decides it:
 - **Outside the classifiers.** Five clauses of the three entries have no
   classifier code, so a difference of their kind is reported. Two are a test's
   to hold: the text of a failed plugin download (D1), and typer's two completion
-  options, which a second engine does not have (D2). The label of a `_merge`
-  error line (D1) is never excused: the merge replay runs the driver, and no
-  classifier is asked about a merge. A pattern past the compiled-size limits
-  (D3) is a limit of the second engine's regex library, which the judge does not
-  hold; the Rust test `the_compiled_size_limit_holds_on_both_sides` pins it. A
-  search that exhausts the backtracking space of the second engine's regex
-  library where v1 answers (D3) is a limit of that library too, which the judge
-  does not hold; the Rust test `the_backtracking_engine_runs_out_at_its_stack`
-  pins it, and the function differential reports it as a difference.
+  options, which a second engine does not have (D2) and the argv table holds
+  (Argv Table, below). The label of a `_merge` error line (D1) is never excused:
+  the merge replay runs the driver, and no classifier is asked about a merge. A
+  pattern past the compiled-size limits (D3) is a limit of the second engine's
+  regex library, which the judge does not hold; the Rust test
+  `the_compiled_size_limit_holds_on_both_sides` pins it. A search that exhausts
+  the backtracking space of the second engine's regex library where v1 answers
+  (D3) is a limit of that library too, which the judge does not hold; the Rust
+  test `the_backtracking_engine_runs_out_at_its_stack` pins it, and the function
+  differential reports it as a difference.
 - **No entry.** One library text has no clause in any entry. `init --settings`
   with text that is not JSON ends in a parameter error of wiki's own code,
   `Invalid value: --settings must be valid JSON (<text>).`, whose `<text>` is
@@ -1580,27 +1638,41 @@ arguments, so one corpus proves them.
 - **Stand-in.** An edit whose expression matches nothing fails the stand-in: a
   stand-in that prints the real side's words would prove nothing.
 
-| Fixture                     | Entry | Tree        | Command                        | The stand-in                             | Must show as                             |
-| --------------------------- | ----- | ----------- | ------------------------------ | ---------------------------------------- | ---------------------------------------- |
-| `pattern text`              | D1    | `snapshot`  | `match (`                      | prints another text after the pattern    | registered                               |
-| `query text`                | D1    | `snapshot`  | `search '"' --raw`             | prints another text after the query      | registered                               |
-| `settings text`             | D1    | `malformed` | `lint`                         | prints another text after the prefix     | registered                               |
-| `changed prefix`            | D1    | `malformed` | `update --check`               | changes the wiki-written prefix          | `stderr`                                 |
-| `naming text`               | D1    | `pattern`   | `lint`                         | prints another text after the prefix     | registered                               |
-| `parser message`            | D2    | `snapshot`  | `lint` with an unknown option  | prints the usage error in another layout | registered                               |
-| `parameter message`         | D2    | `snapshot`  | `search --limit 0`             | keeps the message line in another layout | registered                               |
-| `changed parameter message` | D2    | `snapshot`  | `map --depth -1`               | changes the message line                 | `stderr`                                 |
-| `help page`                 | D2    | `snapshot`  | `lint --help`                  | prints another page                      | registered                               |
-| `regex construct`           | D3    | `snapshot`  | `match` with a possessive `*+` | refuses                                  | registered                               |
-| `supported construct`       | D3    | `snapshot`  | `match` with a greedy `+`      | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `regex nesting`             | D3    | `snapshot`  | `match` with groups 21 deep    | refuses                                  | registered                               |
-| `supported nesting`         | D3    | `snapshot`  | `match` with groups 20 deep    | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `named character`           | D3    | `snapshot`  | `match` with `\N{...}`         | refuses                                  | registered                               |
-| `commented name`            | D3    | `snapshot`  | `match` with `(?#\N{...})`     | refuses                                  | `stderr`, `exit`, `unexpected`           |
-| `rejected name`             | D3    | `snapshot`  | `match '[\N{EM DASH}--]'`      | refuses                                  | registered                               |
-| `rejected pattern`          | D3    | `snapshot`  | `match '[a--]('`               | refuses                                  | `stderr`                                 |
-| `named zone`                | D3    | `zone`      | `lint`                         | refuses in a line that names the field   | registered                               |
-| `unnamed field`             | D3    | `zone`      | `map`                          | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
+| Fixture                                    | Entry | Tree        | Command                                         | The stand-in                             | Must show as                             |
+| ------------------------------------------ | ----- | ----------- | ----------------------------------------------- | ---------------------------------------- | ---------------------------------------- |
+| `pattern text`                             | D1    | `snapshot`  | `match (`                                       | prints another text after the pattern    | registered                               |
+| `query text`                               | D1    | `snapshot`  | `search '"' --raw`                              | prints another text after the query      | registered                               |
+| `settings text`                            | D1    | `malformed` | `lint`                                          | prints another text after the prefix     | registered                               |
+| `changed prefix`                           | D1    | `malformed` | `update --check`                                | changes the wiki-written prefix          | `stderr`                                 |
+| `naming text`                              | D1    | `pattern`   | `lint`                                          | prints another text after the prefix     | registered                               |
+| `parser message`                           | D2    | `snapshot`  | `lint` with an unknown option                   | prints the usage error in another layout | registered                               |
+| `parameter message`                        | D2    | `snapshot`  | `search --limit 0`                              | keeps the message line in another layout | registered                               |
+| `changed parameter message`                | D2    | `snapshot`  | `map --depth -1`                                | changes the message line                 | `stderr`                                 |
+| `help page`                                | D2    | `snapshot`  | `lint --help`                                   | prints another page                      | registered                               |
+| `help before an unknown option`            | D2    | `snapshot`  | `--help --parity`, from the root                | prints a help page                       | registered                               |
+| `version before an unknown option`         | D2    | `snapshot`  | `--version --parity`, from the root             | prints a version                         | registered                               |
+| `command help before an unknown option`    | D2    | `snapshot`  | `install --help --parity`, from the root        | prints a help page                       | registered                               |
+| `help before a flag given a value`         | D2    | `snapshot`  | `install --help --project=x`, from the root     | prints a help page                       | registered                               |
+| `short help before a flag given a value`   | D2    | `snapshot`  | `install -h --link=1`, from the root            | prints a help page                       | registered                               |
+| `unknown option before help`               | D2    | `snapshot`  | `install --parity --help`, from the root        | prints a help page                       | `stdout`, `stderr`, `exit`, `unexpected` |
+| `extra argument before help`               | D2    | `snapshot`  | `install extra --help`, from the root           | refuses the argument                     | registered                               |
+| `help before an extra argument`            | D2    | `snapshot`  | `install --help extra`, from the root           | refuses the argument                     | `stdout`, `stderr`, `exit`, `unexpected` |
+| `help before the letter a cluster refuses` | D2    | `snapshot`  | `install -hp`, from the root                    | prints a help page                       | registered                               |
+| `flag before an extra argument`            | D2    | `snapshot`  | `install --project extra --help`, from the root | refuses the argument                     | registered                               |
+| `lone dash before help`                    | D2    | `snapshot`  | `install - --help`, from the root               | refuses the argument                     | registered                               |
+| `separator before command help`            | D2    | `snapshot`  | `-- install --help`, from the root              | refuses the command                      | registered                               |
+| `separator before the version`             | D2    | `snapshot`  | `-- --version`, from the root                   | refuses the option                       | registered                               |
+| `separator before a command`               | D2    | `snapshot`  | `-- lint`, from the root                        | refuses the command                      | `stdout`, `stderr`, `exit`, `unexpected` |
+| `regex construct`                          | D3    | `snapshot`  | `match` with a possessive `*+`                  | refuses                                  | registered                               |
+| `supported construct`                      | D3    | `snapshot`  | `match` with a greedy `+`                       | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `regex nesting`                            | D3    | `snapshot`  | `match` with groups 21 deep                     | refuses                                  | registered                               |
+| `supported nesting`                        | D3    | `snapshot`  | `match` with groups 20 deep                     | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `named character`                          | D3    | `snapshot`  | `match` with `\N{...}`                          | refuses                                  | registered                               |
+| `commented name`                           | D3    | `snapshot`  | `match` with `(?#\N{...})`                      | refuses                                  | `stderr`, `exit`, `unexpected`           |
+| `rejected name`                            | D3    | `snapshot`  | `match '[\N{EM DASH}--]'`                       | refuses                                  | registered                               |
+| `rejected pattern`                         | D3    | `snapshot`  | `match '[a--]('`                                | refuses                                  | `stderr`                                 |
+| `named zone`                               | D3    | `zone`      | `lint`                                          | refuses in a line that names the field   | registered                               |
+| `unnamed field`                            | D3    | `zone`      | `map`                                           | refuses in a line that names no field    | `stdout`, `stderr`, `exit`, `unexpected` |
 
 | Tree        | Sets in the settings file                  |
 | ----------- | ------------------------------------------ |
@@ -1610,8 +1682,12 @@ arguments, so one corpus proves them.
 | `zone`      | the `timestamp.timezone` `Parity/Zone`     |
 
 A refusal of the stand-in is an empty stdout, one `Error: ` line behind the
-notice, and exit code 2. The command it refuses is one that writes nothing on
-v1, so the stand-in leaves the tree as a refusal does.
+notice, and exit code 2; a refusal of the stand-in's parser is an empty stdout,
+a usage error in the second engine's layout behind any notice, and exit code 2.
+A fixture run from the root names no `--path`, so its command line is exactly
+the shape it stands for: v1's parser would refuse a `--path` the root and
+`install` do not take before it reached the shape. The command it refuses is one
+that writes nothing on v1, so the stand-in leaves the tree as a refusal does.
 
 ## CLI Suite
 
@@ -1809,6 +1885,87 @@ checks itself.
 A difference names the table as `terminal`, the run (`dispatcher`, or the v1
 side's name) and the case.
 
+## Argv Table
+
+Two argument parsers can read one command line two ways and still both answer
+something plausible. `parity/argv.toml` is the argv table: command lines that
+put the parser to work, which `python -m parity argv` runs on every side. It
+holds the root's options and, for each ported command, the shapes in which a
+parser shows how it reads a command line: each paired flag, a negative number,
+an empty value, a value that starts with a dash, an option given twice. A change
+that ports a command adds its rows. The CLI suite routes a call by its first
+argument, so it cannot send a command line that opens with an option, or with a
+command no entry ports, to a second engine; the table sends every row there.
+
+```toml
+[[case]]
+args = ["install", "--help", "--bogus"]
+exit = 2
+
+[[case]]
+args = ["--install-completion"]
+entry = "D2"
+```
+
+- **Rows.** `args` holds the arguments exactly as the command line holds them,
+  with no `--path`: every command runs from the wiki's root. `exit` is the exit
+  code v1 ends with. A row that pins a clause of a registry entry that no
+  classifier holds names the entry in `entry` in place of `exit`, since v1's
+  answer there may turn on the host: typer finds the shell it installs
+  completion for from the processes above the command.
+- **Refusals.** A table is refused when it holds a key other than `case`, a row
+  that is no table, a field other than those above, arguments that are no list
+  of strings or hold a null character, an exit code that is no whole number from
+  0 to 255, a row with neither or both of `exit` and `entry`, an entry the
+  registry does not hold, or one command line twice.
+- **Wiki.** The v1 side makes one wiki with `init`, once, with an empty home
+  beside it. Each command of each side runs on a fresh copy of the two at one
+  path, from the wiki's root, under the fixed clock, so no command finds what
+  another left.
+- **Sides.** With no second engine the table runs every case on v1 twice, under
+  `PYTHONHASHSEED=1` and `PYTHONHASHSEED=2`. With one it runs every case on v1,
+  on the engine, and on the engine with `WIKI_THREADS=1`.
+- **Compared.** Each later side against v1: both streams, the exit code, and the
+  manifest content of the wiki and the home after the command, with the cache
+  folder left out, since each side keeps caches of its own; on stderr a side's
+  own cache names read as v1's below the wiki's cache folder (Caches, Printed
+  names). Each side by itself: the exit code the row states (`unexpected`), the
+  clock's notice exactly where v1 printed it (`notice`), and its identity record
+  (`identity`).
+- **Versions.** A stdout that is a side's own version line, and nothing else, is
+  compared as any version: a second engine states a version of its own. The
+  version is the one the side's identity states, or, for a declared side that
+  states none, what its `--version` printed; a version line that holds more than
+  the version is a `stdout` difference.
+- **Registry.** Against a second engine the classifiers judge each later side's
+  command whole, as in a stage of the matrix, with v1's judge, and an excused
+  command is listed. Between two builds of v1 no classifier runs: every
+  difference stays one.
+- **A row with an entry.** Against a second engine the row holds the engine to
+  the entry's refusal, not to v1: exit code 2, nothing on stdout, something on
+  stderr, and the tree as it was. A side that answers otherwise is a `refusal`
+  difference, which names the entry. Between two builds of v1 the row is
+  compared as any other.
+- **Control.** A run with no second engine ends with a control: the table runs
+  again against v1 behind a wrapper that runs the first case that states an exit
+  code as the first case that ends with another. The table must report that
+  case, with the exit code it does not allow, and no other case; a control that
+  is not reported fails the run.
+
+| Aspect       | Meaning                                                                  |
+| ------------ | ------------------------------------------------------------------------ |
+| `stdout`     | the stdout streams differ, a side's own version read as any version      |
+| `stderr`     | the stderr streams differ                                                |
+| `exit`       | the exit codes differ                                                    |
+| `tree`       | the manifest content of a path differs after the command; the path       |
+| `unexpected` | a side ended with another exit code than the row states                  |
+| `notice`     | a side printed the clock's notice where v1 did not, or none where v1 did |
+| `identity`   | a side did not leave the identity record it owes                         |
+| `refusal`    | a second engine did not refuse a row that names an entry; the entry      |
+
+A difference names the table as `argv`, the side, and the case as the command
+line, `wiki` and its arguments as a shell spells them.
+
 ## Replay
 
 v1's core tests call the engine in process, and assert on what a call returns,
@@ -1829,6 +1986,20 @@ v1's side is held to the call (Fidelity, below).
   v1, on the engine, and on the engine with `WIKI_THREADS=1`.
 - **Nothing registered.** Between two builds of v1 a call that a classifier
   excuses is a `registered` finding. Against a second engine it is listed.
+- **Modes.** The recorder writes a call in the output mode of its command that
+  prints the most (Recorder, below), and each pull request replays that mode
+  alone. The other modes are what a user sees, so `--every-mode`, which the
+  nightly job passes, also replays each call of an engine method in every other
+  output mode of its command, with that mode's option in place of the recorded
+  one: `update` in its default and with `--count`, `lint` in its default and
+  with `--full` and `--count`, `search` in its default, `match` in its default
+  and with `--lineno`, and `map` with `--stat`. `read` and `new` have one mode,
+  and a command of the helper is replayed as its test ran it. In another mode
+  the sides are compared as in the call's own, and v1 is held to the exit code
+  it ends the call's own mode with, since a mode changes how a command prints
+  and not what it does: a call that ends with another one is `unfaithful`.
+  Fidelity holds the call's own mode alone. The result file lists the calls of
+  the other modes under `modes`, each with its mode.
 
 ### Recorder
 
@@ -2552,6 +2723,49 @@ piece = true
   Each finding is one line that says what the map must state, with a text
   spelled as a row spells it. The command exits 0 when there is none, 1 when
   there is one, and 2 on a map it refuses.
+
+## Narration Table
+
+From the 2.0 switch a second engine writes only a command's product on stdout,
+and its narration (`Updated 3 files.`, `Installed wiki -> <path>.`) on stderr.
+`parity/narration.toml` is the narration table: each call site of v1 that writes
+to stdout, marked `product` or `narration`. The comparison of the switch maps
+v1's own streams by it, so the switch changes one route and no call site. A
+change that ports a command adds a row for each of its call sites.
+
+```toml
+[[site]]
+function = "wiki.cli.cmd.wiki.install._install"
+text = "f'Installed {skill.name} -> {dest}.'"
+command = "install"
+route = "narration"
+```
+
+- **Call sites.** `python -m parity narration` walks v1's sources as git holds
+  them at the oracle commit, as `formatmap` does. A call writes to stdout when
+  it is an `echo` or a `secho` (of `typer`, of `click`, or by its bare name)
+  that is not given `err=True`, a `print` given no `file` but `sys.stdout`, or a
+  `write` or `writelines` of `sys.stdout` or its buffer. An `err` that is not
+  plainly true may write to stdout, so it counts. The help page and the usage
+  errors that the parser prints are its own, not v1's call sites.
+- **Rows.** A row names the function that holds the call, as its qualified name;
+  the text it writes, as `ast.unparse` spells its positional arguments; the
+  command it writes for; and its route. Where one function writes one text at
+  several call sites, `occurrence` numbers them in source order, from 1.
+- **Commands.** A call site writes for the command its function, or a function
+  it is nested in, registers with the `command` decorator, or for the root
+  option whose `callback` its function is: `--version`. A call site of no
+  command has none.
+- **Checks.** Every call site of a ported command (Ported Commands) has a row,
+  and so does every call site of no command, which a ported command may reach
+  through a helper. Every row names a call site of v1, of the command the row
+  names. A row of a command that is not ported yet is held to its call site too.
+  The command exits 1 on a finding.
+- **Refusals.** A table is refused, with exit 2, when it holds a key other than
+  `site`, a row that is no table, a row that lacks a field or holds one other
+  than those above, a field of the wrong shape (`occurrence` is a whole number
+  from 1, and every other field a string), a route other than `product` and
+  `narration`, or one call site twice.
 
 ## Character Tables
 

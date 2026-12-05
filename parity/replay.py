@@ -53,6 +53,16 @@ __all__ = []
 READ_ONLY = ('lint', 'read', 'match', 'map', 'search')
 #: the control that doctors the argument mapping, and the one that doctors a side
 CONTROLS = ('argv', 'side')
+#: the output modes of each command the recorder records, beside the one it
+#: records a call in: that mode's option, empty for none, and the option of
+#: each other mode, empty for the default
+MODES = {
+    'update': ('--full', ('', '--count')),
+    'lint': ('--json', ('', '--full', '--count')),
+    'search': ('--json', ('',)),
+    'match': ('--lines', ('', '--lineno')),
+    'map': ('', ('--stat',)),
+}
 
 # the option that makes `update` a read-only command, and the mark that ends
 # the options of a command line
@@ -126,6 +136,8 @@ _INSTALL = 'install'
 _RAN = (0, 1)
 # the registry entry that covers input outside the supported set
 _REFUSAL = 'D3'
+# what a mode with no option of its own is named
+_DEFAULT = 'default'
 
 
 @dataclasses.dataclass(frozen=True, order=True)
@@ -254,6 +266,7 @@ def run(
     routed: Iterable[str] = (),
     explained: Optional[Mapping[str, str]] = None,
     second: bool = False,
+    modes: bool = False,
     jobs: Optional[int] = None,
 ) -> Result:
     """Replay the recorded calls on every side and compare the sides.
@@ -277,6 +290,11 @@ def run(
         second: Whether the later sides are a second engine, which the
             registry may excuse. Between two builds of v1 an excused call
             is a finding.
+        modes: Whether each call of an engine method is also replayed in
+            every other output mode of its command (:data:`MODES`). There
+            the sides are compared, and v1 is held to the exit code of
+            the call's own mode: the mode changes how the command prints,
+            not what it does.
         jobs: How many calls are replayed at once; ``None`` takes one per
             process of the recording.
 
@@ -292,6 +310,10 @@ def run(
         if (commands is None) or _is_ported(call, commands)
     ]
     played = _play(chosen, sides, work=recording.store.parent, jobs=jobs)
+    # replay each call of an engine method in the other modes of its command
+    moded: list[tuple[str, _Played]] = []
+    if modes:
+        moded = _moded(played, sides, work=recording.store.parent, jobs=jobs)
     # gather what is not the expected result
     findings = [
         Finding(finding.kind, finding.subject)
@@ -302,7 +324,8 @@ def run(
     excused: list[Excused] = []
     streams: dict[str, bytes] = {}
     rows = []
-    for item in played:
+    shown = []
+    for mode, item in [('', item) for item in played] + moded:
         call = item.call
         exempt = (not call.shared) and _is_routed(call.test, routed)
         entry = '' if call.shared else _cited(call.test, explained)
@@ -322,20 +345,28 @@ def run(
                 for found in item.excused
                 if found.entry != entry
             )
-        # v1 ran the call on input that a second engine refuses
-        if _is_about(_REFUSAL, item) and (entry != _REFUSAL):
+        # v1 ran the call on input that a second engine refuses, which the
+        # call's own mode reports once
+        refused = _is_about(_REFUSAL, item) and (entry != _REFUSAL)
+        if refused and not mode:
             findings.append(Finding('unsupported', call.test, '; '.join(item.outside)))
         if item.problems or item.differences or item.excused:
+            stem = f'{call.worker}-{call.index}'
+            if mode:
+                stem = f'{stem} {mode}'
             for done in item.passes:
-                stem = f'{call.worker}-{call.index} {done.name}'
-                streams[f'{stem}.out'] = done.outcome.stdout
-                streams[f'{stem}.err'] = done.outcome.stderr
-        rows.append(_row(item, exempt, about))
+                streams[f'{stem} {done.name}.out'] = done.outcome.stdout
+                streams[f'{stem} {done.name}.err'] = done.outcome.stderr
+        if mode:
+            shown.append({**_row(item, exempt, about), 'mode': mode})
+        else:
+            rows.append(_row(item, exempt, about))
     report = {
         'commands': None if commands is None else list(commands),
         'counts': _counts(played, routed),
         'kinds': recording.kinds,
         'calls': rows,
+        'modes': shown,
         'unrecorded': _unrecorded(recording),
         'outside': _outside(played),
     }
@@ -615,12 +646,60 @@ def _unrecorded(recording: Recording) -> dict[str, int]:
     return result
 
 
+def _moded(
+    played: Sequence[_Played],
+    sides: Sequence[Side],
+    *,
+    work: pathlib.Path,
+    jobs: Optional[int],
+) -> list[tuple[str, _Played]]:
+    """Replay each call of an engine method in the other output modes of its command.
+
+    A call of a mode is the recorded call with the option of its own mode
+    swapped for that of the other. v1's command there must end with the
+    exit code it ends with in the call's own mode; the call is unfaithful
+    otherwise.
+
+    Returns:
+        Each call as the sides replayed it in a mode, with the mode's name:
+        its option, or ``default``.
+
+    """
+    codes = {}
+    grouped: dict[str, list[Call]] = collections.defaultdict(list)
+    for item in played:
+        call = item.call
+        if call.unformed or (call.source != 'core') or (call.command not in MODES):
+            continue
+        if item.passes:
+            codes[(call.worker, call.index)] = item.passes[0].outcome.code
+        own, others = MODES[call.command]
+        options = _options(call.argv)
+        for other in others:
+            head = [option for option in options if option != own]
+            if other:
+                head.insert(1, other)
+            argv = (*head, *call.argv[len(options) :])
+            grouped[other or _DEFAULT].append(dataclasses.replace(call, argv=argv))
+    result = []
+    for mode, calls in grouped.items():
+        for item in _play(calls, sides, work=work, jobs=jobs, mode=mode):
+            code = codes.get((item.call.worker, item.call.index))
+            if item.passes and (item.passes[0].outcome.code != code):
+                ended = item.passes[0].outcome.code
+                problem = f'exit code {ended} in mode {mode}, {code} in its own'
+                item = dataclasses.replace(item, problems=(problem,))
+            result.append((mode, item))
+    return result
+
+
 def _play(
     calls: Sequence[Call],
     sides: Sequence[Side],
     *,
     work: pathlib.Path,
     jobs: Optional[int],
+    mode: str = '',
 ) -> list[_Played]:
     """Replay ``calls`` on every side, the calls of one process in order.
 
@@ -628,7 +707,8 @@ def _play(
     after the other; the calls of two processes share no path.
     ``work`` is the folder of the recording: every call's trees are
     placed below it, and it holds the scratch home the reference side's
-    judge runs under.
+    judge runs under. A call replayed in another ``mode`` than its own is
+    compared and not held to its test, and its case carries the mode.
     """
     judge = None
     if (len(sides) > 1) and sides[0].judge:
@@ -643,7 +723,8 @@ def _play(
     def play(group: Sequence[Call]) -> list[_Played]:
         """Replay the calls of one process."""
         return [
-            _play_one(call, sides, work=work, judge=judge, lock=lock) for call in group
+            _play_one(call, sides, work=work, judge=judge, lock=lock, mode=mode)
+            for call in group
         ]
 
     played: list[_Played] = []
@@ -661,8 +742,13 @@ def _play_one(
     work: pathlib.Path,
     judge: Optional[Judge],
     lock: threading.Lock,
+    mode: str = '',
 ) -> _Played:
-    """Replay one call on every side, and judge the replay."""
+    """Replay one call on every side, and judge the replay.
+
+    A call replayed in another ``mode`` than its own is not held to its
+    test: the test's call printed in its own mode.
+    """
     if call.unformed:
         return _Played(call=call, unformed=call.unformed)
     # NOTE: the trees are removed and placed again at the path the record
@@ -690,13 +776,18 @@ def _play_one(
         return _Played(call=call, unformed=f'the command does not start: {e}')
     finally:
         _clear(call.base)
-    problems = _faithful(call, passes[0], left, noticed=bool(notice))
+    problems = []
+    if not mode:
+        problems = _faithful(call, passes[0], left, noticed=bool(notice))
     # compare the sides, once for each wiki whose caches a side holds
     roots = sorted({root for done in passes for root in done.views})
     folders = [f'{root}/{CACHE}' for root in roots]
     codes = frozenset(done.outcome.code for done in passes)
+    name = f'{call.worker}-{call.index} {call.command}'
+    if mode:
+        name = f'{name} {mode}'
     case = Case(
-        name=f'{call.worker}-{call.index} {call.command}',
+        name=name,
         args=call.argv,
         codes=codes,
         writes=_writes(call),

@@ -1,0 +1,29 @@
+# The narration table: each call site of v1 that writes to stdout, as a
+# command's product or as narration, which 2.0 writes on stderr. The rules are
+# in SPEC.md, under Narration Table. A change that ports a command adds a row
+# for each of its call sites.
+#
+# A row names the function that holds the call, as its qualified name; the
+# text the call writes, as the source of its arguments; the command it writes
+# for; and its route. Where one function writes one text at several sites,
+# `occurrence` numbers them in source order, from 1.
+
+# --version: the version
+[[site]]
+function = "wiki.cli.cmd.wiki.version._version_callback"
+text = "wiki.__version__"
+command = "--version"
+route = "product"
+
+# install: a line for each skill it installs or links
+[[site]]
+function = "wiki.cli.cmd.wiki.install._install"
+text = "f'Linked {skill.name} -> {dest}.'"
+command = "install"
+route = "narration"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.install._install"
+text = "f'Installed {skill.name} -> {dest}.'"
+command = "install"
+route = "narration"

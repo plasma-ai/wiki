@@ -62,6 +62,37 @@ _PARSER = (
     b"Usage: wiki lint [OPTIONS]\nTry 'wiki lint --help' for help.\n\n"
     b'Error: No such option: --parity\n'
 )
+# a help page and a usage error of the root and of `install`, as v1 prints
+# them, and a refusal of an argument in the other parser's words
+_ROOT_PAGE = b'Usage: wiki [OPTIONS] COMMAND [ARGS]...\n\n  Wiki.\n'
+_ROOT_UNKNOWN = (
+    b"Usage: wiki [OPTIONS] COMMAND [ARGS]...\nTry 'wiki -h' for help.\n\n"
+    b'Error: No such option: --parity\n'
+)
+_PAGE = b'Usage: wiki install [OPTIONS]\n\n  Install.\n'
+# the help page of `install` with its options: a flag, an option that takes a
+# value, and the help option
+_FLAGGED = (
+    b'Usage: wiki install [OPTIONS]\n\n  Install.\n\nOptions:\n'
+    b'  --project   In the project.\n  --path <str>  Root.\n  -h, --help  Help.\n'
+)
+_UNKNOWN = (
+    b"Usage: wiki install [OPTIONS]\nTry 'wiki install -h' for help.\n\n"
+    b'Error: No such option: --parity (Possible options: --project)\n'
+)
+_VALUED = b"Error: Option '--project' does not take a value.\n"
+_MISSING = (
+    b"Usage: wiki install [OPTIONS]\nTry 'wiki install -h' for help.\n\n"
+    b"Error: Missing argument 'NAME'.\n"
+)
+# v1's refusal of a letter of a short cluster, and the usage error of a command
+# that has no help option, with no `Try` line
+_CLUSTERED = (
+    b"Usage: wiki install [OPTIONS]\nTry 'wiki install -h' for help.\n\n"
+    b'Error: No such option: -x\n'
+)
+_BARE = b"Usage: wiki _merge [OPTIONS] BASE\n\nError: Missing argument 'BASE'.\n"
+_UNEXPECTED = b"error: unexpected argument 'extra' found\n"
 # a settings file whose `timestamp.timezone` is outside the supported set
 _ZONE = b'{"timestamp": {"timezone": "Parity/Other"}}'
 # a pattern `re` rejects past a name it holds, and v1's hint and error for
@@ -594,6 +625,30 @@ def _record(
             'D2',
         ),
         (('lint', '--parity'), None, (b'', _PARSER, 2), (b'', b'', 2), (), None),
+        (
+            ('install', '--project=x'),
+            None,
+            (b'', _VALUED, 2),
+            (b'', b"error: unexpected value 'x' for '--project' found\n", 2),
+            (),
+            'D2',
+        ),
+        (
+            ('_merge',),
+            None,
+            (b'', _BARE, 2),
+            (b'', b"error: the argument '<BASE>' is required\n", 2),
+            (),
+            'D2',
+        ),
+        (
+            ('read', 'page'),
+            None,
+            (b'', b'Error: No wiki found.\n', 2),
+            (b'', b'Error: No wiki here.\n', 2),
+            (),
+            None,
+        ),
         # D2: a help page only where help was asked for and shown
         (('lint', '--help'), None, (b'Usage: a\n', b'', 0), (b'b\n', b'', 0), (), 'D2'),
         (('lint',), None, (b'Usage: a\n', b'', 0), (b'b\n', b'', 0), (), None),
@@ -607,6 +662,239 @@ def _record(
             None,
         ),
         (('lint', '--help'), None, (b'Usage: a\n', b'', 0), (b'', b'', 0), (), None),
+        (('lint', '-h'), None, (b'Usage: a\n', b'', 0), (b'b\n', b'', 0), (), 'D2'),
+        # D2: the help page as the usage error of a run with no command
+        ((), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), 'D2'),
+        (('--',), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), 'D2'),
+        (('lint',), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), None),
+        ((), None, (b'', _ROOT_PAGE, 2), (b'', b'', 2), (), None),
+        # D2: the parser's order, a help or the version option first
+        (
+            ('install', '--help', '--parity'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '-h', '--project=x'),
+            None,
+            (b'', _VALUED, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '--project', '-hx'),
+            None,
+            (b'', _CLUSTERED, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '-xh'),
+            None,
+            (b'', _CLUSTERED, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('--version', '--parity'),
+            None,
+            (b'', _ROOT_UNKNOWN, 2),
+            (b'2.0.0\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('--version', '--parity'),
+            None,
+            (b'', _ROOT_UNKNOWN, 2),
+            (b'2.0.0\nmore\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('install', '--parity', '--help'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('--help', 'install', '--parity'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('install', '--version', '--parity'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'2.0.0\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('install', '--help', '--parity'),
+            None,
+            (b'', _MISSING, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('install', '--help', '--parity'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'page\n', b'note\n', 0),
+            (),
+            None,
+        ),
+        (
+            ('install', '--help', '--', '--parity'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('install', '--help', '--parity'),
+            None,
+            (b'', _UNKNOWN, 2),
+            (b'page\n', b'', 0),
+            ('tree/page.md',),
+            None,
+        ),
+        # D2: the parser's order, an argument too many first
+        (
+            ('install', 'extra', '--help'),
+            None,
+            (_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('search', 'a', 'b', 'extra', '-h'),
+            None,
+            (b'Usage: wiki search [OPTIONS] QUERY [NAME]\n', b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('read', 'page', '--help'),
+            None,
+            (b'Usage: wiki read [OPTIONS] NAME\n', b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('wiki', 'extra', '--help'),
+            None,
+            (_ROOT_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('install', '--project', 'extra', '--help'),
+            None,
+            (_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('install', '--project', 'extra', '-hh'),
+            None,
+            (_FLAGGED, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '--path', 'extra', '--help'),
+            None,
+            (_FLAGGED, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('install', '-', '--help'),
+            None,
+            (_FLAGGED, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('install', '--help', 'extra'),
+            None,
+            (_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('install', 'extra', '--help'),
+            None,
+            (_PAGE, b'', 0),
+            (b'x\n', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        # D2: the parser's order, a `--` first
+        (
+            ('--', 'install', '--help'),
+            None,
+            (_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('--', '--version'),
+            None,
+            (b'1.0\n', b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('--', '-hh'),
+            None,
+            (_ROOT_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('--', 'lint'),
+            None,
+            (b'No issues found.\n', b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('--', 'install', '--', '--help'),
+            None,
+            (_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
     ],
     ids=[
         'refusal',
@@ -649,11 +937,47 @@ def _record(
         'usage error that printed',
         'parser message',
         'parser message with no words',
+        'parser message with no frame',
+        'parser message with no help option',
+        'error of a command with no frame',
         'help page',
         'page without help',
         'help that exits 2',
         'page that is no help',
         'help with no page',
+        'short help page',
+        'empty command line',
+        'lone separator',
+        'help page as the error of a command',
+        'help page as an error with no words',
+        'help before an unknown option',
+        'short help before a flag given a value',
+        'help before the letter a cluster refuses',
+        'letter a cluster refuses before help',
+        'version before an unknown option',
+        'version in two lines',
+        'unknown option before help',
+        'help at another level',
+        'version behind a command',
+        'help before another usage error',
+        'help with a line on stderr',
+        'option behind a separator',
+        'help that wrote',
+        'argument too many before help',
+        'argument past the optional one',
+        'argument the command takes',
+        'root page',
+        'option the page does not list among the arguments',
+        'flag among the arguments',
+        'option with a value among the arguments',
+        'lone dash as an argument',
+        'help before an argument too many',
+        'refused argument that printed',
+        'separator before command help',
+        'separator before the version',
+        'separator before a short cluster',
+        'separator before a command',
+        'help behind a second separator',
     ],
 )
 def test_classifier_excuses_only_its_own_frame(
@@ -679,7 +1003,15 @@ def test_classifier_excuses_only_its_own_frame(
     integer past the digit limit, NaN, a key named twice, deep nesting); a
     usage error that wrote, printed, said nothing or holds a line beside
     the kept message; a page where no help was asked for or none was
-    shown. Every neighbor stays a difference. The pattern of a ``match``
+    shown, and a help page as the usage error of a command line that holds
+    a command. Where the parsers read in another order, a page or a
+    version stands for v1's usage error only behind a help or the version
+    option that comes first at the refused option's level, or an ``h``
+    that comes first in the refused letter's cluster; a refusal for v1's
+    help page only past the arguments its usage line names, beside the
+    flags its page lists and before any other option; and a refusal of a
+    first ``--`` only where v1 printed a page or the version.
+    Every neighbor stays a difference. The pattern of a ``match``
     command is found as the command line finds it.
     """
     one = _record(tmp_path, *first, settings=settings)
