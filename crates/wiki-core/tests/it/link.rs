@@ -12,9 +12,12 @@
 //! home.
 
 use std::env;
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -96,7 +99,7 @@ impl Sandbox {
     /// wiki indexes, and the kind of each notice; or the error's text.
     fn external_target(
         &self,
-        root: &str,
+        root: &Path,
         target: &str,
         path: Option<&Path>,
     ) -> TestResult<Result<Answer, String>> {
@@ -209,7 +212,7 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
     if let Some(locked) = &locked {
         fs::set_permissions(locked, fs::Permissions::from_mode(0o000))?;
     }
-    let answer = sandbox.external_target("w", "../manual/guides", None);
+    let answer = sandbox.external_target(Path::new("w"), "../manual/guides", None);
     if let Some(locked) = &locked {
         fs::set_permissions(locked, fs::Permissions::from_mode(0o700))?;
     }
@@ -260,7 +263,7 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
 fn a_guest_is_judged_by_its_exclude_patterns_alone(file: &str, text: &str) -> TestResult {
     let sandbox = Sandbox::with_manual()?;
     fs::write(sandbox.top.join("manual").join(file), text)?;
-    let answer = sandbox.external_target("w", "../manual/guides", None)?;
+    let answer = sandbox.external_target(Path::new("w"), "../manual/guides", None)?;
     assert_eq!(answer, Ok(indexed_guides(Vec::new())));
     Ok(())
 }
@@ -291,7 +294,7 @@ fn a_home_marker_is_not_a_wiki(config_home: bool, readable: bool) -> TestResult 
     if !readable {
         fs::set_permissions(&marker, fs::Permissions::from_mode(0o000))?;
     }
-    let answer = sandbox.external_target("home/wiki", "../sub", None);
+    let answer = sandbox.external_target(Path::new("home/wiki"), "../sub", None);
     fs::set_permissions(&marker, fs::Permissions::from_mode(0o700))?;
     let expected = Answer {
         folder: Some("..".to_owned()),
@@ -304,6 +307,51 @@ fn a_home_marker_is_not_a_wiki(config_home: bool, readable: bool) -> TestResult 
     Ok(())
 }
 
+/// Checks that a guest above the wiki, whose folder the wiki's own path
+/// runs through, indexes a folder beside the wiki, as v1 reads the names
+/// between the guest and the target from the wiki's path.
+#[test]
+fn a_guest_above_the_wiki_indexes_a_folder_beside_it() -> TestResult {
+    a_guest_above_the_wiki_indexes(OsStr::new("shelf"))
+}
+
+/// Checks [`a_guest_above_the_wiki_indexes_a_folder_beside_it`] where the
+/// wiki's path runs through a folder whose name is not UTF-8, which only a
+/// Linux file system holds.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guest_above_the_wiki_reads_a_name_that_is_not_utf8() -> TestResult {
+    a_guest_above_the_wiki_indexes(OsStr::from_bytes(b"caf\xe9"))
+}
+
+/// Checks that the guest `outer`, whose folder `between` holds the wiki `w`
+/// and the folder `manual` it names, indexes `manual`.
+fn a_guest_above_the_wiki_indexes(between: &OsStr) -> TestResult {
+    let sandbox = Sandbox::new(&[("outer/.wiki/settings.json", "{}")])?;
+    let shelf = Path::new("outer").join(between);
+    for (relative, text) in [
+        ("w/.wiki/settings.json", LINKS_MANUAL),
+        ("w/_index.md", ""),
+        ("manual/_index.md", ""),
+    ] {
+        let path = sandbox.top.join(&shelf).join(relative);
+        fs::create_dir_all(path.parent().unwrap_or(&sandbox.top))?;
+        fs::write(path, text)?;
+    }
+    let expected = Answer {
+        folder: Some("../manual".to_owned()),
+        entry: None,
+        spelling: Some("../manual/_index".to_owned()),
+        index: Some("../manual/_index".to_owned()),
+        notices: Vec::new(),
+    };
+    assert_eq!(
+        sandbox.external_target(&shelf.join("w"), "../manual", None)?,
+        Ok(expected)
+    );
+    Ok(())
+}
+
 /// Checks that a home directory that is a loop of links leaves a guest
 /// found, as v1's `test_links_home_symlink_loop_never_raises` holds: the
 /// homes are resolved as `realpath` resolves them, which keeps a loop.
@@ -312,7 +360,7 @@ fn a_home_that_loops_leaves_a_guest_found() -> TestResult {
     let mut sandbox = Sandbox::with_manual()?;
     sandbox.home = sandbox.top.join("loop");
     unix::fs::symlink("loop", &sandbox.home)?;
-    let answer = sandbox.external_target("w", "../manual/guides", None)?;
+    let answer = sandbox.external_target(Path::new("w"), "../manual/guides", None)?;
     assert_eq!(answer, Ok(indexed_guides(Vec::new())));
     Ok(())
 }
@@ -328,7 +376,7 @@ fn a_guests_fence_notice_is_the_hosts_once() -> TestResult {
     assert!(made.is_some_and(|made| made.status.success()));
     let nowhere = sandbox.top.join("nobin");
     fs::create_dir(&nowhere)?;
-    let answer = sandbox.external_target("w", "../manual/guides", Some(&nowhere))?;
+    let answer = sandbox.external_target(Path::new("w"), "../manual/guides", Some(&nowhere))?;
     assert_eq!(answer, Ok(indexed_guides(vec!["git_fence_unavailable"])));
     Ok(())
 }
@@ -412,7 +460,10 @@ fn a_target_outside_every_folder_names_its_entry(target: &str, entry: Option<&st
         index: None,
         notices: Vec::new(),
     };
-    assert_eq!(sandbox.external_target("w", target, None)?, Ok(expected));
+    assert_eq!(
+        sandbox.external_target(Path::new("w"), target, None)?,
+        Ok(expected)
+    );
     Ok(())
 }
 

@@ -475,7 +475,8 @@ impl<'a> Listing<'a> {
     /// onto `notices`.
     ///
     /// The walk descends from the root, so a folder below one it takes out
-    /// is never reached, whatever the folder itself is.
+    /// is never reached, whatever the folder itself is. `relative` is empty
+    /// for the root itself.
     ///
     /// # Errors
     ///
@@ -483,16 +484,16 @@ impl<'a> Listing<'a> {
     /// check, and the errors of the fence's probe.
     pub fn is_indexed_dir(
         &mut self,
-        relative: &RelativePath,
+        relative: &[u8],
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<bool, WalkError> {
-        if relative.is_root() {
+        if relative.is_empty() {
             return Ok(true);
         }
         let mut current = Vec::new();
-        for part in relative.as_str().split('/') {
-            current = joined(&current, part.as_bytes());
+        for part in relative.split(|&byte| byte == b'/') {
+            current = joined(&current, part);
             if self.is_excluded_dir(&current, context, notices)? {
                 return Ok(false);
             }

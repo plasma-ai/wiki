@@ -222,11 +222,10 @@ impl<'a> Links<'a> {
         }
         // NOTE: The folder is read again from the guest's resolved root, the
         // base its questions contain against, while `joined` keeps the text
-        // the link wrote.
-        let inner = text(name::relpath(&guest_root, joined));
-        let inner = RelativePath::new(inner)
-            .expect("a target below a guest's folder should be a path below it");
-        if !guest.is_indexed_dir(&inner, self.git, context, notices)? {
+        // the link wrote. Its names are bytes: a guest above the root reads
+        // names of the root's own path.
+        let inner = name::relpath(&guest_root, joined).as_bytes();
+        if !guest.is_indexed_dir(inner, self.git, context, notices)? {
             return Ok(None);
         }
         let spelled = relpath(&index, self.root);
@@ -413,7 +412,7 @@ impl Guest {
     /// exclude patterns and its own fence, which git is asked for once.
     fn is_indexed_dir(
         &self,
-        relative: &RelativePath,
+        relative: &[u8],
         git: &Git,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
@@ -618,13 +617,9 @@ pub fn root_relative_form(
     if exists(&suffixed(resolved)) {
         return Ok(Some(relative));
     }
-    if is_dir(resolved) {
-        let folder = RelativePath::new(relative.clone())
-            .expect("a normalized path inside the root should be a path below it");
-        if listing.is_indexed_dir(&folder, context, notices)? {
-            let stem = INDEX.strip_suffix(PAGE_SUFFIX).unwrap_or(INDEX);
-            return Ok(Some(format!("{relative}/{stem}")));
-        }
+    if is_dir(resolved) && listing.is_indexed_dir(relative.as_bytes(), context, notices)? {
+        let stem = INDEX.strip_suffix(PAGE_SUFFIX).unwrap_or(INDEX);
+        return Ok(Some(format!("{relative}/{stem}")));
     }
     Ok(exists(resolved).then_some(relative))
 }
