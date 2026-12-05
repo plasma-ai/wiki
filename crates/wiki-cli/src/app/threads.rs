@@ -9,6 +9,13 @@ use crate::config::Config;
 const DEFAULT_THREADS: NonZeroUsize =
     NonZeroUsize::new(4).expect("the default count should be positive");
 
+/// The most threads `WIKI_THREADS` may name.
+///
+/// rayon starts every thread of its pool at once and cuts a count past its
+/// own limit without a word, so a count past this one is refused, never
+/// started or cut.
+const MAX_THREADS: usize = 256;
+
 /// Builds the pool every parallel stage of the engine runs on, of the size
 /// `config`'s `WIKI_THREADS` names, or of [`DEFAULT_THREADS`].
 ///
@@ -18,7 +25,8 @@ const DEFAULT_THREADS: NonZeroUsize =
 /// # Errors
 ///
 /// Returns [`ThreadsError::Invalid`] for a value that is no positive
-/// integer, and [`ThreadsError::Pool`] where the threads cannot be started.
+/// integer up to [`MAX_THREADS`], and [`ThreadsError::Pool`] where the
+/// threads cannot be started.
 pub(crate) fn build_pool(config: &Config) -> Result<(), ThreadsError> {
     let threads = threads(config.threads.as_deref())?;
     rayon::ThreadPoolBuilder::new()
@@ -33,7 +41,7 @@ pub(crate) fn build_pool(config: &Config) -> Result<(), ThreadsError> {
 /// # Errors
 ///
 /// Returns [`ThreadsError::Invalid`] for a value that is not a positive
-/// integer written in ASCII digits alone.
+/// integer up to [`MAX_THREADS`] written in ASCII digits alone.
 fn threads(value: Option<&OsStr>) -> Result<NonZeroUsize, ThreadsError> {
     let Some(value) = value else {
         return Ok(DEFAULT_THREADS);
@@ -44,6 +52,7 @@ fn threads(value: Option<&OsStr>) -> Result<NonZeroUsize, ThreadsError> {
         .to_str()
         .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
+        .filter(|threads: &NonZeroUsize| threads.get() <= MAX_THREADS)
         .ok_or_else(|| ThreadsError::Invalid {
             value: value.to_string_lossy().into_owned(),
         })
@@ -52,8 +61,8 @@ fn threads(value: Option<&OsStr>) -> Result<NonZeroUsize, ThreadsError> {
 /// The failure to build the engine's thread pool.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ThreadsError {
-    /// `WIKI_THREADS` holds no positive integer.
-    #[error("WIKI_THREADS must be a positive integer, not {value:?}")]
+    /// `WIKI_THREADS` holds no positive integer up to [`MAX_THREADS`].
+    #[error("WIKI_THREADS must be a positive integer up to {MAX_THREADS}, not {value:?}")]
     Invalid {
         /// The value, each byte that is no UTF-8 written as U+FFFD.
         value: String,
@@ -83,8 +92,8 @@ mod tests {
         expected: Option<usize>,
     }
 
-    /// Checks the counts `WIKI_THREADS` names: a positive integer in ASCII
-    /// digits, or the default where it is unset.
+    /// Checks the counts `WIKI_THREADS` names: a positive integer up to
+    /// [`MAX_THREADS`] in ASCII digits, or the default where it is unset.
     #[test]
     fn a_count_is_a_positive_integer() {
         let cases = [
@@ -105,7 +114,15 @@ mod tests {
                 expected: Some(7),
             },
             Case {
+                value: Some("256"),
+                expected: Some(256),
+            },
+            Case {
                 value: Some("0"),
+                expected: None,
+            },
+            Case {
+                value: Some("257"),
                 expected: None,
             },
             Case {
@@ -153,7 +170,7 @@ mod tests {
         let refused = threads(Some(&value)).map_err(|error| error.to_string());
         assert_eq!(
             refused,
-            Err("WIKI_THREADS must be a positive integer, not \"4\u{fffd}\"".to_owned())
+            Err("WIKI_THREADS must be a positive integer up to 256, not \"4\u{fffd}\"".to_owned())
         );
     }
 }

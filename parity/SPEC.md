@@ -3543,11 +3543,18 @@ turns on something its arguments do not hold shows as a difference.
   folder of it and a folder that is not there, and with `--corpora` with each
   corpus's snapshot, its root beside each folder of the first level. Those trees
   are removed when the run ends. An engine refuses a tree that holds a name it
-  would manage that is no UTF-8 (D4), which no tree of the pool holds.
-  `page_text` takes `data`, bytes, which each side writes as a page below a
-  wiki's root of its own, and returns the page's text as v1's `_current_text`
-  reads it and whether its bytes hold a carriage return (`_has_crlf`), or v1's
-  `PageDecodeError` with its text.
+  would manage that is no UTF-8 (D4), which no tree of the pool holds. The
+  engine's entry reads the settings file and the exclude block before it walks,
+  where v1 reads the block at the first entry that reaches its pattern test: a
+  folder or a regular file whose name opens with no dot, that is no symlink and,
+  for a file, is no `_index.md`. So the two differ on a root whose settings fail
+  where v1 judges no such entry: a root that holds none (only `.wiki` and
+  `_index.md`, as `init` leaves it), a scope that is not there, a root that is a
+  file. The pool holds no such case, and a root whose settings fail is compared
+  only where v1 judges an entry. `page_text` takes `data`, bytes, which each
+  side writes as a page below a wiki's root of its own, and returns the page's
+  text as v1's `_current_text` reads it and whether its bytes hold a carriage
+  return (`_has_crlf`), or v1's `PageDecodeError` with its text.
 
 - **Floor.** `floor` is the bare cost every command but `read` pays: the walk,
   and a read and a split of each file a search reads. It takes `root` and
@@ -3557,7 +3564,8 @@ turns on something its arguments do not hold shows as a difference.
   reads there (each folder's index and its pages), how many of those open with a
   frontmatter block, how many cannot be read as text (bytes that are no UTF-8,
   or a file gone), and the kind of each notice v1 emits, in its order. A walk
-  that fails is answered as `walk` answers it.
+  that fails is answered as `walk` answers it, and a root whose settings fail is
+  compared where the Walk paragraph says.
 
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package

@@ -1191,13 +1191,14 @@ full-text table, so a binary whose C code does not work leaves none.
   worker returns its notices with its value and writes nothing another worker
   reads, and the caller emits them in v1's order. `wiki-core` builds no pool:
   the binary builds rayon's global pool once, as a command starts
-  (`app::threads`), of the size `WIKI_THREADS` names, a positive integer in
-  ASCII digits, or 4 by default; any other value is the command's error. So
-  `rayon` is declared by `wiki-core` for the map and by `wiki-cli` for the pool,
-  and `grep -rn 'build_global' --include='*.rs' crates` finds the binary's call
-  alone. The size of the pool changes no output: the harness runs the engine
-  with `WIKI_THREADS=1` beside the default, and the core tests of `parallel` and
-  `floor` hold one thread and four to one answer.
+  (`app::threads`), of the size `WIKI_THREADS` names, a positive integer up to
+  256 in ASCII digits, or 4 by default; any other value is the command's error:
+  rayon starts every thread at once and cuts a larger count to its own limit
+  unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
+  for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
+  binary's call alone. The size of the pool changes no output: the harness runs
+  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
+  `parallel` and `floor` hold one thread and four to one answer.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,

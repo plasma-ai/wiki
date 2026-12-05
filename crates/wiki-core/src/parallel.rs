@@ -24,12 +24,15 @@ use crate::context::Interrupted;
 /// failed, an item passed by on an interrupt among them as
 /// `E::from(Interrupted)`, so which error a run reports never turns on which
 /// thread reached its item first.
-pub fn map<T, U, E, F>(items: &[T], context: Context<'_>, work: F) -> Result<Vec<U>, E>
+pub fn map<T, U, E>(
+    items: &[T],
+    context: Context<'_>,
+    work: impl Fn(&T) -> Result<U, E> + Sync,
+) -> Result<Vec<U>, E>
 where
     T: Sync,
     U: Send,
     E: From<Interrupted> + Send,
-    F: Fn(&T) -> Result<U, E> + Sync,
 {
     // NOTE: A parallel iterator collected into a `Result` stops at whichever
     // error a thread meets first, so each answer is kept, and the first error
