@@ -13,7 +13,6 @@ tests = [
     "tests/test_core/test_map.py::test_map_survives_folder_deleted_mid_probe",
     "tests/test_core/test_map.py::test_map_survives_index_deleted_mid_render",
     "tests/test_core/test_map.py::test_map_survives_page_deleted_mid_count",
-    "tests/test_core/test_match.py::test_match_survives_page_deleted_mid_scan",
     "tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh",
     "tests/test_core/test_plan.py::test_update_fails_on_folder_unreadable_before_plan",
     "tests/test_core/test_plan.py::test_update_preserves_concurrent_edit",
@@ -29,6 +28,12 @@ tests = [
 ]
 to = "rust"
 reason = "The test changes the tree between two steps of one call, through a function it patches. A command starts from the tree as it stood before the call and meets no change."
+
+[[route]]
+tests = ["tests/test_core/test_match.py::test_match_survives_page_deleted_mid_scan"]
+to = "rust"
+target = "crates/wiki-core/tests/it/matching.rs::match_survives_page_deleted_mid_scan"
+reason = "The test changes the tree between the walk that lists a page and the page's read, through a function it patches. The engine's test runs the walk and the search of a run in turn and changes the tree between the two."
 
 [[route]]
 tests = [
@@ -189,6 +194,25 @@ tests = [
 to = "dropped"
 cite = "D2"
 reason = "The test holds the help page to click's layout, which opens with the usage line. A second engine's page opens with the command's summary, in clap's layout. That `-h` prints what `--help` prints is held by a test of the engine."
+
+# a test holds a usage error or a help page to click's words and layout
+[[route]]
+tests = [
+    "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[match-lineno]",
+    "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[match-lines]",
+]
+to = "dropped"
+cite = "D2"
+reason = "The test holds a usage error to click's frame or its message line (`No such option`, `Invalid value for`, the `Try` line), or a help page to click's layout of a value (`--depth INTEGER`). A second engine's parser answers in clap's words and layout, with exit 2 and an empty stdout, as D2 states. The argv table holds command lines of each shape on both sides."
+
+# a test holds the error of a pattern that a second engine refuses
+[[route]]
+tests = [
+    "tests/test_cli/test_wiki_commands.py::test_match_invalid_regex_reports_error[nesting]",
+]
+to = "dropped"
+cite = "D3"
+reason = "The test holds the error of a pattern nested past the interpreter's stack, which v1 reports as an invalid pattern. Groups nested more than 100 deep are outside the supported set whatever `re` makes of them, and a second engine refuses the pattern in its own line, with exit 2 and an empty stdout, as D3 states."
 
 # a test's command copies files over the copies it made before
 [[route]]

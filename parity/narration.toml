@@ -34,3 +34,23 @@ function = "wiki.cli.cmd.wiki.read._read"
 text = "content"
 command = "read"
 route = "product"
+
+# match: each matching line with its number, each such line's number, or each
+# file that holds one
+[[site]]
+function = "wiki.cli.cmd.wiki.match._match"
+text = "f'{relpath}:{line_number}: {line_text}'"
+command = "match"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.match._match"
+text = "f'{relpath}:{line_number}'"
+command = "match"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.match._match"
+text = "relpath"
+command = "match"
+route = "product"
