@@ -65,4 +65,5 @@ disallowed-methods = [
     { path = "jiff::tz::TimeZone::system", reason = "jiff reads no zone of the host here and answers UTC for it: use wiki_pytext::time::TzInfo::zoneinfo" },
     { path = "jiff::tz::TimeZone::try_system", reason = "jiff reads no zone of the host here and answers UTC for it: use wiki_pytext::time::TzInfo::zoneinfo" },
     { path = "jiff::ZonedDateTime::now", reason = "jiff reads no zone of the host here and answers UTC for it: use wiki_pytext::time::TzInfo::zoneinfo" },
+    { path = "std::process::Command::new", reason = "a child that blocks the run's wait cannot be interrupted: run it through wiki_core::child" },
 ]

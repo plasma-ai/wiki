@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 pub mod asset;
+pub mod child;
 mod context;
 pub mod exclusion;
+pub mod git;
 pub mod glob;
 pub mod notice;
 mod path_error;
