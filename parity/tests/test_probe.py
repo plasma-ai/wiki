@@ -2132,6 +2132,49 @@ def test_a_walk_is_put_to_every_root_of_its_pool_alone(
     assert not (work / 'corpora').exists()
 
 
+@_needs_git
+def test_a_name_is_resolved_below_every_root_and_drawn_no_more_than_its_cap(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    named: formatmap.Map,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A function that reads a tree on disk takes each root of its pool once and a capped count of drawn cases.
+
+    Each root is a corpus's, a fixture family's or one of the probe's own
+    trees, among them the tree of names, whose links are written as links;
+    a drawn case takes a root the pool holds and a name drawn beside it.
+    """
+    monkeypatch.setitem(inputs.DRAWN_ON_DISK, 'resolve_path', 3)
+    parameters = {'resolve_path': inputs.PARAMETERS['resolve_path']}
+    work = tmp_path / 'work'
+    log = tmp_path / 'requests.jsonl'
+    second = _engine(tmp_path, engine, named, listed=list(parameters), log=log)
+    result = probe.run(
+        reference=engine,
+        engine=second,
+        python=_python(engine),
+        named=named,
+        corpora=[_wiki(tmp_path)],
+        parameters=parameters,
+        cases=10,
+        work=work,
+    )
+    assert (result.findings, result.differences) == ((), ())
+    tally = result.report['functions']['resolve_path']['cases']
+    assert tally[probe.GENERATED] == 3
+    lines = log.read_text(encoding='utf-8').splitlines()
+    requests = [json.loads(line)['args'] for line in lines]
+    assert len(requests) == tally[probe.GENERATED] + tally[probe.CORPUS]
+    roots = [pathlib.Path(request['root']) for request in requests]
+    drawn = roots[: tally[probe.GENERATED]]
+    pooled = roots[tally[probe.GENERATED] :]
+    assert len(set(pooled)) == len(pooled)
+    own = {work / 'trees' / 'named', work / 'corpora' / 'small' / 'wiki'}
+    assert own <= set(pooled)
+    assert set(drawn) <= set(pooled)
+
+
 @pytest.mark.parametrize(('pages', 'paged'), [(False, 2), (True, 4)])
 @_needs_git
 def test_text_of_a_page_is_every_page_where_the_run_reads_them(

@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
 use wiki_core::Context;
+use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::floor;
@@ -99,7 +100,7 @@ fn floor_on(
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()?;
-    Ok(pool.install(|| floor::floor(root, "", &exclusions, &git, context)))
+    Ok(pool.install(|| floor::floor(root, &RelativePath::root(), &exclusions, &git, context)))
 }
 
 /// Checks that one thread and four find the same: every folder, the index

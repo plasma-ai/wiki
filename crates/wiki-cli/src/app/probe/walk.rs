@@ -15,6 +15,7 @@ use std::str;
 
 use serde_json::Value;
 use serde_json::json;
+use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::floor;
 use wiki_core::floor::Floor;
@@ -24,6 +25,7 @@ use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Cause;
 use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 use wiki_core::walk::WalkError;
 use wiki_pytext::path;
@@ -72,23 +74,19 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 /// Python's `OSError` of the listing.
 fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let root = arguments.text("root")?;
-    let scope = arguments.text("scope")?;
+    let scope = arguments.relative_path("scope")?;
     let cwd = arguments.cwd().ok_or_else(|| {
         InvalidRequestError::Unbuilt(io::Error::other("the working folder cannot be read"))
     })?;
     let root = path::realpath(Path::new(root), cwd)
         .map_err(|error| InvalidRequestError::Unbuilt(io::Error::other(error)))?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
-    let exclusions = match settings.exclude() {
-        Ok(policy) => &policy.exclusions,
-        Err(error) => return Ok(settings::failed(&error)),
-    };
     let context = arguments.context();
-    let mut listing = Listing::new(root, exclusions, arguments.git());
+    let mut listing = Listing::new(root, PatternSource::Settings(&settings), arguments.git());
     let Run {
         result,
         mut notices,
-    } = listing.walk(scope, context);
+    } = listing.walk(&scope, context);
     let tree = match result {
         Ok(tree) => tree,
         Err(error) => return Ok(failed(&error)),
@@ -126,7 +124,7 @@ fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErr
 /// emitted. A walk that fails is answered as [`walk`] answers it.
 fn walk_and_read(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let root = arguments.text("root")?;
-    let scope = arguments.text("scope")?;
+    let scope = arguments.relative_path("scope")?;
     let cwd = arguments.cwd().ok_or_else(|| {
         InvalidRequestError::Unbuilt(io::Error::other("the working folder cannot be read"))
     })?;
@@ -139,7 +137,7 @@ fn walk_and_read(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
     };
     let Run { result, notices } = floor::floor(
         &root,
-        scope,
+        &scope,
         exclusions,
         arguments.git(),
         arguments.context(),
@@ -172,8 +170,9 @@ fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
     let folder = tree::fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;
     let outcome = (|| {
         fs::write(folder.join(PAGE), &data).map_err(InvalidRequestError::Unbuilt)?;
-        let read = read::current_text(&folder, PAGE, None)
-            .and_then(|text| Ok((text, read::has_crlf(&folder, PAGE)?)));
+        let page = RelativePath::new(PAGE).expect("the page's name is a path below a root");
+        let read = read::current_text(&folder, &page, None)
+            .and_then(|text| Ok((text, read::has_crlf(&folder, &page)?)));
         let error = match read {
             Ok((text, crlf)) => return Ok(ProbeOutcome::Returned(json!([text, crlf]))),
             Err(error) => error,
@@ -197,7 +196,14 @@ fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
 fn folders(tree: &Tree) -> Vec<Value> {
     tree.folders
         .iter()
-        .map(|folder| json!([folder.path, folder.index, folder.folders, folder.files,]))
+        .map(|folder| {
+            json!([
+                folder.path.as_str(),
+                folder.index,
+                texts(&folder.folders),
+                texts(&folder.files),
+            ])
+        })
         .collect()
 }
 
@@ -222,9 +228,14 @@ fn excluded(tree: &Tree) -> Vec<Value> {
         .collect()
 }
 
+/// Returns the texts of `paths`.
+fn texts(paths: &[RelativePath]) -> Vec<&str> {
+    paths.iter().map(RelativePath::as_str).collect()
+}
+
 /// Returns a path as an answer spells it: its text, or the list of its
 /// bytes where it is not UTF-8.
-fn spelled(path: &[u8]) -> Value {
+pub(in crate::app::probe) fn spelled(path: &[u8]) -> Value {
     str::from_utf8(path).map_or_else(|_| json!(path), Value::from)
 }
 
@@ -237,6 +248,7 @@ fn failed(error: &WalkError) -> ProbeOutcome {
             exception: PythonException::of_os_error(listed),
             text: error.to_string(),
         },
+        WalkError::Settings(error) => settings::failed(error),
         error => ProbeOutcome::Refused(probe::chain(error)),
     }
 }

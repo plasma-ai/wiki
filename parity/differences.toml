@@ -111,6 +111,7 @@ check = "test"
 tests = [
     "wiki-core::it walk::not_utf8::a_managed_name_that_is_not_utf8_is_refused",
     "wiki-core::it walk::not_utf8::a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does",
+    "wiki-core::it name::not_utf8::a_name_a_link_leads_to_that_is_not_utf8",
 ]
 
 [D5]
@@ -215,4 +216,22 @@ status = "proposed"
 check = "test"
 tests = [
     "wiki-core::it root::a_path_opens_with_the_home_and_needs_what_it_reads",
+]
+
+[D13]
+scope = """
+The name of a wiki whose root index gives no `name` is its folder's name. A \
+root folder whose name is not valid UTF-8 then has no name, and a command \
+that reads it is refused, naming the root and the first byte that does not \
+decode. Linux only.\
+"""
+reason = """
+v1 takes the folder's name with a surrogate in place of each such byte, \
+which no UTF-8 file can hold. The root's own folder is no managed name, so \
+D4 does not reach it.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-core::it name::not_utf8::a_root_whose_folders_name_is_not_utf8_has_no_name",
 ]

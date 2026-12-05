@@ -16,9 +16,11 @@ use crate::exclusion::Exclusions;
 use crate::git::Git;
 use crate::parallel;
 use crate::read;
+use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::timing::Stage;
 use crate::walk::Listing;
+use crate::walk::PatternSource;
 use crate::walk::WalkError;
 
 /// What the floor found.
@@ -83,12 +85,12 @@ enum Read {
 /// [`Run`].
 pub fn floor(
     root: &Path,
-    scope: &str,
+    scope: &RelativePath,
     exclusions: &Exclusions,
     git: &Git,
     context: Context<'_>,
 ) -> Run<Floor, FloorError> {
-    let mut listing = Listing::new(root.to_path_buf(), exclusions, git);
+    let mut listing = Listing::new(root.to_path_buf(), PatternSource::Patterns(exclusions), git);
     let Run { result, notices } = context.time(|| Stage::Walk, || listing.walk(scope, context));
     let result = result.map_err(FloorError::from).and_then(|tree| {
         let files = tree.search_files(false);
