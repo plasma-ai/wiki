@@ -21,9 +21,9 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, doctor, manifest, side, snapshot
+from . import cache, classify, doctor, manifest, matrix, side, snapshot
 from .classify import Excused, Judge
-from .compare import Difference, Record
+from .compare import Difference, Record, Run
 from .registry import Entry
 from .runner import WIKI_SETTINGS
 from .side import Outcome, Side
@@ -47,10 +47,8 @@ _HOME = 'home'
 # and the one path every command runs at
 _PRISTINE = 'pristine'
 _SLOT = 'slot'
-# the streams the sides are compared on, and the aspects a classifier reads
-# when it judges a command whole
+# the streams the sides are compared on
 _STREAMS = ('stdout', 'stderr')
-_PAIRED = ('stdout', 'stderr', 'exit', 'tree')
 # what a stdout that is a side's version, and nothing else, is compared as
 _VERSION = b'<version>\n'
 
@@ -181,12 +179,13 @@ def run(
             compared against, and its judge answers the classifiers.
         cases: The cases, from :func:`load`.
         work: New folder for the wiki, the copies and the judge's home.
-        versions: What ``--version`` prints on each side, by its name. A
-            stdout that is the side's version, and nothing else, is
-            compared as any version.
+        versions: The version each side states, by its name. A stdout
+            that is the side's version line, and nothing else, is compared
+            as any version.
         second: Whether the later sides are a second engine: a case that
             names a registry entry then holds them to the entry's refusal,
-            and the registry may excuse a command.
+            and the registry may excuse a command. Between two builds of
+            v1 every difference stays one.
 
     Returns:
         The differences, the excused commands and the report.
@@ -211,7 +210,16 @@ def run(
     for number, case in enumerate(cases, start=1):
         passes = _play(case, sides, pristine=pristine, slot=slot, versions=versions)
         found = _compare(case, passes, second=second)
-        kept, explained = _explain(case, passes, found, settings=settings, judge=judge)
+        # between two builds of v1 every difference stays one
+        kept, explained = list(found), []
+        if second:
+            kept, explained = _explain(
+                case=case,
+                passes=passes,
+                found=found,
+                settings=settings,
+                judge=judge,
+            )
         differences.extend(kept)
         excused.extend(explained)
         if found:
@@ -430,39 +438,23 @@ def _explain(
 ) -> tuple[list[Difference], list[Excused]]:
     """Take the differences a registry entry explains out of ``found``.
 
-    A classifier judges each later side's command whole: every difference
-    it shows from the first side is excused together, or none is, and the
-    exit code the case does not allow goes with a differing exit code.
+    The case is a stage of one command and each side's pass a run of it,
+    so the registry judges it as it judges a stage of the matrix.
     """
-    first = passes[0]
-    entries = {}
-    for done in passes[1:]:
-        own = [item for item in found if item.run == done.name]
-        aspects = {item.aspect for item in own if item.aspect in _PAIRED}
-        if not aspects:
-            continue
-        command = classify.Command(
-            args=case.args,
-            first=_record(first, settings),
-            second=_record(done, settings),
-            aspects=frozenset(aspects),
+    command = matrix.Case(name=case.name, args=case.args)
+    stage = matrix.Stage(name=STAGE, cases=(command,))
+    blank = cache.view(pathlib.Path(), {})
+    runs = [
+        Run(
+            name=done.name,
+            baseline={},
+            view=blank,
+            records=(_record(done, settings),),
+            final={},
         )
-        entry = classify.explain(command, judge)
-        if entry is not None:
-            entries[done.name] = (entry, aspects)
-    kept = []
-    for item in found:
-        if item.run in entries:
-            _, aspects = entries[item.run]
-            paired = item.aspect in _PAIRED
-            refusal = (item.aspect == 'unexpected') and ('exit' in aspects)
-            if paired or refusal:
-                continue
-        kept.append(item)
-    excused = [
-        Excused(STAGE, name, case.name, entry) for name, (entry, _) in entries.items()
+        for done in passes
     ]
-    return kept, excused
+    return classify.apply(stage, runs, found, judge=judge)
 
 
 def _record(done: _Pass, settings: bytes) -> Record:

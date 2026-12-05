@@ -1342,10 +1342,10 @@ paired flag, a negative number, an empty value and a value that starts with a
 dash, each in a command line whose output or tree shows how the parser read it.
 A row states the exit code v1 ends with; a row that pins a clause of a registry
 entry that no classifier holds names the entry instead, and the engine must
-refuse it as a usage error. A stdout that is a side's own version reads as any
-version. With no `--engine` the table runs v1 against itself and ends with a
-control, an engine that runs one command line as another, which must be
-reported. The `suite` job runs the table with `--engine rust`.
+refuse it as a usage error. A stdout that is the version a side's identity
+states reads as any version. With no `--engine` the table runs v1 against itself
+and ends with a control, an engine that runs one command line as another, which
+must be reported. The `suite` job runs the table with `--engine rust`.
 
 `python -m parity replay` runs v1's core and CLI tests under a recorder
 (`parity/plugins/parity_record.py`) and then runs each call they made again as a

@@ -1356,7 +1356,12 @@ def _argv(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         header = _header(chosen, now=argv.NOW)
     except ValueError as e:
         parser.error(f'{e}')
-    versions = {record['name']: record['version'] for record in header['sides']}
+    # a side's version line is held to the version its identity states; a
+    # declared side that states none, to what its --version printed
+    versions = {
+        record['name']: record['identity'].get('version', record['version'])
+        for record in header['sides']
+    }
     reference, *engines = chosen
     # compare v1 with itself under two hash seeds, or v1 with the engine, which
     # also runs every case on one thread
@@ -1408,9 +1413,7 @@ def _argv(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     if not engines:
         verdict = 'reported' if failure is None else f'FAILED: {failure}'
         print(f'{_ARGV}: control: {verdict}')
-    # two builds of v1 have nothing registered between them
     passed = not (result.differences or (failure is not None))
-    passed = passed and (bool(engines) or not result.excused)
     if not passed:
         return 1
     shutil.rmtree(work)

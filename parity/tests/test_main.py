@@ -70,6 +70,7 @@ __all__ = [
     'test_whole_replay_accounts_for_v1s_tests_and_kinds',
     'test_replay_that_would_prove_nothing_is_refused',
     'test_argv_command_runs_the_table_on_v1_and_on_an_engine',
+    'test_argv_command_holds_the_engine_to_the_version_it_states',
     'test_argv_run_that_would_prove_nothing_is_refused',
     'test_fixtures_command_runs_the_families_on_v1_and_on_an_engine',
     'test_failed_family_keeps_its_streams_and_its_checkouts',
@@ -1287,6 +1288,37 @@ def test_argv_command_runs_the_table_on_v1_and_on_an_engine(
     streams = [f'001 {name}.{stream}' for name in names for stream in ('err', 'out')]
     assert saved == sorted(streams)
     assert (work / 'argv').is_dir()
+
+
+@_needs_git
+def test_argv_command_holds_the_engine_to_the_version_it_states(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: side.Side,
+) -> None:
+    """An engine whose version line holds more than its version is reported.
+
+    A stdout that is a side's own version reads as any version, and the
+    version is the one the side's identity states, not what its
+    ``--version`` printed: an engine that adds a line to every stdout is
+    reported on the version too.
+    """
+    table = tmp_path / 'argv.toml'
+    table.write_text('[[case]]\nargs = ["--version"]\nexit = 0\n', encoding='utf-8')
+    monkeypatch.setattr(argv, 'PATH', table)
+    relay = (sys.executable, '-c', _WORDY, *engine.argv)
+    wordy = dataclasses.replace(engine, name='alt', argv=relay)
+    sides = {'oracle': engine, 'alt': wordy}
+    monkeypatch.setattr(oracle, 'side', lambda _, name: sides[name])
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    command = ['argv', '--engine', 'alt', '--work', f'{work}', '--out', f'{out}']
+    assert cli.main(command) == 1
+    capsys.readouterr()
+    document = json.loads((out / 'argv.json').read_text(encoding='utf-8'))
+    found = {(item['run'], item['aspect']) for item in document['differences']}
+    assert found == {('alt', 'stdout'), ('alt on one thread', 'stdout')}
 
 
 @_needs_git

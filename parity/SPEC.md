@@ -1932,12 +1932,15 @@ entry = "D2"
   names). Each side by itself: the exit code the row states (`unexpected`), the
   clock's notice exactly where v1 printed it (`notice`), and its identity record
   (`identity`).
-- **Versions.** A stdout that is a side's own version, as its `--version` prints
-  it, and nothing else, is compared as any version: a second engine states a
-  version of its own. The identity record holds each side to its version.
-- **Registry.** The classifiers judge each later side's command whole, as in a
-  stage of the matrix, with v1's judge. Against a second engine an excused
-  command is listed; between two builds of v1 it fails the run.
+- **Versions.** A stdout that is a side's own version line, and nothing else, is
+  compared as any version: a second engine states a version of its own. The
+  version is the one the side's identity states, or, for a declared side that
+  states none, what its `--version` printed; a version line that holds more than
+  the version is a `stdout` difference.
+- **Registry.** Against a second engine the classifiers judge each later side's
+  command whole, as in a stage of the matrix, with v1's judge, and an excused
+  command is listed. Between two builds of v1 no classifier runs: every
+  difference stays one.
 - **A row with an entry.** Against a second engine the row holds the engine to
   the entry's refusal, not to v1: exit code 2, nothing on stdout, something on
   stderr, and the tree as it was. A side that answers otherwise is a `refusal`

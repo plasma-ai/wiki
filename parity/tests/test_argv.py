@@ -29,11 +29,11 @@ __all__ = [
 # a second engine that runs the command it is given and, on one command line,
 # answers another way: it prints a version of its own, writes a file beside
 # the wiki's index, answers typer's completion option with neither a refusal
-# nor v1's answer, whichever shell typer finds, or answers a help option after
+# nor v1's answer, whichever shell typer finds, answers a help option after
 # an argument too many with a refusal, as a parser that acts on each argument
-# as it reaches it does
+# as it reaches it does, drops the clock's notice, or leaves no identity record
 _DOCTOR = """
-import pathlib, subprocess, sys
+import os, pathlib, subprocess, sys
 mode, count = sys.argv[1], int(sys.argv[2])
 prefix, args = sys.argv[3 : 3 + count], sys.argv[3 + count :]
 result = subprocess.run([*prefix, *args], capture_output=True)
@@ -46,23 +46,37 @@ if (mode == 'completion') and (args == ['--install-completion']):
     stdout, stderr, code = b'', b'x' + bytes([10]), 3
 if (mode == 'order') and (args == ['install', 'extra', '--help']):
     stdout, stderr, code = b'', b"error: unexpected argument 'extra'" + bytes([10]), 2
+if (mode == 'notice') and (args == ['lint']):
+    stderr = stderr.partition(bytes([10]))[2]
+if (mode == 'identity') and (args == ['--help']):
+    pathlib.Path(os.environ['WIKI_TRACE']).write_bytes(b'')
 sys.stdout.buffer.write(stdout)
 sys.stderr.buffer.write(stderr)
 sys.exit(code)
 """
 # the command line each doctored engine answers another way: the version,
-# typer's completion option, and an argument too many before a help option
+# typer's completion option, an argument too many before a help option, a
+# command that reads the clock, and the help page
 _CASES = {
     'version': Case(args=('--version',), exit=0),
     'tree': Case(args=('--version',), exit=0),
     'completion': Case(args=('--install-completion',), exit=None, entry='D2'),
     'order': Case(args=('install', 'extra', '--help'), exit=0),
+    'notice': Case(args=('lint',), exit=0),
+    'identity': Case(args=('--help',), exit=0),
 }
 # what a doctored engine's answer to the completion option differs in from v1's
 _ANSWERED = {
     ('wiki --install-completion', 'stdout', ''),
     ('wiki --install-completion', 'stderr', ''),
     ('wiki --install-completion', 'exit', ''),
+}
+# what a doctored engine's refusal of an argument too many differs in from v1's
+_REORDERED = {
+    ('wiki install extra --help', 'stdout', ''),
+    ('wiki install extra --help', 'stderr', ''),
+    ('wiki install extra --help', 'exit', ''),
+    ('wiki install extra --help', 'unexpected', 'exit 2'),
 }
 # the version the doctored engines state
 _OWN = '9.9.9'
@@ -147,7 +161,9 @@ def test_control_reports_a_command_line_run_as_another(
         ),
         ('completion', _OWN, False, _ANSWERED, set()),
         ('order', _OWN, True, set(), {('wiki install extra --help', 'D2')}),
-        ('order', _OWN, False, set(), {('wiki install extra --help', 'D2')}),
+        ('order', _OWN, False, _REORDERED, set()),
+        ('notice', _OWN, True, {('wiki lint', 'notice', '')}, set()),
+        ('identity', _OWN, True, {('wiki --help', 'identity', '')}, set()),
     ],
     ids=[
         "the engine's own version",
@@ -157,6 +173,8 @@ def test_control_reports_a_command_line_run_as_another(
         'that option between two builds of v1',
         'the order the registry excuses',
         'that order between two builds of v1',
+        'a notice dropped',
+        'no identity record',
     ],
 )
 def test_engine_that_differs_on_a_command_line_is_reported(
@@ -176,9 +194,10 @@ def test_engine_that_differs_on_a_command_line_is_reported(
     difference of the tree. Where a case pins a clause of a registry
     entry, a second engine is held to the entry's refusal, and between two
     builds of v1 to v1's answer. A help option after an argument too many,
-    refused as the second engine's parser refuses it, is excused under D2;
-    the table says so whatever the sides are, and the caller fails two
-    builds of v1 on it.
+    refused as the second engine's parser refuses it, is excused under D2
+    against a second engine, and between two builds of v1 is reported. A
+    side that drops the clock's notice where v1 printed it, or leaves no
+    identity record, is reported for that alone.
     """
     doctor = tmp_path / 'doctor.py'
     doctor.write_text(_DOCTOR, encoding='utf-8')
