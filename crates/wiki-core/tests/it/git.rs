@@ -1,0 +1,581 @@
+//! Tests for the git helper and the gitignore fence.
+//!
+//! The first is v1's test of its helper, routed here. The rest run the
+//! helper on git as it is found on the tests' own `PATH`, in repositories
+//! of their own, or on a stand-in `git` that a test writes to a folder it
+//! puts first on the helper's `PATH`, which records what it was given or
+//! behaves as no real git does on demand. Every wait on a child is bounded.
+
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::env;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fs;
+use std::fs::FileTimes;
+use std::os::unix;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+use std::time::SystemTime;
+
+use tempfile::TempDir;
+use test_case::test_case;
+use wiki_core::Context;
+use wiki_core::child::Finished;
+use wiki_core::child::RunChildError;
+use wiki_core::git;
+use wiki_core::git::FolderFence;
+use wiki_core::git::Git;
+use wiki_core::git::IgnoreProbe;
+
+use crate::support::TestResult;
+
+/// The flag of a run that is never asked to stop.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The longest a test waits on a child, far above the time it needs.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// A temporary folder that holds a test's repositories, the home directory
+/// its git reads, and the folder of a stand-in `git`.
+struct Sandbox {
+    _guard: TempDir,
+    /// The folder, resolved.
+    top: PathBuf,
+}
+
+impl Sandbox {
+    /// Makes a sandbox, with its home directory.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made"
+    )]
+    fn new() -> TestResult<Self> {
+        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let top = guard.path().canonicalize()?;
+        fs::create_dir(top.join("home"))?;
+        Ok(Self { _guard: guard, top })
+    }
+
+    /// Returns the path `relative` names in the sandbox.
+    fn path(&self, relative: &str) -> PathBuf {
+        self.top.join(relative)
+    }
+
+    /// Returns the environment of a run whose `PATH` is `path`, whose home
+    /// is the sandbox's, and which also holds `vars`.
+    fn vars(&self, path: OsString, vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        let home = self.path("home").into_os_string();
+        let mut all = vec![
+            (OsString::from("PATH"), path),
+            (OsString::from("HOME"), home.clone()),
+            (OsString::from("XDG_CONFIG_HOME"), home),
+        ];
+        all.extend(
+            vars.iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        all
+    }
+
+    /// Returns the helper of a run that finds git on the tests' own `PATH`
+    /// and whose environment also holds `vars`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test finds git on its own `PATH`"
+    )]
+    fn git(&self, vars: &[(&str, &str)]) -> Git {
+        let path = env::var_os("PATH").unwrap_or_default();
+        Git::new(self.vars(path, vars))
+    }
+
+    /// Writes a stand-in `git` that runs the shell `script`, and returns the
+    /// helper of a run that finds it first on its `PATH`, with the system's
+    /// tools after it.
+    fn stand_in(&self, script: &str, vars: &[(&str, &str)]) -> TestResult<Git> {
+        let bin = self.path("bin");
+        fs::create_dir_all(&bin)?;
+        let program = bin.join("git");
+        fs::write(&program, format!("#!/bin/sh\n{script}"))?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        Ok(Git::new(self.vars(path, vars)))
+    }
+
+    /// Makes the folder `relative` a repository of its own, and returns it.
+    fn repository(&self, relative: &str) -> TestResult<PathBuf> {
+        let folder = self.path(relative);
+        fs::create_dir_all(&folder)?;
+        succeed(&self.git(&[]), &folder, &["init", "-q"])?;
+        Ok(folder)
+    }
+}
+
+/// Returns the context of a run that is never asked to stop.
+fn running() -> Context<'static> {
+    Context::new(&RUNNING)
+}
+
+/// Runs git with `args` in `cwd` through `git`, and fails unless it ends
+/// with status 0.
+fn succeed(git: &Git, cwd: &Path, args: &[&str]) -> TestResult<Finished> {
+    let finished = git
+        .run(cwd, args, None, running())?
+        .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+    anyhow::ensure!(
+        finished.status.success(),
+        "git {args:?} should succeed: {}",
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    Ok(finished)
+}
+
+/// Returns the set of `paths`, as the fence holds paths.
+fn paths<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> HashSet<Vec<u8>> {
+    paths.into_iter().map(<[u8]>::to_vec).collect()
+}
+
+/// Returns whether a process `pid` exists.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test asks `kill` on its own `PATH` whether a process exists"
+)]
+fn exists(pid: &str) -> TestResult<bool> {
+    let mut command = Command::new("kill");
+    command.args(["-0", pid]).env_clear();
+    if let Some(path) = env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    Ok(command.output()?.status.success())
+}
+
+/// Checks that a caller's `GIT_OPTIONAL_LOCKS=0` keeps the helper's reads
+/// off the index: a plain status rewrites a stale index under `index.lock`,
+/// which fails a concurrent `git add` or commit in the same repository.
+#[test_case(None; "default")]
+#[test_case(Some("0"); "off")]
+fn optional_lock_setting_reaches_git(optional_locks: Option<&str>) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let repository = sandbox.repository("repository")?;
+    let page = repository.join("page.md");
+    fs::write(&page, "# Page\n")?;
+    succeed(&sandbox.git(&[]), &repository, &["add", "page.md"])?;
+    let stale = SystemTime::now() - Duration::from_secs(3600);
+    let times = FileTimes::new().set_accessed(stale).set_modified(stale);
+    fs::File::options()
+        .write(true)
+        .open(&page)?
+        .set_times(times)?;
+    let index = repository.join(".git/index");
+    let before = fs::read(&index)?;
+
+    let vars: Vec<(&str, &str)> = optional_locks
+        .map(|value| ("GIT_OPTIONAL_LOCKS", value))
+        .into_iter()
+        .collect();
+    succeed(&sandbox.git(&vars), &repository, &["status", "--porcelain"])?;
+    assert_eq!(fs::read(&index)? == before, optional_locks == Some("0"));
+    Ok(())
+}
+
+/// Checks that the fence's probe runs git with v1's arguments, writes each
+/// candidate as `./<path>` and a NUL, and hands git the run's environment
+/// less every variable of git but the two that restrict it.
+#[test]
+fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let record = sandbox.path("record");
+    fs::create_dir(&record)?;
+    let script = format!(
+        "printf '%s\\0' \"$@\" > '{record}/argv'\n\
+         env > '{record}/env'\n\
+         cat > '{record}/stdin'\n\
+         exit 1\n",
+        record = record.display()
+    );
+    let vars = [
+        ("GIT_DIR", "/elsewhere/.git"),
+        ("GIT_WORK_TREE", "/elsewhere"),
+        ("GIT_INDEX_FILE", "/elsewhere/index"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CEILING_DIRECTORIES", "/ceiling"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GITLESS", "kept"),
+        ("git_dir", "kept"),
+        ("KEPT", "kept"),
+    ];
+    let git = sandbox.stand_in(&script, &vars)?;
+    let root = sandbox.path("wiki");
+    fs::create_dir(&root)?;
+
+    let probe = git::gitignore_matches(&git, &root, [b"a.md".as_slice(), b"b/c.md"], running())?;
+
+    assert_eq!(probe, IgnoreProbe::Matched(HashSet::new()));
+    let argv = fs::read(record.join("argv"))?;
+    let mut expected = Vec::new();
+    for arg in [
+        OsStr::new("-C"),
+        root.as_os_str(),
+        OsStr::new("--no-optional-locks"),
+        OsStr::new("-c"),
+        OsStr::new("core.excludesFile=/dev/null"),
+        OsStr::new("check-ignore"),
+        OsStr::new("-z"),
+        OsStr::new("--stdin"),
+        OsStr::new("--no-index"),
+    ] {
+        expected.extend_from_slice(arg.as_bytes());
+        expected.push(0);
+    }
+    assert_eq!(argv, expected);
+    assert_eq!(
+        fs::read(record.join("stdin"))?,
+        b"./.\0./_index.md\0./a.md\0./b/c.md\0"
+    );
+    let recorded = String::from_utf8(fs::read(record.join("env"))?)?;
+    let names: BTreeSet<&str> = recorded
+        .split('\n')
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+        .collect();
+    let given: BTreeSet<&str> = vars.iter().map(|(name, _)| *name).collect();
+    let passed: Vec<&str> = names.intersection(&given).copied().collect();
+    assert_eq!(
+        passed,
+        [
+            "GITLESS",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_OPTIONAL_LOCKS",
+            "KEPT",
+            "git_dir"
+        ]
+    );
+    assert!(names.contains("HOME") && names.contains("PATH"));
+    Ok(())
+}
+
+/// Checks that a probe of more candidates than a pipe holds, whose answer
+/// fills a pipe too, ends with every match: the helper reads git's output
+/// while it writes git's input.
+#[test]
+fn a_probe_larger_than_a_pipe_neither_blocks_nor_drops_a_match() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let repository = sandbox.repository("repository")?;
+    fs::write(repository.join(".gitignore"), "ignored-*\n")?;
+    let candidates: Vec<String> = (0..6_000)
+        .map(|number| {
+            let kind = if number % 4 == 0 { "kept" } else { "ignored" };
+            format!("{kind}-{number:05}/a-page-of-the-wiki.md")
+        })
+        .collect();
+    let expected: HashSet<Vec<u8>> = candidates
+        .iter()
+        .filter(|candidate| candidate.starts_with("ignored-"))
+        .map(|candidate| candidate.as_bytes().to_vec())
+        .collect();
+    assert!(expected.iter().map(Vec::len).sum::<usize>() > 1 << 17);
+
+    let git = sandbox.git(&[]);
+    let (sender, received) = mpsc::channel();
+    thread::spawn(move || {
+        let probe = git::check_ignore(&git, &repository, &candidates, running());
+        // The test fails on the deadline below if this never arrives.
+        let _ = sender.send(probe);
+    });
+    let probe = received.recv_timeout(DEADLINE)??;
+
+    assert_eq!(probe, IgnoreProbe::Matched(expected));
+    Ok(())
+}
+
+/// Checks that a name that is no UTF-8 goes to git as its bytes, and that
+/// git's match comes back as the same bytes.
+#[test]
+fn a_name_that_is_no_utf8_reaches_git_and_returns_undecoded() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let repository = sandbox.repository("repository")?;
+    fs::write(repository.join(".gitignore"), "caf*.md\n")?;
+    let name: &[u8] = b"caf\xe9.md";
+
+    let probe = git::check_ignore(
+        &sandbox.git(&[]),
+        &repository,
+        [name, b"page.md", b":caf.md"],
+        running(),
+    )?;
+
+    assert_eq!(probe, IgnoreProbe::Matched(paths([name])));
+    Ok(())
+}
+
+/// Checks that a child that exits without reading its stdin is judged by
+/// its status alone: the helper's write into the closed pipe is no failure.
+#[test_case(0, "printf './x.md\\0'\n", &[b"x.md"]; "matched")]
+#[test_case(1, "", &[]; "none matched")]
+fn a_child_that_closes_its_stdin_is_judged_by_its_status(
+    status: u8,
+    output: &str,
+    matched: &[&[u8]],
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let git = sandbox.stand_in(&format!("{output}exit {status}\n"), &[])?;
+    let candidates = (0..50_000).map(|number| format!("page-{number}.md"));
+
+    let probe = git::check_ignore(&git, &sandbox.top, candidates, running())?;
+
+    assert_eq!(probe, IgnoreProbe::Matched(paths(matched.iter().copied())));
+    Ok(())
+}
+
+/// How the git of a failed probe fails.
+#[derive(Debug, Clone, Copy)]
+enum Failure {
+    /// No git is on the `PATH`.
+    Missing,
+    /// git exits with a status other than 0 and 1.
+    Status,
+    /// The real git meets a `.git` that is no repository.
+    Broken,
+}
+
+/// Checks that a probe git gives no answer to applies no fence, and is
+/// reported as unavailable only where a repository encloses the root.
+#[test_case(Failure::Missing, false, IgnoreProbe::NoRepository; "git missing outside a repository")]
+#[test_case(Failure::Missing, true, IgnoreProbe::Unavailable; "git missing in a repository")]
+#[test_case(Failure::Status, false, IgnoreProbe::NoRepository; "git fails outside a repository")]
+#[test_case(Failure::Status, true, IgnoreProbe::Unavailable; "git fails in a repository")]
+#[test_case(Failure::Broken, true, IgnoreProbe::Unavailable; "git cannot read the repository")]
+fn a_probe_without_an_answer_applies_no_fence(
+    failure: Failure,
+    repository: bool,
+    expected: IgnoreProbe,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.path("checkout/wiki");
+    fs::create_dir_all(&root)?;
+    if repository {
+        let marker = sandbox.path("checkout/.git");
+        match failure {
+            Failure::Broken => fs::write(marker, "")?,
+            Failure::Missing | Failure::Status => fs::create_dir(marker)?,
+        }
+    }
+    let git = match failure {
+        Failure::Missing => Git::new(sandbox.vars(sandbox.path("home").into_os_string(), &[])),
+        Failure::Status => sandbox.stand_in("exit 2\n", &[])?,
+        Failure::Broken => sandbox.git(&[]),
+    };
+
+    let probe = git::gitignore_matches(&git, &root, [b"page.md"], running())?;
+
+    assert_eq!(probe, expected);
+    assert!(expected.into_fence().is_empty());
+    Ok(())
+}
+
+/// Checks that the real git outside any repository answers no fence.
+#[test]
+fn outside_a_repository_no_fence_applies() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let top = sandbox.top.to_string_lossy();
+    let git = sandbox.git(&[("GIT_CEILING_DIRECTORIES", &top)]);
+
+    let probe = git::gitignore_matches(&git, &sandbox.top, [b"page.md"], running())?;
+
+    assert_eq!(probe, IgnoreProbe::NoRepository);
+    Ok(())
+}
+
+/// Checks the fence of a wiki at a repository's top: what the rules match
+/// below the root, and nothing where they match the root and its index.
+#[test_case("build/\n*.log\n", &[b"build", b"build/out.md", b"a.log"], false; "fenced paths")]
+#[test_case("*\n", &[], true; "an ignored wiki")]
+fn the_fence_holds_what_the_rules_match_below_a_wiki_they_do_not_ignore(
+    rules: &str,
+    fence: &[&[u8]],
+    ignores_wiki: bool,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.repository("wiki")?;
+    fs::write(root.join(".gitignore"), rules)?;
+    fs::create_dir(root.join("build"))?;
+    let listing: [&[u8]; 5] = [
+        b"_index.md",
+        b"build",
+        b"build/out.md",
+        b"a.log",
+        b"page.md",
+    ];
+
+    let probe = git::gitignore_matches(&sandbox.git(&[]), &root, listing, running())?;
+
+    assert_eq!(probe.ignores_wiki(), ignores_wiki);
+    assert_eq!(probe.into_fence(), paths(fence.iter().copied()));
+    Ok(())
+}
+
+/// Checks that a folder that does not exist yet is fenced by a rule that
+/// names folders alone, through the index it would hold, and that a wiki
+/// its repository ignores fences no folder.
+#[test_case("scratch/\n", "scratch", true; "a folder rule")]
+#[test_case("scratch/\n", "notes", false; "another folder")]
+#[test_case("*\n", "scratch", false; "an ignored wiki")]
+fn a_direct_probe_fences_a_folder_through_its_index(
+    rules: &str,
+    folder: &str,
+    fenced: bool,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.repository("wiki")?;
+    fs::write(root.join(".gitignore"), rules)?;
+
+    let probe = git::probe_gitignore_fence(&sandbox.git(&[]), &root, folder.as_bytes(), running())?;
+
+    assert_eq!(
+        probe,
+        FolderFence {
+            fenced,
+            unavailable: false
+        }
+    );
+    Ok(())
+}
+
+/// Checks that a repository is found as v1 finds it: at the root whatever
+/// the ceiling, and above it up to the nearest folder of
+/// `GIT_CEILING_DIRECTORIES`, which is resolved unless an empty entry comes
+/// before it, and in which a relative entry counts for nothing.
+#[test_case("solo", "{top}/repository", true; "a repository at the root")]
+#[test_case("repository/a/b", "", true; "no ceiling")]
+#[test_case("repository/a/b", "{top}/repository/a", false; "a ceiling between")]
+#[test_case("repository/a/b", "{top}", true; "a ceiling above")]
+#[test_case("repository/a/b", "repository/a", true; "a relative ceiling")]
+#[test_case("repository/a/b", "{top}/alias", false; "a resolved link")]
+#[test_case("repository/a/b", ":{top}/alias", true; "a link not resolved")]
+#[test_case("repository/a/b", ":{top}/repository/./a/", false; "a ceiling not resolved")]
+#[test_case("repository/a/b", "/{top}/repository/a", false; "two separators resolved")]
+#[test_case("repository/a/b", ":/{top}/repository/a", true; "two separators not resolved")]
+#[test_case("repository/a/b", "{top}/repository/a:{top}", false; "the nearest of two")]
+fn a_repository_is_found_up_to_the_nearest_ceiling(
+    root: &str,
+    ceiling: &str,
+    found: bool,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::create_dir_all(sandbox.path("repository/.git"))?;
+    fs::create_dir_all(sandbox.path("repository/a/b"))?;
+    fs::create_dir_all(sandbox.path("solo/.git"))?;
+    unix::fs::symlink("repository/a", sandbox.path("alias"))?;
+    let ceiling = ceiling.replace("{top}", &sandbox.top.to_string_lossy());
+    let git = sandbox.git(&[("GIT_CEILING_DIRECTORIES", ceiling.as_str())]);
+
+    assert_eq!(git::in_repository(&sandbox.path(root), &git), found);
+    Ok(())
+}
+
+/// Checks that a read answers what git wrote on stdout less the white space
+/// Python strips at either end, a byte that is no UTF-8 included, and
+/// nothing where git fails or is missing.
+#[test_case(b"  value \n", 0, Some(b"value"); "white space")]
+#[test_case(b"\xff \n", 0, Some(b"\xff"); "a byte that is no UTF-8")]
+#[test_case(b"\xc2\x85x\xe3\x80\x80", 0, Some(b"x"); "white space beyond ASCII")]
+#[test_case(b"\x1fx \xff\x1f", 0, Some(b"x \xff"); "separators")]
+#[test_case(b" \n", 0, Some(b""); "white space alone")]
+#[test_case(b"value\n", 1, None; "a failure")]
+fn a_read_answers_the_stripped_output_of_a_success(
+    output: &[u8],
+    status: u8,
+    answer: Option<&[u8]>,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let written = sandbox.path("output");
+    fs::write(&written, output)?;
+    let script = format!("cat '{}'\nexit {status}\n", written.display());
+    let git = sandbox.stand_in(&script, &[])?;
+
+    let read = git.read(
+        &sandbox.top,
+        &["config", "--get", "merge.wiki.driver"],
+        running(),
+    )?;
+
+    assert_eq!(read.as_deref(), answer);
+    Ok(())
+}
+
+/// Checks that a read, and a run, with no git on the `PATH` answer nothing,
+/// as a failed command does.
+#[test]
+fn a_missing_git_answers_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let git = Git::new(sandbox.vars(sandbox.path("home").into_os_string(), &[]));
+
+    assert!(git.read(&sandbox.top, &["status"], running())?.is_none());
+    assert!(
+        git.run(&sandbox.top, &["status"], None, running())?
+            .is_none()
+    );
+    Ok(())
+}
+
+/// Checks that a git that cannot be started fails with the text of the
+/// `OSError` Python raises for it.
+#[test]
+fn a_git_that_cannot_be_started_fails_with_pythons_text() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.stand_in("exit 0\n", &[])?;
+    fs::set_permissions(sandbox.path("bin/git"), fs::Permissions::from_mode(0o644))?;
+    let git = Git::new(sandbox.vars(sandbox.path("bin").into_os_string(), &[]));
+
+    let error = git.run(&sandbox.top, &["status"], None, running());
+
+    assert!(matches!(error, Err(RunChildError::Spawn { .. })));
+    let message = error.err().map(|error| error.to_string());
+    assert_eq!(
+        message.as_deref(),
+        Some("[Errno 13] Permission denied: 'git'")
+    );
+    Ok(())
+}
+
+/// Checks that an interrupt while git runs stops it: the run fails as
+/// interrupted, and the child is gone.
+#[test]
+fn an_interrupt_stops_a_running_git_and_leaves_no_process() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let pid = sandbox.path("pid");
+    let script = format!(
+        "echo $$ > '{pid}.tmp' && mv '{pid}.tmp' '{pid}'\nexec /bin/sleep 600\n",
+        pid = pid.display()
+    );
+    let git = sandbox.stand_in(&script, &[])?;
+    let stopped = AtomicBool::new(false);
+
+    let started = Instant::now();
+    let ran = thread::scope(|scope| {
+        scope.spawn(|| {
+            // The flag is set once git runs, or at the deadline, so the run
+            // below always ends.
+            while !pid.exists() && (started.elapsed() < DEADLINE) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            stopped.store(true, Ordering::Release);
+        });
+        git.run(&sandbox.top, &["status"], None, Context::new(&stopped))
+    });
+
+    assert!(matches!(ran, Err(RunChildError::Interrupted(_))));
+    assert!(started.elapsed() < DEADLINE, "git should have started");
+    let pid = String::from_utf8(fs::read(&pid)?)?;
+    assert!(!exists(pid.split('\n').next().unwrap_or_default())?);
+    Ok(())
+}

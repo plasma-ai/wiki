@@ -769,6 +769,7 @@ dependencies = [
  "proptest",
  "rusqlite",
  "tempfile",
+ "test-case",
  "thiserror",
  "wiki-pytext",
 ]
