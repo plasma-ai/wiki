@@ -349,6 +349,169 @@ exit = 2
 args = ["read", "--help"]
 exit = 0
 
+# match: the pattern alone and each output flag, the two together and each
+# twice; a flag given a value; each short flag in a cluster; `--field` in each
+# spelling, before the pattern, in a cluster, given twice, empty and with a
+# value that opens with a dash; a pattern that opens with a dash, as a negative
+# number and after `--`; a pattern with a hint line; the root as the scope; an
+# empty `--path` and one whose value opens with a dash; no pattern, an argument
+# too many and the help page
+[[case]]
+args = ["match", "two"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--lines"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--lineno"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--lines", "--lines"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--lineno", "--lineno"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--lines", "--lineno"]
+exit = 2
+
+[[case]]
+args = ["match", "two", "--lineno", "--lines"]
+exit = 2
+
+[[case]]
+args = ["match", "two", "--lines=1"]
+exit = 2
+
+[[case]]
+args = ["match", "PAGE", "-i"]
+exit = 0
+
+[[case]]
+args = ["match", "PAGE", "--ignore-case", "--lineno"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "-a"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--all"]
+exit = 0
+
+[[case]]
+args = ["match", "two", "-a", "-a"]
+exit = 0
+
+[[case]]
+args = ["match", "PAGE", "-ia", "--lines"]
+exit = 0
+
+[[case]]
+args = ["match", "page", "-f", "name", "--lines"]
+exit = 0
+
+[[case]]
+args = ["match", "page", "--field", "name,desc", "--lines"]
+exit = 0
+
+[[case]]
+args = ["match", "page", "--field=desc"]
+exit = 0
+
+[[case]]
+args = ["match", "page", "-fname"]
+exit = 0
+
+[[case]]
+args = ["match", "page", "-f=name"]
+exit = 1
+
+[[case]]
+args = ["match", "-f", "desc", "page"]
+exit = 0
+
+[[case]]
+args = ["match", "-if", "desc", "PAGE"]
+exit = 0
+
+[[case]]
+args = ["match", "-fi", "PAGE"]
+exit = 1
+
+[[case]]
+args = ["match", "page", "-f", "desc", "-f", "name", "--lines"]
+exit = 0
+
+[[case]]
+args = ["match", "page", "-f", ""]
+exit = 1
+
+[[case]]
+args = ["match", "page", "--field="]
+exit = 1
+
+[[case]]
+args = ["match", "page", "-f", "-x"]
+exit = 1
+
+[[case]]
+args = ["match", "-1"]
+exit = 2
+
+[[case]]
+args = ["match", "--", "-1"]
+exit = 1
+
+[[case]]
+args = ["match", "-x"]
+exit = 2
+
+[[case]]
+args = ["match", "--", "-x"]
+exit = 1
+
+[[case]]
+args = ["match", "--", "-two"]
+exit = 1
+
+[[case]]
+args = ["match", "[["]
+exit = 2
+
+[[case]]
+args = ["match", "two", "."]
+exit = 0
+
+[[case]]
+args = ["match", "two", "--path", ""]
+exit = 2
+
+[[case]]
+args = ["match", "two", "--path="]
+exit = 2
+
+[[case]]
+args = ["match", "two", "--path", "-x"]
+exit = 0
+
+[[case]]
+args = ["match"]
+exit = 2
+
+[[case]]
+args = ["match", "two", ".", "extra"]
+exit = 2
+
+[[case]]
+args = ["match", "--help"]
+exit = 0
+
 # map: the tree whole and each paired flag, in each order; the depth and the
 # limit of a description, as numbers, negative ones, an empty value and one
 # that is no number; an empty category, one of commas alone and one that opens

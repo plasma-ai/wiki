@@ -827,19 +827,19 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`install.rs`,
-  `map.rs`, `read.rs`, `probe.rs`). The parser takes what v1's takes wherever a
-  script could notice: each option overrides itself, `-h` and `--help` print one
-  page, a run with no command prints it on stderr with exit 2, a short option's
-  value given after an `=` in its own argument (`-l=1:2`) keeps the `=`, as
-  click reads it, since the command line is split there before clap reads it,
-  and `--version` prints the bare version; every help text is v1's, given as an
-  attribute, since clap drops the period of a doc comment's summary, and an
-  unknown argument gets clap's own message (D2). A valued option a command adds
-  takes `allow_hyphen_values`, as click reads a value that opens with a dash,
-  and an option whose empty value the command refuses in v1's words takes it as
-  an `OsString` (`--path ""`). A parameter error that v1's command raises is a
-  `CommandError` whose message opens with `Invalid value: `, printed with no
-  usage lines (D2 excuses them). The writer has three paths: `data` (and
+  `map.rs`, `matching.rs`, `read.rs`, `probe.rs`). The parser takes what v1's
+  takes wherever a script could notice: each option overrides itself, `-h` and
+  `--help` print one page, a run with no command prints it on stderr with exit
+  2, a short option's value given after an `=` in its own argument (`-l=1:2`)
+  keeps the `=`, as click reads it, since the command line is split there before
+  clap reads it, and `--version` prints the bare version; every help text is
+  v1's, given as an attribute, since clap drops the period of a doc comment's
+  summary, and an unknown argument gets clap's own message (D2). A valued option
+  a command adds takes `allow_hyphen_values`, as click reads a value that opens
+  with a dash, and an option whose empty value the command refuses in v1's words
+  takes it as an `OsString` (`--path ""`). A parameter error that v1's command
+  raises is a `CommandError` whose message opens with `Invalid value: `, printed
+  with no usage lines (D2 excuses them). The writer has three paths: `data` (and
   `data_text`, which adds no newline) for a command's product and `status` for
   its narration, both on stdout, where v1 prints them, and `notice` for what v1
   prints on stderr. stdout is written through a copy of its descriptor, since
@@ -1209,6 +1209,21 @@ full-text table, so a binary whose C code does not work leaves none.
   `read`, reads the block and fails on a broken one only where v1 does.
   `Listing::find_entries` is one folder of the walk, v1's `_find_entries`, for a
   command that lists only the folders its rows reach.
+- **`match` searches each file of the walk in parallel.**
+  `wiki_core::matching::compile` is the start of v1's `match`, the settings
+  check and then the pattern, and `match_lines` resolves the scope, walks it and
+  hands the files a search reads (`Tree::search_files`) to `find_lines`, which
+  reads and searches them through `parallel::map` and returns the lines in the
+  walk's order, each file's notice and failure kept until the files before it
+  are taken. `find_lines` is the seam the race test changes the tree at. A line
+  ends at `\n` alone, a final one opening none, and the run's interrupt is
+  checked before each line and between the rounds of a line's search on the
+  backtracking engine: `LineSearch::try_is_match_checking` runs that search with
+  a count of backtracks it gives up past, doubled each round, since one call of
+  the engine cannot be stopped and Python's stops at a signal. The command
+  learns from `compile` whether the engine runs the pattern before it prints a
+  hint line: a refusal (D3) prints none, since the one line that refuses the
+  pattern stands for v1's hint lines and its error.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it

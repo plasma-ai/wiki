@@ -36,6 +36,8 @@ _QUERY = re.compile(
     rb'^Error: Invalid FTS5 query (?:\'(?:[^\'\\\n]|\\.)*\'|"(?:[^"\\\n]|\\.)*"): ',
     re.MULTILINE,
 )
+# the label of a reason the pattern of a `match` command is outside the set
+_PATTERN = 'pattern: '
 # a usage error as v1 prints it, with no `Try` line for a command that has no
 # help option, and the message of one wiki's own code raises
 _USAGE = re.compile(
@@ -339,7 +341,7 @@ def outside(
     pattern = _pattern(args, judge)
     if pattern is not None:
         reasons.update(
-            dict.fromkeys(f'pattern: {reason}' for reason in pattern['outside'])
+            dict.fromkeys(f'{_PATTERN}{reason}' for reason in pattern['outside']),
         )
     return list(reasons)
 

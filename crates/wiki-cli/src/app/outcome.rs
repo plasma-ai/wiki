@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
 use wiki_core::map::MapError;
+use wiki_core::matching::MatchError;
 use wiki_core::read::ReadEntryError;
 use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
@@ -25,7 +26,6 @@ pub(crate) enum CommandOutcome {
     /// The command did what was asked, or its answer is yes.
     Success,
     /// The command's answer is no.
-    #[expect(dead_code, reason = "no command of the binary answers no")]
     Negative,
 }
 
@@ -90,6 +90,9 @@ pub(crate) enum CommandError {
     /// The entry `read` is given is not found, or cannot be read.
     #[error(transparent)]
     ReadEntry(ReadEntryError),
+    /// The lines `match` searches cannot be searched.
+    #[error(transparent)]
+    Match(MatchError),
     /// The tree `map` draws cannot be drawn.
     #[error(transparent)]
     Map(MapError),
@@ -132,6 +135,16 @@ impl From<ReadEntryError> for CommandError {
         match error {
             ReadEntryError::Interrupted(_) => Self::Interrupted,
             error => Self::ReadEntry(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<MatchError> for CommandError {
+    fn from(error: MatchError) -> Self {
+        match error {
+            MatchError::Interrupted(_) => Self::Interrupted,
+            error => Self::Match(error),
         }
     }
 }

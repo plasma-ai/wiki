@@ -1,8 +1,16 @@
 //! The search of a pattern in each line of a text, with a line filter.
 
+use std::convert::Infallible;
+use std::sync::OnceLock;
+
 use crate::re::pattern::Engine;
 use crate::re::pattern::Pattern;
 use crate::re::pattern::SearchError;
+
+/// The power of two that is the count of backtracks the first round of a
+/// search may take, some milliseconds of work; each later round may take
+/// twice the last's.
+const FIRST_ROUND: u32 = 20;
 
 /// A pattern searched for in one line at a time, as `wiki match` searches
 /// each line of a page.
@@ -17,10 +25,17 @@ use crate::re::pattern::SearchError;
 /// it. A pattern that holds a backreference, or none of `\b`, `\B` and the
 /// lookarounds, or whose filter the automaton does not compile, is searched
 /// without one.
+///
+/// A search on the backtracking engine runs in rounds, so a caller can stop
+/// it between them (see [`Self::try_is_match_checking`]).
 #[derive(Debug)]
 pub struct LineSearch {
     pattern: Pattern,
     filter: Option<Engine>,
+    /// The pattern's form for any text on the backtracking engine, by
+    /// round: round `k` gives up past `2^(FIRST_ROUND + k)` backtracks. A
+    /// round is compiled when a search first reaches it.
+    rounds: Box<[OnceLock<Engine>]>,
 }
 
 impl LineSearch {
@@ -28,7 +43,13 @@ impl LineSearch {
     /// one.
     pub fn new(pattern: Pattern) -> Self {
         let filter = pattern.line_filter();
-        Self { pattern, filter }
+        Self {
+            pattern,
+            filter,
+            rounds: (FIRST_ROUND..usize::BITS - 1)
+                .map(|_| OnceLock::new())
+                .collect(),
+        }
     }
 
     /// Returns the pattern searched for.
@@ -44,12 +65,48 @@ impl LineSearch {
     /// Returns [`SearchError`] where the backtracking engine runs out of its
     /// stack.
     pub fn try_is_match(&self, line: &str) -> Result<bool, SearchError> {
+        let Ok(found) = self.try_is_match_checking(line, || Ok::<(), Infallible>(()));
+        found
+    }
+
+    /// Returns whether the pattern finds a match in `line`, as
+    /// [`Self::try_is_match`] does, calling `check` between the rounds of a
+    /// search on the backtracking engine, which a single call cannot stop.
+    ///
+    /// Each round gives up past twice the backtracks of the last, and the
+    /// next starts over, so a search costs less than twice the round that
+    /// answers, and answers as one search does. The last round gives up
+    /// past none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `check`, which ends the search. Otherwise
+    /// returns the search's result, [`SearchError`] where the backtracking
+    /// engine runs out of its stack.
+    pub fn try_is_match_checking<E>(
+        &self,
+        line: &str,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<bool, SearchError>, E> {
         if let Some(filter) = &self.filter
             && !line.ends_with('\n')
-            && !filter.is_match(line)?
         {
-            return Ok(false);
+            match filter.is_match(line) {
+                Ok(true) => {}
+                passed => return Ok(passed),
+            }
         }
-        self.pattern.try_is_match(line)
+        let engine = self.pattern.search_engine(line);
+        if let Engine::Automaton(_) = engine {
+            return Ok(engine.is_match(line));
+        }
+        for (power, round) in (FIRST_ROUND..).zip(&self.rounds) {
+            let bounded = round.get_or_init(|| self.pattern.bounded(1 << power));
+            match bounded.is_match(line) {
+                Err(error) if error.gave_up() => check()?,
+                found => return Ok(found),
+            }
+        }
+        Ok(engine.is_match(line))
     }
 }
