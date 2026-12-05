@@ -415,8 +415,8 @@ _EXCLUDE_ODD = (
     ' a', 'a ', ' ', '\t',
 )  # fmt: skip
 # the folders of the links block that its check refuses: blank, absolute,
-# unlinkable, broken into empty or dot segments, climbing late, and inside
-# the root
+# unlinkable, broken into empty or dot segments, climbing late, and inside the
+# wiki's own root
 _LINKS_ODD = (
     '', ' ', '/abs', '~/x', 'a\\b', '#x', 'x|y', '[x]', '../\x00x', '../a//b', '../.',
     '../a/../b', '..', '../', '../x/', 'a', 'a/b', '..//x', '../../',
@@ -431,7 +431,7 @@ _POLICY_NAMES = (
     '', 'a', 'ab', 'abc', 'abcdef', 'good_name', 'BadName', '123start', 'caf\xe9',
     'spin-lock', 'pri$e', 'drafts', '_index', '.hidden', 'a/b', 'a*b', 'a\\b',
     'a[b', 'a|b', 'a#b', 'a\tb', '\x07', 'Machine Learning', 'x' * 300,
-    '日本', 'ǅ', '١٢', '_', '__init__', 'MyPage', 'a.b',
+    '\u65e5\u672c', '\u01c5', '\u0661\u0662', '_', '__init__', 'MyPage', 'a.b',
 )  # fmt: skip
 _POLICY_NAME_COUNT = 6
 # the parts of a drawn path: names that a dot splits where pathlib reads a
@@ -2345,8 +2345,8 @@ def settings_file(generator: random.Random, known: Sequence[Any]) -> list[int]:
         'naming': _naming_block,
         'timestamp': _timestamp_block,
         'map': _map_block,
-        'titles': lambda generator: {'required': generator.random() < 0.5},
-        'lint': lambda generator: {'strict': generator.random() < 0.5},
+        'titles': _titles_block,
+        'lint': _lint_block,
         'exclude': _exclude_block,
         'links': _links_block,
     }
@@ -2373,7 +2373,9 @@ def naming_file(generator: random.Random, known: Sequence[Any]) -> list[int]:
 
 
 def policy_names(
-    generator: random.Random, known: Sequence[Any], data: list[int]
+    generator: random.Random,
+    known: Sequence[Any],
+    data: list[int],
 ) -> list[str]:
     """Draw the names a naming policy is put to, beside the bytes of its settings file.
 
@@ -5019,7 +5021,8 @@ def _settings_value(generator: random.Random, depth: int = 2) -> Any:
 
 
 def _settings_leaves(
-    generator: random.Random, leaves: dict[str, Any]
+    generator: random.Random,
+    leaves: dict[str, Any],
 ) -> dict[str, Any]:
     """Return a few of a block's keys in any order, now and then a value of the wrong kind or a key no block reads."""
     count = generator.randint(0, len(leaves))
@@ -5036,11 +5039,9 @@ def _settings_leaves(
 
 def _settings_bytes(generator: random.Random, drawn: dict[str, Any]) -> bytes:
     """Return the bytes of a settings file that holds ``drawn``."""
-    text = json.dumps(
-        drawn,
-        ensure_ascii=generator.random() < 0.5,
-        indent=generator.choice((None, 2)),
-    )
+    ascii_only = generator.random() < 0.5
+    indent = generator.choice((None, 2))
+    text = json.dumps(drawn, ensure_ascii=ascii_only, indent=indent)
     if generator.random() < 0.03:
         text = text.replace('\n', '\r\n')
     return text.encode('utf-8')
@@ -5050,9 +5051,8 @@ def _naming_block(generator: random.Random) -> dict[str, Any]:
     """Draw a value of each key of a naming block, now and then one its check refuses."""
     rules = generator.sample(_NAMING_RULES, generator.randint(0, 3))
     if generator.random() < 0.1:
-        rules.insert(
-            generator.randint(0, len(rules)), generator.choice(_NAMING_ODD_RULES)
-        )
+        at = generator.randint(0, len(rules))
+        rules.insert(at, generator.choice(_NAMING_ODD_RULES))
     reserved: list[Any] = generator.sample(_NAMING_NAMES, generator.randint(0, 2))
     if generator.random() < 0.1:
         reserved.append(generator.choice(_SETTINGS_ODD))
@@ -5086,6 +5086,16 @@ def _timestamp_block(generator: random.Random) -> dict[str, Any]:
     else:
         key = generator.choice(_ODD_ZONES)
     return {'timezone': key, 'format': drawn_format}
+
+
+def _titles_block(generator: random.Random) -> dict[str, Any]:
+    """Draw the flag of a titles block."""
+    return {'required': generator.random() < 0.5}
+
+
+def _lint_block(generator: random.Random) -> dict[str, Any]:
+    """Draw the flag of a lint block."""
+    return {'strict': generator.random() < 0.5}
 
 
 def _map_block(generator: random.Random) -> dict[str, Any]:

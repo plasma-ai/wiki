@@ -681,9 +681,11 @@ def settings(data: list[int]) -> list[Any]:
     try:
         wiki = _settled(engine, root, data)
         warnings: list[Any] = []
-        wiki.on_settings_warning = lambda **fields: warnings.append(
-            [fields['key'], fields['reason']]
-        )
+
+        def warn(**fields: Any) -> None:
+            warnings.append([fields['key'], fields['reason']])
+
+        wiki.on_settings_warning = warn
         wiki._validate_settings()
         wiki._warn_settings()
         naming = wiki._naming_policy
