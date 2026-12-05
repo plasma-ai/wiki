@@ -280,11 +280,16 @@ tests = [
     "tests/test_util/test_filesystem.py::test_write_atomic_unencodable_discards_temp",
     "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
     "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
-    "tests/test_util/test_git.py::test_optional_lock_setting_reaches_git",
     "wiki/util/dict.py::wiki.util.dict.merge",
 ]
 to = "rust"
-reason = "The test calls a helper of v1 in process: the merge of two JSON objects, the atomic write of a file, or the environment a git child runs under. A second engine has its own helper for each, with its own tests."
+reason = "The test calls a helper of v1 in process: the merge of two JSON objects, or the atomic write of a file. A second engine has its own helper for each, with its own tests."
+
+[[route]]
+tests = ["tests/test_util/test_git.py::test_optional_lock_setting_reaches_git"]
+to = "rust"
+target = "crates/wiki-core/tests/it/git.rs::optional_lock_setting_reaches_git"
+reason = "The test calls v1's git helper in process, to show which variables of the caller's environment reach a git child. A second engine runs git through a helper of its own, and its tests run that helper on git in a repository of the same shape."
 
 # a test holds the repository or v1's own test suite, not the engine
 [[route]]
