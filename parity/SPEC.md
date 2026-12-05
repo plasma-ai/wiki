@@ -503,8 +503,9 @@ The side's own variables are applied last. stdin is the null device.
   and a checkout with no such binary is refused. The side's identity is read
   from the checkout, not from the binary: the engine `rust`, the version the
   workspace's manifest states, and the commit `HEAD` holds. So a binary built at
-  another commit, or under another version, fails every command it is given. A
-  sides file that declares a side named `rust` is refused.
+  another commit, or under another version, fails every command it is given. Its
+  cache files are `word_counts.v2.json` and `search.v2.db`, which v1 never
+  opens. A sides file that declares a side named `rust` is refused.
 - **Uncommitted edits.** The commit says nothing of an edit that is not
   committed: a binary carries the commit of `HEAD` whatever the tree held when
   cargo built it. Two rules hold the binary to the tree as it stands.
@@ -2292,7 +2293,7 @@ reason = "<why the replay cannot hold the tests>"
 | Entry | A call the entry is about                                                     |
 | ----- | ----------------------------------------------------------------------------- |
 | D1    | v1's command ends in a library's text behind a wiki-written prefix            |
-| D2    | the command line asks for a help page                                         |
+| D2    | the command line asks for a help page, or v1 answers it with a usage error    |
 | D3    | v1 ran the command on input outside the supported set (Supported Sets, below) |
 | D6    | the call's trees hold a hook file, or the command is `trust`                  |
 | D10   | the command is `install`                                                      |

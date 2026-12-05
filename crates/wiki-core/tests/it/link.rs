@@ -59,7 +59,7 @@ impl Sandbox {
     /// its text, with the folders they are in.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made"
+        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
     )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -198,6 +198,10 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
     let settings = sandbox.top.join("manual/.wiki/settings.json");
     let locked = match fault {
         "malformed" => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test writes the files of the tree it builds, which nothing reads yet"
+            )]
             fs::write(&settings, "{")?;
             None
         }
@@ -262,6 +266,10 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
 #[test_case(".wiki/settings.json", r#"{"links": {"external": 7}, "exclude": {"patterns": ["drafts/"]}}"#; "links back")]
 fn a_guest_is_judged_by_its_exclude_patterns_alone(file: &str, text: &str) -> TestResult {
     let sandbox = Sandbox::with_manual()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fs::write(sandbox.top.join("manual").join(file), text)?;
     let answer = sandbox.external_target(Path::new("w"), "../manual/guides", None)?;
     assert_eq!(answer, Ok(indexed_guides(Vec::new())));
@@ -326,6 +334,10 @@ fn a_guest_above_the_wiki_reads_a_name_that_is_not_utf8() -> TestResult {
 
 /// Checks that the guest `outer`, whose folder `between` holds the wiki `w`
 /// and the folder `manual` it names, indexes `manual`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_guest_above_the_wiki_indexes(between: &OsStr) -> TestResult {
     let sandbox = Sandbox::new(&[("outer/.wiki/settings.json", "{}")])?;
     let shelf = Path::new("outer").join(between);
@@ -397,6 +409,10 @@ fn a_question_that_needs_a_guest_fails_where_the_run_cannot_go_on(fault: &str) -
     assert!(made.is_some_and(|made| made.status.success()));
     let unstartable = sandbox.top.join("bin");
     fs::create_dir(&unstartable)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fs::write(unstartable.join("git"), "")?;
     let root = sandbox.top.join("w");
     let settings = Settings::new(root.clone(), Vec::new());

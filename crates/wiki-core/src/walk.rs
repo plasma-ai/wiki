@@ -332,6 +332,28 @@ impl<'a> Listing<'a> {
         Run { result, notices }
     }
 
+    /// Lists the folder `folder` below the root as v1's `_find_entries` does:
+    /// the folders and files in it the walk keeps, each judged once, and
+    /// whether it holds its index. `None` for a folder that is gone.
+    ///
+    /// The folder is read from the listing, so a folder a walk of this
+    /// listing has reached is not read again. A folder that can be listed
+    /// but not searched holds nothing, as in v1.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Listing::walk`] for the one folder. The
+    /// notices emitted before the failure stay in the [`Run`].
+    pub fn find_entries(
+        &mut self,
+        folder: &RelativePath,
+        context: Context<'_>,
+    ) -> Run<Option<Folder>, WalkError> {
+        let mut notices = Vec::new();
+        let result = self.entries(folder.clone(), context, &mut notices, &mut Vec::new());
+        Run { result, notices }
+    }
+
     /// Walks the tree as [`Listing::walk`] does, and pushes each notice onto
     /// `notices` as it is emitted.
     fn classify(
@@ -346,78 +368,93 @@ impl<'a> Listing<'a> {
         };
         let mut stack = vec![scope.clone()];
         while let Some(folder) = stack.pop() {
-            context.check_interrupt()?;
-            let listed = match self.list(folder.as_str().as_bytes()) {
-                Listed::Entries(entries) => Ok(entries.clone()),
-                Listed::Absent => continue,
-                Listed::Failed(error) => Err(copied(error)),
+            let Some(kept) = self.entries(folder, context, notices, &mut tree.excluded)? else {
+                continue;
             };
-            let mut entries = listed.map_err(|error| WalkError::ListFolder {
-                path: self.absolute(folder.as_str().as_bytes()),
-                error,
-            })?;
-            // NOTE: v1 asks each entry what it is, and in a folder it can
-            // read but not search every such question fails, so it passes
-            // every entry by. One entry answers for all of them.
-            if let Some(entry) = entries.first() {
-                let asked = fs::symlink_metadata(
-                    self.absolute(&joined(folder.as_str().as_bytes(), entry.name.as_bytes())),
-                );
-                if asked.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
-                    entries.clear();
-                }
-            }
-            let spelled = entries.iter().any(|entry| entry.name.as_bytes() == INDEX);
-            let mut kept = Folder {
-                path: folder,
-                index: false,
-                folders: Vec::new(),
-                files: Vec::new(),
-            };
-            for entry in entries {
-                let relative = joined(kept.path.as_str().as_bytes(), entry.name.as_bytes());
-                // A link is read as what it leads to, as v1's `is_dir` and
-                // `is_file` read it, and an entry that is neither is no part
-                // of the walk.
-                let (is_folder, is_file) = match entry.kind {
-                    Kind::Folder => (true, false),
-                    Kind::File => (false, true),
-                    Kind::Other => (false, false),
-                    Kind::Link => fs::metadata(self.absolute(&relative))
-                        .map_or((false, false), |metadata| {
-                            (metadata.is_dir(), metadata.is_file())
-                        }),
-                };
-                if !(is_folder || is_file) {
-                    continue;
-                }
-                let index = is_file && (entry.name.as_bytes() == INDEX);
-                kept.index |= index;
-                let verdict = if index {
-                    Verdict::Exclude(Cause::Index)
-                } else {
-                    self.verdict(&entry, &relative, context, notices)?
-                };
-                match verdict {
-                    Verdict::Exclude(cause) => tree.excluded.push(Excluded {
-                        path: PathBuf::from(OsString::from_vec(relative)),
-                        cause,
-                    }),
-                    Verdict::Keep(kept_path) if is_folder => kept.folders.push(kept_path),
-                    Verdict::Keep(kept_path) => kept.files.push(kept_path),
-                }
-            }
-            // NOTE: v1 asks the file system whether the index is a file, which
-            // may find it under another spelling of the name.
-            if !spelled {
-                kept.index =
-                    fs::metadata(self.absolute(&joined(kept.path.as_str().as_bytes(), INDEX)))
-                        .is_ok_and(|metadata| metadata.is_file());
-            }
             stack.extend(kept.folders.iter().rev().cloned());
             tree.folders.push(kept);
         }
         Ok(tree)
+    }
+
+    /// Lists the folder `folder` as [`Listing::find_entries`] does, pushes
+    /// each notice onto `notices` as it is emitted, and each entry the walk
+    /// takes out onto `excluded`, in the order it meets them.
+    fn entries(
+        &mut self,
+        folder: RelativePath,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+        excluded: &mut Vec<Excluded>,
+    ) -> Result<Option<Folder>, WalkError> {
+        context.check_interrupt()?;
+        let listed = match self.list(folder.as_str().as_bytes()) {
+            Listed::Entries(entries) => Ok(entries.clone()),
+            Listed::Absent => return Ok(None),
+            Listed::Failed(error) => Err(copied(error)),
+        };
+        let mut entries = listed.map_err(|error| WalkError::ListFolder {
+            path: self.absolute(folder.as_str().as_bytes()),
+            error,
+        })?;
+        // NOTE: v1 asks each entry what it is, and in a folder it can
+        // read but not search every such question fails, so it passes
+        // every entry by. One entry answers for all of them.
+        if let Some(entry) = entries.first() {
+            let asked = fs::symlink_metadata(
+                self.absolute(&joined(folder.as_str().as_bytes(), entry.name.as_bytes())),
+            );
+            if asked.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+                entries.clear();
+            }
+        }
+        let spelled = entries.iter().any(|entry| entry.name.as_bytes() == INDEX);
+        let mut kept = Folder {
+            path: folder,
+            index: false,
+            folders: Vec::new(),
+            files: Vec::new(),
+        };
+        for entry in entries {
+            let relative = joined(kept.path.as_str().as_bytes(), entry.name.as_bytes());
+            // A link is read as what it leads to, as v1's `is_dir` and
+            // `is_file` read it, and an entry that is neither is no part
+            // of the walk.
+            let (is_folder, is_file) = match entry.kind {
+                Kind::Folder => (true, false),
+                Kind::File => (false, true),
+                Kind::Other => (false, false),
+                Kind::Link => fs::metadata(self.absolute(&relative))
+                    .map_or((false, false), |metadata| {
+                        (metadata.is_dir(), metadata.is_file())
+                    }),
+            };
+            if !(is_folder || is_file) {
+                continue;
+            }
+            let index = is_file && (entry.name.as_bytes() == INDEX);
+            kept.index |= index;
+            let verdict = if index {
+                Verdict::Exclude(Cause::Index)
+            } else {
+                self.verdict(&entry, &relative, context, notices)?
+            };
+            match verdict {
+                Verdict::Exclude(cause) => excluded.push(Excluded {
+                    path: PathBuf::from(OsString::from_vec(relative)),
+                    cause,
+                }),
+                Verdict::Keep(kept_path) if is_folder => kept.folders.push(kept_path),
+                Verdict::Keep(kept_path) => kept.files.push(kept_path),
+            }
+        }
+        // NOTE: v1 asks the file system whether the index is a file, which
+        // may find it under another spelling of the name.
+        if !spelled {
+            kept.index = fs::metadata(self.absolute(&joined(kept.path.as_str().as_bytes(), INDEX)))
+                .is_ok_and(|metadata| metadata.is_file());
+        }
+        Ok(Some(kept))
     }
 
     /// Judges `entry`, a folder or a file at `relative` that is no index, as
@@ -753,6 +790,10 @@ mod tests {
     /// is listed itself walks as absent, with nothing below it, and stays
     /// among its parent's folders, as v1's walk gives it.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn a_folder_gone_before_its_own_listing_walks_as_absent() -> anyhow::Result<()> {
         static RUNNING: AtomicBool = AtomicBool::new(false);
         let temp = tempfile::tempdir()?;

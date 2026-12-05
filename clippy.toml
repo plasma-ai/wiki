@@ -40,6 +40,7 @@ disallowed-methods = [
     { path = "std::fs::read_to_string", reason = "Python reads a text file with its line ends written as \\n: read the bytes and use wiki_pytext::codec::read_text" },
     { path = "std::io::read_to_string", reason = "Python reads a text file with its line ends written as \\n: read the bytes and use wiki_pytext::codec::read_text" },
     { path = "std::io::Read::read_to_string", reason = "Python reads a text file with its line ends written as \\n: read the bytes and use wiki_pytext::codec::read_text" },
+    { path = "std::fs::write", reason = "a file of a wiki is written whole or not at all: use wiki_core::filesystem::write_atomic" },
     { path = "std::fs::canonicalize", reason = "Python resolves a missing leaf and keeps the typed case: use wiki_pytext::path::realpath" },
     { path = "std::path::Path::canonicalize", reason = "Python resolves a missing leaf and keeps the typed case: use wiki_pytext::path::realpath" },
     { path = "std::path::Path::extension", reason = "pathlib splits a name that opens with dots at another dot: use wiki_pytext::path::PurePath::suffix" },

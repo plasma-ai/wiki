@@ -57,7 +57,7 @@ fn git() -> Git {
 /// repository ignores one folder.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
+    reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
 )]
 fn tree() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

@@ -5,6 +5,7 @@
 mod build_script;
 mod clock;
 mod interrupt;
+mod map;
 mod probe;
 mod read;
 mod skills;

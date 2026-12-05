@@ -81,6 +81,10 @@ pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
 /// and its desc as a write leaves the block, and its desc as it stands, each
 /// as `["returned", value]` or `["raised", "IndexError", text]`. A plan that
 /// meets a field whose first line holds no colon raises v1's `IndexError`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the probe writes a file of a tree of its own, which nothing reads yet"
+)]
 fn plan_page(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let path = arguments.relative_path("path")?;

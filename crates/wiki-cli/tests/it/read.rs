@@ -341,6 +341,10 @@ fn a_warning_of_the_walk_prints_bare_before_the_error() -> TestResult {
 /// names the hook, and left as it was (D6), and that the same wiki with no
 /// hook is read.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[("page.md", "text\n")])?;
@@ -363,6 +367,10 @@ fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
 /// tree as it was (D4).
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
@@ -386,6 +394,10 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
 /// (D4), where v1 reads the file.
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_name_a_link_leads_to_a_name_that_is_not_utf8_is_refused() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
@@ -416,6 +428,10 @@ fn long_page() -> String {
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an
 /// index and the pages `pages`, each a name and its text, and returns its
 /// root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn wiki(sandbox: &Sandbox, pages: &[(&str, &str)]) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

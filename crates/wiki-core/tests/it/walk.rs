@@ -62,6 +62,10 @@ impl Sandbox {
 
     /// Writes each file of `files`, a path below the sandbox and its text,
     /// with the folders it is in.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn files(&self, files: &[(&str, &str)]) -> TestResult {
         for (relative, text) in files {
             let path = self.top.join(relative);
@@ -424,6 +428,10 @@ fn an_index_in_another_case_counts_where_the_volume_folds_case() -> TestResult {
 /// socket, is no part of the walk, as v1's walk passes it by, and that a
 /// git found but not run fails the walk where an entry needs the fence.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_socket_is_passed_by_and_a_git_that_cannot_run_fails_the_walk() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.files(&[("w/page.md", "")])?;
@@ -477,6 +485,10 @@ fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
 /// that is gone reads as gone, where a plan's staged text wins over the
 /// file.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_read_gives_text_as_v1_reads_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = &sandbox.top;
@@ -539,6 +551,10 @@ mod not_utf8 {
     use super::*;
 
     /// Writes `files`, each a path below the sandbox as bytes and its text.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn write(sandbox: &Sandbox, files: &[(&[u8], &str)]) -> TestResult {
         for (relative, text) in files {
             let path = sandbox.top.join(OsStr::from_bytes(relative));

@@ -10,9 +10,6 @@ tests = [
     "tests/test_core/test_lint.py::test_lint_survives_index_deleted_mid_check",
     "tests/test_core/test_lint.py::test_lint_survives_page_deleted_before_crlf_probe",
     "tests/test_core/test_lint.py::test_lint_survives_page_deleted_mid_walk",
-    "tests/test_core/test_map.py::test_map_survives_folder_deleted_mid_probe",
-    "tests/test_core/test_map.py::test_map_survives_index_deleted_mid_render",
-    "tests/test_core/test_map.py::test_map_survives_page_deleted_mid_count",
     "tests/test_core/test_match.py::test_match_survives_page_deleted_mid_scan",
     "tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh",
     "tests/test_core/test_plan.py::test_update_fails_on_folder_unreadable_before_plan",
@@ -29,6 +26,24 @@ tests = [
 ]
 to = "rust"
 reason = "The test changes the tree between two steps of one call, through a function it patches. A command starts from the tree as it stood before the call and meets no change."
+
+[[route]]
+tests = ["tests/test_core/test_map.py::test_map_survives_page_deleted_mid_count"]
+to = "rust"
+target = "crates/wiki-core/tests/it/map.rs::map_survives_page_deleted_mid_count"
+reason = "The test changes the tree between the stat of a page and the read that counts it, through a function it patches. The engine's test runs the stages of a run in turn and changes the tree between the two."
+
+[[route]]
+tests = ["tests/test_core/test_map.py::test_map_survives_index_deleted_mid_render"]
+to = "rust"
+target = "crates/wiki-core/tests/it/map.rs::map_survives_index_deleted_mid_render"
+reason = "The test changes the tree between the row that judges a folder indexed and the read of its index, through a function it patches. The engine's test runs the stages of a run in turn and changes the tree between the two."
+
+[[route]]
+tests = ["tests/test_core/test_map.py::test_map_survives_folder_deleted_mid_probe"]
+to = "rust"
+target = "crates/wiki-core/tests/it/map.rs::map_survives_folder_deleted_mid_probe"
+reason = "The test changes the tree between the probe that finds a folder's index and the folder's listing, through a function it patches. The engine's test runs the two steps of the folder's read in turn and changes the tree between them."
 
 [[route]]
 tests = [
@@ -190,6 +205,22 @@ to = "dropped"
 cite = "D2"
 reason = "The test holds the help page to click's layout, which opens with the usage line. A second engine's page opens with the command's summary, in clap's layout. That `-h` prints what `--help` prints is held by a test of the engine."
 
+# a test holds a usage error or a help page to click's words and layout
+[[route]]
+tests = [
+    "tests/test_cli/test_wiki_commands.py::test_colliding_short_flags_are_rejected[map-category]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_are_labeled_integer[map]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[decimal-point]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[empty]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[non-ascii-digit]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[padded-and-underscored]",
+    "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[past-64-bits]",
+    "tests/test_cli/test_wiki_commands.py::test_usage_error_points_at_the_long_help_flag",
+]
+to = "dropped"
+cite = "D2"
+reason = "The test holds a usage error to click's frame or its message line (`No such option`, `Invalid value for`, the `Try` line), or a help page to click's layout of a value (`--depth INTEGER`). A second engine's parser answers in clap's words and layout, with exit 2 and an empty stdout, as D2 states. The argv table holds command lines of each shape on both sides."
+
 # a test's command copies files over the copies it made before
 [[route]]
 tests = [
@@ -285,15 +316,34 @@ tests = [
     "tests/test_util/test_dict.py::test_merge_copies_by_default",
     "tests/test_util/test_dict.py::test_merge_inplace_mutates_and_returns_data",
     "tests/test_util/test_dict.py::test_merge_recurses_into_dicts_and_replaces_other_values",
-    "tests/test_util/test_filesystem.py::test_write_atomic_failure_discards_temp",
-    "tests/test_util/test_filesystem.py::test_write_atomic_preserves_mode",
-    "tests/test_util/test_filesystem.py::test_write_atomic_unencodable_discards_temp",
-    "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
-    "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
     "wiki/util/dict.py::wiki.util.dict.merge",
 ]
 to = "rust"
-reason = "The test calls a helper of v1 in process: the merge of two JSON objects, or the atomic write of a file. A second engine has its own helper for each, with its own tests."
+reason = "The test calls a helper of v1 in process: the merge of two JSON objects. A second engine has its own helper, with its own tests."
+
+[[route]]
+tests = [
+    "tests/test_util/test_filesystem.py::test_write_atomic_writes_bytes_as_given",
+    "tests/test_util/test_filesystem.py::test_write_atomic_writes_lf_bytes",
+]
+to = "rust"
+target = "crates/wiki-core/tests/it/filesystem.rs::write_atomic_writes_the_bytes_as_given"
+reason = "The test calls v1's atomic write of a file in process. The engine's test holds its own writer to the same bytes."
+
+[[route]]
+tests = ["tests/test_util/test_filesystem.py::test_write_atomic_preserves_mode"]
+to = "rust"
+target = "crates/wiki-core/tests/it/filesystem.rs::write_atomic_preserves_mode"
+reason = "The test calls v1's atomic write of a file in process. The engine's test holds its own writer to the same mode."
+
+[[route]]
+tests = [
+    "tests/test_util/test_filesystem.py::test_write_atomic_failure_discards_temp",
+    "tests/test_util/test_filesystem.py::test_write_atomic_unencodable_discards_temp",
+]
+to = "rust"
+target = "crates/wiki-core/tests/it/filesystem.rs::a_write_that_fails_leaves_no_temp_file"
+reason = "The test makes v1's atomic write fail in process, through a function it patches or text it cannot encode. The engine's test makes its own writer fail at its rename and after its temporary file is written."
 
 [[route]]
 tests = ["tests/test_util/test_git.py::test_optional_lock_setting_reaches_git"]

@@ -935,6 +935,10 @@ impl Stamped {
 /// the transitions for, which the oracle's interpreter reads as RFC 8536
 /// does.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_zone_file_v1_reads_writes_v1s_stamp() -> TestResult {
     let rows = [
         Stamped::new(

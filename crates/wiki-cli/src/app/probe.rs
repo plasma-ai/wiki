@@ -27,6 +27,7 @@ mod cli;
 mod format;
 mod glob;
 mod link;
+mod map;
 mod name;
 mod notice;
 mod plan;
@@ -289,6 +290,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(glob::PATTERNS)
         .chain(settings::PATTERNS)
         .chain(walk::PATTERNS)
+        .chain(map::PATTERNS)
         .chain(plan::PATTERNS)
 }
 

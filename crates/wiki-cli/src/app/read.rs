@@ -31,7 +31,7 @@ use crate::app::output::Output;
 use crate::app::root;
 use crate::config::Config;
 
-/// The one form a number of a slice takes, as v1 states it: an optional
+/// The one form a number of an option takes, as v1 states it: an optional
 /// sign, then ASCII digits, with the leading zeros grouped apart from the
 /// digits that carry the value.
 pub(crate) static INTEGER: LazyLock<Pattern> = LazyLock::new(|| {
@@ -39,8 +39,8 @@ pub(crate) static INTEGER: LazyLock<Pattern> = LazyLock::new(|| {
         .expect("the gateway should compile the integer")
 });
 
-/// The most digits a number of a slice holds past its leading zeros: those
-/// of the largest magnitude a signed 64-bit integer holds.
+/// The most digits a number of an option holds past its leading zeros:
+/// those of the largest magnitude a signed 64-bit integer holds.
 const INT64_DIGITS: usize = 19;
 
 /// The most bytes of the text written at once: a write waits while the
@@ -211,7 +211,7 @@ fn parse_slice(unit: Unit, value: &OsStr) -> Result<Slice, CommandError> {
 /// Reads `value` as v1's `parse_int` reads a number: an optional sign and
 /// ASCII digits, which must fit a signed 64-bit integer. `None` for any
 /// other value.
-fn parse_int(value: &[u8]) -> Option<i64> {
+pub(crate) fn parse_int(value: &[u8]) -> Option<i64> {
     // A byte that is not UTF-8 is no character of the form.
     let text = str::from_utf8(value).ok()?;
     let matched = INTEGER.fullmatch(text)?;

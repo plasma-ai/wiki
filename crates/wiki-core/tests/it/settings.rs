@@ -44,7 +44,7 @@ impl Sandbox {
     /// Makes a sandbox with an empty root.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made"
+        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
     )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -63,6 +63,10 @@ impl Sandbox {
 
     /// Writes `text` as the settings file and returns the settings, with
     /// the sandbox's zone folder on the search path.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
     fn settings(&self, text: &str) -> TestResult<Settings> {
         fs::create_dir_all(self.root.join(".wiki"))?;
         fs::write(self.root.join(FILE), text)?;
@@ -130,6 +134,10 @@ fn a_missing_file_reads_as_every_default() -> TestResult {
 /// file of UTF-8 text fails every cell with v1's message, and that a path
 /// that holds nothing is no such file.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn a_file_that_does_not_read_fails_every_cell() -> TestResult {
     /// Makes what stands at the settings file's path below a root.
     type Make = fn(&Path) -> TestResult;
@@ -573,6 +581,10 @@ fn each_rule_a_name_breaks_is_named_as_v1_names_it() -> TestResult {
 /// holds. A pattern whose repeat count holds
 /// more digits than Python's `int` reads fails with Python's own message.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
 fn the_engine_refuses_what_it_does_not_run_and_names_the_key() -> TestResult {
     let sandbox = Sandbox::new()?;
     let named = sandbox.settings(r#"{"naming": {"pattern": "\\N{LATIN SMALL LETTER A}"}}"#)?;
