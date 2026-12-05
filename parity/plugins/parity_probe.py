@@ -691,28 +691,34 @@ def settings(data: list[int]) -> list[Any]:
         naming = wiki._naming_policy
         stamps = wiki._timestamp_policy
         shown = wiki._map_policy
+        pattern = naming['pattern']
+        naming_held = [
+            naming['validate'],
+            sorted(naming['allow']),
+            sorted(naming['deny']),
+            None if pattern is None else pattern.pattern,
+            naming['min_length'],
+            naming['max_length'],
+            naming['leading_digits'],
+            sorted(naming['reserved']),
+        ]
+        stamps_held = [stamps['format'], getattr(stamps['zone'], 'key', None)]
+        shown_held = [shown['desc_limit'], shown['indent'], shown['ellipsis']]
+        excluded = [text for text, _compiled in wiki._exclude_policy]
         real = f'{wiki._root}'
+        linked = [
+            [folder, _rooted(f'{joined}', real)]
+            for folder, joined in wiki._links_policy
+        ]
         return [
             warnings,
-            [
-                naming['validate'],
-                sorted(naming['allow']),
-                sorted(naming['deny']),
-                None if naming['pattern'] is None else naming['pattern'].pattern,
-                naming['min_length'],
-                naming['max_length'],
-                naming['leading_digits'],
-                sorted(naming['reserved']),
-            ],
-            [stamps['format'], getattr(stamps['zone'], 'key', None)],
-            [shown['desc_limit'], shown['indent'], shown['ellipsis']],
+            naming_held,
+            stamps_held,
+            shown_held,
             wiki._titles_required,
             wiki._lint_strict,
-            [pattern for pattern, _compiled in wiki._exclude_policy],
-            [
-                [folder, _rooted(f'{joined}', real)]
-                for folder, joined in wiki._links_policy
-            ],
+            excluded,
+            linked,
         ]
     finally:
         shutil.rmtree(root)
