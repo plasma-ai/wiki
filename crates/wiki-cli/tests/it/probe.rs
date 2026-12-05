@@ -1619,7 +1619,7 @@ fn a_glob_answers_as_python_does() -> TestResult {
 /// each policy of a file that passes, v1's error for one that fails, a
 /// refusal for a naming pattern outside the regex gateway's set and for a
 /// zone no folder of the search path holds a file of, and the rule each
-/// name breaks. The two patterns of the check answer as Python's do.
+/// name breaks, or v1's error for a naming block that fails. The two patterns of the check answer as Python's do.
 #[test]
 fn a_settings_file_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -1649,6 +1649,10 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
         r#"{{"name": "name_violation", "args": {{"data": {}, "names": ["ok", "1x", "a-b", "_index", ".x", "", "a$"]}}}}"#,
         listed(br#"{"naming": {"validate": ["identifier"]}}"#)
     ));
+    requests.push(format!(
+        r#"{{"name": "name_violation", "args": {{"data": {}, "names": ["ok"]}}}}"#,
+        listed(br#"{"naming": 1}"#)
+    ));
     requests.push(r#"{"name": "TIMESTAMP_DIRECTIVE", "args": {"text": "%Y%%%"}}"#.to_owned());
     requests.push(r#"{"name": "TIMESTAMP_TOKEN", "args": {"text": "a%zb%"}}"#.to_owned());
     let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
@@ -1661,6 +1665,7 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     {"refused":"Unknown timestamp.timezone 'No/Such_Zone' in .wiki/settings.json."}
     {"raised":"ValueError","text":"Cannot read .wiki/settings.json (it starts with a byte-order mark; remove the mark)."}
     {"returned":[null, null, "fails the 'identifier' rule", "a reserved name", "non-printable or a leading-dot name", "shorter than 1 character(s)", "fails the 'identifier' rule"]}
+    {"raised":"ValueError","text":"The naming block must be a JSON object in .wiki/settings.json."}
     {"returned":{"finditer":[[[[0,2]],[]],[[[2,4]],[]],[[[4,5]],[]]]}}
     {"returned":{"finditer":[[[[0,1]],[]],[[[1,3]],[]],[[[3,4]],[]]]}}
     "##);

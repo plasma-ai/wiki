@@ -217,6 +217,307 @@ fn each_block_is_checked_when_it_is_read_and_the_check_reads_them_in_order() -> 
     Ok(())
 }
 
+/// Each settings file of one fault, and v1's message for it, from v1 at the
+/// oracle commit: one for each check of each block.
+const FAULTS: [(&str, &str); 57] = [
+    (
+        r#"{"naming": 1}"#,
+        r#"The naming block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"validate": "x"}}"#,
+        r#"naming.validate must be a list of predicate names, got "x" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"validate": [1]}}"#,
+        r#"naming.validate entry must be a string, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"validate": ["Alpha"]}}"#,
+        r#"Unknown naming predicate 'Alpha' (must be one of ascii, alpha, alphanum, identifier) in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"min_length": 0}}"#,
+        r#"naming.min_length must be an int >= 1 or null, got 0 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"min_length": 1.5}}"#,
+        r#"naming.min_length must be an int >= 1 or null, got 1.5 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"max_length": 0}}"#,
+        r#"naming.max_length must be an int >= 1 or null, got 0 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"max_length": true}}"#,
+        r#"naming.max_length must be an int >= 1 or null, got true in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"min_length": 5, "max_length": 2}}"#,
+        r#"naming.min_length (5) must not exceed naming.max_length (2) in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"deny": 1}}"#,
+        r#"naming.deny must be a string of characters, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"allow": []}}"#,
+        r#"naming.allow must be a string of characters, got [] in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"reserved": "x"}}"#,
+        r#"naming.reserved must be a list of strings, got "x" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"reserved": [1]}}"#,
+        r#"naming.reserved entry must be a string, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"leading_digits": 1}}"#,
+        r#"naming.leading_digits must be a boolean, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"pattern": 1}}"#,
+        r#"naming.pattern must be a string or null, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"naming": {"pattern": "["}}"#,
+        r#"naming.pattern in .wiki/settings.json is not a valid regex: unterminated character set at position 0"#,
+    ),
+    (
+        r#"{"timestamp": []}"#,
+        r#"The timestamp block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": 1}}"#,
+        r#"timestamp.format must be a string, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": " "}}"#,
+        r#"timestamp.format must render a single non-empty line, got " " in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "a\nb"}}"#,
+        r#"timestamp.format must render a single non-empty line, got "a\nb" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "a\u0000"}}"#,
+        r#"timestamp.format must not hold a NUL character, got "a\u0000" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%j"}}"#,
+        r#"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got "%j" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%Y%"}}"#,
+        r#"Unsupported timestamp.format directive '%' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got "%Y%" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%z5"}}"#,
+        r#"timestamp.format must not follow %z with a digit ('%z5' does), got "%z5" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%z%H"}}"#,
+        r#"timestamp.format must not follow %z with a digit ('%z%H' does), got "%z%H" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%Y %Y"}}"#,
+        r#"timestamp.format must read back the stamp it writes ('2023 2023' does not), got "%Y %Y" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": 1}}"#,
+        r#"timestamp.timezone must be a string or null, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": "zone.tab"}}"#,
+        r#"timestamp.timezone 'zone.tab' names a zone file that cannot be used (it holds no TZif data) in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": "No/Zone"}}"#,
+        r#"Unknown timestamp.timezone 'No/Zone' in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"map": 1}"#,
+        r#"The map block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"map": {"desc_limit": -2}}"#,
+        r#"map.desc_limit must be an int >= -1 or null, got -2 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"map": {"desc_limit": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}"#,
+        r#"map.desc_limit must be an int >= -1 or null, got "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"map": {"indent": 1}}"#,
+        r#"map.indent must be a string, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"map": {"ellipsis": null}}"#,
+        r#"map.ellipsis must be a string, got null in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"titles": 1}"#,
+        r#"The titles block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"titles": {"required": 1}}"#,
+        r#"titles.required must be a boolean, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"lint": []}"#,
+        r#"The lint block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"lint": {"strict": "x"}}"#,
+        r#"lint.strict must be a boolean, got "x" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": 1}"#,
+        r#"The exclude block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": "a"}}"#,
+        r#"exclude.patterns must be a list of glob strings, got "a" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": [1]}}"#,
+        r#"exclude.patterns entry must be a string, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": [" "]}}"#,
+        r#"Invalid exclude.patterns pattern ' ': empty or whitespace-only pattern in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": ["!a"]}}"#,
+        r#"Invalid exclude.patterns pattern '!a': negation ('!') is not supported in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": ["a\\b"]}}"#,
+        r#"Invalid exclude.patterns pattern 'a\\b': use '/' as the separator (no '\') in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": ["[^a]"]}}"#,
+        r#"Invalid exclude.patterns pattern '[^a]': '[^' does not negate a class (use '[!...]') in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": ["a//b"]}}"#,
+        r#"Invalid exclude.patterns pattern 'a//b': empty segment ('//') in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"exclude": {"patterns": ["a/.."]}}"#,
+        r#"Invalid exclude.patterns pattern 'a/..': '.' and '..' segments are not allowed in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": 1}"#,
+        r#"The links block must be a JSON object in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": "x"}}"#,
+        r#"links.external must be a list of folder paths, got "x" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": [1]}}"#,
+        r#"links.external entry must be a string, got 1 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": [" "]}}"#,
+        r#"Invalid links.external folder ' ': empty or whitespace-only path in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": ["~/x"]}}"#,
+        r#"Invalid links.external folder '~/x': absolute and '~' paths are not allowed (use a path relative to the wiki root) in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": ["a\\b"]}}"#,
+        r#"Invalid links.external folder 'a\\b': use '/' as the separator (no '\') in .wiki/settings.json."#,
+    ),
+    (
+        r##"{"links": {"external": ["#x"]}}"##,
+        r#"Invalid links.external folder '#x': contains '#', '|', '[', ']', or a NUL character, which no wikilink target can carry in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": ["../a//b"]}}"#,
+        r#"Invalid links.external folder '../a//b': empty segment ('//') in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": ["../."]}}"#,
+        r#"Invalid links.external folder '../.': '.' segments are not allowed in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"links": {"external": ["../a/../b"]}}"#,
+        r#"Invalid links.external folder '../a/../b': '..' segments are allowed only at the start in .wiki/settings.json."#,
+    ),
+];
+
+/// Checks that each check of each block fails a file with v1's message, the
+/// value it prints cut at 80 characters, and that a file of a named zone, an
+/// authored format and a desc limit passes.
+#[test]
+fn each_check_fails_with_v1s_message() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for (file, message) in FAULTS {
+        let settings = sandbox.settings(file)?;
+        let error = settings.validate().err().map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some(message), "{file}");
+    }
+    let zoned = sandbox.settings(
+        r#"{"timestamp": {"timezone": "Europe/Paris", "format": "%Y-%m-%d %H:%M %z"}, "map": {"desc_limit": 5}}"#,
+    )?;
+    zoned.validate()?;
+    assert_eq!(zoned.timestamp()?.zone_key.as_deref(), Some("Europe/Paris"));
+    assert_eq!(
+        zoned.map()?.desc_limit.as_ref().map(|limit| limit.as_str()),
+        Some("5")
+    );
+    Ok(())
+}
+
+/// Checks that a name is judged by each rule in v1's order, each broken
+/// rule in v1's words, against v1's own answers: the lengths, a hidden or
+/// unprintable name, a reserved one, a denied character, each rule of
+/// `naming.validate` on the name less its allowed characters, and the
+/// pattern.
+#[test]
+fn each_rule_a_name_breaks_is_named_as_v1_names_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let strict = sandbox.settings(
+        r#"{"naming": {"validate": ["ascii", "alpha", "alphanum", "identifier"], "allow": "-", "deny": "$", "min_length": 2, "max_length": 6, "reserved": ["drafts"], "pattern": "[a-z-]+", "leading_digits": false}}"#,
+    )?;
+    let judged = [
+        ("a", Some("shorter than 2 character(s)")),
+        ("abcdefg", Some("longer than 6 character(s)")),
+        (".ab", Some("non-printable or a leading-dot name")),
+        ("a\u{7}", Some("non-printable or a leading-dot name")),
+        ("drafts", Some("a reserved name")),
+        ("_index", Some("a reserved name")),
+        ("pri$e", Some("contains a denied character")),
+        ("ab-cd", None),
+        ("caf\u{e9}", Some("fails the 'ascii' rule")),
+        ("AB", Some("does not match the required pattern")),
+        ("ab1", Some("fails the 'alpha' rule")),
+    ];
+    for (name, violation) in judged {
+        let found = strict
+            .name_violation(name)?
+            .map(|violation| violation.to_string());
+        assert_eq!(found.as_deref(), violation, "{name:?}");
+        assert_eq!(strict.validate_name(name)?, violation.is_none(), "{name:?}");
+    }
+    let alphanumeric = sandbox.settings(r#"{"naming": {"validate": ["alphanum"]}}"#)?;
+    let found = alphanumeric
+        .name_violation("a-b")?
+        .map(|violation| violation.to_string());
+    assert_eq!(found.as_deref(), Some("fails the 'alphanum' rule"));
+    let identifier = sandbox.settings(r#"{"naming": {"validate": ["identifier"]}}"#)?;
+    assert!(identifier.validate_name("1a")?);
+    let found = identifier
+        .name_violation("a b")?
+        .map(|violation| violation.to_string());
+    assert_eq!(found.as_deref(), Some("fails the 'identifier' rule"));
+    Ok(())
+}
+
 /// Checks the input the engine refuses where v1 runs it, each in a message
 /// that names its key: a naming pattern outside the regex gateway's set, a
 /// format whose stamps the gateway cannot read back, and a zone whose file
