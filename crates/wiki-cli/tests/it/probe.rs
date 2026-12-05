@@ -209,6 +209,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"external_target","rust":"wiki_core::link::Links<'_>::external_spelling"}
     {"name":"skip_cause","rust":"wiki_core::link::skip_cause"}
     {"name":"canonical_link_target","rust":"wiki_core::link::canonical_link_target"}
+    {"name":"plan_page","rust":"wiki_core::plan::page::plan_page"}
+    {"name":"conflict_marker_lines","rust":"wiki_core::conflict::conflict_marker_lines"}
+    {"name":"conflicted","rust":"wiki_core::conflict::is_conflicted"}
+    {"name":"updated_stamp","rust":"wiki_core::stamp::updated_stamp"}
+    {"name":"stamp_instant","rust":"wiki_core::stamp::stamp_instant"}
+    {"name":"settle_stamps","rust":"wiki_core::stamp::settle_stamps"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -273,6 +279,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
     {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
     {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
+    {"flags":"","name":"CONFLICT_MARKER","operations":["match"],"pattern":"^(<{7,}|>{7,})( |$)","rust":"wiki_core::conflict::CONFLICT_MARKER"}
     "#);
     Ok(())
 }
@@ -2225,6 +2232,41 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     {"raised":"ValueError","text":"The naming block must be a JSON object in .wiki/settings.json."}
     {"returned":{"finditer":[[[[0,2]],[]],[[[2,4]],[]],[[[4,5]],[]]]}}
     {"returned":{"finditer":[[[[0,1]],[]],[[[1,3]],[]],[[[3,4]],[]]]}}
+    "##);
+    Ok(())
+}
+
+/// Checks that the plan of a page answers as v1's does: a bare page adopted
+/// with the title its heading seeds, or a heading of its name, a byte order
+/// mark dropped; a block repaired, its unset title and category removed and
+/// the placeholder title seeded where titles are required; a block that
+/// never closes, that is no mapping or whose keys no writer reaches, kept
+/// as it is written; a block a line of byte order marks opens, which raises
+/// v1's `IndexError`; and a stamp in a format of its own.
+#[test]
+fn a_page_plan_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "# A heading\n\nBody.\n", "path": "notes/a.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "\ufeffBody.\n", "path": "b.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": true, "text": "---\nname: old\ntitle:\ncategory: null\n---\n\n# Old\n", "path": "c.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\nname: x\n", "path": "d.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\n- a\n---\n", "path": "e.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\n{name: x}\n---\n", "path": "f.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\nname: 'a\nb: c\n---\n", "path": "g.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%Y-%m-%dT%H:%M:%SZ", "zone": null, "titles_required": false, "text": "---\n\ufeff\ufeff\ufeff\nname: n\n---\n", "path": "h.md"}}"##,
+        r##"{"name": "plan_page", "args": {"instant": 1767323045, "format": "%d.%m.%Y %H:%M %z", "zone": null, "titles_required": false, "text": "---\ntitle: Mine\n---\n\n# Other\n", "path": "i.md"}}"##,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":["2026-01-02T03:04:05Z","---\nname: notes/a\ntitle: A heading\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# A heading\n\nBody.\n",[["page_adopt","Adopted bare page: notes/a.md (frontmatter added; title: seeded from its H1)"]],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: b\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# b\n\nBody.\n",[["page_adopt","Adopted bare page: b.md (frontmatter added)"]],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: c\ntitle: null\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# c\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: x\n",[["frontmatter_malformed","Malformed frontmatter (no closing ---) in d.md"]],[["returned",""],["returned",null],["returned",null]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\n- a\n---\n",[["frontmatter_malformed","Malformed frontmatter (not a key: value mapping) in e.md"]],[["returned",""],["returned",null],["returned",null]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\n{name: x}\n---\n",[["frontmatter_malformed","Malformed frontmatter (keys are not column-0 key: value lines) in f.md"]],[["returned",""],["returned",null],["returned",null]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: g\ndesc: ...\nb: c\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["02.01.2026 03:04 +0000","---\nname: i\ntitle: Mine\ndesc: ...\ncreated: 02.01.2026 03:04 +0000\nupdated: 02.01.2026 03:04 +0000\n---\n\n# Mine\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
     "##);
     Ok(())
 }

@@ -338,6 +338,16 @@ _FIRST_INSTANT = -62_135_596_800
 _LAST_INSTANT = 253_402_300_799
 _PROBE_INSTANTS = (1_700_950_496, 1_702_462_354)
 _CHANGING_YEARS = (1850, 2100)
+# the first and the last second `WIKI_FREEZE_TIME` may pin: the UTC years
+# 1001 to 9998
+_PINNED_FIRST = -30_578_688_000
+_PINNED_LAST = 253_370_764_799
+# the instants the stamps of a merge's sides are written of: a few hours
+# and days apart, so the sides tie now and then
+_MERGE_INSTANTS = (
+    1_772_960_400, 1_772_960_400, 1_772_962_200, 1_772_964_000, 1_773_046_800,
+    1_772_874_000,
+)  # fmt: skip
 # instants far past the years `datetime` holds that 64 bits still hold: the
 # two ends of a signed 64-bit integer and the halfway marks, past which the C
 # library's `gmtime` overflows
@@ -477,6 +487,23 @@ _TREE_PATH_PARTS = 5
 # how many changes a drawn name takes at most
 _ENTRY_ODD = ('', ' ', '\t', '.', './', '..', '../', '/', '//', '/usr', '../outside.md')
 _ENTRY_MISSING = 'no such entry'
+# the names a page's path is made of: words, names a name's normal form,
+# case, dots or markup tell apart, and the index's own; the suffixes its
+# last name takes, `.md` most often; and how many folders it is below
+_PAGE_PATH_NAMES = (
+    'notes', 'notes', 'design', 'a b', 'x.y', '_index', 'index', 'null', '- item',
+    '[x]', "it's", '#tag', 'v1.2', 'caf\u00e9', 'cafe\u0301', 'A\u030a', '\u00c5',
+    '\U0001f600', 'NOTES', '~x', '...a', 'a:b', '"q"',
+)  # fmt: skip
+_PAGE_SUFFIXES = ('.md', '.md', '.md', '.md', '.md', '.md.md', '.txt', '.MD', '')
+_PAGE_FOLDERS = 2
+# the lines of a merge conflict, git's markers in their sizes, and lines
+# only shaped like one
+_CONFLICT_LINES = (
+    '<<<<<<< HEAD', '<<<<<<< HEAD', '=======', '>>>>>>> branch', '>>>>>>> branch',
+    '<<<<<<<', '>>>>>>>', '<<<<<<<<<< HEAD', '<<<<<<<\t', '<<<<<<', ' <<<<<<< HEAD',
+    '<<<<<<<x', '>>>>>>>> b', '<<<<<<< \r', '`<<<<<<< HEAD`',
+)  # fmt: skip
 _ENTRY_CHANGES = 2
 # the link texts that name no entry of a tree: blank ones, the root by a dot
 # and by a climb, the file system's root, a NUL and a backslash, which no
@@ -3397,6 +3424,110 @@ def page(generator: random.Random, known: Sequence[Any]) -> str:
     return _NEWLINE.join([*lines, body])
 
 
+def planned_page(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of a page as a planner meets it: a known one changed, a block a repair meets above a body, a page drawn as a page is, or a body with no block.
+
+    A body is drawn as the first heading reads a page, so it holds headings
+    in and out of fenced code. A body with no block now and then opens with
+    byte order marks, or with a fence no line may close.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.25):
+        return _changed(generator, known, breaks=True)
+    body = markdown(generator, ())
+    if drawn < 0.6:
+        between = generator.choice((_NEWLINE, _NEWLINE, _NEWLINE * 2, ''))
+        return repaired(generator, ()) + between + body
+    if drawn < 0.75:
+        return page(generator, ())
+    if generator.random() < 0.3:
+        body = '\ufeff' * generator.randint(1, 2) + body
+    if generator.random() < 0.1:
+        body = generator.choice(_FENCE_OPENINGS) + _NEWLINE + body
+    return body
+
+
+def page_path(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the path of a page below a wiki's root: names below up to two folders, the last most often with the suffix ``.md``."""
+    count = generator.randint(0, _PAGE_FOLDERS)
+    names = [generator.choice(_PAGE_PATH_NAMES) for _ in range(count + 1)]
+    names[-1] += generator.choice(_PAGE_SUFFIXES)
+    return '/'.join(names)
+
+
+def plan_zone(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw the zone of a planner's stamps: most often ``None`` for UTC, else a key drawn as a zone's is."""
+    if generator.random() < 0.6:
+        return None
+    return zone(generator, known)
+
+
+def pinned_instant(
+    generator: random.Random, known: Sequence[Any], zone: Optional[str] = None
+) -> int:
+    """Draw an instant ``WIKI_FREEZE_TIME`` may pin, beside the key of a zone: one drawn as an instant is, and an end of the years the variable takes where that falls outside them."""
+    moment = instant(generator, known, zone)
+    if _PINNED_FIRST <= moment <= _PINNED_LAST:
+        return moment
+    return generator.choice((_PINNED_FIRST, _PINNED_LAST))
+
+
+def conflicted_page(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of a page as the scan for merge conflict markers reads it: one drawn as a page's lines are, with the lines of a conflict or lines only shaped like one put among them.
+
+    The lines go anywhere, and so inside a fenced block and a ``no-lint``
+    region now and then.
+    """
+    lines = markdown(generator, known).split(_NEWLINE)
+    for _ in range(generator.choice((0, 1, 1, 2, 3))):
+        at = generator.randint(0, len(lines))
+        lines.insert(at, generator.choice(_CONFLICT_LINES))
+    return _NEWLINE.join(lines)
+
+
+def policy_format(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the format of a timestamp policy: one drawn as a timestamp format is that names no directive twice, which the settings refuse."""
+    while True:
+        format = stamp_format(generator, known)
+        directives = re.findall(r'%.', format)
+        if len(directives) == len(set(directives)):
+            return format
+
+
+def merge_side(generator: random.Random, known: Sequence[Any], format: str) -> str:
+    """Draw the text of a page as one side of a merge holds it, its stamps in ``format``.
+
+    Its block most often holds a ``created`` and an ``updated`` stamp, each
+    written of one of a few instants at an offset, so two sides tie now and
+    then, or drawn as a stamp in the format is, which may not read back;
+    now and then quoted, valueless or missing. Now and then the page has
+    no block.
+    """
+    if generator.random() < 0.05:
+        return 'Text with no block.\n'
+    lines = ['---', 'name: page']
+    for key in _STAMP_KEYS:
+        drawn = generator.random()
+        if drawn < 0.1:
+            continue
+        if drawn < 0.15:
+            lines.append(f'{key}:')
+            continue
+        if drawn < 0.3:
+            value = stamp(generator, (), format)
+        else:
+            offset = dt.timedelta(minutes=generator.choice(_RENDER_OFFSETS))
+            moment = dt.datetime.fromtimestamp(
+                generator.choice(_MERGE_INSTANTS), dt.timezone(offset)
+            )
+            value = moment.strftime(format)
+        if generator.random() < 0.5:
+            value = "'" + value.replace("'", "''") + "'"
+        lines.append(f'{key}: {value}')
+    lines.append('---')
+    return _NEWLINE.join(lines) + '\n\n# Page\n'
+
+
 def file_lines(generator: random.Random, known: Sequence[Any]) -> list[str]:
     """Draw the lines of a file, a text split at its newlines: a known one's with a fence or a blank line put in, or a page's."""
     if known and (generator.random() < 0.4):
@@ -3661,6 +3792,27 @@ STAMP_FORMAT = Kind(name='stamp format', draw=stamp_format)
 INSTANT = Kind(name='instant', draw=instant, beside='zone')
 ZONE = Kind(name='zone', draw=zone, judged='zone', zone_file=tzif.read)
 STAMP = Kind(name='stamp', draw=stamp, beside='format')
+#: the text of a page a planner meets, which also takes every block a
+#: corpus holds, or every page where the run reads them; the path of a page
+#: below a wiki's root, the one of v1's page reads in a corpus case; and an
+#: instant ``WIKI_FREEZE_TIME`` may pin, drawn beside the key of a zone,
+#: which is UTC most often, so most pages are planned, and the database's
+#: UTC in a corpus case, so every page is
+PLANNED_PAGE = Kind(name='planned page', draw=planned_page, pool=BLOCKS, wider=PAGES)
+PAGE_PATH = Kind(name='page path', draw=page_path, fixed='page.md')
+PINNED = Kind(name='pinned instant', draw=pinned_instant, beside='zone')
+PLAN_ZONE = Kind(
+    name='plan zone', draw=plan_zone, judged='zone', fixed='UTC', zone_file=tzif.read
+)
+#: the text of a page the scan for merge conflict markers reads, an index of
+#: a corpus each, or a page where the run reads them
+CONFLICTED_PAGE = Kind(
+    name='conflicted page', draw=conflicted_page, pool=INDEXES, wider=PAGES
+)
+#: the format of a timestamp policy, which names no directive twice; and a
+#: side of a merge of a page, its stamps drawn beside that format
+POLICY_FORMAT = Kind(name='policy format', draw=policy_format)
+MERGE_SIDE = Kind(name='merge side', draw=merge_side, beside='format')
 #: the bytes of a zone file, whole or with faults
 ZONE_DATA = Kind(name='zone data', draw=zone_data)
 #: the bytes of a settings file, any or one that holds a naming block, which
@@ -3971,6 +4123,25 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'path': ENTRY_PATH,
         'target': LINK_TEXT,
     },
+    'plan_page': {
+        'text': PLANNED_PAGE,
+        'path': PAGE_PATH,
+        'instant': PINNED,
+        'format': STAMP_FORMAT,
+        'zone': PLAN_ZONE,
+        'titles_required': BOOLEAN,
+    },
+    'conflict_marker_lines': {'text': CONFLICTED_PAGE},
+    'conflicted': {'text': CONFLICTED_PAGE},
+    'updated_stamp': {'text': PLANNED_PAGE},
+    'stamp_instant': {'stamp': STAMP, 'format': POLICY_FORMAT, 'zone': ZONE},
+    'settle_stamps': {
+        'base': MERGE_SIDE,
+        'ours': MERGE_SIDE,
+        'theirs': MERGE_SIDE,
+        'format': POLICY_FORMAT,
+        'zone': PLAN_ZONE,
+    },
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -4042,6 +4213,8 @@ UNPOOLED = frozenset({
     'settings',
     'name_violation',
     'page_text',
+    'stamp_instant',
+    'settle_stamps',
 })  # fmt: skip
 #: the functions that walk a tree on disk, each put to the cases of its pool
 #: alone: a drawn case would walk a tree the pool walks already, at the cost
