@@ -13,6 +13,7 @@ pub mod name;
 pub mod notice;
 pub mod parallel;
 mod path_error;
+pub mod plan;
 pub mod read;
 mod relative;
 pub mod root;

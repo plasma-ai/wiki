@@ -9,6 +9,7 @@ mod glob;
 mod name;
 mod notice;
 mod parallel;
+mod plan;
 mod root;
 mod search;
 mod settings;
