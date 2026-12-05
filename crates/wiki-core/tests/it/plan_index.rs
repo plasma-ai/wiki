@@ -9,8 +9,12 @@
 //! the size of the pool; which failure it reports; and the interrupt.
 
 use std::env;
+#[cfg(target_os = "linux")]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -182,6 +186,23 @@ impl Sandbox {
         Ok(self.plan(tree, Context::new(&RUNNING)).result?)
     }
 
+    /// Makes the page `notes/late.md` and a row to it in the index of
+    /// `notes`, as a run that comes after a walk finds them.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a page and a row of the tree it builds"
+    )]
+    fn late_row(&self) -> TestResult {
+        fs::write(self.path("notes/late.md"), "---\nname: late\n---\n")?;
+        let index = self.path("notes/_index.md");
+        let text = fs::read_to_string(&index)?;
+        fs::write(
+            &index,
+            text.replacen("\n\n***\n", "\n\n[[notes/late|late]]: Late.\n\n***\n", 1),
+        )?;
+        Ok(())
+    }
+
     /// Plans the wiki and writes each file the plan changes, until a plan
     /// changes none.
     #[expect(
@@ -312,6 +333,65 @@ fn update_survives_page_deleted_mid_plan() -> TestResult {
         lines(&plan),
         ["Pruned link: [[notes/doomed|doomed]] from notes/_index.md"]
     );
+    Ok(())
+}
+
+/// Checks that the pass fails the plan at a pruned row whose cause git cannot
+/// be asked: a run asked to stop as it asks returns the interrupt, and a
+/// `git` that cannot be started the walk's failure. The row is to a page
+/// made after the walk, which the walk's listing does not hold, so the row
+/// is pruned and git is asked whether it ignores the page.
+#[test_case(true ; "stopped")]
+#[test_case(false ; "git that cannot start")]
+fn a_pruned_rows_cause_that_cannot_be_asked_fails_the_plan(stopped: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let tree = plan::judge(&sandbox.root, sandbox.walk()?);
+    sandbox.late_row()?;
+    let context = Context::new(&RUNNING);
+    let listed = Listed::default();
+    let pages = plan::stage_pages(&sandbox.root, &tree, NOW, false, &listed, context)?;
+    let drafts = plan::stage_index_blocks(&sandbox.root, &tree, NOW, false, context)?;
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let indexes = plan::stage_index_rows(
+        &sandbox.root,
+        &tree,
+        &pages,
+        drafts,
+        NOW,
+        &settings,
+        &listed,
+        context,
+    )?;
+    // A `git` on the path that may not be run is found, but cannot start.
+    let bin = sandbox
+        .root
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("the root is in a folder"))?
+        .join("bin");
+    fs::create_dir_all(&bin)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a `git` no one may run"
+    )]
+    fs::write(bin.join("git"), "#!/bin/sh\n")?;
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
+    let unstartable = Git::new([(OsString::from("PATH"), bin.into_os_string())]);
+    let (git, context) = if stopped {
+        (&sandbox.git, Context::new(&STOPPED))
+    } else {
+        (&unstartable, context)
+    };
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Settings(&settings),
+        git,
+    );
+    let failed = plan::finish(&mut listing, NOW.to_owned(), pages, indexes, context).result;
+    match failed {
+        Err(PlanError::Interrupted(_)) if stopped => {}
+        Err(PlanError::Walk(_)) if !stopped => {}
+        other => anyhow::bail!("{other:?} should be the failure to ask git"),
+    }
     Ok(())
 }
 
@@ -691,6 +771,54 @@ fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
     assert!(titled.contains("\n# Mine\n"), "{titled}");
     let bare = text("bare/_index.md")?;
     assert!(bare.starts_with("---\nname: bare\ntitle: null\n"), "{bare}");
+    Ok(())
+}
+
+/// Checks that a root folder whose name is not UTF-8, and whose index gives
+/// no name, fails the plan at its index, where the wiki takes its name from
+/// the folder (D13): only a Linux file system holds such a name.
+#[cfg(target_os = "linux")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
+)]
+fn a_root_whose_name_is_not_utf8_fails_the_plan() -> TestResult {
+    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+    let root = guard
+        .path()
+        .canonicalize()?
+        .join(OsStr::from_bytes(b"caf\xe9"));
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(root.join("p.md"), "---\nname: p\n---\n")?;
+    let git = Git::new([(
+        OsString::from("PATH"),
+        env::var_os("PATH").unwrap_or_default(),
+    )]);
+    let settings = Settings::new(root.clone(), Vec::new());
+    let mut listing = Listing::new(root, PatternSource::Settings(&settings), &git);
+    let context = Context::new(&RUNNING);
+    let tree = listing.walk(&RelativePath::root(), context).result?;
+    let failed = plan::plan(
+        &mut listing,
+        &settings,
+        tree,
+        NOW.to_owned(),
+        false,
+        &Listed::default(),
+        context,
+    )
+    .result;
+    match failed {
+        Err(PlanError::RootName(error)) => assert!(
+            error.to_string().ends_with(
+                ": the name of the wiki's folder is not valid UTF-8 at byte 3; rename it in UTF-8"
+            ),
+            "{error}"
+        ),
+        other => anyhow::bail!("{other:?} should be the root's name"),
+    }
     Ok(())
 }
 

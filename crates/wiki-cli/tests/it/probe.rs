@@ -2343,9 +2343,11 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
 /// one whose desc the page's own replaces, with a category on the page, and
 /// beside it an index cut short; the same from its folder, and from a
 /// folder that is not there; and the failures of a run, settings that fail
-/// their check, a block whose key line holds no colon, a page that is not
-/// UTF-8, and an instant `WIKI_FREEZE_TIME` may not pin, which is no
-/// request.
+/// their check, a block whose key line holds no colon, in a folder's index
+/// and in the root's, which names the wiki, a page that is not UTF-8, a
+/// folder the walk cannot list, an index that cannot be read; and a root
+/// that holds a NUL and an instant `WIKI_FREEZE_TIME` may not pin, which are
+/// no requests.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -2371,6 +2373,12 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
         ("raising/x/_index.md", "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n".as_bytes()),
         ("unread/.wiki/settings.json", b"{}"),
         ("unread/p.md", b"\xff"),
+        ("named/.wiki/settings.json", b"{}"),
+        ("named/_index.md", "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n".as_bytes()),
+        ("unlisted/.wiki/settings.json", b"{}"),
+        ("unlisted/shut/p.md", b"---\nname: shut/p\n---\n"),
+        ("closed/.wiki/settings.json", b"{}"),
+        ("closed/x/_index.md", b"---\nname: x\n---\n"),
     ];
     for (file, data) in files {
         let path = work.join(file);
@@ -2385,6 +2393,10 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
         ("bad", "", 1_767_323_045),
         ("raising", "", 1_767_323_045),
         ("unread", "", 1_767_323_045),
+        ("named", "", 1_767_323_045),
+        ("unlisted", "", 1_767_323_045),
+        ("closed", "", 1_767_323_045),
+        ("a\\u0000b", "", 1_767_323_045),
         ("w", "", 253_402_300_800),
     ] {
         let root = work.join(tree);
@@ -2394,13 +2406,24 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
         ));
     }
     let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
-    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    let shut = work.join("unlisted/shut");
+    let closed = work.join("closed/x/_index.md");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000))?;
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
+    let answered = probe(&sandbox, &requests);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o644))?;
+    assert_snapshot!(answered?, @r##"
     {"returned":["2026-01-02T03:04:05Z",[["core/a.md",null],["cut/_index.md",null],["core/_index.md","---\nname: core\ndesc: Core.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# core\n\n[[_index|..]]\n\n[[core/a|[store] a]]: The a page.\n\n***\n"],["_index.md","---\nname: w\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# w\n\n[[core/_index|core/]]: Core.\n\n[[cut/_index|cut/]]: ...\n\n***\n"]],[["index_truncated","Empty or truncated index (no frontmatter) in cut/_index.md; restore it from git or delete it to rebuild"],["link_prune","Pruned link: [[core/gone|gone]] from core/_index.md"],["exclude_skip","Link targets an excluded path: [[core/drafts/_index|drafts/]] in core/_index.md (excluded by exclude.patterns 'drafts/'; excluded paths are not indexed)"],["link_prune","Pruned link: [[core/drafts/_index|drafts/]] from core/_index.md"],["desc_overwrite","Overwrote desc: [[core/a|[store] a]] in core/_index.md (the page frontmatter desc wins; edit it in core/a.md)"],["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[core/_index|core/]] in _index.md"],["link_add","New link: [[cut/_index|cut/]] in _index.md"]],[]]}
     {"returned":["2026-01-02T03:04:05Z",[["core/a.md",null],["core/_index.md","---\nname: core\ndesc: Core.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# core\n\n[[_index|..]]\n\n[[core/a|[store] a]]: The a page.\n\n***\n"]],[["link_prune","Pruned link: [[core/gone|gone]] from core/_index.md"],["exclude_skip","Link targets an excluded path: [[core/drafts/_index|drafts/]] in core/_index.md (excluded by exclude.patterns 'drafts/'; excluded paths are not indexed)"],["link_prune","Pruned link: [[core/drafts/_index|drafts/]] from core/_index.md"],["desc_overwrite","Overwrote desc: [[core/a|[store] a]] in core/_index.md (the page frontmatter desc wins; edit it in core/a.md)"]],[]]}
     {"returned":["2026-01-02T03:04:05Z",[],[],[]]}
     {"raised":"ValueError","text":"titles.required must be a boolean, got 7 in .wiki/settings.json."}
     {"raised":"IndexError","text":"list index out of range"}
     {"raised":"PageDecodeError","text":"p.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"}
+    {"raised":"IndexError","text":"list index out of range"}
+    {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/unlisted/shut'"}
+    {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/x/_index.md'"}
+    {"invalid":"the tree of the request cannot be built: lstat: embedded null character in path"}
     {"invalid":"the argument for `instant` is not an instant WIKI_FREEZE_TIME may pin"}
     "##);
     Ok(())
