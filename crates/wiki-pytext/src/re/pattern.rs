@@ -496,12 +496,13 @@ impl Pattern {
         .ok()
     }
 
-    /// Returns whether a search of `text` runs on the backtracking engine.
-    /// It then runs the form for any text, the one [`Self::bounded`]
-    /// compiles: a form fitted to a text runs on the automaton, since a
-    /// pattern with a lookaround or a backreference is fitted to no text.
-    pub(super) fn backtracks_on(&self, text: &str) -> bool {
-        matches!(self.engine(Anchor::Search, text), Engine::Backtracking(_))
+    /// Returns the compiled form a search of `text` runs. One on the
+    /// backtracking engine is the form for any text, the one
+    /// [`Self::bounded`] compiles: a form fitted to a text runs on the
+    /// automaton, since a pattern with a lookaround or a backreference is
+    /// fitted to no text.
+    pub(super) fn search_engine(&self, text: &str) -> &Engine {
+        self.engine(Anchor::Search, text)
     }
 
     /// Compiles the form a search of any text runs, on the backtracking

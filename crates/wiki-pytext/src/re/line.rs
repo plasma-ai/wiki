@@ -96,16 +96,17 @@ impl LineSearch {
                 passed => return Ok(passed),
             }
         }
-        if !self.pattern.backtracks_on(line) {
-            return Ok(self.pattern.try_is_match(line));
+        let engine = self.pattern.search_engine(line);
+        if let Engine::Automaton(_) = engine {
+            return Ok(engine.is_match(line));
         }
         for (power, round) in (FIRST_ROUND..).zip(&self.rounds) {
-            let engine = round.get_or_init(|| self.pattern.bounded(1 << power));
-            match engine.is_match(line) {
+            let bounded = round.get_or_init(|| self.pattern.bounded(1 << power));
+            match bounded.is_match(line) {
                 Err(error) if error.gave_up() => check()?,
                 found => return Ok(found),
             }
         }
-        Ok(self.pattern.try_is_match(line))
+        Ok(engine.is_match(line))
     }
 }
