@@ -58,3 +58,22 @@ fn a_failure_prints_one_error_line() -> TestResult {
     "#);
     Ok(())
 }
+
+/// Checks that `install` with no `HOME` fails before it writes anything, and
+/// reads no home from anywhere else, which would be the real one of whoever
+/// runs it.
+#[test]
+fn install_without_a_home_fails_and_writes_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["install"]);
+    command.env_remove("HOME");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    Error: cannot find the home directory, because `HOME` is not set
+    [exit status: 2]
+    ");
+    for folder in [sandbox.home(), sandbox.work()] {
+        assert_eq!(fs::read_dir(&folder)?.count(), 0, "{}", folder.display());
+    }
+    Ok(())
+}
