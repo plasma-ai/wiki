@@ -43,7 +43,9 @@ use crate::git::Git;
 use crate::git::IgnoreProbe;
 use crate::notice::Notice;
 use crate::path_error::os_error_text;
+use crate::relative::RelativePath;
 use crate::run::Run;
+use crate::settings::CheckSettingsError;
 
 /// The index of every folder of a wiki.
 const INDEX: &[u8] = b"_index.md";
@@ -60,13 +62,10 @@ pub struct Tree {
 }
 
 /// One folder a walk reaches, with what the walk keeps of its listing.
-///
-/// Each path is relative to the wiki's root and joined with `/`, as v1's
-/// `_relpath` spells it; the root's is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     /// The folder.
-    pub path: String,
+    pub path: RelativePath,
     /// Whether the folder holds its index, a file or a link to one, as v1's
     /// `is_file` of the index reads it: the listing answers for the name as
     /// spelled, and where it holds no such name the file system is asked,
@@ -76,10 +75,10 @@ pub struct Folder {
     /// The folders in it that the walk keeps, as v1's `_find_entries` gives
     /// them: a folder that is gone before the walk lists it is among them,
     /// and has no entry of its own in the walk.
-    pub folders: Vec<String>,
+    pub folders: Vec<RelativePath>,
     /// The files in it that the walk keeps, its pages and the files that
     /// are no page.
-    pub files: Vec<String>,
+    pub files: Vec<RelativePath>,
 }
 
 /// An entry of a folder the walk reaches that the walk takes out.
@@ -133,6 +132,10 @@ pub enum WalkError {
     /// git is found but cannot be run, or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
+    /// The settings' exclude block fails its check, which the walk meets
+    /// where v1 first reads the patterns.
+    #[error(transparent)]
+    Settings(CheckSettingsError),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -155,8 +158,9 @@ impl From<RunChildError> for WalkError {
 pub struct Listing<'a> {
     /// The wiki's root, resolved.
     root: PathBuf,
-    /// The wiki's exclude patterns.
-    exclusions: &'a Exclusions,
+    /// The wiki's exclude patterns, or the error of the block that holds
+    /// them.
+    exclusions: Result<&'a Exclusions, CheckSettingsError>,
     /// How the run runs git.
     git: &'a Git,
     /// What each folder listed so far holds, by its path relative to the
@@ -202,8 +206,8 @@ enum Kind {
 /// What the walk does with an entry it judges.
 #[derive(Debug)]
 enum Verdict {
-    /// It keeps the entry, whose path is this text.
-    Keep(String),
+    /// It keeps the entry, at this path.
+    Keep(RelativePath),
     /// It takes the entry out, for this cause.
     Exclude(Cause),
 }
@@ -211,7 +215,15 @@ enum Verdict {
 impl<'a> Listing<'a> {
     /// Returns the listing of the wiki at `root`, a resolved path, under its
     /// exclude patterns. Nothing is read yet.
-    pub fn new(root: PathBuf, exclusions: &'a Exclusions, git: &'a Git) -> Self {
+    ///
+    /// `exclusions` may be the error of the settings' exclude block: v1
+    /// reads the patterns when an entry is first tested against them, so the
+    /// error is returned there, and a walk that tests none fails on none.
+    pub fn new(
+        root: PathBuf,
+        exclusions: Result<&'a Exclusions, CheckSettingsError>,
+        git: &'a Git,
+    ) -> Self {
         Self {
             root,
             exclusions,
@@ -225,9 +237,7 @@ impl<'a> Listing<'a> {
     /// folder the walk reaches, in pre-order, with the folders and files it
     /// keeps, and the entries it takes out.
     ///
-    /// `scope` is relative to the root, empty for the root itself, its names
-    /// joined with `/`, with no empty name, no `.` or `..` and no `/` at
-    /// its end: the fence and the patterns are asked about the paths it
+    /// The fence and the patterns are asked about the paths `scope`
     /// prefixes, and the listing keeps each folder under its path. A folder
     /// that is gone before it is listed, the scope among them, is walked as
     /// absent, with every folder below it. A folder that can be listed but
@@ -240,10 +250,11 @@ impl<'a> Listing<'a> {
     /// Returns [`WalkError::NotUtf8`] for the first name in the walk's order
     /// that the wiki would manage and that is not UTF-8,
     /// [`WalkError::ListFolder`] for a folder the walk reaches that cannot be
-    /// listed, [`WalkError::Git`] where git cannot be run, and
+    /// listed, [`WalkError::Git`] where git cannot be run,
+    /// [`WalkError::Settings`] where the exclude block fails its check, and
     /// [`WalkError::Interrupted`] where `context` asks the run to stop. The
     /// notices emitted before the failure stay in the [`Run`].
-    pub fn walk(&mut self, scope: &str, context: Context<'_>) -> Run<Tree, WalkError> {
+    pub fn walk(&mut self, scope: &RelativePath, context: Context<'_>) -> Run<Tree, WalkError> {
         let mut notices = Vec::new();
         let result = self.classify(scope, context, &mut notices);
         Run { result, notices }
@@ -271,7 +282,7 @@ impl<'a> Listing<'a> {
     /// `notices` as it is emitted.
     fn classify(
         &mut self,
-        scope: &str,
+        scope: &RelativePath,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<Tree, WalkError> {
@@ -279,16 +290,16 @@ impl<'a> Listing<'a> {
             folders: Vec::new(),
             excluded: Vec::new(),
         };
-        let mut stack = vec![scope.to_owned()];
+        let mut stack = vec![scope.clone()];
         while let Some(folder) = stack.pop() {
             context.check_interrupt()?;
-            let listed = match self.list(folder.as_bytes()) {
+            let listed = match self.list(folder.as_str().as_bytes()) {
                 Listed::Entries(entries) => Ok(entries.clone()),
                 Listed::Absent => continue,
                 Listed::Failed(error) => Err(copied(error)),
             };
             let mut entries = listed.map_err(|error| WalkError::ListFolder {
-                path: self.absolute(folder.as_bytes()),
+                path: self.absolute(folder.as_str().as_bytes()),
                 error,
             })?;
             // NOTE: v1 asks each entry what it is, and in a folder it can
@@ -296,7 +307,7 @@ impl<'a> Listing<'a> {
             // every entry by. One entry answers for all of them.
             if let Some(entry) = entries.first() {
                 let asked = fs::symlink_metadata(
-                    self.absolute(&joined(folder.as_bytes(), entry.name.as_bytes())),
+                    self.absolute(&joined(folder.as_str().as_bytes(), entry.name.as_bytes())),
                 );
                 if asked.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
                     entries.clear();
@@ -310,7 +321,7 @@ impl<'a> Listing<'a> {
                 files: Vec::new(),
             };
             for entry in entries {
-                let relative = joined(kept.path.as_bytes(), entry.name.as_bytes());
+                let relative = joined(kept.path.as_str().as_bytes(), entry.name.as_bytes());
                 // A link is read as what it leads to, as v1's `is_dir` and
                 // `is_file` read it, and an entry that is neither is no part
                 // of the walk.
@@ -345,8 +356,9 @@ impl<'a> Listing<'a> {
             // NOTE: v1 asks the file system whether the index is a file, which
             // may find it under another spelling of the name.
             if !spelled {
-                kept.index = fs::metadata(self.absolute(&joined(kept.path.as_bytes(), INDEX)))
-                    .is_ok_and(|metadata| metadata.is_file());
+                kept.index =
+                    fs::metadata(self.absolute(&joined(kept.path.as_str().as_bytes(), INDEX)))
+                        .is_ok_and(|metadata| metadata.is_file());
             }
             stack.extend(kept.folders.iter().rev().cloned());
             tree.folders.push(kept);
@@ -381,11 +393,12 @@ impl<'a> Listing<'a> {
         // would match the name alone, v1 names that one, which shows only in
         // the probe's answer, never in a command's output.
         let decoded = str::from_utf8(relative);
+        let exclusions = self.exclusions()?;
         let matched = match decoded {
-            Ok(text) => self.exclusions.excluded_by(text),
+            Ok(text) => exclusions.excluded_by(text),
             Err(_) => str::from_utf8(parent(relative))
                 .ok()
-                .and_then(|folder| self.exclusions.excluded_by(folder)),
+                .and_then(|folder| exclusions.excluded_by(folder)),
         };
         if let Some(pattern) = matched {
             return Ok(Verdict::Exclude(Cause::Pattern(pattern.to_owned())));
@@ -394,7 +407,7 @@ impl<'a> Listing<'a> {
             return Ok(Verdict::Exclude(Cause::Gitignore));
         }
         match decoded {
-            Ok(text) => Ok(Verdict::Keep(text.to_owned())),
+            Ok(text) => Ok(Verdict::Keep(RelativePath::walked(text.to_owned()))),
             Err(error) => Err(WalkError::NotUtf8 {
                 path: PathBuf::from(OsStr::from_bytes(relative)),
                 at: error.valid_up_to(),
@@ -478,6 +491,16 @@ impl<'a> Listing<'a> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Listed::Absent,
                 Err(error) => Listed::Failed(error),
             })
+    }
+
+    /// Returns the wiki's exclude patterns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::Settings`] where the exclude block fails its
+    /// check.
+    fn exclusions(&self) -> Result<&'a Exclusions, WalkError> {
+        self.exclusions.clone().map_err(WalkError::Settings)
     }
 
     /// Returns the path of `relative` below the root: the root itself, with
@@ -571,17 +594,17 @@ mod tests {
         fs::write(root.join("page.md"), "")?;
         let exclusions = Exclusions::new(Vec::new());
         let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let mut listing = Listing::new(root.clone(), &exclusions, &git);
+        let mut listing = Listing::new(root.clone(), Ok(&exclusions), &git);
         listing.list(b"");
         fs::remove_dir_all(root.join("a"))?;
 
-        let Run { result, notices } = listing.walk("", Context::new(&RUNNING));
+        let Run { result, notices } = listing.walk(&RelativePath::root(), Context::new(&RUNNING));
         let expected = Tree {
             folders: vec![Folder {
-                path: String::new(),
+                path: RelativePath::root(),
                 index: false,
-                folders: vec!["a".to_owned()],
-                files: vec!["page.md".to_owned()],
+                folders: vec![RelativePath::new("a")?],
+                files: vec![RelativePath::new("page.md")?],
             }],
             excluded: Vec::new(),
         };

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde_json::Map;
 use serde_json::Value;
 use wiki_core::Context;
+use wiki_core::RelativePath;
 use wiki_core::git::Git;
 
 use crate::app::probe::MAP;
@@ -99,6 +100,20 @@ impl<'a> Arguments<'a> {
                 expected: "a string",
             }),
         }
+    }
+
+    /// Returns the argument of the parameter `name`, a path below a wiki's
+    /// root.
+    pub(super) fn relative_path(
+        &mut self,
+        name: &'static str,
+    ) -> Result<RelativePath, InvalidRequestError> {
+        RelativePath::new(self.text(name)?)
+            .ok()
+            .ok_or(InvalidRequestError::WrongType {
+                name,
+                expected: "a path below a wiki's root",
+            })
     }
 
     /// Returns the argument of the parameter `name`, a text or `None`.

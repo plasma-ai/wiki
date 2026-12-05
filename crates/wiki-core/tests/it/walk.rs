@@ -21,6 +21,7 @@ use std::sync::atomic::AtomicBool;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
+use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::git::Git;
@@ -105,18 +106,23 @@ fn walk(
     git: &Git,
 ) -> (Result<Tree, WalkError>, Vec<&'static str>) {
     let exclusions = Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
-    let mut listing = Listing::new(root.to_path_buf(), &exclusions, git);
-    let Run { result, notices } = listing.walk(scope, running());
+    let mut listing = Listing::new(root.to_path_buf(), Ok(&exclusions), git);
+    let Run { result, notices } = listing.walk(&relative(scope), running());
     (result, notices.iter().map(Notice::kind).collect())
+}
+
+/// Returns the path below a wiki's root that `text` spells.
+fn relative(text: &str) -> RelativePath {
+    RelativePath::new(text).expect("the test spells a path below a root")
 }
 
 /// Returns a folder of a walk.
 fn folder(path: &str, index: bool, folders: &[&str], files: &[&str]) -> Folder {
     Folder {
-        path: path.to_owned(),
+        path: relative(path),
         index,
-        folders: folders.iter().map(|&path| path.to_owned()).collect(),
-        files: files.iter().map(|&path| path.to_owned()).collect(),
+        folders: folders.iter().map(|&path| relative(path)).collect(),
+        files: files.iter().map(|&path| relative(path)).collect(),
     }
 }
 
@@ -204,8 +210,8 @@ fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
     let root = mixed(&sandbox)?;
     let exclusions = Exclusions::new(vec!["x/".to_owned()]);
     let git = git();
-    let mut listing = Listing::new(root, &exclusions, &git);
-    let Run { result, notices } = listing.walk("a", running());
+    let mut listing = Listing::new(root, Ok(&exclusions), &git);
+    let Run { result, notices } = listing.walk(&relative("a"), running());
     let expected = Tree {
         folders: vec![
             folder("a", true, &["a/b"], &["a/p.md"]),
@@ -423,8 +429,8 @@ fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
     sandbox.files(&[("w/page.md", "")])?;
     let exclusions = Exclusions::new(Vec::new());
     let git = git();
-    let mut listing = Listing::new(sandbox.top.join("w"), &exclusions, &git);
-    let Run { result, notices } = listing.walk("", Context::new(&STOPPED));
+    let mut listing = Listing::new(sandbox.top.join("w"), Ok(&exclusions), &git);
+    let Run { result, notices } = listing.walk(&RelativePath::root(), Context::new(&STOPPED));
     assert!(
         matches!(result, Err(WalkError::Interrupted(_))),
         "{result:?}"
@@ -445,35 +451,41 @@ fn a_read_gives_text_as_v1_reads_it() -> TestResult {
     fs::create_dir(root.join("a"))?;
     fs::write(root.join("a/crlf.md"), b"one\r\ntwo\rthree\n")?;
     fs::write(root.join("a/bad.md"), b"ok\n\xe9")?;
-    assert_eq!(read::read_text(root, "a/crlf.md")?, "one\ntwo\nthree\n");
-    assert!(read::has_crlf(root, "a/crlf.md")?);
     assert_eq!(
-        read::read_text(root, "a/bad.md").map_err(|error| error.to_string()),
+        read::read_text(root, &relative("a/crlf.md"))?,
+        "one\ntwo\nthree\n"
+    );
+    assert!(read::has_crlf(root, &relative("a/crlf.md"))?);
+    assert_eq!(
+        read::read_text(root, &relative("a/bad.md")).map_err(|error| error.to_string()),
         Err("a/bad.md: not valid UTF-8 at byte 3; re-save the file as UTF-8".to_owned())
     );
-    assert!(!read::has_crlf(root, "a/bad.md")?);
+    assert!(!read::has_crlf(root, &relative("a/bad.md"))?);
 
-    assert_eq!(read::current_text(root, "a/gone.md", None)?, None);
-    assert!(!read::has_crlf(root, "a/gone.md")?);
+    assert_eq!(
+        read::current_text(root, &relative("a/gone.md"), None)?,
+        None
+    );
+    assert!(!read::has_crlf(root, &relative("a/gone.md"))?);
     assert!(matches!(
-        read::read_text(root, "a/gone.md"),
+        read::read_text(root, &relative("a/gone.md")),
         Err(ReadError::Os { .. })
     ));
-    let overlay = HashMap::from([("a/gone.md".to_owned(), "staged".to_owned())]);
+    let overlay = HashMap::from([(relative("a/gone.md"), "staged".to_owned())]);
     assert_eq!(
-        read::current_text(root, "a/gone.md", Some(&overlay))?,
+        read::current_text(root, &relative("a/gone.md"), Some(&overlay))?,
         Some("staged".to_owned())
     );
     assert_eq!(
-        read::current_text(root, "a/crlf.md", Some(&overlay))?,
+        read::current_text(root, &relative("a/crlf.md"), Some(&overlay))?,
         Some("one\ntwo\nthree\n".to_owned())
     );
     assert!(matches!(
-        read::has_crlf(root, "a"),
+        read::has_crlf(root, &relative("a")),
         Err(ReadError::Os { .. })
     ));
     assert_eq!(
-        read::read_text(root, "a").map_err(|error| error.to_string()),
+        read::read_text(root, &relative("a")).map_err(|error| error.to_string()),
         Err(format!(
             "[Errno 21] Is a directory: '{}'",
             root.join("a").display()
