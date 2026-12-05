@@ -4,7 +4,6 @@ use std::env;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Child;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
@@ -13,6 +12,7 @@ use tempfile::TempDir;
 
 mod build_script;
 mod git;
+pub(crate) mod signal;
 
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;
@@ -109,27 +109,6 @@ impl Sandbox {
             .map(|line| format!("{}\n", line.trim_end()))
             .collect())
     }
-}
-
-/// Sends the signal `name`, such as `INT`, to `child`.
-///
-/// `kill` runs with no environment but the caller's `PATH`, which finds it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the harness finds `kill` on its own `PATH`"
-)]
-pub(crate) fn signal(child: &Child, name: &str) -> TestResult {
-    let mut command = Command::new("kill");
-    command
-        .args(["-s", name, &child.id().to_string()])
-        .stdin(Stdio::null())
-        .env_clear();
-    if let Some(path) = env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    let status = command.status()?;
-    anyhow::ensure!(status.success(), "kill failed: {status}");
-    Ok(())
 }
 
 /// What a run of the binary showed: both streams and the exit status.

@@ -253,7 +253,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"x","name":"TIMESTAMP_REGEXP","operations":["match"],"pattern":"^(?P<year>[0-9][0-9][0-9][0-9])\n                -(?P<month>[0-9][0-9]?)\n                -(?P<day>[0-9][0-9]?)\n                (?:(?:[Tt]|[ \\t]+)\n                (?P<hour>[0-9][0-9]?)\n                :(?P<minute>[0-9][0-9])\n                :(?P<second>[0-9][0-9])\n                (?:\\.(?P<fraction>[0-9]*))?\n                (?:[ \\t]*(?P<tz>Z|(?P<tz_sign>[-+])(?P<tz_hour>[0-9][0-9]?)\n                (?::(?P<tz_minute>[0-9][0-9]))?))?)?$","rust":"wiki_format::patterns::TIMESTAMP_REGEXP"}
     {"flags":"","name":"NON_PRINTABLE","operations":["search"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
-    {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::config::PINNED_INSTANT"}
+    {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::app::clock::PINNED_INSTANT"}
     {"flags":"","name":"GLOB_STAR_RUN","operations":["finditer"],"pattern":"\\*{2,}","rust":"wiki_core::glob::STAR_RUN"}
     {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
     "#);
