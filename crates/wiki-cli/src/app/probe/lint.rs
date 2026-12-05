@@ -14,6 +14,7 @@ use std::path::Path;
 
 use wiki_core::RelativePath;
 use wiki_core::lint;
+use wiki_core::lint::CheckFileError;
 use wiki_core::lint::CheckedFile;
 use wiki_core::lint::FileKind;
 use wiki_core::marker;
@@ -125,8 +126,9 @@ fn checked_file(
     }
     let block = lint::lint_block(file, titles_required, timestamp);
     let mut notices = block.notices;
-    let Ok(found) = block.result else {
-        return probe::past_list();
+    let found = match block.result {
+        Ok(found) => found,
+        Err(CheckFileError::NoKeyLine { .. }) => return probe::past_list(),
     };
     issues.extend(found);
     if file.kind == FileKind::Index {
