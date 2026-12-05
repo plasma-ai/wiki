@@ -1882,16 +1882,22 @@ crates = ["wiki_yaml", "wiki_pytext", "wiki_format"]
 
 A run passes when it has no finding:
 
-| Finding                                            | Means                                                                 |
-| -------------------------------------------------- | --------------------------------------------------------------------- |
-| `failed`, `error`, `skipped`, `xfailed`, `xpassed` | A test did not pass. A skip and an expected failure are findings too. |
-| `error` or `skipped`, with a test file's name      | The file failed while it was imported, or skipped itself there.       |
-| `identity`                                         | A test's trace file breaks the identity rule of Dispatcher.           |
-| `untraced`                                         | Calls reached the dispatcher with no `WIKI_TRACE`.                    |
-| `unused`                                           | No test called a side of the run, or a ported command.                |
+| Finding                                            | Means                                                                                     |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `failed`, `error`, `skipped`, `xfailed`, `xpassed` | A test did not pass, and is not excused. A skip and an expected failure are findings too. |
+| `error` or `skipped`, with a test file's name      | The file failed while it was imported, or skipped itself there.                           |
+| `identity`                                         | A test's trace file breaks the identity rule of Dispatcher.                               |
+| `untraced`                                         | Calls reached the dispatcher with no `WIKI_TRACE`.                                        |
+| `unused`                                           | No test called a side of the run, or a ported command.                                    |
 
 - **Skips.** A test that is skipped, or that fails as its mark expects, asserted
   nothing about the engine, so it is no pass.
+- **Dropped tests.** A test that the routing table drops (Replay, Routing), that
+  called the second engine and that does not pass is excused: its row's citation
+  holds it, a registry entry, a part of v1 a second engine does not have, or the
+  test that replaces it. The run prints each with the citation, and the result
+  file lists them under `excused`. A dropped test that called v1 alone is held
+  as any other, and so is every test of a run with no second engine.
 - **Files.** A test file that is not loaded has no test that runs, so no test's
   outcome tells of it. Where several processes run the tests, pytest goes on
   past a file that fails while it is imported. The file is a finding by itself.
@@ -2058,6 +2064,9 @@ v1's side is held to the call (Fidelity, below).
   v1, on the engine, and on the engine with `WIKI_THREADS=1`.
 - **Nothing registered.** Between two builds of v1 a call that a classifier
   excuses is a `registered` finding. Against a second engine it is listed.
+- **Versions.** A stdout that is a side's own version line, and nothing else, is
+  compared as any version, as in the argv table (Argv Table, Versions), so a
+  second engine's `--version` agrees with v1's.
 - **Modes.** The recorder writes a call in the output mode of its command that
   prints the most (Recorder, below), and each pull request replays that mode
   alone. The other modes are what a user sees, so `--every-mode`, which the
@@ -2277,6 +2286,7 @@ reason = "<why the replay cannot hold the tests>"
 | Entry | A call the entry is about                                                     |
 | ----- | ----------------------------------------------------------------------------- |
 | D1    | v1's command ends in a library's text behind a wiki-written prefix            |
+| D2    | the command line asks for a help page                                         |
 | D3    | v1 ran the command on input outside the supported set (Supported Sets, below) |
 | D6    | the call's trees hold a hook file, or the command is `trust`                  |
 | D10   | the command is `install`                                                      |

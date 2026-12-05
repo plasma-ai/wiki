@@ -15,7 +15,7 @@ import json
 import pathlib
 import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Optional
 
 import pytest
@@ -35,6 +35,7 @@ __all__ = [
     'test_call_outside_the_dispatcher_or_a_trace_is_a_finding',
     'test_tests_the_settings_leave_out_are_listed',
     'test_side_that_no_test_called_is_a_finding',
+    'test_dropped_test_that_fails_on_the_engine_is_excused',
     'test_run_that_ran_no_test_is_an_error',
     'test_run_started_with_interrupts_ignored_still_interrupts',
 ]
@@ -271,6 +272,19 @@ WIKI_VERSION = 'the version of the package the tests import'
 def test_version():
     assert _wiki('--version').stdout.strip() == WIKI_VERSION
     assert _wiki('--help').returncode == 0
+"""
+
+# a test that fails on the second engine, and one that fails on v1 alone
+_DROPPED = """
+from .conftest import _wiki
+
+
+def test_on_the_engine():
+    assert _wiki('--version').returncode == 1
+
+
+def test_on_v1():
+    assert _wiki('--help').returncode == 1
 """
 
 # an engine that leaves the identity record it is given and prints the
@@ -565,6 +579,49 @@ def test_side_that_no_test_called_is_a_finding(
 
 
 @pytest.mark.parametrize(
+    argnames=('second', 'failed', 'excused'),
+    argvalues=[
+        (True, {'test_on_v1'}, {'test_on_the_engine'}),
+        (False, {'test_on_the_engine', 'test_on_v1'}, set()),
+    ],
+    ids=['second engine', 'v1'],
+)
+def test_dropped_test_that_fails_on_the_engine_is_excused(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    second: bool,
+    failed: set[str],
+    excused: set[str],
+) -> None:
+    """A test the routing table drops is excused where it fails on the engine.
+
+    Its row's citation holds it, and the result file lists it with the
+    citation. A dropped test that fails while it called v1 alone is a
+    finding, and so is every failed test of a run with no second engine.
+    """
+    other = side.Side(
+        name='second',
+        argv=(sys.executable, '-c', _OWN),
+        env={'PARITY_OWN': 'own'},
+    )
+    module = f'{_FOLDER}/test_calls.py'
+    dropped = {
+        f'{module}::{name}': 'D2' for name in ('test_on_the_engine', 'test_on_v1')
+    }
+    result = _run(
+        tmp_path,
+        _DROPPED,
+        reference=engine,
+        engine=other if second else None,
+        commands=['--version'] if second else (),
+        dropped=dropped,
+    )
+    found = {(finding.kind, _name(finding.subject)) for finding in result.findings}
+    assert found == {('failed', name) for name in failed}
+    assert result.report['excused'] == {f'{module}::{name}': 'D2' for name in excused}
+
+
+@pytest.mark.parametrize(
     argnames=('helper', 'body', 'other', 'jobs'),
     argvalues=[
         (_SEAMLESS, _CALLS, '', None),
@@ -636,6 +693,7 @@ def _run(
     other: str = '',
     settings: str = '[pytest]\n',
     jobs: Optional[int] = None,
+    dropped: Optional[Mapping[str, str]] = None,
 ) -> suite.Result:
     """Run a folder of tests shaped like v1's through a new dispatcher.
 
@@ -644,6 +702,7 @@ def _run(
     interpreter with ``settings`` as its pytest settings. As in v1, each
     package imports what it holds, so the first import of the helper
     imports the test module too; ``other`` is a module no package names.
+    ``dropped`` names the tests the routing table drops.
     """
     checkout = tmp_path / 'checkout'
     folder = checkout / _FOLDER
@@ -667,7 +726,13 @@ def _run(
         engine=engine,
         commands=commands,
     )
-    return suite.run(source, dispatcher, work=work / 'tests', jobs=jobs)
+    return suite.run(
+        source,
+        dispatcher,
+        work=work / 'tests',
+        jobs=jobs,
+        dropped=dropped,
+    )
 
 
 def _name(id: str) -> str:

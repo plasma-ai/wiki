@@ -20,6 +20,8 @@ __all__ = []
 NOTICE = b'WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n'
 #: the variable that names the file a side appends its identity record to
 TRACE = 'WIKI_TRACE'
+#: what a stdout that is a side's version line, and nothing else, is compared as
+VERSION = b'<version>\n'
 
 # the locale and zone every side runs under: a UTF-8 locale that macOS and
 # Linux both ship, and a POSIX zone string that needs no zone files and sits
@@ -191,6 +193,23 @@ def run(
         notice=kept,
         identity=identity,
     )
+
+
+def shown(stdout: bytes, version: str) -> bytes:
+    """Return ``stdout`` as the sides are compared on it.
+
+    A stdout that is the side's version line, and nothing else, reads as
+    :data:`VERSION`, so two engines whose versions differ agree on it.
+
+    Args:
+        stdout: What the side printed.
+        version: The version the side states; empty for none, where every
+            stdout is compared as printed.
+
+    """
+    if version and (stdout == f'{version}\n'.encode()):
+        return VERSION
+    return stdout
 
 
 # ------ helper functions

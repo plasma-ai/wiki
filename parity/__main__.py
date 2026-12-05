@@ -1064,9 +1064,10 @@ def _oracle(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
 
 def _suite(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     """Run the CLI suite and return the exit code."""
-    # read the ported commands and the sides
+    # read the ported commands, the routing table and the sides
     try:
         commands = ported.load()
+        routes = routing.load(entries=registry.load(), crates=ported.members())
         declared = {}
         if options.sides is not None:
             declared = config.load_sides(options.sides)
@@ -1105,12 +1106,16 @@ def _suite(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         engine=engines[0] if engines else None,
         commands=commands,
     )
+    dropped = {
+        test: route.cite for test, route in routes.items() if route.to == 'dropped'
+    }
     result = suite.run(
         suite.source(oracle.load()),
         dispatcher,
         work=work / 'tests',
         only=options.test or (),
         jobs=options.jobs,
+        dropped=dropped,
     )
     # write the result file and pytest's output before the terminal table
     # runs, so an error of the table leaves the tests' result behind
@@ -1137,6 +1142,8 @@ def _suite(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     for name, count in {**counts['sides'], **counts['commands']}.items():
         print(f'{_SUITE}: {name}: {count["calls"]} calls of {count["tests"]} tests')
     print(f'{_SUITE}: {counts["uncalled"]} tests called no side')
+    for test, cite in result.report['excused'].items():
+        print(f'  excused: {test}: {cite}')
     for finding in result.findings:
         print(f'  {finding.kind}: {finding.subject}')
     count = len(table.differences)
@@ -1219,6 +1226,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             second=True,
             modes=options.every_mode,
             jobs=options.jobs,
+            versions=_versions(header, sides),
         )
     else:
         sides = selfcheck._seeded(reference)
@@ -1378,22 +1386,14 @@ def _argv(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         header = _header(chosen, now=argv.NOW)
     except ValueError as e:
         parser.error(f'{e}')
-    # a side's version line is held to the version its identity states; a
-    # declared side that states none, to what its --version printed
-    versions = {
-        record['name']: record['identity'].get('version', record['version'])
-        for record in header['sides']
-    }
     reference, *engines = chosen
     # compare v1 with itself under two hash seeds, or v1 with the engine, which
     # also runs every case on one thread
     if engines:
         sides = [reference, engines[0], replay.threaded(engines[0])]
-        versions[sides[-1].name] = versions[engines[0].name]
     else:
         sides = selfcheck._seeded(reference)
-        seeded = [item.name for item in sides]
-        versions.update(dict.fromkeys(seeded, versions[reference.name]))
+    versions = _versions(header, sides)
     work.mkdir(parents=True)
     result = argv.run(
         sides=sides,
@@ -2892,6 +2892,23 @@ def _header(sides: Sequence[Side], *, now: str) -> dict[str, Any]:
             name = record['name']
             print(f'{name}: the checkout differs from HEAD at {differs}', flush=True)
     return {'host': host, 'now': now, 'sides': records}
+
+
+def _versions(header: Mapping[str, Any], sides: Sequence[Side]) -> dict[str, str]:
+    """Return the version each side of a run states, by its name.
+
+    A side's version is the one its identity states, or, for a declared
+    side that states none, what its ``--version`` printed. The first side
+    of the run is v1's; each later one runs the last side ``header``
+    records under another hash seed or on one thread, and states its
+    version.
+    """
+    stated = [
+        record['identity'].get('version', record['version'])
+        for record in header['sides']
+    ]
+    first, *later = sides
+    return {first.name: stated[0], **{item.name: stated[-1] for item in later}}
 
 
 def _side_record(item: Side, *, now: str) -> dict[str, Any]:

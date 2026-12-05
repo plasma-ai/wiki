@@ -180,6 +180,15 @@ to = "dropped"
 cite = "D6"
 reason = "The test's wiki holds a hook file, or the test runs `wiki trust`. A second engine refuses the wiki, merges it without the hook, and has no such command. Under v1 a command that imports the hook leaves a bytecode file beside it, named for the interpreter, and a read-only command leaves it outside the caches."
 
+# a test holds a help page to click's layout
+[[route]]
+tests = [
+    "tests/test_cli/test_wiki_commands.py::test_short_help_flag_prints_the_help_page",
+]
+to = "dropped"
+cite = "D2"
+reason = "The test holds the help page to click's layout, which opens with the usage line. A second engine's page opens with the command's summary, in clap's layout. That `-h` prints what `--help` prints is held by a test of the engine."
+
 # a test's command copies files over the copies it made before
 [[route]]
 tests = [
