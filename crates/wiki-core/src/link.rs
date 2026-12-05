@@ -84,12 +84,13 @@ pub enum LinkWikiError {
     /// The settings of a guest wiki cannot be read or fail their check: the
     /// message the host's own would give, behind the guest's folder. v1
     /// raises it as a `ValueError`.
-    #[error("links.external wiki {}: {source}", repr::py_repr(.folder))]
+    #[error("links.external wiki {}: {failure}", repr::py_repr(.folder))]
     Settings {
         /// The guest's folder, relative to the host's root.
         folder: String,
-        /// The failure, in v1's words for the host's own.
-        source: CheckSettingsError,
+        /// The failure, in v1's words for the host's own, which the message
+        /// holds whole.
+        failure: CheckSettingsError,
     },
     /// No home is found for the two folders that are never a wiki's root.
     #[error(transparent)]
@@ -335,9 +336,9 @@ impl<'a> Links<'a> {
     /// read or fails its check, and [`LinkWikiError::Home`] where the homes
     /// the question needs are not found.
     fn judge(&self, folder: &Path) -> Result<Option<Arc<Guest>>, LinkWikiError> {
-        let failed = |source| LinkWikiError::Settings {
+        let failed = |failure| LinkWikiError::Settings {
             folder: relpath(folder, self.root),
-            source,
+            failure,
         };
         let marked = self
             .is_link_wiki_root(folder)

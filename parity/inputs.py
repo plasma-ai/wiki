@@ -5157,10 +5157,9 @@ def _link_folders(root: str) -> tuple[str, ...]:
 
     A file that is not there, or does not read as such a list, lists none.
     """
+    path = os.path.join(root, '.wiki', 'settings.json')
     try:
-        with open(
-            os.path.join(root, '.wiki', 'settings.json'), encoding='utf-8'
-        ) as handle:
+        with open(path, encoding='utf-8') as handle:
             settings = json.load(handle)
         folders = settings['links']['external']
     except (OSError, ValueError, KeyError, TypeError):
