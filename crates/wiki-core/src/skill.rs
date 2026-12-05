@@ -69,36 +69,54 @@ pub enum LinkSkillsError {
     },
 }
 
-/// Installs every bundled skill for Claude Code and Codex under `root`.
+/// Installs every bundled skill for Claude Code and Codex under `root`, and
+/// hands each skill to `placed` as soon as it is written, as v1 reports
+/// each: one skill after another, into each agent's directory in turn.
 ///
-/// Each skill replaces whatever its directory held before. Agent directories
-/// that resolve to one place, through a symlink, are written once.
+/// Each skill replaces whatever its directory held before. An agent's skills
+/// directory is created as the first skill is written into it, and agent
+/// directories that resolve to one place, through a symlink, are written
+/// once. A failure of `placed` stops the install there.
 ///
 /// # Errors
 ///
 /// Returns [`InstallSkillsError::PrepareDirectory`] when a skills directory
-/// cannot be created or resolved, and [`InstallSkillsError::WriteSkill`] when
-/// a skill cannot be written.
-pub fn install(root: &Path) -> Result<Vec<InstalledSkill>, InstallSkillsError> {
-    let targets = prepare_targets(root).map_err(InstallSkillsError::PrepareDirectory)?;
+/// cannot be created or resolved, [`InstallSkillsError::WriteSkill`] when a
+/// skill cannot be written, and the error of `placed`.
+pub fn install<E>(
+    root: &Path,
+    mut placed: impl FnMut(InstalledSkill) -> Result<(), E>,
+) -> Result<(), E>
+where
+    E: From<InstallSkillsError>,
+{
     let mut skills: Vec<&Dir<'_>> = SKILLS.dirs().collect();
     skills.sort_by_key(|skill| skill.path());
-    let mut installed = Vec::new();
-    for target in &targets {
-        for skill in &skills {
-            let name = skill.path().display().to_string();
-            let path = target.join(skill.path());
-            if let Err(source) = remove(&path).and_then(|()| write_tree(skill, target)) {
-                return Err(InstallSkillsError::WriteSkill { name, source });
+    for skill in &skills {
+        let name = skill.path().display().to_string();
+        let mut targets = Vec::new();
+        for dir in AGENT_DIRS {
+            let target = prepare_target(root, dir).map_err(InstallSkillsError::PrepareDirectory)?;
+            if targets.contains(&target) {
+                continue;
             }
-            installed.push(InstalledSkill { name, path });
+            let path = target.join(skill.path());
+            if let Err(source) = remove(&path).and_then(|()| write_tree(skill, &target)) {
+                return Err(InstallSkillsError::WriteSkill { name, source }.into());
+            }
+            placed(InstalledSkill {
+                name: name.clone(),
+                path,
+            })?;
+            targets.push(target);
         }
     }
-    Ok(installed)
+    Ok(())
 }
 
 /// Links every skill folder under `source` for Claude Code and Codex under
-/// `root`.
+/// `root`, and hands each link to `placed` as soon as it is made, as
+/// [`install`] hands each skill.
 ///
 /// Each link replaces whatever its place held before, so an edit to a skill
 /// under `source` applies with no further install. Agent directories that
@@ -108,25 +126,39 @@ pub fn install(root: &Path) -> Result<Vec<InstalledSkill>, InstallSkillsError> {
 ///
 /// Returns [`LinkSkillsError::ReadSource`] when `source` cannot be read,
 /// [`LinkSkillsError::PrepareDirectory`] when a skills directory cannot be
-/// created or resolved, and [`LinkSkillsError::LinkSkill`] when a link cannot
-/// be created.
-pub fn link(source: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsError> {
+/// created or resolved, [`LinkSkillsError::LinkSkill`] when a link cannot
+/// be created, and the error of `placed`.
+pub fn link<E>(
+    source: &Path,
+    root: &Path,
+    mut placed: impl FnMut(InstalledSkill) -> Result<(), E>,
+) -> Result<(), E>
+where
+    E: From<LinkSkillsError>,
+{
     let skills = source_skills(source).map_err(LinkSkillsError::ReadSource)?;
-    let targets = prepare_targets(root).map_err(LinkSkillsError::PrepareDirectory)?;
-    let mut linked = Vec::new();
-    for target in &targets {
-        for (name, skill) in &skills {
-            let name = name.clone();
-            let path = target.join(&name);
-            let placed =
-                remove(&path).and_then(|()| unix::fs::symlink(skill, &path).with_path(&path));
-            if let Err(source) = placed {
-                return Err(LinkSkillsError::LinkSkill { name, source });
+    for (name, skill) in &skills {
+        let mut targets = Vec::new();
+        for dir in AGENT_DIRS {
+            let target = prepare_target(root, dir).map_err(LinkSkillsError::PrepareDirectory)?;
+            if targets.contains(&target) {
+                continue;
             }
-            linked.push(InstalledSkill { name, path });
+            let path = target.join(name);
+            let made =
+                remove(&path).and_then(|()| unix::fs::symlink(skill, &path).with_path(&path));
+            if let Err(source) = made {
+                let name = name.clone();
+                return Err(LinkSkillsError::LinkSkill { name, source }.into());
+            }
+            placed(InstalledSkill {
+                name: name.clone(),
+                path,
+            })?;
+            targets.push(target);
         }
     }
-    Ok(linked)
+    Ok(())
 }
 
 /// Returns the name and canonical path of each skill folder under `source`,
@@ -149,23 +181,16 @@ fn source_skills(source: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
     Ok(skills)
 }
 
-/// Creates the skills directory of each agent under `root` and returns their
-/// canonical paths, each once.
+/// Creates the skills directory `dir` of an agent under `root`, and returns
+/// its canonical path.
 #[expect(
     clippy::disallowed_methods,
     reason = "the installer resolves a folder of its own, which is no wiki path"
 )]
-fn prepare_targets(root: &Path) -> Result<Vec<PathBuf>, PathError> {
-    let mut targets = Vec::new();
-    for dir in AGENT_DIRS {
-        let path = root.join(dir);
-        fs::create_dir_all(&path).with_path(&path)?;
-        let target = fs::canonicalize(&path).with_path(&path)?;
-        if !targets.contains(&target) {
-            targets.push(target);
-        }
-    }
-    Ok(targets)
+fn prepare_target(root: &Path, dir: &str) -> Result<PathBuf, PathError> {
+    let path = root.join(dir);
+    fs::create_dir_all(&path).with_path(&path)?;
+    fs::canonicalize(&path).with_path(&path)
 }
 
 /// Removes what `path` holds: a directory tree, a file or a link.

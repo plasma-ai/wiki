@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use tempfile::TempDir;
 use wiki_core::skill;
+use wiki_core::skill::InstallSkillsError;
+use wiki_core::skill::InstalledSkill;
 use wiki_core::skill::LinkSkillsError;
 
 use crate::support::TestResult;
@@ -20,14 +22,14 @@ fn install_copies_the_bundled_skills_and_replaces_an_earlier_copy() -> TestResul
     let (_guard, root) = temp_root()?;
     let bundled = read_tree(Path::new(skill::SOURCE_DIR))?;
 
-    let installed = skill::install(&root)?;
+    let installed = install(&root)?;
     assert_eq!(read_tree(&root.join(".claude/skills"))?, bundled);
     assert_eq!(read_tree(&root.join(".agents/skills"))?, bundled);
 
     let first = installed.first().context("a skill should be bundled")?;
     fs::write(first.path.join("stray.md"), "left by an earlier version")?;
     fs::remove_file(first.path.join("SKILL.md"))?;
-    assert_eq!(skill::install(&root)?, installed);
+    assert_eq!(install(&root)?, installed);
     assert_eq!(read_tree(&root.join(".claude/skills"))?, bundled);
     assert_eq!(read_tree(&root.join(".agents/skills"))?, bundled);
     Ok(())
@@ -42,7 +44,7 @@ fn install_writes_linked_agent_directories_once() -> TestResult {
     fs::create_dir(root.join(".agents"))?;
     unix::fs::symlink(&claude, root.join(".agents/skills"))?;
 
-    let installed = skill::install(&root)?;
+    let installed = install(&root)?;
     let bundled = fs::read_dir(skill::SOURCE_DIR)?.count();
     assert_eq!(installed.len(), bundled);
     for skill in &installed {
@@ -61,9 +63,9 @@ fn install_writes_linked_agent_directories_once() -> TestResult {
 fn link_points_both_agents_at_the_source_folder() -> TestResult {
     let (_guard, root) = temp_root()?;
     let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
-    let installed = skill::install(&root)?;
+    let installed = install(&root)?;
 
-    let linked = skill::link(&source, &root)?;
+    let linked = link(&source, &root)?;
     assert_eq!(linked, installed);
     for skill in &linked {
         assert_eq!(fs::read_link(&skill.path)?, source.join(&skill.name));
@@ -80,12 +82,50 @@ fn link_points_both_agents_at_the_source_folder() -> TestResult {
 #[test]
 fn link_fails_when_the_source_folder_is_missing() -> TestResult {
     let (_guard, root) = temp_root()?;
-    let result = skill::link(&root.join("no-clone"), &root);
+    let result = link(&root.join("no-clone"), &root);
     assert!(
         matches!(result, Err(LinkSkillsError::ReadSource(_))),
         "{result:?}"
     );
     Ok(())
+}
+
+/// Checks that each skill is handed over as it is placed, before the next
+/// agent's directory is made, so a failure there leaves the next one as it
+/// was.
+#[test]
+fn a_failure_of_the_caller_stops_the_install_at_the_skill_it_was_handed() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let mut handed = Vec::new();
+    let result = skill::install(&root, |skill| {
+        handed.push(skill);
+        Err(anyhow::anyhow!("the caller fails"))
+    });
+    assert!(result.is_err());
+    assert_eq!(handed.len(), 1);
+    assert!(root.join(".claude/skills").join(&handed[0].name).is_dir());
+    assert!(!root.join(".agents").exists());
+    Ok(())
+}
+
+/// Installs the bundled skills under `root`, and returns each as placed.
+fn install(root: &Path) -> Result<Vec<InstalledSkill>, InstallSkillsError> {
+    let mut placed = Vec::new();
+    skill::install(root, |skill| {
+        placed.push(skill);
+        Ok::<(), InstallSkillsError>(())
+    })?;
+    Ok(placed)
+}
+
+/// Links the skills of `source` under `root`, and returns each as placed.
+fn link(source: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsError> {
+    let mut placed = Vec::new();
+    skill::link(source, root, |skill| {
+        placed.push(skill);
+        Ok::<(), LinkSkillsError>(())
+    })?;
+    Ok(placed)
 }
 
 /// Creates a temporary directory for one test and returns it with its

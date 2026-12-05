@@ -4,6 +4,7 @@ use std::path::Path;
 
 use clap::Args;
 use wiki_core::skill;
+use wiki_core::skill::InstalledSkill;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -34,7 +35,8 @@ pub(crate) struct InstallArgs {
 }
 
 /// Runs the `install` command: copies or links each bundled skill into the
-/// skills directory of each agent, and names each one it placed, as v1 does.
+/// skills directory of each agent, and names each one as it is placed, as
+/// v1 does, so a failed line stops the command before the next one.
 pub(crate) fn run(
     output: &mut Output,
     args: &InstallArgs,
@@ -48,14 +50,17 @@ pub(crate) fn run(
             .as_deref()
             .ok_or(CommandError::NoHomeDirectory)?
     };
-    let (skills, verb) = if args.link {
-        (skill::link(Path::new(skill::SOURCE_DIR), root)?, "Linked")
-    } else {
-        (skill::install(root)?, "Installed")
-    };
-    for skill in skills {
+    let mut placed = |verb: &str, skill: InstalledSkill| -> Result<(), CommandError> {
         let path = skill.path.display();
         output.status(&format!("{verb} {} -> {path}.", skill.name))?;
+        Ok(())
+    };
+    if args.link {
+        skill::link(Path::new(skill::SOURCE_DIR), root, |skill| {
+            placed("Linked", skill)
+        })?;
+    } else {
+        skill::install(root, |skill| placed("Installed", skill))?;
     }
     Ok(CommandOutcome::Success)
 }
