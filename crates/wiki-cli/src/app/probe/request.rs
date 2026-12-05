@@ -9,6 +9,7 @@ use serde_json::Value;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::git::Git;
+use wiki_core::root::Places;
 
 use crate::app::probe::MAP;
 use crate::app::probe::TAG;
@@ -47,13 +48,16 @@ impl Request {
 
     /// Returns the arguments of the request, none of them read yet, with
     /// the search path `tzpath` that a function given a zone finds it on,
-    /// the folder `temp` that a function given a tree builds it in, and the
-    /// working folder `cwd` a relative path is read from, where it can be read.
+    /// the folder `temp` that a function given a tree builds it in, the
+    /// working folder `cwd` a relative path is read from, where it can be
+    /// read, and the user's homes `places` a function that judges a folder
+    /// reads.
     pub(super) fn arguments<'a>(
         &'a self,
         tzpath: &'a [PathBuf],
         temp: &'a Path,
         cwd: Option<&'a Path>,
+        places: Places<'a>,
         git: &'a Git,
         context: Context<'a>,
     ) -> Arguments<'a> {
@@ -63,6 +67,7 @@ impl Request {
             tzpath,
             temp,
             cwd,
+            places,
             git,
             context,
         }
@@ -84,6 +89,9 @@ pub(super) struct Arguments<'a> {
     /// The working folder, where it can be read, for a function of the file
     /// system.
     cwd: Option<&'a Path>,
+    /// What the run reads of the user's homes, for a function that judges
+    /// whether a folder is a wiki's root.
+    places: Places<'a>,
     /// How the run runs git, for a function that asks it.
     git: &'a Git,
     /// Whether the run has been asked to stop, for a function that checks.
@@ -343,6 +351,11 @@ impl<'a> Arguments<'a> {
     /// Returns the working folder, where it can be read.
     pub(super) fn cwd(&self) -> Option<&'a Path> {
         self.cwd
+    }
+
+    /// Returns what the run reads of the user's homes.
+    pub(super) fn places(&self) -> Places<'a> {
+        self.places
     }
 
     /// Returns how the run runs git.

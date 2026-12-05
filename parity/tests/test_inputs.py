@@ -1078,6 +1078,51 @@ def test_names_are_drawn_from_the_tree_on_disk_and_changed_as_typed(
     assert targets.count('team/eng/oncall') > targets.count('team/eng/oncall.md')
 
 
+def test_link_texts_reach_the_folders_the_settings_name(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A link's text is drawn from the folders the root's settings name and from the tree below the root.
+
+    It names a folder of ``links.external``, an entry below one, a folder
+    no setting names, or an entry below the root, now and then through
+    ``./`` or the root's own folder, spelled from the file system's root,
+    with ``.md`` taken off, or naming nothing. A root whose settings name
+    no folder is given texts of its own tree alone.
+    """
+    root = tmp_path / 'w'
+    (root / '.wiki').mkdir(parents=True)
+    settings = {'links': {'external': ['../guest/', '../absent']}}
+    (root / '.wiki' / 'settings.json').write_text(json.dumps(settings))
+    (root / 'page.md').write_bytes(b'')
+    (tmp_path / 'guest' / 'area').mkdir(parents=True)
+    (tmp_path / 'guest' / 'area' / 'note.md').write_bytes(b'')
+    generator = random.Random('0/links')
+    kinds = inputs.PARAMETERS['external_target']
+    known = {'root': [f'{root}'], 'target': []}
+    targets = [
+        probe._drawn(generator, kinds, known, {})['target'] for _ in range(_DRAWS)
+    ]
+    reaches = {
+        'folder': lambda target: target in {'../guest', '../absent'},
+        'below': lambda target: target == '../guest/area/note',
+        'elsewhere': lambda target: target.endswith('elsewhere/page'),
+        'tree': lambda target: target == 'page',
+        'here': lambda target: target.startswith('./'),
+        'above': lambda target: target.startswith('../w/'),
+        'absolute': lambda target: target.startswith(f'{tmp_path}/'),
+        'odd': lambda target: target in {'', '..', 'a\x00b'},
+    }
+    for reach, holds in reaches.items():
+        assert any(holds(target) for target in targets), reach
+    (root / '.wiki' / 'settings.json').write_text('{')
+    inputs._link_folders.cache_clear()
+    known = {'root': [f'{root}/'], 'target': []}
+    targets = {
+        probe._drawn(generator, kinds, known, {})['target'] for _ in range(_DRAWS)
+    }
+    assert not any('guest' in target for target in targets)
+
+
 def test_trees_meet_loops_missing_names_and_another_case(
     tmp_path: pathlib.Path,
 ) -> None:

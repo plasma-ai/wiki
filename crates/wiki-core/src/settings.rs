@@ -778,7 +778,7 @@ pub enum CheckSettingsError {
         reason: ExcludeReason,
     },
     /// A link folder breaks the grammar of a folder, or names one inside
-    /// the wiki.
+    /// the wiki, by its text or through a link.
     #[error("Invalid links.external folder {}: {reason} in {SETTINGS}.", repr::py_repr(.folder))]
     LinkFolder {
         /// The folder, as written.
@@ -839,6 +839,8 @@ pub enum LinkReason {
     Filesystem,
     /// It names a folder inside the root.
     Inside,
+    /// A link on its path leads into the root.
+    Alias,
 }
 
 impl fmt::Display for LinkReason {
@@ -857,6 +859,7 @@ impl fmt::Display for LinkReason {
             Self::LateClimb => "'..' segments are allowed only at the start",
             Self::Filesystem => "names the whole filesystem",
             Self::Inside => "inside the wiki root (in-wiki links need no allowlist)",
+            Self::Alias => "resolves inside the wiki root through an alias",
         })
     }
 }

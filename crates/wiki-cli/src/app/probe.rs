@@ -9,6 +9,7 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use wiki_core::Context;
+use wiki_core::root::Places;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
@@ -25,6 +26,7 @@ use crate::config::Config;
 mod cli;
 mod format;
 mod glob;
+mod link;
 mod name;
 mod notice;
 mod pytext;
@@ -270,6 +272,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(settings::ENTRIES)
         .chain(walk::ENTRIES)
         .chain(name::ENTRIES)
+        .chain(link::ENTRIES)
 }
 
 /// Returns every pattern the probe answers for, in the order `--list` prints
@@ -301,10 +304,16 @@ fn answer(
     let answer = function
         .or(pattern)
         .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
+    let places = Places {
+        cwd: config.cwd.as_deref(),
+        home: config.user_home.as_deref(),
+        config_dir: config.config_dir.as_deref(),
+    };
     let mut arguments = request.arguments(
         &config.tzpath,
         &config.temp,
         config.cwd.as_deref().ok(),
+        places,
         &config.git,
         context,
     );

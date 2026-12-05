@@ -255,7 +255,7 @@ pub(in crate::app::probe) fn spelled(path: &[u8]) -> Value {
 /// Returns the answer of a walk that fails: Python's `OSError` for a folder
 /// that cannot be listed, and otherwise the engine's own message, as a
 /// refusal.
-fn failed(error: &WalkError) -> ProbeOutcome {
+pub(in crate::app::probe) fn failed(error: &WalkError) -> ProbeOutcome {
     match error {
         WalkError::ListFolder { error: listed, .. } => ProbeOutcome::Raised {
             exception: PythonException::of_os_error(listed),

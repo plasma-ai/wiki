@@ -189,11 +189,12 @@ impl From<ResolveRootError> for ResolveWikiError {
 }
 
 /// The two folders that are never a wiki's root, resolved.
-struct Exempt {
+#[derive(Debug)]
+pub(crate) struct Exempt {
     /// The home directory.
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     /// The user's config home, whose parent is exempt.
-    config_home: PathBuf,
+    pub(crate) config_home: PathBuf,
 }
 
 /// Resolves the root of the wiki a command runs on, from `path` or from the
@@ -474,7 +475,7 @@ impl Places<'_> {
     /// home directory, as `pathlib`'s `Path.home()` gives it, and the
     /// config home, the folder `WIKI_CONFIG_DIR` names or `.wiki` in the
     /// home directory.
-    fn exempt(&self) -> Result<Exempt, ResolveRootError> {
+    pub(crate) fn exempt(&self) -> Result<Exempt, ResolveRootError> {
         let home = self.home()?;
         if home.as_os_str() == "~" {
             return Err(ResolveRootError::NoHome);

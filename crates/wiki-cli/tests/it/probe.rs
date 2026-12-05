@@ -205,6 +205,10 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"resolve_folder","rust":"wiki_core::name::resolve_folder"}
     {"name":"path_to_name","rust":"wiki_core::name::path_to_name"}
     {"name":"target_page","rust":"wiki_core::name::target_page"}
+    {"name":"link_folders","rust":"wiki_core::link::refuse_aliased_link_folders"}
+    {"name":"external_target","rust":"wiki_core::link::Links<'_>::external_spelling"}
+    {"name":"skip_cause","rust":"wiki_core::link::skip_cause"}
+    {"name":"canonical_link_target","rust":"wiki_core::link::canonical_link_target"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -1972,6 +1976,148 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'drafts/page'"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'w/drafts'"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'w/missing/x'"}
+    "#);
+    Ok(())
+}
+
+/// Checks that a link folder, a target outside the wiki and a row's target
+/// answer as v1 answers them: an absent folder noted, the folder that holds
+/// a target, the entry a target no folder holds would need, the spelling of
+/// what a target names and the index of a folder another wiki indexes, by
+/// that wiki's own patterns and fence; the cause of a row's target the walk
+/// takes out; and the target from the root a link takes, read from the root
+/// and from a page's folder; and the errors of a guest's settings and of
+/// the wiki's own. v1's answers to the same requests on the same
+/// tree, from the reference side, are the ones below.
+#[test]
+fn a_link_folder_and_a_target_answer_as_v1_answers_them() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    fs::write(work.join(".gitignore"), "/guest/ignored/\n/w/fenced/\n")?;
+    for folder in [
+        "w/.wiki",
+        "w/guides",
+        "w/drafts",
+        "w/fenced",
+        "guest/.wiki",
+        "guest/area",
+        "guest/drafts",
+        "guest/ignored",
+        "shelf",
+        "broken/.wiki",
+        "broken/area",
+        "bad/.wiki",
+        "bad/guides",
+    ] {
+        fs::create_dir_all(work.join(folder))?;
+    }
+    fs::write(
+        work.join("w/.wiki/settings.json"),
+        r#"{"exclude": {"patterns": ["drafts/"]}, "links": {"external": ["../guest", "../shelf", "../absent", "../broken"]}}"#,
+    )?;
+    let broken = r#"{"exclude": {"patterns": [""]}}"#;
+    fs::write(work.join("broken/.wiki/settings.json"), broken)?;
+    let bad = r#"{"exclude": {"patterns": [""]}, "links": {"external": 7}}"#;
+    fs::write(work.join("bad/.wiki/settings.json"), bad)?;
+    fs::write(
+        work.join("guest/.wiki/settings.json"),
+        r#"{"exclude": {"patterns": ["drafts/"]}}"#,
+    )?;
+    for file in [
+        "w/_index.md",
+        "w/guides/_index.md",
+        "w/guides/setup.md",
+        "w/drafts/page.md",
+        "w/fenced/page.md",
+        "w/core.md",
+        "guest/_index.md",
+        "guest/area/_index.md",
+        "guest/area/page.md",
+        "guest/drafts/_index.md",
+        "guest/ignored/_index.md",
+        "shelf/notes.md",
+        "shelf/file.txt",
+        "broken/area/_index.md",
+    ] {
+        fs::write(work.join(file), "")?;
+    }
+    unix::fs::symlink("guides/setup.md", work.join("w/linked.md"))?;
+    let root = work.join("w");
+    let root = root.to_string_lossy();
+    let mut requests = vec![format!(
+        r#"{{"name": "link_folders", "args": {{"root": "{root}"}}}}"#
+    )];
+    for target in [
+        "../guest/area",
+        "../guest/area/page",
+        "../guest/drafts",
+        "../guest/ignored",
+        "../shelf/notes",
+        "../shelf/file.txt/below",
+        "../absent/page",
+        "../elsewhere/page",
+        "./guides",
+        "../guest",
+        "../broken/area",
+    ] {
+        requests.push(format!(
+            r#"{{"name": "external_target", "args": {{"root": "{root}", "target": "{target}"}}}}"#
+        ));
+    }
+    for target in ["drafts/page", "fenced/page", "linked", "guides/setup"] {
+        requests.push(format!(
+            r#"{{"name": "skip_cause", "args": {{"root": "{root}", "target": "{target}"}}}}"#
+        ));
+    }
+    for (path, target) in [
+        ("guides/setup.md", "../core"),
+        ("guides/setup.md", "."),
+        ("guides/setup.md", "../../x"),
+        ("core.md", "./guides"),
+        ("core.md", "drafts"),
+    ] {
+        requests.push(format!(
+            r#"{{"name": "canonical_link_target", "args": {{"root": "{root}", "path": "{path}", "target": "{target}"}}}}"#
+        ));
+    }
+    let bad = work.join("bad");
+    let bad = bad.to_string_lossy();
+    requests.extend([
+        format!(r#"{{"name": "link_folders", "args": {{"root": "{bad}"}}}}"#),
+        format!(r#"{{"name": "external_target", "args": {{"root": "{bad}", "target": "x"}}}}"#),
+        format!(r#"{{"name": "skip_cause", "args": {{"root": "{bad}", "target": ""}}}}"#),
+        format!(
+            r#"{{"name": "canonical_link_target", "args": {{"root": "{bad}", "path": "", "target": "guides"}}}}"#
+        ),
+    ]);
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":[null,["../absent"]]}
+    {"returned":["../guest",null,"../guest/area/_index","../guest/area/_index",[]]}
+    {"returned":["../guest",null,"../guest/area/page",null,[]]}
+    {"returned":["../guest",null,"../guest/drafts",null,[]]}
+    {"returned":["../guest",null,"../guest/ignored",null,[]]}
+    {"returned":["../shelf",null,"../shelf/notes",null,[]]}
+    {"returned":["../shelf",null,null,null,[]]}
+    {"returned":["../absent",null,null,null,[]]}
+    {"returned":[null,"../elsewhere",null,null,[]]}
+    {"returned":[null,null,null,null,[]]}
+    {"returned":["../guest",null,"../guest/_index","../guest/_index",[]]}
+    {"raised":"ValueError","text":"links.external wiki '../broken': Invalid exclude.patterns pattern '': empty or whitespace-only pattern in .wiki/settings.json."}
+    {"returned":["pattern","drafts/",[]]}
+    {"returned":["gitignore",null,[]]}
+    {"returned":["link",null,[]]}
+    {"returned":[null,null,[]]}
+    {"returned":[null,"core",[]]}
+    {"returned":["_index","guides/_index",[]]}
+    {"returned":[null,null,[]]}
+    {"returned":["guides/_index","guides/_index",[]]}
+    {"returned":["drafts","drafts",[]]}
+    {"raised":"ValueError","text":"links.external must be a list of folder paths, got 7 in .wiki/settings.json."}
+    {"raised":"ValueError","text":"links.external must be a list of folder paths, got 7 in .wiki/settings.json."}
+    {"raised":"ValueError","text":"Invalid exclude.patterns pattern '': empty or whitespace-only pattern in .wiki/settings.json."}
+    {"raised":"ValueError","text":"Invalid exclude.patterns pattern '': empty or whitespace-only pattern in .wiki/settings.json."}
     "#);
     Ok(())
 }

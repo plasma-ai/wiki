@@ -29,6 +29,7 @@ from .conftest import NOW, _git, _needs_git
 __all__ = [
     'test_one_seed_gives_one_perturbation',
     'test_operators_draw_only_what_the_indexes_list',
+    'test_row_for_what_the_engine_leaves_alone_is_never_changed',
     'test_index_that_is_a_symlink_is_never_written',
     'test_write_that_leads_out_of_the_checkout_is_refused',
     'test_perturbed_trees_show_the_kinds_their_changes_name',
@@ -154,6 +155,44 @@ def test_operators_draw_only_what_the_indexes_list(tmp_path: pathlib.Path) -> No
             (path,) = (checkout / corpus.root).rglob(name)
             assert path.read_bytes() == content
             assert name not in changed
+
+
+@_needs_git
+def test_row_for_what_the_engine_leaves_alone_is_never_changed(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row for a symlink or for a page out of the walk keeps its place and desc.
+
+    An index may list what the engine leaves alone, and a change to such a
+    row shows none of the kinds its operator names. The root index lists a
+    page in a folder with no index and a symlink to it, each with a desc:
+    under no seed does an operator that changes or takes out a row touch
+    either row.
+    """
+    alone = tuple(
+        operator
+        for operator in perturb.operators()
+        if (operator.name in ('drift-row', 'drop-row')) or operator.stage
+    )
+    monkeypatch.setattr(perturb, 'operators', lambda: alone)
+    (corpus,), _ = perturb.trees(tmp_path / 'trees', names=['control'])
+    root = corpus.checkout / corpus.root
+    (root / 'out').mkdir()
+    (root / 'out' / 'page.md').write_bytes(b'---\ndesc: A desc.\n---\n\nA body.\n')
+    (root / 'linked.md').symlink_to('out/page.md')
+    rows = ['[[out/page|page]]: A desc.', '[[linked|linked]]: A desc.']
+    lines = (root / '_index.md').read_text(encoding='utf-8').split('\n')
+    at = lines.index('***')
+    lines[at:at] = [line for row in rows for line in (row, '')]
+    (root / '_index.md').write_text('\n'.join(lines), encoding='utf-8')
+    for seed in range(12):
+        checkout = tmp_path / f'{seed}'
+        shutil.copytree(corpus.checkout, checkout, symlinks=True)
+        perturb.apply(checkout, root=corpus.root, seed=seed, stands=root)
+        index = checkout / corpus.root / '_index.md'
+        held = index.read_text(encoding='utf-8').split('\n')
+        assert [row for row in rows if row not in held] == []
 
 
 @_needs_git

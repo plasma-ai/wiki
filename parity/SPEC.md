@@ -881,6 +881,7 @@ writes the families and runs each as a corpus. The generator is
 | `frontmatter`    | A page for each way a block fails to be a mapping of fields: empty, a sequence, a scalar, a key that is no scalar, a key twice, a key that is an alias, a key twice in a nested mapping, collections nested 101 deep, and one page for each error of the YAML reader (a colon in a plain value, a key with no space, a reserved first character, a tab line, an open flow sequence, a value with no key, an anchor twice, an alias to nothing, a control character, an escape past the last code point, a lone surrogate escape, a byte order mark on a later line, a second document, an open quote). Well-formed blocks that only the line readers and writers meet: folded and literal scalars, quoted keys, comments with a document end, `title: null`, a tag and an anchor. Files whose trouble lies around the block: no closing fence, a byte order mark first, an indented fence, CR LF line ends, no block, and a rule that reads as a fence. Three indexes: one with a block no reader takes, one with no bytes, one with no delimiter. |
 | `names`          | Names that are not ASCII, in both normal forms, and names the naming policy rejects. A page beside a folder of its name. Symlinks to a page, to a folder, to nothing and out of the wiki. A page `X.md` beside a file, a symlink and a gitignored file named `X`, and `readme.md` beside `Readme`. Links that spell a page as its file is, and in another case. Whether a sibling or such a link is found turns on the file system, so the family's results differ between hosts, and the sides must agree on each.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `nested`         | Two wikis declared inside the wiki: one with a root index and a page, one with a page and no index. It runs alone. v1 reports each inner root, serves its pages, and exits 2 on `update`, on `update --check` and on a command run from inside an inner wiki.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `links`          | A wiki whose settings name four folders beside it: another wiki, with an exclude pattern, a gitignored folder, a hook and a link folder of its own that names the wiki back; a folder inside that wiki; a plain folder; and an absent one. A page links into each, out of every folder, back into the wiki through `./` and `../`, and through a symlink to the other wiki's folder; its index lists rows that a symlink, an exclude pattern and the fence each take out. The other wiki's hook ends any run that loads it, and v1 never does.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `stamps-zone`    | A timestamp policy with a named zone and a format of literal text, every supported directive but `%%`, and `%z`. Pages with stamps in that form, in the default form, in no form, on one field only and in quotes, and a page with no block.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `stamps-literal` | The same pages under a format with literal text and `%%`, and no zone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `control`        | A page whose file name and body hold a color sequence, a title sequence that a bell ends, a unit separator and a delete; a page whose desc holds the same as YAML escapes; and an index whose rows hold a unit separator before a row, behind its colon, inside its desc and at its end. Its own stage runs twice: `fixture` under the built environment, and `fixture forced` with `NO_COLOR=1`, `CLICOLOR_FORCE=1` and `TERM=dumb` on every side.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -955,14 +956,17 @@ edits is what the run compares.
   index has a closed block. Each has its row in the index of its folder, and
   that folder its row in the index above, up to the root: a converged wiki lists
   what it manages, and a file that its settings exclude or that git ignores has
-  no row. The operators that rewrite a block, a body under a kept stamp or a row
-  each take a file that no other of them has taken. Those that add a link to a
-  body or a row to an index draw among all, and their changes add up. A tree
-  that runs short gets new pages and folders, in the form the engine writes
-  under its default settings. Dot folders, symlinks, a wiki declared inside the
-  wiki and names that open with a dash are never drawn, and neither is a folder
-  whose index is a symlink, with its pages. A file is read and written with its
-  line ends and its bytes as they are.
+  no row. An index may still list a symlink, or a page an exclude pattern or git
+  takes out, and a change to that row shows nothing: a row an operator changes
+  or takes out names such a page or folder, or a file that is no symlink. The
+  operators that rewrite a block, a body under a kept stamp or a row each take a
+  file that no other of them has taken. Those that add a link to a body or a row
+  to an index draw among all, and their changes add up. A tree that runs short
+  gets new pages and folders, in the form the engine writes under its default
+  settings. Dot folders, symlinks, a wiki declared inside the wiki and names
+  that open with a dash are never drawn, and neither is a folder whose index is
+  a symlink, with its pages. A file is read and written with its line ends and
+  its bytes as they are.
 - **Writes.** Every file a perturbation writes goes through one function, which
   refuses a path that leads out of the checkout (Snapshots, Links out of a
   clone). The wiki root is checked the same way, before a folder is renamed or
@@ -1063,8 +1067,8 @@ edits is what the run compares.
 | `region-marker`     | adds the end of a region that never started to a body                                                                                                                                                                                                                                                |                          | `region_marker`          |
 | `invalid-page`      | adds a page whose name ends in `[`                                                                                                                                                                                                                                                                   | `name_skip`              | `invalid_page_name`      |
 | `invalid-folder`    | adds a folder whose name ends in `[`, with a page inside                                                                                                                                                                                                                                             | `name_skip`              | `invalid_folder_name`    |
-| `drift-row`         | changes the desc of a row of an index: a row whose page has a desc of its own, which the engine writes over the row's                                                                                                                                                                                | `desc_overwrite`         | `requires_update`        |
-| `drop-row`          | takes a row out of an index: a row whose entry stands, so the engine adds it again                                                                                                                                                                                                                   | `link_add`               | `requires_update`        |
+| `drift-row`         | changes the desc of a row of an index: a row whose page the engine manages and has a desc of its own, which the engine writes over the row's                                                                                                                                                         | `desc_overwrite`         | `requires_update`        |
+| `drop-row`          | takes a row out of an index: a row whose entry stands and the engine manages, so the engine adds it again                                                                                                                                                                                            | `link_add`               | `requires_update`        |
 | `broken-row`        | adds a row for a page that does not exist to an index                                                                                                                                                                                                                                                | `link_prune`             | `broken_link`            |
 | `symlink-row`       | adds a symlink to a page, and a row for it                                                                                                                                                                                                                                                           | `symlink_skip`           | `symlink_link_target`    |
 | `excluded-row`      | adds a page, a row for it, and an exclude pattern that names the page to the wiki's settings, which it makes if absent                                                                                                                                                                               | `exclude_skip`           | `excluded_link_target`   |
@@ -3651,6 +3655,40 @@ turns on something its arguments do not hold shows as a difference.
   declared below the root. The answers follow the file system's rules of case
   and normal form, so a run on macOS and one on Linux each hold the engine to v1
   on their own host.
+
+- **Link folders.** v1's reading of the folders outside a wiki its links may
+  reach, `links.external`, stands behind four functions, each of which takes
+  `root`, a wiki's root on disk from the pool `roots`. `link_folders` returns
+  the text of the error `_refuse_aliased_link_folders` raises for a folder an
+  alias leads back into the wiki, or null, and each entry
+  `_warn_missing_link_folders` notes as absent, as written; it fails with v1's
+  `ValueError` where the links block fails its check, and takes the roots of its
+  pool alone. `external_target` takes `target`, the text of a link, which it
+  joins onto the root as `lint` does, and returns the folder `_external_folder`
+  finds, spelled from the root; for a target outside the root that no folder
+  holds, the entry `_outside_entry` names; the spelling `_external_spelling`
+  gives; for a target under a folder on this machine, the index
+  `_external_index_target` names; each null where v1 has none; and the kind of
+  each notice, read from the wiki's funnel, which a wiki it judges shares. A
+  wiki the target needs whose settings fail raises v1's `ValueError`.
+  `skip_cause` takes `target`, a row's target as `link_target` draws it, and
+  returns the first cause v1 asks in turn, `link` (`_is_symlink_skipped`),
+  `pattern` with its pattern (`_target_excluded_by`) or `gitignore`
+  (`_target_gitignored`), or null, and the notices' kinds.
+  `canonical_link_target` takes `path`, a page as a walk spells it, and
+  `target`, and returns `_root_relative_form` of the target read from the root,
+  where it lands inside, `_canonical_link_target` of it read from the page's
+  folder, and the notices' kinds. A drawn `target` names a folder the root's
+  settings list, or an entry below one, through the `..` the setting writes,
+  about half the time; else a folder no setting names, beside the root or above
+  it, or an entry below the root, through `./` or the root's own folder now and
+  then; and then may lose or gain `.md`, end in `/`, be spelled from the file
+  system's root, or change as a typed name does. Each draws at most
+  `DRAWN_ON_DISK` cases. The fixture family `links` and the probe's third tree
+  of its own hold their folders: the tree's settings name the probe's second
+  tree, which declares a wiki with an exclude pattern, a folder that is absent,
+  and a link beside the root that leads back into it, the one path of the
+  probe's trees that climbs out of a root.
 
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package

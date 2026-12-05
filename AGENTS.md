@@ -1233,6 +1233,30 @@ full-text table, so a binary whose C code does not work leaves none.
   root of the pool and on names drawn from each tree, on each host's own file
   system; the Rust tests of `tests/it/name.rs` hold what those trees do not
   show.
+- **A link means what its text says.** `wiki_core::link` reads the folders of
+  `links.external` as v1 does: a target is joined onto a folder by its text
+  (`link::joined`, `os.path.normpath` of `pathlib`'s join), contained by its
+  parts and never resolved, and only the questions put to the file system follow
+  a link on its path. A target inside the walked tree has no link on its path,
+  so only a folder outside it is resolved, where v1 resolves one. A guest wiki,
+  another root that encloses an external target, is judged by `link::Links`,
+  which keeps each folder's verdict for the run, a failure excepted, as v1 keeps
+  it: a guest is the folder nearest the target holding a settings file, the home
+  directory and the parent of the config home never among them; its settings are
+  read without their warnings and only its exclude block is checked, so a links
+  block of its own, one that names the host back among them, is never read; its
+  hook is never loaded or refused, since it is never resolved as a command's
+  wiki; its walk reaches a folder by its own patterns and its own fence, which
+  git is asked for once a run (`Listing::with_fence`), and the fence's notices
+  are the host's; and a failure of its settings is the host's error behind
+  `links.external wiki '<folder>': `, which `external_spelling` alone passes
+  over. The run-level steps of `lint` and `init` are
+  `link::refuse_aliased_link_folders` and `link::missing_link_folders`, and
+  `link::skip_cause` asks of a row's target in v1's order whether a link, a
+  pattern or the fence takes it out. The probe's `link_folders`,
+  `external_target`, `skip_cause` and `canonical_link_target` hold them to v1's
+  on the family `links` and the probe's own trees; the Rust tests of
+  `tests/it/link.rs` hold what those trees do not show.
 - **Every parallel stage is one order-preserving map, on one pool.**
   `wiki_core::parallel::map` applies a worker to each item of a slice on the
   ambient rayon pool and returns the answers in the slice's order; it checks the

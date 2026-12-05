@@ -1217,6 +1217,20 @@ class _Tree:
         """Return whether the stamp of the page at ``relpath`` covers the time ``moment``."""
         return _covers(self._stamp(relpath), moment, self._policy)
 
+    def manages(self: _Tree, target: str) -> bool:
+        """Return whether the row target ``target`` names a managed page or folder.
+
+        A row may name what the engine leaves alone: a symlink, or a page
+        an exclude pattern or git takes out. A change to such a row shows
+        none of the kinds its operator names.
+        """
+        # a row names a page by its stem and a folder by its index
+        relpath = f'{target}.md'
+        if posixpath.basename(relpath) == _INDEX:
+            folder = posixpath.dirname(relpath)
+            return (folder in self._folders) and self._is_folder(folder)
+        return (relpath in self._pages) and self._is_page(relpath)
+
     def read(self: _Tree, relpath: str) -> str:
         """Return the text of the file at ``relpath``."""
         return _read(self.root / relpath)
@@ -1632,18 +1646,18 @@ def _truncate_index(tree: _Tree, generator: random.Random) -> None:
 def _drift_row(tree: _Tree, generator: random.Random) -> None:
     """Change the desc of one row of an index.
 
-    The row is one whose page has a desc of its own, which the engine
-    writes over the row's.
+    The row is one whose page the engine manages and has a desc of its
+    own, which the engine writes over the row's.
     """
 
     def described(lines: Sequence[str]) -> list[int]:
-        """Return where the rows stand whose page has a desc of its own."""
+        """Return where the rows stand whose managed page has a desc of its own."""
         result = []
         for at in _rows(lines):
             # the row's page: a page by its stem, or the index of a folder
-            path = tree.root / f'{_target(lines[at])}.md'
-            if path.is_file():
-                fields, _ = matrix._head(path)
+            target = _target(lines[at])
+            if tree.manages(target):
+                fields, _ = matrix._head(tree.root / f'{target}.md')
                 if fields.get('desc', '').strip() not in ('', '...'):
                     result.append(at)
         return result
@@ -1660,17 +1674,20 @@ def _drift_row(tree: _Tree, generator: random.Random) -> None:
 def _drop_row(tree: _Tree, generator: random.Random) -> None:
     """Take one row out of an index.
 
-    The row is one whose entry stands, so the engine adds it again.
+    The row is one whose entry stands and the engine manages, so the
+    engine adds it again.
     """
 
     def standing(lines: Sequence[str]) -> list[int]:
-        """Return where the rows stand whose entry is there."""
+        """Return where the rows stand whose managed entry is there."""
         result = []
         for at in _rows(lines):
-            # the row's entry: a page by its stem, the index of a folder, or
-            # a file by its name
+            # the row's entry: a page or folder the engine manages, or a file
+            # by its name that is no symlink
             target = _target(lines[at])
-            if (tree.root / f'{target}.md').is_file() or (tree.root / target).is_file():
+            path = tree.root / target
+            regular = path.is_file() and not path.is_symlink()
+            if tree.manages(target) or regular:
                 result.append(at)
         return result
 
