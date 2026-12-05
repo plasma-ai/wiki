@@ -310,18 +310,11 @@ fn update_survives_page_deleted_mid_plan() -> TestResult {
         drafts,
         NOW,
         &settings,
+        &listed,
         context,
     )?;
     let mut listing = sandbox.listing(&settings);
-    let plan = plan::finish(
-        &mut listing,
-        NOW.to_owned(),
-        pages,
-        indexes,
-        &listed,
-        context,
-    )
-    .result?;
+    let plan = plan::finish(&mut listing, NOW.to_owned(), pages, indexes, context).result?;
     assert!(lines(&plan).is_empty(), "{:?}", lines(&plan));
     assert!(changed(&plan).is_empty());
     let plan = sandbox.plan_whole()?;

@@ -142,8 +142,6 @@ struct Rows {
     position: Position,
     /// The index, relative to the wiki's root.
     path: RelativePath,
-    /// What stage A read of the index.
-    source: Source,
     /// Whether the text read holds a merge conflict marker.
     conflicted: bool,
     /// The notices v1 emits before it prunes a row: the index's creation,
@@ -152,10 +150,10 @@ struct Rows {
     /// Each row the index holds whose target the folder does not list, in
     /// the index's order.
     pruned: Vec<Link>,
-    /// The planned text and the notices v1 emits after the pruned rows',
-    /// each row added and each desc overwritten, or the failure v1 raises
-    /// after it prunes the rows.
-    rest: Result<(String, Vec<Notice>), PlanError>,
+    /// The texts of the index a later step reads ([`Kept::admit`]) and the
+    /// notices v1 emits after the pruned rows', each row added and each
+    /// desc overwritten, or the failure v1 raises after it prunes the rows.
+    rest: Result<(Option<Kept>, Vec<Notice>), PlanError>,
 }
 
 /// Plans every file of the wiki the listing is of that `tree`, a walk of
@@ -192,11 +190,13 @@ pub fn plan(
     let staged = crate::plan::stage_pages(&root, &tree, &now, titles_required, listed, context)
         .and_then(|pages| {
             let drafts = stage_index_blocks(&root, &tree, &now, titles_required, context)?;
-            let indexes = stage_index_rows(&root, &tree, &pages, drafts, &now, settings, context)?;
+            let indexes = stage_index_rows(
+                &root, &tree, &pages, drafts, &now, settings, listed, context,
+            )?;
             Ok((pages, indexes))
         });
     match staged {
-        Ok((pages, indexes)) => finish(listing, now, pages, indexes, listed, context),
+        Ok((pages, indexes)) => finish(listing, now, pages, indexes, context),
         Err(error) => Run {
             result: Err(error),
             notices: Vec::new(),
@@ -289,11 +289,17 @@ pub fn stage_index_blocks(
 /// that is authored and differs from the row's but for its white space.
 /// What an index reads of another file is the fields stage A read of it,
 /// where v1 has planned the file before the index, and otherwise the
-/// file's text on the disk, as v1 reads it.
+/// file's text on the disk, as v1 reads it. The texts of an index a later
+/// step reads are kept ([`Kept::admit`], with whether `listed` holds the
+/// index) as its worker returns, and the rest go with its draft.
 ///
 /// # Errors
 ///
 /// Returns [`Interrupted`] where `context` asks the run to stop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an input of the stage: the walk, the two answers of stage A, the stamp, the naming policy, the files git lists and the run"
+)]
 pub fn stage_index_rows(
     root: &Path,
     tree: &Tree,
@@ -301,6 +307,7 @@ pub fn stage_index_rows(
     drafts: Vec<Result<IndexDraft, PlanError>>,
     now: &str,
     settings: &Settings,
+    listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<IndexStage>, Interrupted> {
     let mut children = Children::default();
@@ -321,12 +328,16 @@ pub fn stage_index_rows(
     let items: Vec<(&Folder, &Result<IndexDraft, PlanError>)> =
         tree.folders.iter().rev().zip(&drafts).collect();
     let built = parallel::map(&items, context, |&(folder, draft)| {
-        Ok::<_, Interrupted>(
-            draft
-                .as_ref()
-                .ok()
-                .map(|draft| index_rows(root, folder, draft, &gone, &children, now, settings)),
-        )
+        Ok::<_, Interrupted>(draft.as_ref().ok().map(|draft| {
+            let (head, pruned, rest) =
+                index_rows(root, folder, draft, &gone, &children, now, settings)?;
+            // Keep the texts a later step reads as the worker returns:
+            // the text read goes with the draft.
+            let listed = listed.holds(&draft.path);
+            let rest = rest
+                .map(|(planned, tail)| (Kept::admit(draft.source.clone(), planned, listed), tail));
+            Ok::<_, PlanError>((head, pruned, rest))
+        }))
     })?;
     Ok(drafts
         .into_iter()
@@ -338,7 +349,6 @@ pub fn stage_index_rows(
                 Ok(Box::new(Rows {
                     position: draft.position,
                     path: draft.path,
-                    source: draft.source,
                     conflicted: draft.conflicted,
                     head,
                     pruned,
@@ -356,9 +366,6 @@ pub fn stage_index_rows(
 /// the fence of `listing` takes out its target, which a notice then names
 /// before the row's own.
 ///
-/// Each index keeps the texts a later step reads ([`Kept::admit`], with
-/// whether `listed` holds it).
-///
 /// # Errors
 ///
 /// Returns the failure of the first index in v1's order whose plan failed,
@@ -369,7 +376,6 @@ pub fn finish(
     now: String,
     pages: Vec<Option<PageStage>>,
     indexes: Vec<IndexStage>,
-    listed: &Listed,
     context: Context<'_>,
 ) -> Run<Plan, PlanError> {
     let mut notices = Vec::new();
@@ -380,7 +386,7 @@ pub fn finish(
         .collect();
     let mut result = Ok(());
     for index in indexes {
-        match finish_index(listing, index, listed, context, &mut notices) {
+        match finish_index(listing, index, context, &mut notices) {
             Ok(staged) => files.push(staged),
             Err(error) => {
                 result = Err(error);
@@ -399,14 +405,12 @@ pub fn finish(
 fn finish_index(
     listing: &mut Listing<'_>,
     index: IndexStage,
-    listed: &Listed,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Staged, PlanError> {
     let Rows {
         position,
         path,
-        source,
         conflicted,
         head,
         pruned,
@@ -440,14 +444,13 @@ fn finish_index(
             label,
         });
     }
-    let (planned, tail) = rest?;
+    let (kept, tail) = rest?;
     emitted.extend(tail);
-    let listed = listed.holds(&path);
     Ok(Staged {
         position,
         path,
         conflicted,
-        kept: Kept::admit(source, planned, listed),
+        kept,
         notices: emitted,
     })
 }
