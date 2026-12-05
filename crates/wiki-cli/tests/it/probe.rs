@@ -265,10 +265,12 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"NON_PRINTABLE","operations":["search"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::app::clock::PINNED_INSTANT"}
+    {"flags":"","name":"INTEGER","operations":["fullmatch"],"pattern":"([+-]?)0*([0-9]+)","rust":"wiki_cli::app::read::INTEGER"}
     {"flags":"","name":"GLOB_STAR_RUN","operations":["finditer"],"pattern":"\\*{2,}","rust":"wiki_core::glob::STAR_RUN"}
     {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
     {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
     {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
+    {"flags":"","name":"WORD","operations":["finditer"],"pattern":"\\S+","rust":"wiki_core::read::WORD"}
     "#);
     Ok(())
 }
