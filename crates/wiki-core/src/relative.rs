@@ -23,10 +23,10 @@ impl RelativePath {
     ///
     /// # Errors
     ///
-    /// Returns [`RelativePathError`] where a name of `text` is empty, `.` or
-    /// `..`, as in a path that opens or ends with `/`, or where it holds a
-    /// NUL. The empty text is the root's path.
-    pub fn new(text: impl Into<String>) -> Result<Self, RelativePathError> {
+    /// Returns [`InvalidRelativePathError`] where a name of `text` is empty,
+    /// `.` or `..`, as in a path that opens or ends with `/`, or where it
+    /// holds a NUL. The empty text is the root's path.
+    pub fn new(text: impl Into<String>) -> Result<Self, InvalidRelativePathError> {
         let text = text.into();
         let plain = text.is_empty()
             || text
@@ -35,13 +35,18 @@ impl RelativePath {
         if plain && !text.contains('\0') {
             Ok(Self(text))
         } else {
-            Err(RelativePathError(text))
+            Err(InvalidRelativePathError(text))
         }
     }
 
     /// Returns the path a walk spells as `text`, which a listing's names
-    /// make, so it needs no check.
+    /// make, so it needs no check outside a debug build: the walk makes one
+    /// for each entry it keeps.
     pub(crate) fn walked(text: String) -> Self {
+        debug_assert!(
+            Self::new(text.as_str()).is_ok(),
+            "{text:?} should be a path below a root"
+        );
         Self(text)
     }
 
@@ -65,4 +70,4 @@ impl fmt::Display for RelativePath {
 /// A text that is no path below a wiki's root.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{} is no path below a wiki's root", repr::py_repr(.0))]
-pub struct RelativePathError(String);
+pub struct InvalidRelativePathError(String);

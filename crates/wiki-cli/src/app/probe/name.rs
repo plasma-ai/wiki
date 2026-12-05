@@ -17,12 +17,13 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_core::Run;
 use wiki_core::name;
-use wiki_core::name::ResolveError;
-use wiki_core::name::RootNameError;
+use wiki_core::name::ReadRootNameError;
+use wiki_core::name::ResolveNameError;
 use wiki_core::notice::Notice;
 use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
 use wiki_core::walk::WalkError;
 use wiki_pytext::path;
 
@@ -67,8 +68,11 @@ fn resolve_path(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     let root = root(arguments)?;
     let typed = arguments.text("name")?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
-    let exclusions = settings.exclude().map(|policy| &policy.exclusions);
-    let mut listing = Listing::new(root.clone(), exclusions, arguments.git());
+    let mut listing = Listing::new(
+        root.clone(),
+        PatternSource::Settings(&settings),
+        arguments.git(),
+    );
     let Run { result, notices } = name::resolve_path(&mut listing, typed, arguments.context());
     Ok(match result {
         Ok(path) => {
@@ -87,8 +91,11 @@ fn resolve_folder(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
     let root = root(arguments)?;
     let typed = arguments.text("name")?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
-    let exclusions = settings.exclude().map(|policy| &policy.exclusions);
-    let mut listing = Listing::new(root.clone(), exclusions, arguments.git());
+    let mut listing = Listing::new(
+        root.clone(),
+        PatternSource::Settings(&settings),
+        arguments.git(),
+    );
     let Run { result, notices } = name::resolve_folder(&mut listing, typed, arguments.context());
     Ok(match result {
         Ok(folder) => {
@@ -109,7 +116,7 @@ fn path_to_name(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     let entry = arguments.relative_path("path")?;
     let named = match name::path_to_name(&root, &entry) {
         Ok(named) => named,
-        Err(RootNameError::Read(error)) => {
+        Err(ReadRootNameError::Read(error)) => {
             let exception = match &error {
                 ReadError::Decode { .. } => PythonException::PageDecodeError,
                 ReadError::Os { error, .. } => PythonException::of_os_error(error),
@@ -119,8 +126,8 @@ fn path_to_name(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
                 text: error.to_string(),
             });
         }
-        Err(RootNameError::Field(_)) => return Ok(probe::past_list()),
-        Err(error @ RootNameError::NotUtf8 { .. }) => {
+        Err(ReadRootNameError::Field(_)) => return Ok(probe::past_list()),
+        Err(error @ ReadRootNameError::NotUtf8 { .. }) => {
             return Ok(ProbeOutcome::Refused(probe::chain(&error)));
         }
     };
@@ -165,19 +172,19 @@ fn kinds(notices: &[Notice]) -> Vec<&'static str> {
 
 /// Returns the answer of a resolution that fails: the exception v1 raises,
 /// with its text, and otherwise the engine's own message, as a refusal.
-fn failed(error: &ResolveError) -> ProbeOutcome {
+fn failed(error: &ResolveNameError) -> ProbeOutcome {
     let exception = match error {
-        ResolveError::EntryNotFound { .. } | ResolveError::FolderNotFound { .. } => {
+        ResolveNameError::EntryNotFound { .. } | ResolveNameError::FolderNotFound { .. } => {
             PythonException::FileNotFoundError
         }
-        ResolveError::OutsideRoot { .. }
-        | ResolveError::ExcludedByPattern { .. }
-        | ResolveError::Excluded { .. }
-        | ResolveError::Realpath(_) => PythonException::ValueError,
-        ResolveError::Walk(WalkError::ListFolder { error: listed, .. }) => {
+        ResolveNameError::OutsideRoot { .. }
+        | ResolveNameError::ExcludedByPattern { .. }
+        | ResolveNameError::Excluded { .. }
+        | ResolveNameError::Realpath(_) => PythonException::ValueError,
+        ResolveNameError::Walk(WalkError::ListFolder { error: listed, .. }) => {
             PythonException::of_os_error(listed)
         }
-        ResolveError::Walk(WalkError::Settings(error)) => return settings::failed(error),
+        ResolveNameError::Walk(WalkError::Settings(error)) => return settings::failed(error),
         error => return ProbeOutcome::Refused(probe::chain(error)),
     };
     ProbeOutcome::Raised {

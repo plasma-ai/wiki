@@ -22,6 +22,7 @@ use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Cause;
 use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 use wiki_core::walk::WalkError;
 use wiki_pytext::path;
@@ -72,9 +73,8 @@ fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestErr
     let root = path::realpath(Path::new(root), cwd)
         .map_err(|error| InvalidRequestError::Unbuilt(io::Error::other(error)))?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
-    let exclusions = settings.exclude().map(|policy| &policy.exclusions);
     let context = arguments.context();
-    let mut listing = Listing::new(root, exclusions, arguments.git());
+    let mut listing = Listing::new(root, PatternSource::Settings(&settings), arguments.git());
     let Run {
         result,
         mut notices,

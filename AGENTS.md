@@ -1180,10 +1180,10 @@ full-text table, so a binary whose C code does not work leaves none.
   as empty, as v1 walks it. The reads of a file (`wiki_core::read`) give v1's
   text, v1's line for bytes that are no UTF-8, and a file that is gone as gone
   where v1 tolerates it. The probe's `walk` and `page_text` hold both to v1's.
-  The listing takes the exclude patterns or the error of the block that holds
-  them, and the walk returns that error where it first tests an entry against a
-  pattern, which is where v1 first reads them, so a command that runs no
-  settings check, such as `read`, fails on a broken block only where v1 does.
+  The listing takes the settings (`PatternSource::Settings`) and reads the
+  exclude block the first time it tests an entry against a pattern, which is
+  where v1 first reads it, so a command that runs no settings check, such as
+  `read`, reads the block and fails on a broken one only where v1 does.
 - **A path below a root is a `RelativePath`.** `wiki_core::RelativePath` is a
   path as the walk spells it: names joined with `/`, none empty, `.` or `..`,
   empty for the root. The walk takes its scope as one and gives its folders and

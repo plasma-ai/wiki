@@ -46,6 +46,7 @@ use crate::path_error::os_error_text;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
+use crate::settings::Settings;
 
 /// The index of every folder of a wiki.
 const INDEX: &[u8] = b"_index.md";
@@ -158,9 +159,8 @@ impl From<RunChildError> for WalkError {
 pub struct Listing<'a> {
     /// The wiki's root, resolved.
     root: PathBuf,
-    /// The wiki's exclude patterns, or the error of the block that holds
-    /// them.
-    exclusions: Result<&'a Exclusions, CheckSettingsError>,
+    /// Where the wiki's exclude patterns are read from.
+    patterns: PatternSource<'a>,
     /// How the run runs git.
     git: &'a Git,
     /// What each folder listed so far holds, by its path relative to the
@@ -168,6 +168,17 @@ pub struct Listing<'a> {
     folders: HashMap<Vec<u8>, Listed>,
     /// The paths the fence holds, once git is asked.
     fence: Option<HashSet<Vec<u8>>>,
+}
+
+/// Where a listing reads a wiki's exclude patterns from.
+#[derive(Debug, Clone, Copy)]
+pub enum PatternSource<'a> {
+    /// The settings' exclude block, read and checked when an entry is first
+    /// tested against it, as v1 reads it: a run that tests none reads
+    /// none, and fails on none.
+    Settings(&'a Settings),
+    /// Patterns already read.
+    Patterns(&'a Exclusions),
 }
 
 /// What the listing of one folder found.
@@ -213,20 +224,12 @@ enum Verdict {
 }
 
 impl<'a> Listing<'a> {
-    /// Returns the listing of the wiki at `root`, a resolved path, under its
-    /// exclude patterns. Nothing is read yet.
-    ///
-    /// `exclusions` may be the error of the settings' exclude block: v1
-    /// reads the patterns when an entry is first tested against them, so the
-    /// error is returned there, and a walk that tests none fails on none.
-    pub fn new(
-        root: PathBuf,
-        exclusions: Result<&'a Exclusions, CheckSettingsError>,
-        git: &'a Git,
-    ) -> Self {
+    /// Returns the listing of the wiki at `root`, a resolved path, under the
+    /// exclude patterns `patterns` holds. Nothing is read yet.
+    pub fn new(root: PathBuf, patterns: PatternSource<'a>, git: &'a Git) -> Self {
         Self {
             root,
-            exclusions,
+            patterns,
             git,
             folders: HashMap::new(),
             fence: None,
@@ -523,14 +526,21 @@ impl<'a> Listing<'a> {
             })
     }
 
-    /// Returns the wiki's exclude patterns.
+    /// Returns the wiki's exclude patterns, read from the settings the first
+    /// time they are asked for.
     ///
     /// # Errors
     ///
     /// Returns [`WalkError::Settings`] where the exclude block fails its
     /// check.
     pub(crate) fn exclusions(&self) -> Result<&'a Exclusions, WalkError> {
-        self.exclusions.clone().map_err(WalkError::Settings)
+        match self.patterns {
+            PatternSource::Settings(settings) => settings
+                .exclude()
+                .map(|policy| &policy.exclusions)
+                .map_err(WalkError::Settings),
+            PatternSource::Patterns(exclusions) => Ok(exclusions),
+        }
     }
 
     /// Returns the path of `relative` below the root: the root itself, with
@@ -624,7 +634,7 @@ mod tests {
         fs::write(root.join("page.md"), "")?;
         let exclusions = Exclusions::new(Vec::new());
         let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let mut listing = Listing::new(root.clone(), Ok(&exclusions), &git);
+        let mut listing = Listing::new(root.clone(), PatternSource::Patterns(&exclusions), &git);
         listing.list(b"");
         fs::remove_dir_all(root.join("a"))?;
 

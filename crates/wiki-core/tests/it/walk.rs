@@ -32,6 +32,7 @@ use wiki_core::walk::Cause;
 use wiki_core::walk::Excluded;
 use wiki_core::walk::Folder;
 use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 use wiki_core::walk::WalkError;
 
@@ -106,7 +107,11 @@ fn walk(
     git: &Git,
 ) -> (Result<Tree, WalkError>, Vec<&'static str>) {
     let exclusions = Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
-    let mut listing = Listing::new(root.to_path_buf(), Ok(&exclusions), git);
+    let mut listing = Listing::new(
+        root.to_path_buf(),
+        PatternSource::Patterns(&exclusions),
+        git,
+    );
     let Run { result, notices } = listing.walk(&relative(scope), running());
     (result, notices.iter().map(Notice::kind).collect())
 }
@@ -210,7 +215,7 @@ fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
     let root = mixed(&sandbox)?;
     let exclusions = Exclusions::new(vec!["x/".to_owned()]);
     let git = git();
-    let mut listing = Listing::new(root, Ok(&exclusions), &git);
+    let mut listing = Listing::new(root, PatternSource::Patterns(&exclusions), &git);
     let Run { result, notices } = listing.walk(&relative("a"), running());
     let expected = Tree {
         folders: vec![
@@ -429,7 +434,11 @@ fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
     sandbox.files(&[("w/page.md", "")])?;
     let exclusions = Exclusions::new(Vec::new());
     let git = git();
-    let mut listing = Listing::new(sandbox.top.join("w"), Ok(&exclusions), &git);
+    let mut listing = Listing::new(
+        sandbox.top.join("w"),
+        PatternSource::Patterns(&exclusions),
+        &git,
+    );
     let Run { result, notices } = listing.walk(&RelativePath::root(), Context::new(&STOPPED));
     assert!(
         matches!(result, Err(WalkError::Interrupted(_))),

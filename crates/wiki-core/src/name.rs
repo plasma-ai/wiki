@@ -47,7 +47,7 @@ const DELIMITER: &str = "***";
 
 /// The failure of [`resolve_path`] and [`resolve_folder`], in v1's words.
 #[derive(Debug, thiserror::Error)]
-pub enum ResolveError {
+pub enum ResolveNameError {
     /// No file answers to a name `read` is given, as v1's `_entry_not_found`
     /// words it, with the read key of the one page whose stem is the name's
     /// last part, where one page alone has it. v1 raises it as a
@@ -117,7 +117,7 @@ pub enum ResolveError {
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
 /// level down.
-impl From<WalkError> for ResolveError {
+impl From<WalkError> for ResolveNameError {
     fn from(error: WalkError) -> Self {
         match error {
             WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
@@ -129,7 +129,7 @@ impl From<WalkError> for ResolveError {
 /// The refusal of a scope that another wiki holds or that holds another
 /// wiki, in v1's words. v1 raises each as a `ValueError`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NestedWikiError {
+pub enum RefuseNestedWikiError {
     /// A folder above the scope, below the root, declares a wiki of its own.
     #[error(
         "Path is inside the wiki at: {}; nested wikis are not supported.",
@@ -154,7 +154,7 @@ pub enum NestedWikiError {
 
 /// The failure to read the name of a wiki's root.
 #[derive(Debug, thiserror::Error)]
-pub enum RootNameError {
+pub enum ReadRootNameError {
     /// The root's index cannot be read.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -186,15 +186,15 @@ pub enum RootNameError {
 ///
 /// # Errors
 ///
-/// Returns [`ResolveError::EntryNotFound`] for a blank name and a miss,
-/// [`ResolveError::OutsideRoot`] for a name that resolves outside the root,
-/// [`ResolveError::Realpath`] for a name that holds a NUL, and the walk's
-/// errors on a miss. The notices of that walk stay in the [`Run`].
+/// Returns [`ResolveNameError::EntryNotFound`] for a blank name and a miss,
+/// [`ResolveNameError::OutsideRoot`] for a name that resolves outside the
+/// root, [`ResolveNameError::Realpath`] for a name that holds a NUL, and the
+/// walk's errors on a miss. The notices of that walk stay in the [`Run`].
 pub fn resolve_path(
     listing: &mut Listing<'_>,
     name: &str,
     context: Context<'_>,
-) -> Run<PathBuf, ResolveError> {
+) -> Run<PathBuf, ResolveNameError> {
     let mut notices = Vec::new();
     let result = resolved_path(listing, name, context, &mut notices);
     Run { result, notices }
@@ -211,17 +211,18 @@ pub fn resolve_path(
 ///
 /// # Errors
 ///
-/// Returns [`ResolveError::FolderNotFound`], [`ResolveError::OutsideRoot`],
-/// [`ResolveError::ExcludedByPattern`] and [`ResolveError::Excluded`] where
-/// v1 raises them, [`ResolveError::Realpath`] for a scope that holds a NUL,
-/// and the errors of a listing and of the fence. A folder whose path is not
-/// UTF-8, which only a link can lead to, is refused as the walk refuses
-/// such a name (D4). The notices of the fence stay in the [`Run`].
+/// Returns [`ResolveNameError::FolderNotFound`],
+/// [`ResolveNameError::OutsideRoot`], [`ResolveNameError::ExcludedByPattern`]
+/// and [`ResolveNameError::Excluded`] where v1 raises them,
+/// [`ResolveNameError::Realpath`] for a scope that holds a NUL, and the
+/// errors of a listing and of the fence. A folder whose path is not UTF-8,
+/// which only a link can lead to, is refused as the walk refuses such a
+/// name (D4). The notices of the fence stay in the [`Run`].
 pub fn resolve_folder(
     listing: &mut Listing<'_>,
     name: &str,
     context: Context<'_>,
-) -> Run<RelativePath, ResolveError> {
+) -> Run<RelativePath, ResolveNameError> {
     let mut notices = Vec::new();
     let result = resolved_folder(listing, name, context, &mut notices);
     Run { result, notices }
@@ -234,14 +235,17 @@ pub fn resolve_folder(
 ///
 /// # Errors
 ///
-/// Returns [`NestedWikiError::InsideWiki`], which names the nearest such
+/// Returns [`RefuseNestedWikiError::InsideWiki`], which names the nearest such
 /// folder.
-pub fn refuse_enclosing_wiki(root: &Path, folder: &RelativePath) -> Result<(), NestedWikiError> {
+pub fn refuse_enclosing_wiki(
+    root: &Path,
+    folder: &RelativePath,
+) -> Result<(), RefuseNestedWikiError> {
     let mut ancestor = walk::parent(folder.as_str().as_bytes());
     while !ancestor.is_empty() {
         let path = root.join(OsStr::from_bytes(ancestor));
         if is_file(&path.join(SETTINGS)) {
-            return Err(NestedWikiError::InsideWiki { path });
+            return Err(RefuseNestedWikiError::InsideWiki { path });
         }
         ancestor = walk::parent(ancestor);
     }
@@ -254,16 +258,16 @@ pub fn refuse_enclosing_wiki(root: &Path, folder: &RelativePath) -> Result<(), N
 ///
 /// # Errors
 ///
-/// Returns [`NestedWikiError::EnclosesWiki`], which names the first such
+/// Returns [`RefuseNestedWikiError::EnclosesWiki`], which names the first such
 /// folder in the walk's order.
-pub fn refuse_enclosed_wiki(root: &Path, tree: &Tree) -> Result<(), NestedWikiError> {
+pub fn refuse_enclosed_wiki(root: &Path, tree: &Tree) -> Result<(), RefuseNestedWikiError> {
     for folder in &tree.folders {
         if folder.path.is_root() {
             continue;
         }
         let path = root.join(folder.path.as_str());
         if is_file(&path.join(SETTINGS)) {
-            return Err(NestedWikiError::EnclosesWiki { path });
+            return Err(RefuseNestedWikiError::EnclosesWiki { path });
         }
     }
     Ok(())
@@ -276,7 +280,7 @@ pub fn refuse_enclosed_wiki(root: &Path, tree: &Tree) -> Result<(), NestedWikiEr
 /// # Errors
 ///
 /// Returns the errors of [`root_name`] for the root.
-pub fn path_to_name(root: &Path, path: &RelativePath) -> Result<String, RootNameError> {
+pub fn path_to_name(root: &Path, path: &RelativePath) -> Result<String, ReadRootNameError> {
     if path.is_root() {
         return root_name(root);
     }
@@ -288,13 +292,15 @@ pub fn path_to_name(root: &Path, path: &RelativePath) -> Result<String, RootName
 ///
 /// # Errors
 ///
-/// Returns [`RootNameError::Read`] for an index that cannot be read,
-/// [`RootNameError::Field`] where its `name` cannot be read, and
-/// [`RootNameError::NotUtf8`] for a folder whose name is not UTF-8 where it
+/// Returns [`ReadRootNameError::Read`] for an index that cannot be read,
+/// [`ReadRootNameError::Field`] where its `name` cannot be read, and
+/// [`ReadRootNameError::NotUtf8`] for a folder whose name is not UTF-8 where it
 /// is the name.
-pub fn root_name(root: &Path) -> Result<String, RootNameError> {
+pub fn root_name(root: &Path) -> Result<String, ReadRootNameError> {
     if root.join(INDEX).exists() {
-        let text = read::read_text(root, &RelativePath::walked(INDEX.to_owned()))?;
+        let index =
+            RelativePath::new(INDEX).expect("an index's name should be a path below a root");
+        let text = read::read_text(root, &index)?;
         if let Some(frontmatter) = wiki_format::parse_index(&text, DELIMITER).frontmatter
             && let Some(name) = frontmatter.name()?
             && !name.is_empty()
@@ -305,7 +311,7 @@ pub fn root_name(root: &Path) -> Result<String, RootNameError> {
     let folder = root.file_name().unwrap_or_default().as_bytes();
     str::from_utf8(folder)
         .map(str::to_owned)
-        .map_err(|error| RootNameError::NotUtf8 {
+        .map_err(|error| ReadRootNameError::NotUtf8 {
             path: root.to_path_buf(),
             at: error.valid_up_to(),
         })
@@ -379,9 +385,9 @@ fn resolved_path(
     name: &str,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<PathBuf, ResolveError> {
+) -> Result<PathBuf, ResolveNameError> {
     if text::strip(name).is_empty() {
-        return Err(ResolveError::EntryNotFound {
+        return Err(ResolveNameError::EntryNotFound {
             name: name.to_owned(),
             suggestion: None,
         });
@@ -389,7 +395,7 @@ fn resolved_path(
     let root = listing.root().to_path_buf();
     let path = resolved(&root, name)?;
     if !inside_root(&root, &path) {
-        return Err(ResolveError::OutsideRoot {
+        return Err(ResolveNameError::OutsideRoot {
             name: name.to_owned(),
         });
     }
@@ -408,7 +414,7 @@ fn resolved_path(
         return Ok(result);
     }
     let suggestion = suggest_leaf_match(listing, name, context, notices)?;
-    Err(ResolveError::EntryNotFound {
+    Err(ResolveNameError::EntryNotFound {
         name: name.to_owned(),
         suggestion,
     })
@@ -423,7 +429,7 @@ fn suggest_leaf_match(
     name: &str,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Option<String>, ResolveError> {
+) -> Result<Option<String>, ResolveNameError> {
     let leaf = PurePath::new(name).name().to_owned();
     let Run {
         result,
@@ -454,18 +460,18 @@ fn resolved_folder(
     name: &str,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<RelativePath, ResolveError> {
+) -> Result<RelativePath, ResolveNameError> {
     let root = listing.root().to_path_buf();
     let resolved = resolved(&root, name)?;
     if !is_dir(&resolved) {
         let hint = suggest_scope(listing, name, context, notices)?;
-        return Err(ResolveError::FolderNotFound {
+        return Err(ResolveNameError::FolderNotFound {
             name: name.to_owned(),
             hint,
         });
     }
     if !inside_root(&root, &resolved) {
-        return Err(ResolveError::OutsideRoot {
+        return Err(ResolveNameError::OutsideRoot {
             name: name.to_owned(),
         });
     }
@@ -476,23 +482,26 @@ fn resolved_folder(
     let mut ancestor = relative.as_slice();
     while !ancestor.is_empty() {
         if let Some(pattern) = excluded_by(listing, ancestor)? {
-            return Err(ResolveError::ExcludedByPattern {
+            return Err(ResolveNameError::ExcludedByPattern {
                 name: name.to_owned(),
                 pattern,
             });
         }
         if is_excluded_dir(listing, ancestor, context, notices)? {
-            return Err(ResolveError::Excluded {
+            return Err(ResolveNameError::Excluded {
                 name: name.to_owned(),
             });
         }
         ancestor = walk::parent(ancestor);
     }
     match String::from_utf8(relative) {
-        Ok(text) => Ok(RelativePath::walked(text)),
+        // The path is spelled from a resolved folder inside the root, so it
+        // has no empty name, `.` or `..`.
+        Ok(text) => Ok(RelativePath::new(text)
+            .expect("a resolved folder inside the root should be a path below it")),
         Err(error) => {
             let at = error.utf8_error().valid_up_to();
-            Err(ResolveError::Walk(WalkError::NotUtf8 {
+            Err(ResolveNameError::Walk(WalkError::NotUtf8 {
                 path: PathBuf::from(OsString::from_vec(error.into_bytes())),
                 at,
             }))
@@ -511,7 +520,7 @@ fn suggest_scope(
     name: &str,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Option<String>, ResolveError> {
+) -> Result<Option<String>, ResolveNameError> {
     let requested = PurePath::new(name);
     if requested.is_absolute() {
         return Ok(None);
@@ -561,7 +570,7 @@ fn is_scope(
     name: &str,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<bool, ResolveError> {
+) -> Result<bool, ResolveNameError> {
     let root = listing.root().to_path_buf();
     // NOTE: a miss is answered here, since resolving it would look for a
     // hint of its own, one level deeper for each leading root name.
@@ -573,11 +582,11 @@ fn is_scope(
         // Each error v1 raises as a `ValueError`, which it catches here: a
         // check of the exclude block among them.
         Err(
-            ResolveError::OutsideRoot { .. }
-            | ResolveError::ExcludedByPattern { .. }
-            | ResolveError::Excluded { .. }
-            | ResolveError::Realpath(_)
-            | ResolveError::Walk(WalkError::Settings(_)),
+            ResolveNameError::OutsideRoot { .. }
+            | ResolveNameError::ExcludedByPattern { .. }
+            | ResolveNameError::Excluded { .. }
+            | ResolveNameError::Realpath(_)
+            | ResolveNameError::Walk(WalkError::Settings(_)),
         ) => Ok(false),
         Err(error) => Err(error),
     }
@@ -594,7 +603,7 @@ fn true_case(
     listing: &mut Listing<'_>,
     relative: &[u8],
     context: Context<'_>,
-) -> Result<Vec<u8>, ResolveError> {
+) -> Result<Vec<u8>, ResolveNameError> {
     let mut current = Vec::new();
     if relative.is_empty() {
         return Ok(current);
@@ -641,7 +650,7 @@ fn casefolded(name: &[u8]) -> Vec<u32> {
 ///
 /// A path that is not UTF-8 is tested by the nearest folder above it that
 /// is, as the walk tests such a name.
-fn excluded_by(listing: &Listing<'_>, relative: &[u8]) -> Result<Option<String>, ResolveError> {
+fn excluded_by(listing: &Listing<'_>, relative: &[u8]) -> Result<Option<String>, ResolveNameError> {
     let exclusions = listing.exclusions()?;
     let mut tested = relative;
     loop {
@@ -661,7 +670,7 @@ fn is_excluded_dir(
     relative: &[u8],
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<bool, ResolveError> {
+) -> Result<bool, ResolveNameError> {
     let name = relative
         .rsplit(|&byte| byte == b'/')
         .next()
@@ -757,6 +766,7 @@ mod tests {
     use super::*;
     use crate::exclusion::Exclusions;
     use crate::git::Git;
+    use crate::walk::PatternSource;
 
     /// Returns what [`true_case`] makes of `typed` below a root that holds
     /// the folders `folders`.
@@ -768,7 +778,11 @@ mod tests {
         }
         let exclusions = Exclusions::new(Vec::new());
         let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let mut listing = Listing::new(temp.path().to_path_buf(), Ok(&exclusions), &git);
+        let mut listing = Listing::new(
+            temp.path().to_path_buf(),
+            PatternSource::Patterns(&exclusions),
+            &git,
+        );
         let cased = true_case(&mut listing, typed.as_bytes(), Context::new(&RUNNING))?;
         Ok(String::from_utf8(cased)?)
     }

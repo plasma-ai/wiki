@@ -23,6 +23,6 @@ pub mod walk;
 pub use crate::context::Context;
 pub use crate::context::Interrupted;
 pub use crate::path_error::PathError;
+pub use crate::relative::InvalidRelativePathError;
 pub use crate::relative::RelativePath;
-pub use crate::relative::RelativePathError;
 pub use crate::run::Run;

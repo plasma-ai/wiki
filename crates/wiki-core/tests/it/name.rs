@@ -24,9 +24,10 @@ use wiki_core::Run;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::git::Git;
 use wiki_core::name;
-use wiki_core::name::ResolveError;
+use wiki_core::name::ResolveNameError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
 
 use crate::support::TestResult;
 
@@ -64,14 +65,10 @@ impl Sandbox {
 
     /// Resolves `typed` as `read` does, under the wiki's own settings, and
     /// returns the file below the root or the error's text.
-    fn resolve_path(&self, typed: &str, context: Context<'_>) -> Result<String, ResolveError> {
+    fn resolve_path(&self, typed: &str, context: Context<'_>) -> Result<String, ResolveNameError> {
         let settings = Settings::new(self.root.clone(), Vec::new());
         let git = git();
-        let mut listing = Listing::new(
-            self.root.clone(),
-            settings.exclude().map(|policy| &policy.exclusions),
-            &git,
-        );
+        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
         let Run { result, .. } = name::resolve_path(&mut listing, typed, context);
         result.map(|path| {
             name::relpath(&self.root, &path)
@@ -85,14 +82,10 @@ impl Sandbox {
         &self,
         typed: &str,
         context: Context<'_>,
-    ) -> Result<RelativePath, ResolveError> {
+    ) -> Result<RelativePath, ResolveNameError> {
         let settings = Settings::new(self.root.clone(), Vec::new());
         let git = git();
-        let mut listing = Listing::new(
-            self.root.clone(),
-            settings.exclude().map(|policy| &policy.exclusions),
-            &git,
-        );
+        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
         name::resolve_folder(&mut listing, typed, context).result
     }
 }
@@ -185,11 +178,11 @@ fn a_run_asked_to_stop_ends_the_resolution() -> TestResult {
     let stopped = Context::new(&STOPPED);
     assert!(matches!(
         sandbox.resolve_path("missing", stopped),
-        Err(ResolveError::Interrupted(_))
+        Err(ResolveNameError::Interrupted(_))
     ));
     assert!(matches!(
         sandbox.resolve_folder("a", stopped),
-        Err(ResolveError::Interrupted(_))
+        Err(ResolveNameError::Interrupted(_))
     ));
     Ok(())
 }
@@ -232,7 +225,11 @@ fn a_walk_that_reaches_a_declared_wiki_is_refused() -> TestResult {
     ])?;
     let exclusions = Exclusions::new(Vec::new());
     let git = git();
-    let mut listing = Listing::new(sandbox.root.clone(), Ok(&exclusions), &git);
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Patterns(&exclusions),
+        &git,
+    );
     let tree = listing.walk(&RelativePath::root(), running()).result?;
     assert_eq!(
         name::refuse_enclosed_wiki(&sandbox.root, &tree).map_err(|error| error.to_string()),
