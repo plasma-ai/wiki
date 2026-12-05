@@ -781,12 +781,14 @@ def _pass(
     # run the command under the call's own environment
     env = {**call.env, **runner.env}
     env.pop(side.TRACE, None)
+    roots = [call.base / name for name in sorted(known)]
     outcome = side.run(
-        runner,
-        call.argv,
+        side=runner,
+        args=call.argv,
         cwd=pathlib.Path(call.cwd),
         env=env,
         notice=True if notice is None else notice,
+        roots=roots,
     )
     after = manifest.scan(call.base, previous=before)
     views = {}

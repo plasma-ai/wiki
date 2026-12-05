@@ -2143,7 +2143,7 @@ def zone(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
     drawn = generator.random()
     if drawn < 0.25:
         return None
-    key = generator.choice(_zone_keys())
+    key = generator.choice(zone_keys())
     if drawn < 0.8:
         return key
     if drawn < 0.9:
@@ -4755,7 +4755,7 @@ def _instant(year: int, month: int, day: int, hour: int, minute: int) -> int:
 
 
 @functools.cache
-def _zone_keys() -> tuple[str, ...]:
+def zone_keys() -> tuple[str, ...]:
     """Return the keys of the zones of the IANA database, as the committed list names them."""
     return tuple(_ZONES.read_text(encoding='utf-8').splitlines())
 

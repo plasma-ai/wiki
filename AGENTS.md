@@ -1180,12 +1180,14 @@ the names of its two cache files (`Side.caches`, v1's unless stated), and the
 cache rule reads each side in its own: the side that builds the Rust engine
 (`parity/binary.py`) takes the engine's names in the change that first writes a
 cache, and a command that writes a cache file of another side is a difference.
-The harness treats a side as a black box, so it imports nothing from `wiki` and
-nothing from `tests/`: its own tests run v1 as a side. Corpus paths come only
-from the TOML file a run names: nothing committed names a wiki the harness ran
-on, its paths, its sizes or its text, and result files stay outside the
-repository. The harness snapshots a checkout and runs only in clones, in a new
-work folder outside any wiki.
+On stderr a side's own file names read as v1's only in a whole path below the
+cache folder of a wiki the command ran on (`cache.printed`, which `side.run`
+applies), so any other path or name still differs. The harness treats a side as
+a black box, so it imports nothing from `wiki` and nothing from `tests/`: its
+own tests run v1 as a side. Corpus paths come only from the TOML file a run
+names: nothing committed names a wiki the harness ran on, its paths, its sizes
+or its text, and result files stay outside the repository. The harness snapshots
+a checkout and runs only in clones, in a new work folder outside any wiki.
 
 The oracle is v1 at the commit `parity/oracle.toml` names, the merge base of
 this branch and `dev`. `python -m parity oracle ensure` builds its checkout, a

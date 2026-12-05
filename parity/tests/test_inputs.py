@@ -614,7 +614,7 @@ def test_zones_meet_keys_that_hold_no_zone() -> None:
     """
     generator = random.Random('0/f')
     drawn = {inputs.zone(generator, ()) for _ in range(_DRAWS)}
-    keys = set(inputs._zone_keys())
+    keys = set(inputs.zone_keys())
     cased = {key.lower() for key in keys} | {key.upper() for key in keys}
     assert None in drawn
     assert drawn & keys

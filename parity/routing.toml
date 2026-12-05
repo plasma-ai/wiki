@@ -80,7 +80,7 @@ tests = [
 ]
 to = "probe"
 target = "strftime"
-reason = "The test asks the engine's private lookup for the zone of every key of the host's database and of the tzdata package. No command answers that by itself. The probe writes stamps in the zone of each key of the host's database, where an engine that refused its file would differ. It reads no file of the tzdata package, so the slim files that package holds are no case of it."
+reason = "The test asks the engine's private lookup for the zone of every key of the host's database and of the tzdata package. No command answers that by itself. The probe writes stamps in zones drawn from the committed key list on the host's database, and in the zone of every key of that list on the zone files of the tzdata package, where an engine that refused a file or read it otherwise would differ."
 
 # a test leaves the clock running for a command
 [[route]]

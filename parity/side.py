@@ -9,8 +9,9 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
+from . import cache
 from .cache import Names
 
 __all__ = []
@@ -81,7 +82,9 @@ class Outcome:
 
     Attributes:
         stdout: The bytes written to stdout.
-        stderr: The bytes written to stderr, without the notice line.
+        stderr: The bytes written to stderr, without the notice line, and
+            with each cache file of the side named as v1 names it where it
+            is printed below the cache folder of a wiki the command ran on.
         code: The exit code.
         notice: Whether the side kept the notice rule: stderr opened with
             the notice on a command that reads the clock, and without it
@@ -144,6 +147,7 @@ def run(
     cwd: pathlib.Path,
     env: Mapping[str, str],
     notice: bool = True,
+    roots: Iterable[pathlib.Path] = (),
 ) -> Outcome:
     """Run one wiki command on ``side`` and capture it.
 
@@ -154,11 +158,14 @@ def run(
         env: Full environment, from :func:`environment`.
         notice: Whether the command reads the clock, so that a side which
             prints the notice prints it here.
+        roots: The roots of the wikis the command runs on, below whose
+            cache folders stderr names the side's cache files as v1 names
+            them (:func:`parity.cache.printed`).
 
     Returns:
         The streams and the exit code, with the notice line removed from
-        the head of stderr where the side owes it, and whether the side
-        proved its identity.
+        the head of stderr where the side owes it and the side's cache
+        files named as v1's, and whether the side proved its identity.
 
     """
     identity = True
@@ -176,6 +183,7 @@ def run(
         kept = stderr.startswith(NOTICE) == notice
         if kept and notice:
             stderr = stderr[len(NOTICE) :]
+    stderr = cache.printed(stderr, side.caches, roots)
     return Outcome(
         stdout=result.stdout,
         stderr=stderr,
