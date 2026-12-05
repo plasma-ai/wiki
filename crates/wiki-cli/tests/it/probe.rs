@@ -378,6 +378,8 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
         r#"{"name": "PINNED_INSTANT", "args": {"text": "2026-01-02T03:04:05.5+05:30"}}"#,
         r#"{"name": "INTEGER", "args": {"text": "+007"}}"#,
         r#"{"name": "WORD", "args": {"text": " a\u00e9\tb"}}"#,
+        r#"{"name": "LINK_ROW_SHAPE", "args": {"text": "[[a|\u00e9]]: c"}}"#,
+        r#"{"name": "CATEGORY_LABEL", "args": {"text": "[st\u00e9] db/"}}"#,
         r#"{"name": "_key_pattern", "args": {"key": "a.b"}}"#,
         r#"{"name": "keyed_value", "args": {"text": "&x \"q\": v", "key": null}}"#,
         r#"{"name": "keyed_value", "args": {"text": "a.b: v", "key": "a.b"}}"#,
@@ -397,6 +399,8 @@ fn a_pattern_answers_the_operations_v1_calls_and_a_built_one_its_text() -> TestR
     {"returned":{"fullmatch":[[[0,27]],[]]}}
     {"returned":{"fullmatch":[[[0,4],[0,1],[3,4]],[]]}}
     {"returned":{"finditer":[[[[1,3]],[]],[[[4,5]],[]]]}}
+    {"returned":{"match":[[[0,10]],[]]}}
+    {"returned":{"match":[[[0,9],[1,4],[6,9]],[]]}}
     {"returned":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b)[ \\t]*:(?=[ \\t]|$)"}
     {"returned":{"match":[[[0,8]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"[^\"]*\"|\\'[^\\']*\\'|[\\w.-]+)[ \\t]*:(?:[^\\S\\n]+|$)"}}
     {"returned":{"match":[[[0,5]],[]],"pattern":"^(?:[&!]\\S*[ \\t]+)*(?:\"a\\.b\"|\\'a\\.b\\'|a\\.b|\"(?:[^\"\\\\]|\\\\.)*\"|\\'(?:[^\\']|\\'\\')*\\')[ \\t]*:(?:[^\\S\\n]+|$)"}}

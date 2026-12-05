@@ -52,6 +52,13 @@ pub enum WriteAtomicError {
 /// fails, and where `context` asks the run to stop before the file is
 /// replaced, the temporary file is removed and the file is left as it was.
 ///
+/// Nothing is synced to the disk, as v1 syncs nothing: a process that dies
+/// at any step leaves the old file or the new one, but a system that stops
+/// before the disk holds the new bytes, as at a power loss, can leave the
+/// file empty or cut short, for its reader to take as damaged. A file that
+/// is a link is replaced by a plain file, which takes the mode of the file
+/// the link led to, as v1 replaces it.
+///
 /// # Errors
 ///
 /// Returns [`WriteAtomicError::Os`] where a step fails, and

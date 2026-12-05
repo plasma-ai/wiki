@@ -82,23 +82,13 @@ pub enum CountsError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for CountsError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
 /// What the cache file held when the run read it: each entry by its key,
 /// as Python's `json.loads` reads the file, and nothing for a file that is
 /// gone, cannot be read or holds no JSON object.
 #[derive(Debug, Default)]
 pub struct Cache {
-    /// The entries, each key once, in the file's order.
+    /// The entries by key, the last where the file holds a key twice, as
+    /// Python's reader keeps it.
     entries: HashMap<String, Value>,
 }
 
@@ -186,7 +176,8 @@ pub fn load_counts(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Count
 ///
 /// Returns [`CountsError::Cache`] where the file holds an integer of more
 /// digits than Python reads; any other file that does not read as JSON
-/// holds no entry.
+/// holds no entry, and so does one nested past the reader's depth or with
+/// a lone surrogate, which v1 reads (D15).
 pub fn read_cache(root: &Path) -> Result<Cache, CountsError> {
     let Ok(bytes) = fs::read(root.join(CACHE).join(COUNTS)) else {
         return Ok(Cache::default());
@@ -317,7 +308,10 @@ pub fn count(
             return Ok(Recount::Fresh(words));
         }
         match read::read_text(root, &file.path) {
-            Ok(text) => Ok(Recount::Counted(wiki_format::body_words(&text) as u64)),
+            Ok(text) => Ok(Recount::Counted(
+                u64::try_from(wiki_format::body_words(&text))
+                    .expect("a count of words should fit 64 bits"),
+            )),
             Err(ReadError::Decode { .. }) => Ok(Recount::Counted(0)),
             Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
                 Ok(Recount::Gone)
@@ -425,8 +419,10 @@ impl Cache {
     /// Python compares a number of JSON with one of the file system, and
     /// whose `words` is an integer that is no `bool`.
     ///
-    /// A count no `u64` holds, which only a cache written by hand holds, is
-    /// stale and counted again.
+    /// A count below 0 or past the file's size in bytes is stale and
+    /// counted again (D15): a word takes a byte at least, so only a cache
+    /// written by hand holds one, and the sums of the counts stay below the
+    /// size of the tree.
     fn fresh(&self, file: &Surveyed) -> Option<u64> {
         let Some(Value::Dict(fields)) = self.entries.get(&file.key) else {
             return None;
@@ -443,7 +439,7 @@ impl Cache {
             Some(Value::Int(words)) => words.as_str().parse().ok(),
             _ => None,
         };
-        words.filter(|_| same_mtime && same_size)
+        words.filter(|&words| same_mtime && same_size && (words <= file.size))
     }
 }
 

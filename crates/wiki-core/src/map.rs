@@ -72,8 +72,8 @@ const PARENT: &str = "..";
 const PLACEHOLDER: &str = "...";
 
 /// How deep the two passes go into the tree before they stop, as Python
-/// stops v1's recursion: only rows that lead back to a folder above them
-/// reach it.
+/// stops v1's recursion a few levels sooner (D14): only rows that lead back
+/// to a folder above them reach it.
 const RECURSION_LIMIT: usize = 1_000;
 
 /// What `map` shows and how, as v1's `map` takes it.
@@ -290,31 +290,19 @@ pub struct Indexes {
 struct Indexed {
     /// Whether its index is a file.
     index_file: bool,
-    /// Its listing, where its index is a file.
-    listing: Listed,
+    /// The failure of its listing, where its index is a file and the
+    /// listing failed.
+    failed_listing: Option<WalkError>,
     /// Its index, where it is a file and was read: `None` where it is gone.
     index: Result<Option<Arc<Parsed>>, ReadError>,
-}
-
-/// What the listing of a folder found, as a pass asks it.
-#[derive(Debug)]
-enum Listed {
-    /// Nothing: the folder's index is no file, so v1 never lists it.
-    Unlisted,
-    /// Nothing: the folder is gone.
-    Gone,
-    /// Whether it holds a folder or a file that a row would link.
-    Holds(bool),
-    /// The error of the listing.
-    Failed(WalkError),
 }
 
 /// An index as the rows of the tree read it.
 #[derive(Debug)]
 struct Parsed {
-    /// Whether a line of it, less the white space after it, is the
-    /// delimiter.
-    delimited: bool,
+    /// Whether it lacks its delimiter where its folder holds an entry a row
+    /// would link, as [`marker::index_missing_marker`] judges it.
+    markerless: bool,
     /// Its rows, less its parent's, each with what the file system answers
     /// for it.
     rows: Vec<Row>,
@@ -417,8 +405,50 @@ impl Indexes {
         Ok(())
     }
 
-    /// Reads each of `folders`, and pushes each notice of their listings
-    /// onto `notices`.
+    /// Returns whether the index of each of `folders` below the root of
+    /// `listing` is a file: the first step of a read of them, which a
+    /// folder whose index is no file ends, as v1 lists a folder only once
+    /// it has an index to read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Interrupted`] where `context` asks the run to stop.
+    pub fn probe(
+        listing: &Listing<'_>,
+        folders: &[String],
+        context: Context<'_>,
+    ) -> Result<Vec<bool>, Interrupted> {
+        let root = listing.root();
+        parallel::map(folders, context, |folder| {
+            Ok::<_, Interrupted>(is_file(&root.join(index_of(folder))))
+        })
+    }
+
+    /// Reads each of `folders` whose index `probed` found a file, as the
+    /// step of a read after [`Indexes::probe`]: each folder is listed in
+    /// turn, and the indexes read and their rows asked about in parallel.
+    /// The two steps stand apart so a test can change the tree between
+    /// them, as v1's tests do.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Interrupted`] where `context` asks the run to stop. The
+    /// notices of the listings stay in the [`Run`].
+    pub fn read_probed(
+        &mut self,
+        listing: &mut Listing<'_>,
+        folders: &[String],
+        probed: &[bool],
+        context: Context<'_>,
+    ) -> Run<(), Interrupted> {
+        let mut notices = Vec::new();
+        let result = self.list_and_parse(listing, folders, probed, context, &mut notices);
+        Run { result, notices }
+    }
+
+    /// Reads each of `folders` as [`Indexes::probe`] and then
+    /// [`Indexes::read_probed`] do, and pushes each notice of their
+    /// listings onto `notices`.
     fn read(
         &mut self,
         listing: &mut Listing<'_>,
@@ -426,12 +456,23 @@ impl Indexes {
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<(), Interrupted> {
+        let probed = Self::probe(listing, folders, context)?;
+        self.list_and_parse(listing, folders, &probed, context, notices)
+    }
+
+    /// Reads each of `folders` as [`Indexes::read_probed`] does, and pushes
+    /// each notice of their listings onto `notices`.
+    fn list_and_parse(
+        &mut self,
+        listing: &mut Listing<'_>,
+        folders: &[String],
+        probed: &[bool],
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<(), Interrupted> {
         let root = listing.root().to_path_buf();
-        let probed = parallel::map(folders, context, |folder| {
-            Ok::<_, Interrupted>(is_file(&root.join(index_of(folder))))
-        })?;
         let mut listed = Vec::with_capacity(folders.len());
-        for (folder, &index_file) in folders.iter().zip(&probed) {
+        for (folder, &index_file) in folders.iter().zip(probed) {
             if !index_file {
                 listed.push(None);
                 continue;
@@ -450,7 +491,7 @@ impl Indexes {
         }
         let items: Vec<(&String, bool, Option<&Folder>)> = folders
             .iter()
-            .zip(&probed)
+            .zip(probed)
             .zip(&listed)
             .map(|((folder, &index_file), listed)| {
                 let entries = listed
@@ -465,22 +506,14 @@ impl Indexes {
             }
             Ok(parse(&root, folder, entries).map(|parsed| parsed.map(Arc::new)))
         })?;
-        for (((folder, index_file), listed), index) in
+        for (((folder, &index_file), listed), index) in
             folders.iter().zip(probed).zip(listed).zip(parsed)
         {
-            let listing = match listed {
-                None => Listed::Unlisted,
-                Some(Ok(None)) => Listed::Gone,
-                Some(Ok(Some(entries))) => {
-                    Listed::Holds(!(entries.folders.is_empty() && entries.files.is_empty()))
-                }
-                Some(Err(error)) => Listed::Failed(error),
-            };
             self.folders.insert(
                 folder.clone(),
                 Indexed {
                     index_file,
-                    listing,
+                    failed_listing: listed.and_then(Result::err),
                     index,
                 },
             );
@@ -721,25 +754,21 @@ impl Pass<'_, '_> {
     /// and returns whether it does.
     ///
     /// The folder is listed before its index is read, so the listing's
-    /// failure is met first.
+    /// failure is met first. A failed read of an index whose folder holds
+    /// nothing to link, which v1 meets only in the render, is met here: the
+    /// render reads the same folder straight after.
     fn warn_markerless(&mut self, folder: &str) -> Result<bool, MapError> {
         let indexed = self.indexed(folder)?;
         if !indexed.index_file {
             return Ok(false);
         }
-        match &indexed.listing {
-            Listed::Holds(true) => {}
-            Listed::Unlisted | Listed::Gone | Listed::Holds(false) => return Ok(false),
-            Listed::Failed(_) => {
-                if let Listed::Failed(error) = mem::replace(&mut indexed.listing, Listed::Gone) {
-                    return Err(error.into());
-                }
-            }
+        if let Some(error) = indexed.failed_listing.take() {
+            return Err(error.into());
         }
         let missing = match mem::replace(&mut indexed.index, Ok(None)) {
             Err(error) => return Err(MapError::Read(error)),
             Ok(index) => {
-                let missing = index.as_ref().is_some_and(|parsed| !parsed.delimited);
+                let missing = index.as_ref().is_some_and(|parsed| parsed.markerless);
                 indexed.index = Ok(index);
                 missing
             }
@@ -768,9 +797,7 @@ impl Pass<'_, '_> {
                 parsed
             }
         };
-        if matches!(indexed.listing, Listed::Failed(_))
-            && let Listed::Failed(error) = mem::replace(&mut indexed.listing, Listed::Gone)
-        {
+        if let Some(error) = indexed.failed_listing.take() {
             return Err(error.into());
         }
         Ok(Some(parsed))
@@ -820,9 +847,7 @@ fn parse(root: &Path, folder: &str, entries: Option<&Folder>) -> Result<Option<P
     let Some(text) = read::current_text(root, &index, None)? else {
         return Ok(None);
     };
-    let delimited = text
-        .split('\n')
-        .any(|line| text::rstrip(line) == marker::DELIMITER);
+    let markerless = entries.is_some_and(|entries| marker::index_missing_marker(&text, entries));
     let parsed = wiki_format::parse_index(&text, marker::DELIMITER);
     let expected = expected_targets(root, folder, entries);
     let rows = parsed
@@ -831,7 +856,7 @@ fn parse(root: &Path, folder: &str, entries: Option<&Folder>) -> Result<Option<P
         .filter(|link| link.label != PARENT)
         .map(|link| row(root, link, &expected))
         .collect();
-    Ok(Some(Parsed { delimited, rows }))
+    Ok(Some(Parsed { markerless, rows }))
 }
 
 /// Returns the targets the rows of the folder `folder` below `root` are to

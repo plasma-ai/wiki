@@ -1,5 +1,6 @@
-//! The checks of an index's delimiter, the `***` line below its rows, as
-//! v1's `_index_missing_marker` and `_index_mangled_marker` make them.
+//! The check of an index's delimiter, the `***` line below its rows, as
+//! v1's `_index_missing_marker` makes it, and the shape of a link row that
+//! v1's check of a rewritten delimiter reads.
 //!
 //! An index without its delimiter still reads, since the reader of an index
 //! reclaims the run of rows that opens its body, so `map` and `lint` say
@@ -7,7 +8,6 @@
 
 use std::sync::LazyLock;
 
-use wiki_format::patterns;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
@@ -38,54 +38,4 @@ pub fn index_missing_marker(text: &str, folder: &Folder) -> bool {
         return false;
     }
     !text.split('\n').any(|line| text::rstrip(line) == DELIMITER)
-}
-
-/// Returns whether a thematic break stands where the delimiter of the index
-/// `text` belongs, as v1's `_index_mangled_marker` decides: a formatter
-/// rewrites `***` as `---` or `___`, so such a line straight after the run
-/// of rows that opens the body, or after its heading where it has no rows,
-/// is a delimiter a formatter damaged and not one a hand deleted.
-///
-/// It is asked only of an index that lacks its delimiter. A frontmatter
-/// block that never closes leaves its own `---` first, which is a cut
-/// index and no rewritten delimiter.
-pub fn index_mangled_marker(text: &str) -> bool {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let line_number =
-        wiki_format::extract_frontmatter(&lines).map_or(0, |(_, line_number)| line_number);
-    let opener = lines
-        .iter()
-        .find(|line| !text::strip(line).is_empty())
-        .copied()
-        .unwrap_or_default();
-    if (line_number == 0) && (text::strip(text::lstrip_chars(opener, "\u{feff}")) == "---") {
-        return false;
-    }
-    // Walk past the heading and the run of rows, with a formatter's escapes
-    // undone and a line straight below a row read as its description, to
-    // the line that stands where the delimiter belongs.
-    let mut in_run = false;
-    let mut gap = true;
-    for line in &lines[line_number..] {
-        let stripped = text::strip(line);
-        if stripped.is_empty() || patterns::H1_LINE.match_start(stripped).is_some() {
-            gap = true;
-            continue;
-        }
-        let candidate =
-            patterns::FORMATTER_ESCAPE.sub_with(stripped, |escape| &escape.as_str()[1..]);
-        if LINK_ROW_SHAPE.match_start(&candidate).is_some() {
-            in_run = true;
-            gap = false;
-            continue;
-        }
-        if patterns::THEMATIC_BREAK.fullmatch(stripped).is_some() {
-            return true;
-        }
-        if in_run && !gap {
-            continue;
-        }
-        return false;
-    }
-    false
 }

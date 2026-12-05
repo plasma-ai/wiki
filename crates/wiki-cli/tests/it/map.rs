@@ -62,6 +62,37 @@ fn map_prints_the_tree_its_notices_and_why_it_is_empty() -> TestResult {
     Ok(())
 }
 
+/// Checks that a limit of a description and the Markdown filter given on
+/// the command line reach the tree, and that a run that fails prints v1's
+/// line and exits 2.
+#[test]
+fn the_options_reach_the_tree_and_a_failure_is_printed() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(
+        &sandbox,
+        "[[core/_index|core/]]: The core section.\n\n",
+        &[("core/_index.md", CORE), ("core/design.md", DESIGN)],
+    )?;
+    let path = root.display().to_string();
+    let map = |args: &[&str]| {
+        let mut argv = vec!["map", "--path", &path];
+        argv.extend(args);
+        sandbox.run(&argv)
+    };
+    assert_snapshot!(map(&["--desc-limit", "12", "--markdown"])?, @"
+    core/ (7/12): The core ...
+      design (5): A design ...
+    ------- stderr -------
+    core/_index.md is missing its *** delimiter; run `wiki update`
+    ");
+    assert_snapshot!(map(&["nope"])?, @"
+    ------- stderr -------
+    Error: Wiki folder not found: 'nope'
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
 /// Checks that the options are checked in v1's order, before the wiki is
 /// found: an empty `--path`, then the depth, then the limit of a
 /// description.

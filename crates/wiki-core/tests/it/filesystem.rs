@@ -60,6 +60,27 @@ fn write_atomic_preserves_mode() -> TestResult {
     Ok(())
 }
 
+/// Checks that a write to a link replaces the link with a plain file, which
+/// takes the mode of the file the link led to and leaves that file as it
+/// was, as v1's `os.replace` replaces a link.
+#[test]
+fn a_write_to_a_link_replaces_the_link_with_a_plain_file() -> TestResult {
+    let folder = TempDir::new()?;
+    let led = folder.path().join("led.md");
+    let target = folder.path().join("page.md");
+    let context = Context::new(&RUNNING);
+    filesystem::write_atomic(&led, b"led\n", context)?;
+    fs::set_permissions(&led, fs::Permissions::from_mode(0o640))?;
+    symlink("led.md", &target)?;
+
+    filesystem::write_atomic(&target, b"updated\n", context)?;
+    assert!(fs::symlink_metadata(&target)?.is_file());
+    assert_eq!(fs::read(&target)?, b"updated\n");
+    assert_eq!(mode(&target)?, 0o640);
+    assert_eq!(fs::read(&led)?, b"led\n");
+    Ok(())
+}
+
 /// Checks that a write that fails leaves the file as it was and no
 /// temporary file, as v1's `test_write_atomic_failure_discards_temp` and
 /// `test_write_atomic_unencodable_discards_temp` hold: one whose rename

@@ -1,8 +1,10 @@
-//! Tests for `map` and the counts it reads that the parity harness does not
-//! hold: v1's tests that change the tree in the middle of a run, under v1's
-//! names less `test_`, through the stages a run is made of; a write of the counts that
-//! fails or is asked to stop; the freshness of an entry as Python compares
-//! its numbers; and rows that lead back above themselves.
+//! Tests for `map` and the counts it reads: v1's tests that change the tree
+//! in the middle of a run, under v1's names less `test_`, through the stages
+//! a run is made of; the filters, the cut of a description and the failures
+//! a run meets, each with v1's answer on the same tree; a write of the
+//! counts that fails or is asked to stop; which entries of the cache are
+//! fresh, as Python compares their numbers; what a survey passes by; and
+//! rows that lead back above themselves.
 
 use std::env;
 use std::ffi::OsString;
@@ -10,6 +12,7 @@ use std::fs;
 use std::fs::File;
 use std::fs::FileTimes;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -18,12 +21,16 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::Context;
+use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::counts;
 use wiki_core::counts::Counts;
+use wiki_core::counts::CountsError;
 use wiki_core::git::Git;
 use wiki_core::map;
+use wiki_core::map::DescLimit;
 use wiki_core::map::Indexes;
 use wiki_core::map::MapError;
 use wiki_core::map::MapOptions;
@@ -42,6 +49,28 @@ static STOPPED: AtomicBool = AtomicBool::new(true);
 
 /// The stack of the thread that follows rows to the recursion limit.
 const DEEP_STACK: usize = 64 << 20;
+
+/// The mtime of a page whose cache entry a test writes: a whole second.
+const MTIME: u64 = 1_700_000_000;
+
+/// The levels of arrays a damaged cache nests, past the depth either
+/// reader reads.
+const NESTING: usize = 100_000;
+
+/// The root index of the wiki of the filters: a folder with a category, a
+/// folder with none, a folder with no index, a broken row and a page.
+const FILTERED_ROOT: &str = "---\nname: w\n---\n\n# w\n\n[[core/_index|[store] core/]]: The core section.\n\n[[notes/_index|notes/]]: The notes section.\n\n[[loose/_index|loose/]]: Loose files.\n\n[[gone|[docs] gone]]: A page that is gone.\n\n[[readme|[docs] readme]]: Read me first.\n\n***\n";
+
+/// The index of `core` in the wiki of the filters: a page, and a file that
+/// is no page, with a category.
+const FILTERED_CORE: &str = "---\nname: core\n---\n\n# core\n\n[[_index|..]]\n\n[[core/design|design]]: The design page.\n\n[[core/data.csv|[store] data.csv]]: The data.\n\n***\n";
+
+/// The index of `notes` in the wiki of the filters: a page with a category,
+/// one with none, and a folder whose page has another category.
+const FILTERED_NOTES: &str = "---\nname: notes\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/alpha|[store] alpha]]: The alpha page.\n\n[[notes/beta|beta]]: The beta page.\n\n[[notes/deep/_index|deep/]]: The deep section.\n\n***\n";
+
+/// The index of `notes/deep` in the wiki of the filters.
+const FILTERED_DEEP: &str = "---\nname: deep\n---\n\n# deep\n\n[[notes/_index|..]]\n\n[[notes/deep/gamma|[docs] gamma]]: The gamma page.\n\n***\n";
 
 /// A temporary folder that holds a test's wiki at `w`.
 struct Sandbox {
@@ -96,6 +125,23 @@ impl Sandbox {
         })
     }
 
+    /// Makes a sandbox whose wiki holds `files`, each a path below the root
+    /// and its text, and no other file but its settings.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fn with_files(files: &[(&str, &str)]) -> TestResult<Self> {
+        let sandbox = Self::new(&[])?;
+        fs::remove_file(sandbox.path("_index.md"))?;
+        for (name, text) in files {
+            let path = sandbox.path(name);
+            fs::create_dir_all(path.parent().unwrap_or(&sandbox.root))?;
+            fs::write(path, text)?;
+        }
+        Ok(sandbox)
+    }
+
     /// Returns the path of `relative` below the root.
     fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
@@ -103,13 +149,33 @@ impl Sandbox {
 
     /// Maps the wiki whole under `options`.
     fn map(&self, options: &MapOptions, context: Context<'_>) -> Run<map::Map, MapError> {
+        self.map_scope("", options, context)
+    }
+
+    /// Maps the folder the name `scope` names under `options`.
+    fn map_scope(
+        &self,
+        scope: &str,
+        options: &MapOptions,
+        context: Context<'_>,
+    ) -> Run<map::Map, MapError> {
         let settings = Settings::new(self.root.clone(), Vec::new());
         let mut listing = Listing::new(
             self.root.clone(),
             PatternSource::Settings(&settings),
             &self.git,
         );
-        map::map(&mut listing, &settings, "", options, context)
+        map::map(&mut listing, &settings, scope, options, context)
+    }
+
+    /// Returns a listing of the wiki, which keeps each folder as it first
+    /// lists it.
+    fn listing<'s>(&'s self, settings: &'s Settings) -> Listing<'s> {
+        Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(settings),
+            &self.git,
+        )
     }
 
     /// Draws the tree from `indexes` under `options`, with `counts`, as the
@@ -248,16 +314,25 @@ fn map_survives_index_deleted_mid_render() -> TestResult {
     Ok(())
 }
 
-/// Checks that a folder deleted after its parent's rows judged it indexed
-/// and before its own listing has no delimiter to miss, and draws its row
-/// with no lines below it, as v1's
-/// `test_map_survives_folder_deleted_mid_probe` holds.
+/// Checks that a folder deleted after the probe that finds its index and
+/// before its own listing has no delimiter to miss, and draws its row with
+/// no lines below it, as v1's `test_map_survives_folder_deleted_mid_probe`
+/// holds.
 #[test]
 fn map_survives_folder_deleted_mid_probe() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
     let mut indexes = Indexes::new();
     sandbox.gather_root(&mut indexes)?;
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let mut listing = sandbox.listing(&settings);
+    let context = Context::new(&RUNNING);
+    let doomed = ["doomed".to_owned()];
+    let probed = Indexes::probe(&listing, &doomed, context)?;
+    assert_eq!(probed, [true]);
     fs::remove_dir_all(sandbox.path("doomed"))?;
+    indexes
+        .read_probed(&mut listing, &doomed, &probed, context)
+        .result?;
 
     let options = MapOptions {
         words: false,
@@ -273,9 +348,9 @@ fn map_survives_folder_deleted_mid_probe() -> TestResult {
 }
 
 /// Checks that a write of the counts that fails, where the cache's file is
-/// a folder that holds a file, or that the run is asked to stop, leaves no
-/// temporary file and the cache as it was; and that the tree of a failed
-/// write still shows the counts.
+/// a folder that holds a file or the cache's folder is a file, or that the
+/// run is asked to stop, leaves no temporary file and the cache as it was;
+/// and that the tree of a failed write still shows the counts.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -291,8 +366,13 @@ fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult
     assert!(mapped.text.contains("design (6)"), "{}", mapped.text);
     assert_eq!(sandbox.cached()?, [".gitignore", counts::COUNTS]);
     assert!(blocked.join("kept").exists());
-
     fs::remove_dir_all(sandbox.path(counts::CACHE))?;
+    fs::write(sandbox.path(counts::CACHE), "kept\n")?;
+    let mapped = sandbox.map(&plain(), Context::new(&RUNNING)).result?;
+    assert!(mapped.text.contains("design (6)"), "{}", mapped.text);
+    assert_eq!(fs::read(sandbox.path(counts::CACHE))?, b"kept\n");
+
+    fs::remove_file(sandbox.path(counts::CACHE))?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
     let mut listing = Listing::new(
         sandbox.root.clone(),
@@ -310,7 +390,7 @@ fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult
 }
 
 /// Checks that a run asked to stop ends with the interrupt and writes no
-/// cache.
+/// cache, and that a read of the indexes asked to stop ends with it too.
 #[test]
 fn a_run_asked_to_stop_ends_the_map() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
@@ -321,53 +401,82 @@ fn a_run_asked_to_stop_ends_the_map() -> TestResult {
         "{mapped:?}"
     );
     assert!(!sandbox.path(counts::CACHE).exists());
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let read = Indexes::new()
+        .read_probed(
+            &mut sandbox.listing(&settings),
+            &[String::new()],
+            &[true],
+            Context::new(&STOPPED),
+        )
+        .result;
+    assert!(read.is_err());
     Ok(())
 }
 
-/// Checks that an entry of the cache is fresh where its numbers equal the
-/// file's as Python compares them, an integer mtime and a float size among
-/// them, and stale where its count is a `bool` or past any count, and that
-/// the cache is written again only where an entry changed.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
-fn an_entry_is_fresh_where_python_finds_its_numbers_equal() -> TestResult {
+/// Checks which entries of the cache are fresh, as Python compares their
+/// numbers with the file's: an integer mtime and a float size among them,
+/// and a count as large as the file. A `bool` or a value of another type,
+/// a size with a fraction, a count no file's body can hold, and a cache
+/// that is damaged are counted again with no failure: where v1 shows such
+/// a count, fails on such a cache or reads its other entries (D15).
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE.0, "words": 5}}"#, "5"; "an integer mtime and a float size")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME.0, "size": SIZE, "words": SIZE}}"#, "SIZE"; "a count as large as the file")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": true}}"#, "6"; "a count that is a bool")]
+#[test_case(r#"{"core/design.md": {"mtime": true, "size": SIZE, "words": 5}}"#, "6"; "an mtime that is a bool")]
+#[test_case(r#"{"core/design.md": {"mtime": "MTIME", "size": SIZE, "words": 5}}"#, "6"; "an mtime that is a string")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": true, "words": 5}}"#, "6"; "a size that is a bool")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": null, "words": 5}}"#, "6"; "a size that is null")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE.5, "words": 5}}"#, "6"; "a size with a fraction")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": -1}}"#, "6"; "a count below 0")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": PAST}}"#, "6"; "a count past the size of the file")]
+#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": 18446744073709551616}}"#, "6"; "a count past 64 bits")]
+#[test_case(r#"{"\ud800": 1, "core/design.md": {"mtime": MTIME, "size": SIZE, "words": 5}}"#, "6"; "a key with a lone surrogate")]
+#[test_case(r#"{"core/design.md": DEEP}"#, "6"; "a cache nested past the reader")]
+#[test_case("{", "6"; "a cache that is no JSON")]
+#[test_case("[]", "6"; "a cache that is no mapping")]
+#[test_case("{\"core/design.md\": <ff>}", "6"; "a cache that is not UTF-8")]
+fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
     let page = sandbox.path("core/design.md");
-    let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    File::options()
-        .write(true)
-        .open(&page)?
-        .set_times(FileTimes::new().set_modified(whole))?;
+    File::options().write(true).open(&page)?.set_times(
+        FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(MTIME)),
+    )?;
     let size = fs::metadata(&page)?.len();
-    let cache = sandbox.path(counts::CACHE).join(counts::COUNTS);
-    fs::create_dir_all(sandbox.path(counts::CACHE))?;
-    let counted = |words: &str| -> TestResult<Option<u64>> {
-        let entry = format!(
-            r#"{{"core/design.md": {{"mtime": 1700000000, "size": {size}.0, "words": {words}}}}}"#
-        );
-        fs::write(&cache, &entry)?;
-        let settings = Settings::new(sandbox.root.clone(), Vec::new());
-        let mut listing = Listing::new(
-            sandbox.root.clone(),
-            PatternSource::Settings(&settings),
-            &sandbox.git,
-        );
-        let counts = counts::load_counts(&mut listing, Context::new(&RUNNING)).result?;
-        Ok(counts.get("core/design.md").copied())
+    let filled = |text: &str| {
+        text.replace("MTIME", &MTIME.to_string())
+            .replace("PAST", &(size + 1).to_string())
+            .replace("SIZE", &size.to_string())
+            .replace("DEEP", &("[".repeat(NESTING) + &"]".repeat(NESTING)))
     };
+    // A NUL stands in for the byte that is not UTF-8 until the text is bytes.
+    let bytes: Vec<u8> = filled(cache)
+        .replace("<ff>", "\0")
+        .bytes()
+        .map(|byte| if byte == 0 { 0xff } else { byte })
+        .collect();
+    fs::create_dir_all(sandbox.path(counts::CACHE))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fs::write(sandbox.path(counts::CACHE).join(counts::COUNTS), bytes)?;
 
-    assert_eq!(counted("99")?, Some(99));
-    assert_eq!(counted("true")?, Some(6));
-    assert_eq!(counted("18446744073709551616")?, Some(6));
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let counts =
+        counts::load_counts(&mut sandbox.listing(&settings), Context::new(&RUNNING)).result?;
+    assert_eq!(
+        counts.get("core/design.md").copied(),
+        Some(filled(words).parse()?)
+    );
     Ok(())
 }
 
 /// Checks that rows that lead back to a folder above them stop the run as
-/// Python's recursion limit stops v1, and that a depth that keeps the tree
-/// short draws it.
+/// Python's recursion limit stops v1, in the render and in the category
+/// filter's pass, and that a depth that keeps the tree short draws it, a
+/// row that links the root with no words below it, as v1 shows it. The
+/// limit is not v1's (D14).
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -391,22 +500,36 @@ fn rows_that_lead_back_above_themselves_stop_at_the_recursion_limit() -> TestRes
 
     // NOTE: A test's thread has a smaller stack than the binary's main
     // thread, and an unoptimized build's frames are larger.
+    let filtered = MapOptions {
+        category: Some(Vec::new()),
+        ..options.clone()
+    };
     let mapped = thread::scope(|scope| {
         thread::Builder::new()
             .stack_size(DEEP_STACK)
             .spawn_scoped(scope, || {
-                sandbox.map(&options, Context::new(&RUNNING)).result
+                (
+                    sandbox.map(&options, Context::new(&RUNNING)).result,
+                    sandbox.map(&filtered, Context::new(&RUNNING)).result,
+                )
             })
             .map(|deep| deep.join())
     })?;
-    assert!(matches!(mapped, Ok(Err(MapError::Recursion))), "{mapped:?}");
+    assert!(
+        matches!(
+            mapped,
+            Ok((Err(MapError::Recursion), Err(MapError::Recursion)))
+        ),
+        "{mapped:?}"
+    );
     let short = MapOptions {
         depth: Some(1),
+        words: true,
         ..options
     };
     assert_eq!(
         sandbox.map(&short, Context::new(&RUNNING)).result?.text,
-        "core/: The core section.\n  design\n  up/"
+        "core/ (6/12): The core section.\n  design (6)\n  up/ (7/0)"
     );
     Ok(())
 }
@@ -462,4 +585,262 @@ fn a_cache_folder_that_cannot_be_written_still_shows_the_counts() -> TestResult 
     assert_eq!(fs::read(folder.join(counts::COUNTS))?, before);
     assert_eq!(sandbox.cached()?, [".gitignore", counts::COUNTS]);
     Ok(())
+}
+
+/// Checks the lines each filter keeps, as v1 draws them on the same tree: a
+/// category shows its rows, and each folder above a row it shows even past
+/// the depth; the empty list shows the rows with no category; the Markdown
+/// filter keeps the pages or the other files, and every folder; a folder
+/// with no index and a broken row show as such.
+#[test_case(None, None, None, "[store] core/: The core section.\n  design: The design page.\n  [store] data.csv: The data.\nnotes/: The notes section.\n  [store] alpha: The alpha page.\n  beta: The beta page.\n  deep/: The deep section.\n    [docs] gamma: The gamma page.\nloose/ (unindexed): Loose files.\n[docs] gone (broken): A page that is gone.\n[docs] readme: Read me first."; "no filter")]
+#[test_case(Some(&["store"]), None, None, "[store] core/: The core section.\n  [store] data.csv: The data.\nnotes/: The notes section.\n  [store] alpha: The alpha page."; "a category")]
+#[test_case(Some(&["docs"]), None, Some(0), "notes/: The notes section.\n[docs] gone (broken): A page that is gone.\n[docs] readme: Read me first."; "a category below the depth")]
+#[test_case(Some(&[]), None, None, "[store] core/: The core section.\n  design: The design page.\nnotes/: The notes section.\n  beta: The beta page.\n  deep/: The deep section.\nloose/ (unindexed): Loose files."; "no category")]
+#[test_case(Some(&["store"]), Some(true), None, "[store] core/: The core section.\nnotes/: The notes section.\n  [store] alpha: The alpha page."; "a category of pages")]
+#[test_case(Some(&["store"]), Some(false), None, "[store] core/: The core section.\n  [store] data.csv: The data."; "a category of other files")]
+#[test_case(None, Some(false), None, "[store] core/: The core section.\n  [store] data.csv: The data.\nnotes/: The notes section.\n  deep/: The deep section.\nloose/ (unindexed): Loose files.\n[docs] gone (broken): A page that is gone."; "other files")]
+fn a_filter_keeps_the_lines_v1_keeps(
+    category: Option<&[&str]>,
+    markdown: Option<bool>,
+    depth: Option<u64>,
+    expected: &str,
+) -> TestResult {
+    let sandbox = filtered_wiki()?;
+    let options = MapOptions {
+        depth,
+        category: category.map(|names| names.iter().map(OsString::from).collect()),
+        markdown,
+        words: false,
+        ..plain()
+    };
+
+    let Run { result, notices } = sandbox.map(&options, Context::new(&RUNNING));
+    assert_eq!(result?.text, expected);
+    assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that a scope whose folder has no index is one line that says so,
+/// as v1 draws it.
+#[test]
+fn a_scope_with_no_index_is_one_line_that_says_so() -> TestResult {
+    let sandbox = filtered_wiki()?;
+
+    let mapped = sandbox.map_scope("loose", &plain(), Context::new(&RUNNING));
+    assert_eq!(mapped.result?.text, "loose/ (unindexed)");
+    Ok(())
+}
+
+/// Checks that a description is cut as v1 cuts it, on one line with its
+/// white space runs as one space: to the limit with the mark of a cut where
+/// the limit leaves room for more than the mark, to the limit alone where
+/// it does not, and whole where it fits or there is no limit; and that the
+/// placeholder shows nothing.
+#[test_case(None, "core/: The core section.\n  design\n  notes: Notes that"; "the setting's limit")]
+#[test_case(Some(DescLimit::At(3)), "core/: The\n  design\n  notes: Not"; "no room for the mark")]
+#[test_case(Some(DescLimit::At(4)), "core/: T...\n  design\n  notes: N..."; "room for one character")]
+#[test_case(Some(DescLimit::At(12)), "core/: The core ...\n  design\n  notes: Notes that"; "a cut")]
+#[test_case(Some(DescLimit::At(17)), "core/: The core section.\n  design\n  notes: Notes that"; "a limit the description fits")]
+#[test_case(Some(DescLimit::Uncut), "core/: The core section.\n  design\n  notes: Notes that"; "no limit")]
+fn a_description_is_cut_as_v1_cuts_it(desc_limit: Option<DescLimit>, expected: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("core", &["design", "notes"])])?;
+    let rows = [
+        "[[_index|..]]".to_owned(),
+        "[[core/design|design]]: ...".to_owned(),
+        "[[core/notes|notes]]: Notes   that".to_owned(),
+    ];
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fs::write(sandbox.path("core/_index.md"), index("core", &rows))?;
+    let options = MapOptions {
+        desc_limit,
+        words: false,
+        ..plain()
+    };
+
+    assert_eq!(
+        sandbox.map(&options, Context::new(&RUNNING)).result?.text,
+        expected
+    );
+    Ok(())
+}
+
+/// Checks that a run fails where v1 fails, and with v1's failure, with the
+/// category filter's pass ahead of the render or not: a scope that names no
+/// folder; a folder that can be searched but not listed, met by the walk of
+/// the counts where the lines show words; an index that cannot be read,
+/// where its folder holds nothing to link too; a page that cannot be read
+/// for its count; and a cache that holds an integer of more digits than
+/// Python reads.
+#[test_case(Fault::NoScope, false, false, Failure::Scope; "a scope that names no folder")]
+#[test_case(Fault::Unlisted, false, false, Failure::Walk; "a folder that cannot be listed")]
+#[test_case(Fault::Unlisted, false, true, Failure::Walk; "a folder that cannot be listed, filtered")]
+#[test_case(Fault::Unlisted, true, false, Failure::CountsWalk; "a folder that cannot be listed, counted")]
+#[test_case(Fault::Unreadable, false, false, Failure::Read; "an index that cannot be read")]
+#[test_case(Fault::Unreadable, false, true, Failure::Read; "an index that cannot be read, filtered")]
+#[test_case(Fault::UnreadableAlone, false, false, Failure::Read; "an index that cannot be read alone in its folder")]
+#[test_case(Fault::UnreadablePage, true, false, Failure::CountsRead; "a page that cannot be read")]
+#[test_case(Fault::Digits, true, false, Failure::CountsCache; "a cache of too many digits")]
+fn a_run_fails_where_v1_fails(
+    fault: Fault,
+    words: bool,
+    filtered: bool,
+    failure: Failure,
+) -> TestResult {
+    let sandbox = Sandbox::new(&[("core", &["design"])])?;
+    let mode = |path: &str, mode: u32| {
+        fs::set_permissions(sandbox.path(path), fs::Permissions::from_mode(mode))
+    };
+    let mut scope = "";
+    match fault {
+        Fault::NoScope => scope = "nope",
+        Fault::Unlisted => mode("core", 0o311)?,
+        Fault::Unreadable => mode("core/_index.md", 0o000)?,
+        Fault::UnreadableAlone => {
+            fs::remove_file(sandbox.path("core/design.md"))?;
+            mode("core/_index.md", 0o000)?;
+        }
+        Fault::UnreadablePage => mode("core/design.md", 0o000)?,
+        Fault::Digits => {
+            fs::create_dir_all(sandbox.path(counts::CACHE))?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test writes the files of the tree it builds, which nothing reads yet"
+            )]
+            fs::write(
+                sandbox.path(counts::CACHE).join(counts::COUNTS),
+                format!("{{\"a\": 1{}}}", "0".repeat(5_000)),
+            )?;
+        }
+    }
+    let options = MapOptions {
+        category: filtered.then(Vec::new),
+        words,
+        ..plain()
+    };
+
+    let mapped = sandbox.map_scope(scope, &options, Context::new(&RUNNING));
+    mode("core", 0o755)?;
+    assert!(
+        mapped
+            .result
+            .as_ref()
+            .is_err_and(|error| failure.holds(error)),
+        "{:?}",
+        mapped.result
+    );
+    Ok(())
+}
+
+/// Checks what a survey passes by: a folder gone since its parent's
+/// listing, and a folder swapped for a link since then with every folder
+/// below it; that a page that is not UTF-8 counts no words, as v1 counts
+/// it; and that a root that is a link has no counts and leaves the cache
+/// as it was.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
+    let sandbox = Sandbox::new(&[
+        ("core", &["design"]),
+        ("doomed", &["gone"]),
+        ("linked", &["alpha"]),
+    ])?;
+    fs::create_dir_all(sandbox.path("linked/sub"))?;
+    fs::write(sandbox.path("linked/sub/beta.md"), "# beta\n")?;
+    fs::write(sandbox.path("core/design.md"), b"\xff\xfe\n")?;
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let mut listing = sandbox.listing(&settings);
+    let context = Context::new(&RUNNING);
+    listing
+        .find_entries(&RelativePath::root(), context)
+        .result?;
+    fs::remove_dir_all(sandbox.path("doomed"))?;
+    let elsewhere = sandbox.root.with_file_name("elsewhere");
+    fs::rename(sandbox.path("linked"), &elsewhere)?;
+    symlink(&elsewhere, sandbox.path("linked"))?;
+
+    let survey = counts::survey(&mut listing, context).result?;
+    let keys: Vec<&str> = survey.files.iter().map(|file| file.key.as_str()).collect();
+    assert_eq!(keys, ["_index.md", "core/_index.md", "core/design.md"]);
+    assert!(survey.stopped.is_none());
+    let cache = counts::read_cache(&sandbox.root)?;
+    let counted = counts::count(&sandbox.root, survey, &cache, context)?;
+    assert_eq!(counted.counts().get("core/design.md"), Some(&0));
+
+    let link = sandbox.root.with_file_name("link");
+    symlink(&sandbox.root, &link)?;
+    let mut linked = Listing::new(link, PatternSource::Settings(&settings), &sandbox.git);
+    assert!(counts::load_counts(&mut linked, context).result?.is_empty());
+    assert!(!sandbox.path(counts::CACHE).exists());
+    Ok(())
+}
+
+/// How a run is made to fail.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// The scope is a name no folder answers to.
+    NoScope,
+    /// The folder `core` can be searched but not listed.
+    Unlisted,
+    /// The index of `core` cannot be read.
+    Unreadable,
+    /// The index of `core` cannot be read, and is all its folder holds.
+    UnreadableAlone,
+    /// The page `core/design.md` cannot be read.
+    UnreadablePage,
+    /// The cache holds an integer of more digits than Python reads.
+    Digits,
+}
+
+/// The failure a run ends with.
+#[derive(Debug, Clone, Copy)]
+enum Failure {
+    /// The scope names no folder.
+    Scope,
+    /// A folder the rows reach cannot be listed.
+    Walk,
+    /// An index cannot be read.
+    Read,
+    /// The walk of the counts cannot list a folder.
+    CountsWalk,
+    /// A page cannot be read for its count.
+    CountsRead,
+    /// The cache cannot be read as Python reads it.
+    CountsCache,
+}
+
+impl Failure {
+    /// Returns whether `error` is this failure.
+    fn holds(self, error: &MapError) -> bool {
+        match self {
+            Self::Scope => matches!(error, MapError::Scope(_)),
+            Self::Walk => matches!(error, MapError::Walk(_)),
+            Self::Read => matches!(error, MapError::Read(_)),
+            Self::CountsWalk => matches!(error, MapError::Counts(CountsError::Walk(_))),
+            Self::CountsRead => matches!(error, MapError::Counts(CountsError::Read(_))),
+            Self::CountsCache => matches!(error, MapError::Counts(CountsError::Cache(_))),
+        }
+    }
+}
+
+/// Returns a sandbox whose wiki holds the tree of the filters.
+fn filtered_wiki() -> TestResult<Sandbox> {
+    Sandbox::with_files(&[
+        ("_index.md", FILTERED_ROOT),
+        ("readme.md", "# readme\n\nRead me.\n"),
+        ("core/_index.md", FILTERED_CORE),
+        ("core/design.md", "# design\n\nSome words of design.\n"),
+        ("core/data.csv", "a,b\n"),
+        ("notes/_index.md", FILTERED_NOTES),
+        ("notes/alpha.md", "# alpha\n\nAlpha.\n"),
+        ("notes/beta.md", "# beta\n\nBeta.\n"),
+        ("notes/deep/_index.md", FILTERED_DEEP),
+        ("notes/deep/gamma.md", "# gamma\n\nGamma.\n"),
+        ("loose/a.md", "x\n"),
+    ])
 }
