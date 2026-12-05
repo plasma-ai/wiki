@@ -219,7 +219,7 @@ fn each_block_is_checked_when_it_is_read_and_the_check_reads_them_in_order() -> 
 
 /// Each settings file of one fault, and v1's message for it, from v1 at the
 /// oracle commit: one for each check of each block.
-const FAULTS: [(&str, &str); 57] = [
+const FAULTS: [(&str, &str); 62] = [
     (
         r#"{"naming": 1}"#,
         r#"The naming block must be a JSON object in .wiki/settings.json."#,
@@ -448,6 +448,26 @@ const FAULTS: [(&str, &str); 57] = [
         r#"{"links": {"external": ["../a/../b"]}}"#,
         r#"Invalid links.external folder '../a/../b': '..' segments are allowed only at the start in .wiki/settings.json."#,
     ),
+    (
+        r#"{"a": 1, "a": 2}"#,
+        r#"Malformed JSON in .wiki/settings.json: duplicate key 'a'"#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": true}}"#,
+        r#"timestamp.timezone must be a string or null, got true in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": 0.5}}"#,
+        r#"timestamp.timezone must be a string or null, got 0.5 in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": []}}"#,
+        r#"timestamp.timezone must be a string or null, got [] in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"timezone": {}}}"#,
+        r#"timestamp.timezone must be a string or null, got {} in .wiki/settings.json."#,
+    ),
 ];
 
 /// Checks that each check of each block fails a file with v1's message, the
@@ -462,7 +482,7 @@ fn each_check_fails_with_v1s_message() -> TestResult {
         assert_eq!(error.as_deref(), Some(message), "{file}");
     }
     let zoned = sandbox.settings(
-        r#"{"timestamp": {"timezone": "Europe/Paris", "format": "%Y-%m-%d %H:%M %z"}, "map": {"desc_limit": 5}}"#,
+        r#"{"timestamp": {"timezone": "Europe/Paris", "format": "%Y-%m-%d %H:%M %z"}, "map": {"desc_limit": 5, "indent": "\t"}}"#,
     )?;
     zoned.validate()?;
     assert_eq!(zoned.timestamp()?.zone_key.as_deref(), Some("Europe/Paris"));
@@ -601,7 +621,8 @@ fn a_name_the_pattern_cannot_finish_on_is_refused() -> TestResult {
 
 /// Checks that the warnings follow the keys in the file's order, each a
 /// `settings_warning` notice of v1's words, and that a valid setting draws
-/// none.
+/// none. A block that is no object draws none either, where the warnings are
+/// asked of a file the check has not passed.
 #[test]
 fn the_warnings_follow_the_order_of_the_file() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -610,7 +631,9 @@ fn the_warnings_follow_the_order_of_the_file() -> TestResult {
             "exclude": {"patterns": [" a", "b", "c "], "extra": 1},
             "nmaing": {},
             "naming": {"leading_digits": false, "validate": ["ascii"]},
-            "lint": {"strict": true}
+            "lint": {"strict": true},
+            "timestamp": {"timezone": null, "zone": 1},
+            "titles": {"required": false, "always": true}
         }"#,
     )?;
     settings.validate()?;
@@ -636,12 +659,16 @@ fn the_warnings_follow_the_order_of_the_file() -> TestResult {
             "naming.leading_digits is false without 'identifier' in naming.validate (it has no effect)"
                 .to_owned(),
         ),
+        ("timestamp.zone", "unknown key 'timestamp.zone' (ignored)".to_owned()),
+        ("titles.always", "unknown key 'titles.always' (ignored)".to_owned()),
     ];
     let expected: Vec<(String, String)> = expected
         .into_iter()
         .map(|(key, reason)| (key.to_owned(), reason))
         .collect();
     assert_eq!(warnings, expected);
+    let unchecked = sandbox.settings(r#"{"lint": 1, "naming": {}}"#)?;
+    assert!(unchecked.warnings()?.is_empty());
     Ok(())
 }
 

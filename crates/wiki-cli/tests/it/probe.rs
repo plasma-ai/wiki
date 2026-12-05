@@ -1625,7 +1625,7 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let files: [&[u8]; 7] = [
         br#"{"naming": {"validate": ["ascii"], "leading_digits": false, "deny": "$"}, "x": 1, "exclude": {"patterns": [" a"]}}"#,
-        br#"{"map": {"desc_limit": 3}, "links": {"external": ["../x", "../x/"]}, "lint": {"strict": true}}"#,
+        br#"{"map": {"desc_limit": 3}, "links": {"external": ["../x", "../x/"]}, "lint": {"strict": true}, "naming": {"pattern": "[a-z]+"}}"#,
         br#"{"timestamp": {"format": "%Y %j"}}"#,
         br#"{"map": {"indent": ["0123456789012345678901234567890123456789", "0123456789012345678901234567890123456789"]}}"#,
         br#"{"naming": {"pattern": "\\N{LATIN SMALL LETTER A}"}}"#,
@@ -1658,7 +1658,7 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
     assert_snapshot!(probe(&sandbox, &requests)?, @r##"
     {"returned":[[["naming.leading_digits", "naming.leading_digits is false without 'identifier' in naming.validate (it has no effect)"], ["x", "unknown key 'x' (ignored)"], ["exclude.patterns", "exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)"]], [["ascii"], [], ["#", "$", "*", "/", "[", "\\", "]", "|"], null, 1, null, false, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [-1, "  ", "..."], false, false, [" a"], []]}
-    {"returned":[[], [[], [], ["#", "*", "/", "[", "\\", "]", "|"], null, 1, null, true, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [3, "  ", "..."], false, true, [], [["../x", "[ROOT]/tmp/x"]]]}
+    {"returned":[[], [[], [], ["#", "*", "/", "[", "\\", "]", "|"], "[a-z]+", 1, null, true, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [3, "  ", "..."], false, true, [], [["../x", "[ROOT]/tmp/x"]]]}
     {"raised":"ValueError","text":"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got \"%Y %j\" in .wiki/settings.json."}
     {"raised":"ValueError","text":"map.indent must be a string, got [\"0123456789012345678901234567890123456789\", \"0123456789012345678901234567890123... in .wiki/settings.json."}
     {"refused":"naming.pattern in .wiki/settings.json is a regex this engine does not run: unsupported construct: named character"}
