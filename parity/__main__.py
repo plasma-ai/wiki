@@ -4,7 +4,8 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity selfcheck --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity registry --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity suite [--engine NAME] [--sides FILE] --work DIR --out DIR
-       python -m parity replay [--engine NAME] [--sides FILE] --work DIR --out DIR
+       python -m parity replay [--engine NAME] [--sides FILE] [--every-mode] --work DIR --out DIR
+       python -m parity argv [--engine NAME] [--sides FILE] --work DIR --out DIR
        python -m parity fixtures [--engine NAME] [--sides FILE] [--every] --work DIR --out DIR
        python -m parity perturb corpus [--engine NAME] [--sides FILE] --corpora FILE [--seed N] --work DIR --out DIR
        python -m parity perturb loop [--engine NAME] [--sides FILE] [--corpora FILE] [--seed N | --fresh N] --work DIR --out DIR
@@ -15,6 +16,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity oracle ensure [--side NAME]
        python -m parity oracle check [--skip NAME]
        python -m parity formatmap
+       python -m parity narration
        python -m parity tables [--write]
        python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--requests FILE] [--every] --work DIR --out DIR
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
@@ -48,7 +50,9 @@ refuses.
 call they made again as a command line, on the trees the call found. With
 no ``--engine`` it replays every call on v1 under two hash seeds, makes the
 recorded format calls again and runs its controls; with one it replays the
-calls of the ported commands on v1 and on that side. With no ``--engine``
+calls of the ported commands on v1 and on that side. Each call runs in the
+output mode that prints the most; ``--every-mode`` also runs each call of
+an engine method in every other mode of its command. With no ``--engine``
 and no ``--test`` it ends with an account of v1 itself: every test v1
 collects has a home, and the kind list gives every notice and issue kind
 one. It exits 0 when the sides differ in nothing, v1's command lines do
@@ -56,6 +60,16 @@ what the calls did in their tests, no call that is not routed for it runs
 on input outside the supported set, and the account holds; it exits 1
 otherwise. It exits 2 as ``suite`` does, and on a routing table or a kind
 list that breaks its rules.
+
+``argv`` runs each command line of the argv table on v1 and on the side
+``--engine`` names, on one small wiki at one path, and compares both
+streams, the exit code and the tree each leaves. With no ``--engine`` both
+sides are v1, under two hash seeds, and a control then runs the table
+against v1 behind a wrapper that runs one command line as another, which
+the table must report. It exits 0 when no case differs and the control is
+reported, and 1 otherwise. It exits 2, before it runs a case, on an unknown
+side, on a table that breaks its rules, and on a work folder the harness
+refuses.
 
 ``fixtures`` writes the fixture families and runs the matrix, and each
 family's own stages, on each. With no ``--engine`` both sides are v1, under
@@ -154,6 +168,12 @@ of the modules the format crate ports has a row, and so has every pattern
 text any module of v1 hands to ``re``. It exits 0 when the map covers v1, 1
 when it does not, and 2 on a map that breaks its rules.
 
+``narration`` holds the narration table to v1 at the oracle commit: every
+call site of v1 that writes to stdout for a ported command has a row that
+marks it as product or narration, and every row names such a call site. It
+exits 0 when the table holds, 1 when it does not, and 2 on a table that
+breaks its rules.
+
 ``tables`` holds the character tables of the Rust engine to the interpreter
 of the oracle side: the source file the engine compiles, and the file its
 tests hold its lookups to. It asks the interpreter what it makes of every
@@ -216,6 +236,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Optional, Union
 
 from . import (
+    argv,
     binary,
     config,
     container,
@@ -228,6 +249,7 @@ from . import (
     interpreters,
     kinds,
     merges,
+    narration,
     oracle,
     perturb,
     points,
@@ -269,18 +291,22 @@ _YEARS = (1001, 9998)
 _DESCRIPTION = """\
 Run two wiki engines on the same trees and report what they do differently.
 
-matrix, selfcheck, registry, suite, replay, fixtures, perturb, interpreters, merges, gate,
-probe and contracts exit 0 when every result is the expected one, and 1 otherwise. A run that would compare nothing exits 2 with a message,
-before it snapshots anything or runs a test. oracle ensure exits 2 when it
+matrix, selfcheck, registry, suite, replay, argv, fixtures, perturb,
+interpreters, merges, gate, probe and contracts exit 0 when every result is the
+expected one, and 1 otherwise. A run that would compare nothing exits 2 with a
+message, before it snapshots anything or runs a test. oracle ensure exits 2 when it
 refuses a checkout or a venv, and oracle check exits 1 when a check fails.
-formatmap exits 1 when the format map does not cover v1, and tables exits 1
-when a character table is not what the oracle's interpreter answers. An error
+formatmap exits 1 when the format map does not cover v1, narration exits 1 when
+the narration table does not, and tables exits 1 when a character table is not
+what the oracle's interpreter answers. An error
 of the harness itself prints its traceback and exits 2.
 """
 # the folder of the CLI suite below the work folder, and its result file
 _SUITE = 'suite'
 # the same for the replay
 _REPLAY = 'replay'
+# the same for the argv table
+_ARGV = 'argv'
 # the same for the fixture families, whose result files carry their names
 _FIXTURES = 'fixtures'
 # the folders of the checkouts and of the runs, below the fixtures' folder
@@ -303,6 +329,8 @@ _AT = 'at'
 _GATE = 'gate'
 # the command that holds the format map to v1
 _FORMATMAP = 'formatmap'
+# the command that holds the narration table to v1
+_NARRATION = 'narration'
 # the command that holds the character tables to the oracle's interpreter
 _TABLES = 'tables'
 # the command that compares single functions, its folder below the work
@@ -433,6 +461,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # jobs option
         jobs_help = "How many processes run the tests (default: v1's pytest settings)."
         command.add_argument('--jobs', type=int, help=jobs_help)
+        if name == _REPLAY:
+            # every mode flag
+            every_mode_help = (
+                'Also replay each call of an engine method in every other output'
+                ' mode of its command.'
+            )
+            command.add_argument(
+                '--every-mode',
+                action='store_true',
+                help=every_mode_help,
+            )
+    summary = 'Run the command lines of the argv table on v1 and on an engine.'
+    command = commands.add_parser(_ARGV, help=summary, description=summary)
+    # engine name option
+    engine_help = 'Name of the side compared against v1 (default: v1 against itself).'
+    command.add_argument('--engine', help=engine_help)
+    # sides file option
+    sides_help = 'TOML file with one table per side, beside the v1 sides.'
+    command.add_argument('--sides', type=pathlib.Path, help=sides_help)
+    # work folder option
+    work_help = 'Folder the harness makes one new folder in.'
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
+    # output folder option
+    out_help = 'Folder for the result file and the saved streams.'
+    command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
     summary = 'Write the fixture families and run the matrix on each.'
     command = commands.add_parser(_FIXTURES, help=summary, description=summary)
     # engine name option
@@ -687,6 +740,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     summary = 'Hold the format map to v1 at the oracle commit.'
     commands.add_parser(_FORMATMAP, help=summary, description=summary)
+    summary = 'Hold the narration table to v1 at the oracle commit.'
+    commands.add_parser(_NARRATION, help=summary, description=summary)
     summary = "Hold the character tables to the oracle's interpreter."
     command = commands.add_parser(_TABLES, help=summary, description=summary)
     # write flag
@@ -849,6 +904,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _suite(parser, options)
     if options.command == _REPLAY:
         return _replay(parser, options)
+    if options.command == _ARGV:
+        return _argv(parser, options)
     if options.command == _FIXTURES:
         return _fixtures(parser, options)
     if options.command == _PERTURB:
@@ -861,6 +918,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _gate(parser, options)
     if options.command == _FORMATMAP:
         return _formatmap(parser)
+    if options.command == _NARRATION:
+        return _narration(parser)
     if options.command == _TABLES:
         return _tables(parser, options)
     if options.command == _PROBE:
@@ -1136,6 +1195,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             routed=routes,
             explained=explained,
             second=True,
+            modes=options.every_mode,
             jobs=options.jobs,
         )
     else:
@@ -1145,6 +1205,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             sides,
             routed=routes,
             explained=explained,
+            modes=options.every_mode,
             jobs=options.jobs,
         )
     findings = list(result.findings)
@@ -1216,6 +1277,10 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     )
     for name, count in counts['commands'].items():
         print(f'{_REPLAY}: {name}: {count["replayed"]} of {count["calls"]} calls')
+    if options.every_mode:
+        moded = collections.Counter(row['mode'] for row in result.report['modes'])
+        for mode, count in sorted(moded.items()):
+            print(f'{_REPLAY}: mode {mode}: {count} calls')
     left = result.report['unrecorded']
     if left:
         total = sum(left.values())
@@ -1258,6 +1323,98 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
         line = _line(entry)
         print(f'  registered: {line}')
     if findings or result.differences:
+        return 1
+    shutil.rmtree(work)
+    return 0
+
+
+def _argv(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Run the argv table and return the exit code."""
+    # read the registry, the table and the sides
+    try:
+        entries = registry.load()
+        cases = argv.load(entries=entries)
+        declared = {}
+        if options.sides is not None:
+            declared = config.load_sides(options.sides)
+    except ValueError as e:
+        parser.error(f'{e}')
+    # resolve the sides: v1, and the engine if the run names one
+    names = [suite.REFERENCE]
+    if options.engine is not None:
+        if options.engine == suite.REFERENCE:
+            parser.error(f'--engine names {options.engine!r}, the side v1 runs as.')
+        names.append(options.engine)
+    try:
+        chosen = _sides(names, declared, path=options.sides)
+    except ValueError as e:
+        parser.error(f'{e}')
+    # refuse the work folder and probe every side before a case runs
+    work = options.work.resolve() / _ARGV
+    try:
+        suite.validate(work)
+        header = _header(chosen, now=argv.NOW)
+    except ValueError as e:
+        parser.error(f'{e}')
+    # a side's version line is held to the version its identity states; a
+    # declared side that states none, to what its --version printed
+    versions = {
+        record['name']: record['identity'].get('version', record['version'])
+        for record in header['sides']
+    }
+    reference, *engines = chosen
+    # compare v1 with itself under two hash seeds, or v1 with the engine, which
+    # also runs every case on one thread
+    if engines:
+        sides = [reference, engines[0], replay.threaded(engines[0])]
+        versions[sides[-1].name] = versions[engines[0].name]
+    else:
+        sides = selfcheck._seeded(reference)
+        seeded = [item.name for item in sides]
+        versions.update(dict.fromkeys(seeded, versions[reference.name]))
+    work.mkdir(parents=True)
+    result = argv.run(
+        sides=sides,
+        cases=cases,
+        work=work / 'runs',
+        versions=versions,
+        second=bool(engines),
+    )
+    document = {
+        **header,
+        'runs': [item.name for item in sides],
+        'cases': result.report,
+        'differences': [dataclasses.asdict(item) for item in result.differences],
+        'excused': [dataclasses.asdict(item) for item in result.excused],
+    }
+    # run the control on v1 alone: a command line run as another is reported
+    failure = None
+    if not engines:
+        failure, document['control'] = argv.control(
+            reference=reference,
+            cases=cases,
+            work=work / 'control',
+            version=versions[reference.name],
+        )
+    options.out.mkdir(parents=True, exist_ok=True)
+    path = options.out / f'{_ARGV}.json'
+    path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    _save(result.streams, options.out / _ARGV)
+    # print the differences, the excused commands and the control
+    count = len(result.differences)
+    s = 's' if count != 1 else ''
+    print(f'{_ARGV}: {len(cases)} command lines: {count} difference{s}')
+    for difference in result.differences:
+        line = _line(difference)
+        print(f'  {line}')
+    for excused in result.excused:
+        line = _line(excused)
+        print(f'  registered: {line}')
+    if not engines:
+        verdict = 'reported' if failure is None else f'FAILED: {failure}'
+        print(f'{_ARGV}: control: {verdict}')
+    passed = not (result.differences or (failure is not None))
+    if not passed:
         return 1
     shutil.rmtree(work)
     return 0
@@ -2103,6 +2260,26 @@ def _formatmap(parser: argparse.ArgumentParser) -> int:
         print(f'{formatmap.PATH.name}: {len(findings)} findings on {account}')
         return 1
     print(f'{formatmap.PATH.name}: covers the {account} at {named.commit[:7]}')
+    return 0
+
+
+def _narration(parser: argparse.ArgumentParser) -> int:
+    """Hold the narration table to v1 and return the exit code."""
+    named = oracle.load()
+    try:
+        rows = narration.load()
+        commands = [ported.command(entry) for entry in ported.load()]
+    except ValueError as e:
+        parser.error(f'{e}')
+    sites = narration.walk(formatmap.sources(named))
+    findings = narration.check(sites, rows, commands=commands)
+    for finding in findings:
+        print(finding)
+    account = f'{len(rows)} rows for the {len(sites)} writes of v1 to stdout'
+    if findings:
+        print(f'{narration.PATH.name}: {len(findings)} findings on {account}')
+        return 1
+    print(f'{narration.PATH.name}: holds {account} at {named.commit[:7]}')
     return 0
 
 

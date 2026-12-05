@@ -19,6 +19,7 @@ import pytest
 
 from parity import (
     __main__ as cli,
+    argv,
     binary,
     fixtures,
     kinds,
@@ -63,10 +64,14 @@ __all__ = [
     'test_suite_that_would_prove_nothing_is_refused',
     'test_run_of_the_rust_side_tells_an_edit_that_is_not_committed',
     'test_replay_command_records_and_replays_v1s_tests',
+    'test_replay_command_replays_every_mode_when_told',
     'test_failed_replay_keeps_its_output_and_trees',
     'test_row_for_a_test_the_replay_holds_fails_the_replay',
     'test_whole_replay_accounts_for_v1s_tests_and_kinds',
     'test_replay_that_would_prove_nothing_is_refused',
+    'test_argv_command_runs_the_table_on_v1_and_on_an_engine',
+    'test_argv_command_holds_the_engine_to_the_version_it_states',
+    'test_argv_run_that_would_prove_nothing_is_refused',
     'test_fixtures_command_runs_the_families_on_v1_and_on_an_engine',
     'test_failed_family_keeps_its_streams_and_its_checkouts',
     'test_difference_at_a_path_that_is_not_utf8_is_listed',
@@ -142,6 +147,8 @@ _VERSION_TEST = (
 )
 # one small file of v1's core tests, two of whose tests the routing table names
 _CORE_TESTS = 'tests/test_core/test_read.py'
+# one test of v1 whose calls update a wiki and map it
+_MODE_TEST = 'tests/test_core/test_map.py::test_update_creates_self_ignoring_cache'
 
 # a checkout of tests shaped like v1's, small enough to replay whole: a core
 # test with a pending update, which the `argv` control doctors, and an update
@@ -682,6 +689,9 @@ def test_registry_command_proves_the_classifiers(
     assert reported == {
         'changed prefix',
         'changed parameter message',
+        'unknown option before help',
+        'help before an extra argument',
+        'separator before a command',
         'commented name',
         'rejected pattern',
         'supported construct',
@@ -1005,6 +1015,33 @@ def test_replay_command_records_and_replays_v1s_tests(
 
 
 @_needs_git
+def test_replay_command_replays_every_mode_when_told(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--every-mode`` replays each call of an engine method in its other modes too.
+
+    The test's calls of ``update`` run in its default mode and with
+    ``--count`` beside the recorded ``--full``; the command prints how
+    many calls each mode took, and the result file lists them apart from
+    the calls in their own mode.
+    """
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    argv = ['replay', '--test', _MODE_TEST, '--jobs', '0', '--every-mode']
+    argv += ['--work', f'{work}', '--out', f'{out}']
+    assert cli.main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    document = json.loads((out / 'replay.json').read_text(encoding='utf-8'))
+    modes = {(row['command'], row['mode']) for row in document['modes']}
+    assert {('update', 'default'), ('update', '--count')} <= modes
+    printed = {line.split(':')[1].strip() for line in lines if ': mode ' in line}
+    assert printed == {f'mode {mode}' for _, mode in modes}
+    assert all(row['mode'] for row in document['modes'])
+    assert not any('mode' in row for row in document['calls'])
+
+
+@_needs_git
 def test_failed_replay_keeps_its_output_and_trees(
     tmp_path: pathlib.Path,
     capsys: pytest.CaptureFixture[str],
@@ -1197,6 +1234,137 @@ def test_replay_that_would_prove_nothing_is_refused(
         cli.main(argv)
     assert raised.value.code == 2
     assert message in capsys.readouterr().err
+    assert not out.exists()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('second', 'code', 'expected'),
+    argvalues=[(None, 0, 0), ('alt', 0, 0), (None, 1, 1)],
+    ids=['v1 alone', 'second engine', 'another exit code'],
+)
+def test_argv_command_runs_the_table_on_v1_and_on_an_engine(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    second: Optional[str],
+    code: int,
+    expected: int,
+) -> None:
+    """The argv table passes with v1 alone, and with v1's other build as engine.
+
+    v1 alone runs every case under two hash seeds, then the control, which
+    is reported. With the alt side as the engine, every case runs on v1, on
+    the engine and on the engine on one thread. A case whose exit code is
+    not v1's fails the run: the result file and both streams of each side
+    stay, and so does the work folder.
+    """
+    table = tmp_path / 'argv.toml'
+    version = '[[case]]\nargs = ["--version"]\n' + f'exit = {code}\n'
+    text = version + '[[case]]\nargs = ["--bogus"]\nexit = 2\n'
+    table.write_text(text, encoding='utf-8')
+    monkeypatch.setattr(argv, 'PATH', table)
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    command = ['argv', '--work', f'{work}', '--out', f'{out}']
+    if second is not None:
+        command += ['--engine', second]
+    assert cli.main(command) == expected
+    lines = capsys.readouterr().out.splitlines()
+    document = json.loads((out / 'argv.json').read_text(encoding='utf-8'))
+    names = ['oracle seed 1', 'oracle seed 2']
+    if second is not None:
+        names = ['oracle', second, f'{second} on one thread']
+    assert document['runs'] == names
+    assert [row['args'] for row in document['cases']] == [['--version'], ['--bogus']]
+    assert ('control' in document) == (second is None)
+    if expected == 0:
+        assert 'argv: 2 command lines: 0 differences' in lines
+        assert not (work / 'argv').exists()
+        return
+    found = {(item['run'], item['aspect']) for item in document['differences']}
+    assert found == {(name, 'unexpected') for name in names}
+    saved = sorted(path.name for path in (out / 'argv').iterdir())
+    streams = [f'001 {name}.{stream}' for name in names for stream in ('err', 'out')]
+    assert saved == sorted(streams)
+    assert (work / 'argv').is_dir()
+
+
+@_needs_git
+def test_argv_command_holds_the_engine_to_the_version_it_states(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: side.Side,
+) -> None:
+    """An engine whose version line holds more than its version is reported.
+
+    A stdout that is a side's own version reads as any version, and the
+    version is the one the side's identity states, not what its
+    ``--version`` printed: an engine that adds a line to every stdout is
+    reported on the version too.
+    """
+    table = tmp_path / 'argv.toml'
+    table.write_text('[[case]]\nargs = ["--version"]\nexit = 0\n', encoding='utf-8')
+    monkeypatch.setattr(argv, 'PATH', table)
+    relay = (sys.executable, '-c', _WORDY, *engine.argv)
+    wordy = dataclasses.replace(engine, name='alt', argv=relay)
+    sides = {'oracle': engine, 'alt': wordy}
+    monkeypatch.setattr(oracle, 'side', lambda _, name: sides[name])
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    command = ['argv', '--engine', 'alt', '--work', f'{work}', '--out', f'{out}']
+    assert cli.main(command) == 1
+    capsys.readouterr()
+    document = json.loads((out / 'argv.json').read_text(encoding='utf-8'))
+    found = {(item['run'], item['aspect']) for item in document['differences']}
+    assert found == {('alt', 'stdout'), ('alt on one thread', 'stdout')}
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('broken', 'message'),
+    argvalues=[
+        ('reference', "names 'oracle', the side v1 runs as"),
+        ('unknown', "No side is named 'absent'"),
+        ('table', "unknown field 'codes'"),
+        ('work', 'exists; the harness makes it new'),
+    ],
+    ids=['engine that is v1', 'unknown engine', 'broken table', 'work folder'],
+)
+def test_argv_run_that_would_prove_nothing_is_refused(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    broken: str,
+    message: str,
+) -> None:
+    """An argv run that would prove nothing exits 2 before it runs a case.
+
+    An engine that is v1 itself or that no file declares, a table that
+    breaks a rule, and a work folder that exists each end the run with a
+    message, and nothing is written.
+    """
+    table = tmp_path / 'argv.toml'
+    text = '[[case]]\nargs = ["--version"]\nexit = 0\n'
+    if broken == 'table':
+        text += 'codes = [0]\n'
+    table.write_text(text, encoding='utf-8')
+    monkeypatch.setattr(argv, 'PATH', table)
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    if broken == 'work':
+        (work / 'argv').mkdir(parents=True)
+    engines = {'reference': 'oracle', 'unknown': 'absent'}
+    command = ['argv', '--work', f'{work}', '--out', f'{out}']
+    if broken in engines:
+        command += ['--engine', engines[broken]]
+    held = sorted(tmp_path.rglob('*'))
+    with pytest.raises(SystemExit) as raised:
+        cli.main(command)
+    assert raised.value.code == 2
+    assert message in capsys.readouterr().err
+    assert sorted(tmp_path.rglob('*')) == held
     assert not out.exists()
 
 

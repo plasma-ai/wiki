@@ -171,8 +171,8 @@ def test_reference_without_a_judge_excuses_no_judged_difference(
     Whether an input is outside the supported set is the oracle's to say.
     A reference side with no judge leaves that unsaid, so the refusals of
     the stand-in are reported, the one of a supported construct among
-    them, while the layout of a usage error needs no judge and stays
-    excused.
+    them, while the layout of a usage error and the parser's order need
+    no judge and stay excused.
     """
     plan = runner.prepare(corpus, work=tmp_path / 'work')
     unjudged = dataclasses.replace(engine, judge=())
@@ -183,6 +183,17 @@ def test_reference_without_a_judge_excuses_no_judged_difference(
         'parser message': 'D2',
         'parameter message': 'D2',
         'help page': 'D2',
+        'help before an unknown option': 'D2',
+        'version before an unknown option': 'D2',
+        'command help before an unknown option': 'D2',
+        'help before a flag given a value': 'D2',
+        'short help before a flag given a value': 'D2',
+        'extra argument before help': 'D2',
+        'help before the letter a cluster refuses': 'D2',
+        'flag before an extra argument': 'D2',
+        'lone dash before help': 'D2',
+        'separator before command help': 'D2',
+        'separator before the version': 'D2',
     }
     reported = {difference.case for difference in check.found}
     assert {'pattern text', 'regex construct', 'supported construct'} <= reported

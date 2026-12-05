@@ -1,0 +1,220 @@
+# The argv table: command lines that put the argument parser to work, each run
+# on v1 and on a second engine and compared. The rules are in SPEC.md, under
+# Argv Table. A change that ports a command adds its rows: each paired flag, a
+# negative number, an empty value and a value that starts with a dash, each in
+# a command line whose output or tree shows how the parser read it.
+#
+# A row is `args`, the arguments exactly as the command line holds them, and
+# `exit`, the exit code v1 ends with; or, in place of `exit`, `entry`, the
+# registry entry whose clause the row pins: a second engine must refuse the
+# command line as a usage error.
+
+# the root: the version, the help page, no argument, an unknown command and an
+# unknown option
+[[case]]
+args = ["--version"]
+exit = 0
+
+[[case]]
+args = ["-h"]
+exit = 0
+
+[[case]]
+args = ["--help"]
+exit = 0
+
+[[case]]
+args = []
+exit = 2
+
+[[case]]
+args = ["--"]
+exit = 2
+
+[[case]]
+args = ["bogus"]
+exit = 2
+
+[[case]]
+args = ["--bogus"]
+exit = 2
+
+[[case]]
+args = ["-V"]
+exit = 2
+
+[[case]]
+args = ["help"]
+exit = 2
+
+[[case]]
+args = ["--version=1"]
+exit = 2
+
+# typer's two completion options, which a second engine does not have
+[[case]]
+args = ["--install-completion"]
+entry = "D2"
+
+[[case]]
+args = ["--show-completion"]
+entry = "D2"
+
+# an option given twice, and the help and version options together
+[[case]]
+args = ["--version", "--version"]
+exit = 0
+
+[[case]]
+args = ["--help", "--help"]
+exit = 0
+
+[[case]]
+args = ["-h", "-h"]
+exit = 0
+
+[[case]]
+args = ["--help", "--version"]
+exit = 0
+
+[[case]]
+args = ["--version", "--help"]
+exit = 0
+
+[[case]]
+args = ["--version", "install"]
+exit = 0
+
+[[case]]
+args = ["--version", "bogus"]
+exit = 0
+
+[[case]]
+args = ["--help", "install"]
+exit = 0
+
+# the parser's order: a help or the version option before an option v1
+# refuses, an `h` before the letter v1 refuses in a short cluster, and a first
+# `--` before help or the version, which registry entry D2 excuses; beside
+# each, a shape that keeps v1's answer
+[[case]]
+args = ["--help", "--bogus"]
+exit = 2
+
+[[case]]
+args = ["--version", "--bogus"]
+exit = 2
+
+[[case]]
+args = ["--bogus", "--help"]
+exit = 2
+
+[[case]]
+args = ["--help", "install", "--bogus"]
+exit = 0
+
+[[case]]
+args = ["-hx"]
+exit = 2
+
+[[case]]
+args = ["-hh"]
+exit = 0
+
+[[case]]
+args = ["-xh"]
+exit = 2
+
+[[case]]
+args = ["--", "--version"]
+exit = 0
+
+[[case]]
+args = ["--", "--help"]
+exit = 0
+
+[[case]]
+args = ["--", "-h"]
+exit = 0
+
+[[case]]
+args = ["--", "-hh"]
+exit = 0
+
+[[case]]
+args = ["--", "--bogus"]
+exit = 2
+
+[[case]]
+args = ["--", "bogus"]
+exit = 2
+
+# install: its help, a flag given a value, an extra argument, and the parser's
+# order around each
+[[case]]
+args = ["install", "--help"]
+exit = 0
+
+[[case]]
+args = ["install", "-h"]
+exit = 0
+
+[[case]]
+args = ["install", "--project=x"]
+exit = 2
+
+[[case]]
+args = ["install", "extra"]
+exit = 2
+
+[[case]]
+args = ["install", "--", "--help"]
+exit = 2
+
+[[case]]
+args = ["install", "--help", "--bogus"]
+exit = 2
+
+[[case]]
+args = ["install", "--help", "--project=x"]
+exit = 2
+
+[[case]]
+args = ["install", "-h", "--link=1"]
+exit = 2
+
+[[case]]
+args = ["install", "--bogus", "--help"]
+exit = 2
+
+[[case]]
+args = ["install", "-hp"]
+exit = 2
+
+[[case]]
+args = ["install", "-h=x"]
+exit = 2
+
+[[case]]
+args = ["install", "-xh"]
+exit = 2
+
+[[case]]
+args = ["install", "extra", "--help"]
+exit = 0
+
+[[case]]
+args = ["install", "--help", "extra"]
+exit = 0
+
+[[case]]
+args = ["install", "--project", "extra", "--help"]
+exit = 0
+
+[[case]]
+args = ["install", "-", "--help"]
+exit = 0
+
+[[case]]
+args = ["--", "install", "--help"]
+exit = 0

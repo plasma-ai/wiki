@@ -6,8 +6,9 @@ usage: <python> doctor.py KIND TARGET PATH COUNT <side argv> <wiki args>
 
 ``KIND`` is one of :data:`KINDS`, ``TARGET`` the wiki arguments of the one
 command to doctor (a JSON list), ``PATH`` the file the kind acts on, and
-``COUNT`` the length of the real side's argv prefix. Every other command
-passes through unchanged.
+``COUNT`` the length of the real side's argv prefix. For the kind ``argv``,
+``PATH`` holds the wiki arguments the real side runs in the doctored
+command's place (a JSON list). Every other command passes through unchanged.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ __all__ = []
 #: what a doctored side changes: one stdout byte, one stderr byte, the exit
 #: code, the ``WIKI_FREEZE_TIME`` notice, the build id of the identity record,
 #: one byte of a file, one file mode, one extra written file, one file written
-#: again with the same bytes, one word count, one search row, or the search
-#: schema
+#: again with the same bytes, one word count, one search row, the search
+#: schema, or the command line it runs
 KINDS = (
     'stdout',
     'stderr',
@@ -40,6 +41,7 @@ KINDS = (
     'counts',
     'index',
     'schema',
+    'argv',
 )
 #: the ``word_counts.json`` entry the ``counts`` kind changes
 COUNTS_KEY = '_index.md'
@@ -64,9 +66,12 @@ def main(argv: Sequence[str]) -> int:
     if kind not in KINDS:
         raise ValueError(f'Invalid kind: {kind!r}')
     prefix, args = argv[4 : 4 + count], argv[4 + count :]
-    # run the real side
+    # run the real side, on another command line where the kind says so
+    ran = args
+    if (kind == 'argv') and (list(args) == target):
+        ran = json.loads(path)
     result = subprocess.run(
-        [*prefix, *args],
+        [*prefix, *ran],
         stdin=subprocess.DEVNULL,
         capture_output=True,
     )
