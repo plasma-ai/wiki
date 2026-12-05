@@ -12,6 +12,7 @@ replayed command runs on a real side.
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import datetime as dt
 import json
@@ -60,6 +61,7 @@ __all__ = [
     'test_cache_folder_its_owner_cannot_write_is_seeded_for_a_side',
     'test_entry_a_test_wrote_is_among_the_trees_of_its_calls',
     'test_second_engine_takes_the_calls_of_the_ported_commands',
+    'test_every_mode_replays_each_engine_call_in_its_other_modes',
     'test_entry_with_a_flag_takes_the_calls_that_pass_it',
     'test_side_that_leaves_another_tree_is_a_difference',
     'test_registry_entry_excuses_nothing_between_two_builds_of_v1',
@@ -722,6 +724,23 @@ mark = b'1' if os.environ.get('WIKI_THREADS') == '1' else b''
 sys.stdout.buffer.write(done.stdout + mark)
 sys.stderr.buffer.write(done.stderr)
 sys.exit(done.returncode)
+"""
+
+# a side that runs the command it is given and, on a command line that holds
+# `--count`, adds a byte to stdout or ends with exit code 3
+_COUNTED = """
+import subprocess, sys
+change, argv = sys.argv[1], sys.argv[2:]
+done = subprocess.run(argv, capture_output=True)
+stdout, code = done.stdout, done.returncode
+if '--count' in argv:
+    if change == 'stdout':
+        stdout += b'!'
+    else:
+        code = 3
+sys.stdout.buffer.write(stdout)
+sys.stderr.buffer.write(done.stderr)
+sys.exit(code)
 """
 
 # a test that passes without the recorder and fails under it: it reads the
@@ -1412,6 +1431,69 @@ def test_second_engine_takes_the_calls_of_the_ported_commands(
     assert {(found.run, found.aspect) for found in result.differences} == {
         ('marked on one thread', 'stdout')
     }
+
+
+def test_every_mode_replays_each_engine_call_in_its_other_modes(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+) -> None:
+    """Each call of an engine method also runs in every other mode of its command.
+
+    The recorded mode's option gives way to each other mode's: ``update``
+    in its default and ``--count``, ``lint`` in its default, ``--full`` and
+    ``--count``, ``search`` as text, ``match`` in its default and
+    ``--lineno``, and ``map`` as ``--stat``. ``read`` and ``new`` have one
+    mode, and a command of the helper keeps its own. Two builds of v1
+    agree in every mode. A side that changes what one mode prints differs
+    there and nowhere else; a v1 that ends a mode with another exit code
+    than the call's own mode makes those calls unfaithful.
+    """
+    recording = _record(tmp_path, engine, core=_COMMANDS, cli=_CLI)
+    sides = selfcheck._seeded(engine)
+    result = replay.run(recording, sides, modes=True)
+    assert (result.findings, result.differences, result.excused) == ((), (), ())
+    pairs = [(row['command'], row['mode']) for row in result.report['modes']]
+    expected = {
+        ('update', 'default'): 3,
+        ('update', '--count'): 3,
+        ('lint', 'default'): 1,
+        ('lint', '--full'): 1,
+        ('lint', '--count'): 1,
+        ('search', 'default'): 2,
+        ('match', 'default'): 2,
+        ('match', '--lineno'): 2,
+        ('map', '--stat'): 1,
+    }
+    assert collections.Counter(pairs) == expected
+    # each command line holds the option of its mode, and of no other
+    for row in result.report['modes']:
+        own, others = replay.MODES[row['command']]
+        options = row['argv'][: row['argv'].index('--path')]
+        held = {option for option in (own, *others) if option in options}
+        assert held == {row['mode']} - {'default'}
+    # a side that changes what one mode prints, or v1 ending it another way
+    script = tmp_path / 'counted.py'
+    script.write_text(_COUNTED, encoding='utf-8')
+    for change in ('stdout', 'exit'):
+        counted = side.Side(
+            name=f'counted {change}',
+            argv=(sys.executable, f'{script}', change, *engine.argv),
+        )
+        plain = replay.run(recording, [engine, counted])
+        assert plain.differences == ()
+        if change == 'stdout':
+            moded = replay.run(recording, [engine, counted], modes=True)
+            cases = {found.case.split(' ', 2)[2] for found in moded.differences}
+            assert cases == {'--count'}
+            assert {found.aspect for found in moded.differences} == {'stdout'}
+        else:
+            moded = replay.run(recording, [counted, counted], modes=True)
+            kinds = {(found.kind, found.subject) for found in moded.findings}
+            unfaithful = (
+                'unfaithful',
+                'tests/test_core/test_calls.py::test_every_command',
+            )
+            assert kinds == {unfaithful}
 
 
 def test_entry_with_a_flag_takes_the_calls_that_pass_it(

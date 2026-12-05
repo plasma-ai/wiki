@@ -243,6 +243,34 @@ jobs:
           name: nightly-out-${{ matrix.shard }}
           path: ${{ runner.temp }}/perturb-out
           if-no-files-found: ignore
+  replay:
+    name: replay
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install harness test dependencies
+        run: uv sync --only-group parity
+      - name: Build the oracle checkout
+        run: uv run --no-sync python -m parity oracle ensure --side oracle
+      - name: Replay the calls of v1's tests in every output mode
+        timeout-minutes: 330
+        run: >-
+          uv run --no-sync python -m parity replay --every-mode
+          --work "$RUNNER_TEMP/replay-work" --out "$RUNNER_TEMP/replay-out"
+      - name: Keep the output of a failed run of the harness
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: replay-out
+          path: ${{ runner.temp }}/replay-out
+          if-no-files-found: ignore
   differential:
     name: differential
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -345,6 +373,7 @@ jobs:
     if: failure()
     needs:
       - nightly
+      - replay
       - differential
       - fuzz
     runs-on: ubuntu-latest

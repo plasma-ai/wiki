@@ -4,7 +4,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity selfcheck --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity registry --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity suite [--engine NAME] [--sides FILE] --work DIR --out DIR
-       python -m parity replay [--engine NAME] [--sides FILE] --work DIR --out DIR
+       python -m parity replay [--engine NAME] [--sides FILE] [--every-mode] --work DIR --out DIR
        python -m parity argv [--engine NAME] [--sides FILE] --work DIR --out DIR
        python -m parity fixtures [--engine NAME] [--sides FILE] [--every] --work DIR --out DIR
        python -m parity perturb corpus [--engine NAME] [--sides FILE] --corpora FILE [--seed N] --work DIR --out DIR
@@ -50,7 +50,9 @@ refuses.
 call they made again as a command line, on the trees the call found. With
 no ``--engine`` it replays every call on v1 under two hash seeds, makes the
 recorded format calls again and runs its controls; with one it replays the
-calls of the ported commands on v1 and on that side. With no ``--engine``
+calls of the ported commands on v1 and on that side. Each call runs in the
+output mode that prints the most; ``--every-mode`` also runs each call of
+an engine method in every other mode of its command. With no ``--engine``
 and no ``--test`` it ends with an account of v1 itself: every test v1
 collects has a home, and the kind list gives every notice and issue kind
 one. It exits 0 when the sides differ in nothing, v1's command lines do
@@ -459,6 +461,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # jobs option
         jobs_help = "How many processes run the tests (default: v1's pytest settings)."
         command.add_argument('--jobs', type=int, help=jobs_help)
+        if name == _REPLAY:
+            # every mode flag
+            every_mode_help = (
+                'Also replay each call of an engine method in every other output'
+                ' mode of its command.'
+            )
+            command.add_argument(
+                '--every-mode',
+                action='store_true',
+                help=every_mode_help,
+            )
     summary = 'Run the command lines of the argv table on v1 and on an engine.'
     command = commands.add_parser(_ARGV, help=summary, description=summary)
     # engine name option
@@ -1182,6 +1195,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             routed=routes,
             explained=explained,
             second=True,
+            modes=options.every_mode,
             jobs=options.jobs,
         )
     else:
@@ -1191,6 +1205,7 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             sides,
             routed=routes,
             explained=explained,
+            modes=options.every_mode,
             jobs=options.jobs,
         )
     findings = list(result.findings)
@@ -1262,6 +1277,10 @@ def _replay(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     )
     for name, count in counts['commands'].items():
         print(f'{_REPLAY}: {name}: {count["replayed"]} of {count["calls"]} calls')
+    if options.every_mode:
+        moded = collections.Counter(row['mode'] for row in result.report['modes'])
+        for mode, count in sorted(moded.items()):
+            print(f'{_REPLAY}: mode {mode}: {count} calls')
     left = result.report['unrecorded']
     if left:
         total = sum(left.values())

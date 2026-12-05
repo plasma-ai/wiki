@@ -1356,11 +1356,14 @@ names the test with the check that holds it in the replay's place. A row for a
 test the replay holds is a finding too, so the table stays as short as the
 replay allows. The recorder also keeps the format calls of the format tests
 (`test_format.py` and the two tests of `test_update.py` that `parity/record.py`
-names), which the replay makes again in v1. A change to a recorded method's
-command line, to a row of the fidelity table or to a rule of the replay changes
-the spec and its test in `parity/tests/test_replay.py` in the same commit; a
-change to a rule the table's loader refuses on changes
-`parity/tests/test_routing.py`.
+names), which the replay makes again in v1. Each call is recorded in the output
+mode that prints the most, and `--every-mode`, which the nightly `replay` job
+passes, also replays each call of an engine method in every other mode of its
+command (`MODES` in `parity/replay.py`): a mode v1 gains gets its option there
+and its row in the spec. A change to a recorded method's command line, to a row
+of the fidelity table or to a rule of the replay changes the spec and its test
+in `parity/tests/test_replay.py` in the same commit; a change to a rule the
+table's loader refuses on changes `parity/tests/test_routing.py`.
 
 A whole replay of v1 alone ends with an account of v1 itself. Every test v1
 collects has one home (`parity/homes.py`): the CLI suite, the replay, the format

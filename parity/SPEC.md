@@ -35,7 +35,7 @@ python -m parity registry --side NAME [--sides SIDES] \
 python -m parity suite [--engine NAME] [--sides SIDES] --work DIR --out DIR
 
 # record the calls of v1's tests and replay them as command lines
-python -m parity replay [--engine NAME] [--sides SIDES] --work DIR --out DIR
+python -m parity replay [--engine NAME] [--sides SIDES] [--every-mode] --work DIR --out DIR
 
 # run the command lines of the argv table on v1 and on a second engine
 python -m parity argv [--engine NAME] [--sides SIDES] --work DIR --out DIR
@@ -197,12 +197,14 @@ ends: an error of the table leaves the tests' result behind.
 below). It exits 0 when the sides differ in nothing and it has no finding, and 1
 otherwise. It exits 2 with a message, before it runs a test, on what `suite`
 refuses, on a routing table that breaks a rule of Routing and on a kind list
-that breaks a rule of Kinds. `--test` and `--jobs` are those of `suite`. It
-makes `<work>/replay`, which must not exist beforehand, and removes it when the
-run passed. It writes `<out>/replay.json`, what pytest printed as
-`<out>/replay/pytest.txt`, the recorded format calls as
-`<out>/replay/formats.jsonl`, and both streams of every run of each call that
-differs or is unfaithful under `<out>/replay/`.
+that breaks a rule of Kinds. `--test` and `--jobs` are those of `suite`.
+`--every-mode` also replays each call of an engine method in every other output
+mode of its command (Replay, Modes). It makes `<work>/replay`, which must not
+exist beforehand, and removes it when the run passed. It writes
+`<out>/replay.json`, what pytest printed as `<out>/replay/pytest.txt`, the
+recorded format calls as `<out>/replay/formats.jsonl`, and both streams of every
+run of each call that differs or is unfaithful under `<out>/replay/`, the mode
+in the name of a call replayed in another mode than its own.
 
 `argv` takes no corpus: it makes one small wiki (Argv Table, below). It exits 0
 when no case differs and, with no `--engine`, its control is reported, and 1
@@ -1957,6 +1959,20 @@ v1's side is held to the call (Fidelity, below).
   v1, on the engine, and on the engine with `WIKI_THREADS=1`.
 - **Nothing registered.** Between two builds of v1 a call that a classifier
   excuses is a `registered` finding. Against a second engine it is listed.
+- **Modes.** The recorder writes a call in the output mode of its command that
+  prints the most (Recorder, below), and each pull request replays that mode
+  alone. The other modes are what a user sees, so `--every-mode`, which the
+  nightly job passes, also replays each call of an engine method in every other
+  output mode of its command, with that mode's option in place of the recorded
+  one: `update` in its default and with `--count`, `lint` in its default and
+  with `--full` and `--count`, `search` in its default, `match` in its default
+  and with `--lineno`, and `map` with `--stat`. `read` and `new` have one mode,
+  and a command of the helper is replayed as its test ran it. In another mode
+  the sides are compared as in the call's own, and v1 is held to the exit code
+  it ends the call's own mode with, since a mode changes how a command prints
+  and not what it does: a call that ends with another one is `unfaithful`.
+  Fidelity holds the call's own mode alone. The result file lists the calls of
+  the other modes under `modes`, each with its mode.
 
 ### Recorder
 

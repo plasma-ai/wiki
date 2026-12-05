@@ -64,6 +64,7 @@ __all__ = [
     'test_suite_that_would_prove_nothing_is_refused',
     'test_run_of_the_rust_side_tells_an_edit_that_is_not_committed',
     'test_replay_command_records_and_replays_v1s_tests',
+    'test_replay_command_replays_every_mode_when_told',
     'test_failed_replay_keeps_its_output_and_trees',
     'test_row_for_a_test_the_replay_holds_fails_the_replay',
     'test_whole_replay_accounts_for_v1s_tests_and_kinds',
@@ -145,6 +146,8 @@ _VERSION_TEST = (
 )
 # one small file of v1's core tests, two of whose tests the routing table names
 _CORE_TESTS = 'tests/test_core/test_read.py'
+# one test of v1 whose calls update a wiki and map it
+_MODE_TEST = 'tests/test_core/test_map.py::test_update_creates_self_ignoring_cache'
 
 # a checkout of tests shaped like v1's, small enough to replay whole: a core
 # test with a pending update, which the `argv` control doctors, and an update
@@ -1008,6 +1011,33 @@ def test_replay_command_records_and_replays_v1s_tests(
     assert ('formats' in document) == (second is None)
     assert b' passed' in (out / 'replay' / 'pytest.txt').read_bytes()
     assert not (work / 'replay').exists()
+
+
+@_needs_git
+def test_replay_command_replays_every_mode_when_told(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--every-mode`` replays each call of an engine method in its other modes too.
+
+    The test's calls of ``update`` run in its default mode and with
+    ``--count`` beside the recorded ``--full``; the command prints how
+    many calls each mode took, and the result file lists them apart from
+    the calls in their own mode.
+    """
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    argv = ['replay', '--test', _MODE_TEST, '--jobs', '0', '--every-mode']
+    argv += ['--work', f'{work}', '--out', f'{out}']
+    assert cli.main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    document = json.loads((out / 'replay.json').read_text(encoding='utf-8'))
+    modes = {(row['command'], row['mode']) for row in document['modes']}
+    assert {('update', 'default'), ('update', '--count')} <= modes
+    printed = {line.split(':')[1].strip() for line in lines if ': mode ' in line}
+    assert printed == {f'mode {mode}' for _, mode in modes}
+    assert all(row['mode'] for row in document['modes'])
+    assert not any('mode' in row for row in document['calls'])
 
 
 @_needs_git
