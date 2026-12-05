@@ -57,7 +57,11 @@ const NESTED: &[(&str, &[&str])] = &[
 ];
 
 /// The folders of v1's tree whose leaf folder is made unreadable.
-const LEAF: &[(&str, &[&str])] = &[("core", &["design"]), ("core/sub", &["deep"])];
+const LEAF: &[(&str, &[&str])] = &[
+    ("core", &["design"]),
+    ("core/sub", &["deep"]),
+    ("other", &["alpha"]),
+];
 
 /// The folders of v1's tree whose middle folder is made unreadable.
 const UNREADABLE_NESTED: &[(&str, &[&str])] = &[
@@ -259,7 +263,9 @@ fn update_survives_folder_replaced_after_walk(
 }
 
 /// Checks that a page deleted after the walk lists it, before the page
-/// pass reads it, plans as absent, and that the same run prunes its row.
+/// pass reads it or as its read begins, plans as absent, and that the same
+/// run prunes its row: the engine reads a page once, so either delete lands
+/// before that read.
 #[test]
 fn update_survives_page_deleted_mid_page_pass() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "doomed"])])?;
@@ -271,22 +277,6 @@ fn update_survives_page_deleted_mid_page_pass() -> TestResult {
         ["Pruned link: [[notes/doomed|doomed]] from notes/_index.md"]
     );
     assert_eq!(changed(&plan), ["notes/_index.md"]);
-    Ok(())
-}
-
-/// Checks that a page deleted as its read begins plans as absent, and that
-/// the same run prunes its row: the engine reads a page once, so the
-/// delete lands before that read.
-#[test]
-fn update_survives_page_deleted_mid_read() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["doomed", "readme"])])?;
-    let tree = sandbox.walk()?;
-    fs::remove_file(sandbox.path("notes/doomed.md"))?;
-    let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
-    assert_eq!(
-        lines(&plan),
-        ["Pruned link: [[notes/doomed|doomed]] from notes/_index.md"]
-    );
     Ok(())
 }
 
@@ -393,10 +383,11 @@ fn update_survives_root_replaced_after_walk(replacement: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a folder deleted before the plan reads its index is planned
-/// as absent, its row pruned from its parent in the same run.
+/// Checks that a walked folder deleted before the plan is judged gone: it
+/// is planned as absent, and its row is pruned from its parent in the same
+/// run.
 #[test]
-fn update_survives_folder_deleted_mid_index_read() -> TestResult {
+fn a_folder_deleted_before_the_plan_is_pruned_in_the_same_run() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
     let tree = sandbox.walk()?;
     fs::remove_dir_all(sandbox.path("doomed"))?;
@@ -406,6 +397,49 @@ fn update_survives_folder_deleted_mid_index_read() -> TestResult {
         ["Pruned link: [[doomed/_index|doomed/]] from _index.md"]
     );
     assert!(planned(&plan).iter().all(|path| !path.contains("doomed")));
+    Ok(())
+}
+
+/// Checks that a folder deleted after the page pass, as the index pass
+/// reads its index, never fails the plan: the engine lists a folder once,
+/// in the walk, so this run plans a fresh index for it from that listing,
+/// with a row for the page stage A planned, and keeps its parent's row, and
+/// the next run prunes the row (D8).
+#[test]
+fn update_survives_folder_deleted_mid_index_read() -> TestResult {
+    let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
+    let tree = plan::judge(&sandbox.root, sandbox.walk()?);
+    let context = Context::new(&RUNNING);
+    let listed = Listed::default();
+    let pages = plan::stage_pages(&sandbox.root, &tree, NOW, false, &listed, context)?;
+    fs::remove_dir_all(sandbox.path("doomed"))?;
+    let drafts = plan::stage_index_blocks(&sandbox.root, &tree, NOW, false, context)?;
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let indexes = plan::stage_index_rows(
+        &sandbox.root,
+        &tree,
+        &pages,
+        drafts,
+        NOW,
+        &settings,
+        &listed,
+        context,
+    )?;
+    let mut listing = sandbox.listing(&settings);
+    let plan = plan::finish(&mut listing, NOW.to_owned(), pages, indexes, context).result?;
+    assert_eq!(
+        lines(&plan),
+        [
+            "New index: doomed/_index.md (fill in its desc)",
+            "New link: [[doomed/gone|gone]] in doomed/_index.md",
+        ]
+    );
+    assert_eq!(changed(&plan), ["doomed/_index.md"]);
+    let plan = sandbox.plan_whole()?;
+    assert_eq!(
+        lines(&plan),
+        ["Pruned link: [[doomed/_index|doomed/]] from _index.md"]
+    );
     Ok(())
 }
 
