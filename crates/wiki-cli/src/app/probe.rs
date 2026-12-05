@@ -24,6 +24,7 @@ use crate::config::Config;
 
 mod cli;
 mod format;
+mod glob;
 mod notice;
 mod pytext;
 mod request;
@@ -224,6 +225,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(pytext::difflib::ENTRIES)
         .chain(pytext::path::ENTRIES)
         .chain(yaml::ENTRIES)
+        .chain(glob::ENTRIES)
         .chain(notice::ENTRIES)
 }
 
@@ -234,6 +236,7 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .iter()
         .chain(pytext::json::PATTERNS)
         .chain(cli::PATTERNS)
+        .chain(glob::PATTERNS)
 }
 
 /// Answers the request one line of stdin holds, for a function or for a

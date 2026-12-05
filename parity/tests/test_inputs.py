@@ -1060,6 +1060,40 @@ def test_trees_meet_loops_missing_names_and_another_case(
     } <= reasons
 
 
+def test_globs_meet_each_form_v1_translates_and_paths_a_walk_spells() -> None:
+    """Drawn globs meet each form v1 translates, and their paths are ones a walk spells.
+
+    A glob holds a ``**`` segment, a negated class, a reversed range, the
+    ``[^`` form and a ``[`` with no ``]``, and opens and ends with white
+    space and with a separator. A path drawn beside a glob opens or ends
+    with a separator now and then, and holds a newline. A list of patterns
+    is now and then empty, lists a pattern twice or holds one with no
+    wildcard, and no path drawn beside it but the root's empty one holds an
+    empty, ``.`` or ``..`` part, which v1 would read as another path.
+    """
+    generator = random.Random('0/f')
+    drawn = [inputs.glob(generator, ()) for _ in range(_DRAWS)]
+    assert any('**' in value.split('/') for value in drawn)
+    for piece in ('[!', '[^', '[z-a', '[b-a'):
+        assert any(piece in value for value in drawn), piece
+    assert any(re.search(r'\[[^\]]*$', value) for value in drawn)
+    for ends in ((' ', '\t'), ('/',)):
+        assert any(value.startswith(ends) for value in drawn), ends
+        assert any(value.endswith(ends) for value in drawn), ends
+    paths = [inputs.root_path(generator, (), pattern) for pattern in drawn]
+    assert any(path.startswith('/') for path in paths)
+    assert any(path.endswith('/') for path in paths)
+    assert any('\n' in path for path in paths)
+    lists = [inputs.globs(generator, ()) for _ in range(_DRAWS)]
+    assert any(not patterns for patterns in lists)
+    assert any(len(set(patterns)) < len(patterns) for patterns in lists)
+    listed = [pattern for patterns in lists for pattern in patterns]
+    assert any(not re.search(r'[*?[]', pattern) for pattern in listed)
+    for patterns in lists:
+        for path in inputs.root_paths(generator, (), patterns):
+            assert (not path) or not (set(path.split('/')) & {'', '.', '..'}), path
+
+
 def test_block_lines_meet_what_the_line_grammar_reads_on_one_line() -> None:
     """Drawn lines of a block meet what the line grammar reads, and meet it together.
 

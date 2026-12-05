@@ -959,6 +959,12 @@ full-text table, so a binary whose C code does not work leaves none.
   panics (`tests/it/json.rs`, `tests/it/time.rs` and `tests/it/re.rs`), which is
   the fuzz crate's one assertion. A fuzz crate would add a third nightly
   campaign for the same check.
+- **`wiki-core`'s glob reader has no fuzz crate, for the same reason.**
+  `wiki_core::glob::translate` reads a user's exclude pattern by hand. The
+  differential holds its verdict on a path to v1's on every case it draws, and
+  `Exclusions::excluded_by` to v1's on every path of the corpora, and
+  `tests/it/glob.rs::any_text_is_a_glob` holds that no text panics as a glob or
+  a path, which is a fuzz target's one assertion.
 - **A fuzz target asserts no property v1 breaks.** The one assertion of a target
   is that nothing panics. The engine answers as v1 does, so a property of its
   answers joins a target's check only once v1's own functions are shown to hold
@@ -969,23 +975,25 @@ full-text table, so a binary whose C code does not work leaves none.
   first run wrote quoted.
 - **The differential is the proof of a ported crate, and its tests pin the
   rest.** `python -m parity probe` holds a function of `wiki-yaml`,
-  `wiki-pytext` or `wiki-format` to v1 on every case it draws, so the crate's
-  own tests pin only what the oracle cannot show: that no text panics, that a
-  value frees what it holds wherever it is dropped, the boundaries of a limit,
-  the units of a position, and an invariant the Rust shape adds. A case the
-  differential already compares is not repeated as a Rust test. There are three
-  exceptions. Coverage is measured on these tests alone, so a module may hold
-  one table that reaches each path of its functions once, with v1's answers.
-  Where a test of v1's is routed to the crate, its cases are a table here. And a
-  find of a long run of the differential that the pull request's run does not
-  draw at its count is a row of a table, with the oracle's answer. A property
-  test drives the entry point a fuzz target calls, and a fuzz find becomes a
-  fixture under `tests/fixtures/fuzzed/`, with a test that replays every fixture
-  there. A test that calls fallible code returns the `TestResult` of its
-  binary's `tests/it/support.rs` and uses `?`; a property test that asks only
-  that a call returns hands the answer to `ran` of that module, which says why
-  it is dropped, as `wiki_format::fuzz` does, so every bare `let _` of the code
-  sits under its own reason; a table of cases is `#[test_case]` attributes, or a
+  `wiki-pytext` or `wiki-format`, or a glob function of `wiki-core`
+  (`glob::translate`, `glob::literal` and `Exclusions::excluded_by`), to v1 on
+  every case it draws, so the crate's own tests pin only what the oracle cannot
+  show: that no text panics, that a value frees what it holds wherever it is
+  dropped, the boundaries of a limit, the units of a position, and an invariant
+  the Rust shape adds. A case the differential already compares is not repeated
+  as a Rust test. There are three exceptions. Coverage is measured on these
+  tests alone, so a module may hold one table that reaches each path of its
+  functions once, with v1's answers. Where a test of v1's is routed to the
+  crate, its cases are a table here. And a find of a long run of the
+  differential that the pull request's run does not draw at its count is a row
+  of a table, with the oracle's answer. A property test drives the entry point a
+  fuzz target calls, and a fuzz find becomes a fixture under
+  `tests/fixtures/fuzzed/`, with a test that replays every fixture there. A test
+  that calls fallible code returns the `TestResult` of its binary's
+  `tests/it/support.rs` and uses `?`; a property test that asks only that a call
+  returns hands the answer to `ran` of that module, which says why it is
+  dropped, as `wiki_format::fuzz` does, so every bare `let _` of the code sits
+  under its own reason; a table of cases is `#[test_case]` attributes, or a
   slice of a named struct whose test collects every wrong row before it asserts.
   `crates/wiki-pytext/tests/it/re.rs` is the file to copy. A helper shared by
   the test binaries of two crates is written in each of them, such as
@@ -1057,6 +1065,22 @@ full-text table, so a binary whose C code does not work leaves none.
   backtracking engine, and the parser reads no deeper than `PARSE_LIMIT` (100
   levels), its stack bound; a change to either moves the judge's constants and
   the tests that pin both sides of each in the same commit.
+- **An exclude pattern is a tree, not a regex.** A wiki's `exclude.patterns`
+  enter the engine at one place: `wiki_core::exclusion::Exclusions::new` takes
+  the list the settings check has passed, in its order, and the walk asks
+  `Exclusions::excluded_by` of each path, by its text relative to the root.
+  `wiki_core::glob::translate` takes v1's steps in v1's order and builds a
+  `Glob`, the parts of the regex v1 writes, in place of that regex's text, and
+  reads each class as `re`'s parser reads the class v1 writes. For each pattern
+  that holds a wildcard, v1 runs a regex on a path and on each of its ancestors:
+  a glob is read once, and matching a path compiles and runs no regex. The
+  lookups v1 builds name the first pattern that holds no wildcard by text, and
+  each glob listed before it is put to the path and its ancestors in one pass
+  over the path's segments. A tree has no text to compare with v1's, so the
+  differential holds `translate` by its verdict on a path, and
+  `exclusion_verdict` by the pattern named for every path of the corpora.
+  `STAR_RUN` and `SET_OPERATOR`, which v1's translation runs on a segment and on
+  a class, are statics of the regex gateway, run once for each pattern.
 - **`\b` and `$` fit a line.** Their plain spellings, which run on the
   automaton, read a text as Python does where every word character of the text
   is an ASCII one and where the text holds no newline but a last one. Any other

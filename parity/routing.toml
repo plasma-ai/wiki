@@ -322,12 +322,17 @@ reason = "The test reads a stamp from the engine's private clock method. A comma
 [[route]]
 tests = [
     "tests/test_util/test_glob.py::test_translate_matching",
-    "wiki/util/glob.py::wiki.util.glob.literal",
     "wiki/util/glob.py::wiki.util.glob.translate",
 ]
 to = "probe"
-crate = "wiki_core"
+target = "translate"
 reason = "The test calls the function that turns an exclude pattern into a regex, and matches paths with the result. The probe gives the verdict of a pattern on a path."
+
+[[route]]
+tests = ["wiki/util/glob.py::wiki.util.glob.literal"]
+to = "probe"
+target = "literal"
+reason = "The test calls the function that reads the text of an exclude pattern that holds no wildcard, which no command prints."
 
 [[route]]
 tests = [

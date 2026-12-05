@@ -190,6 +190,9 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"pathlib_with_name","rust":"wiki_pytext::path::PurePath::with_name"}
     {"name":"pathlib_with_suffix","rust":"wiki_pytext::path::PurePath::with_suffix"}
     {"name":"yaml_events","rust":"wiki_yaml::reader::Reader<'_>"}
+    {"name":"translate","rust":"wiki_core::glob::translate"}
+    {"name":"literal","rust":"wiki_core::glob::literal"}
+    {"name":"exclusion_verdict","rust":"wiki_core::exclusion::Exclusions::excluded_by"}
     {"name":"notice","rust":"wiki_core::notice::Notice::row"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
@@ -251,6 +254,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"NON_PRINTABLE","operations":["search"],"pattern":"[^\t\n\r -~ -퟿-�𐀀-􏿿]","rust":"wiki_format::patterns::NON_PRINTABLE"}
     {"flags":"s","name":"JSON_NESTING_TOKEN","operations":["finditer"],"pattern":"\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|[\\[\\]{}]","rust":"wiki_pytext::json::NESTING_TOKEN"}
     {"flags":"","name":"PINNED_INSTANT","operations":["fullmatch"],"pattern":"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])","rust":"wiki_cli::config::PINNED_INSTANT"}
+    {"flags":"","name":"GLOB_STAR_RUN","operations":["finditer"],"pattern":"\\*{2,}","rust":"wiki_core::glob::STAR_RUN"}
+    {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
     "#);
     Ok(())
 }
@@ -1549,4 +1554,59 @@ fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
     let mut command = sandbox.command(&["_probe"]);
     command.stdin(File::open(path)?);
     sandbox.observe(command)
+}
+
+/// Checks that a glob answers as v1's regex for it does: whether it matches a
+/// path, the text of a glob that holds no wildcard, the pattern a wiki's list
+/// names for each path, and the two patterns v1's translation runs.
+#[test]
+fn a_glob_answers_as_python_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r#"{"name": "translate", "args": {"pattern": "**/*.tmp", "path": "a/b/x.tmp"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "a/**", "path": "a"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[!]-a]x", "path": "^x"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[a-c-e]", "path": "-"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "a[.-0]c", "path": "a/c"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "x", "path": "a\nb/x"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[z-a]", "path": "q"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[!]", "path": "[!]"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[ab-]", "path": "-"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "x[!z-a]", "path": "xq"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "a*b*c", "path": "ab"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "[b-a!-z]", "path": "-"}}"#,
+        r#"{"name": "translate", "args": {"pattern": "a*b*c*d", "path": "axbcyd"}}"#,
+        r#"{"name": "literal", "args": {"pattern": "/a/b/"}}"#,
+        r#"{"name": "literal", "args": {"pattern": "vendor/"}}"#,
+        r#"{"name": "literal", "args": {"pattern": "*.tmp"}}"#,
+        r#"{"name": "exclusion_verdict", "args": {"patterns": ["*.md", "a", "a/b", "a"], "paths": ["a/b/c", "x\ny/a/z", "q.md", "", "z"]}}"#,
+        r#"{"name": "exclusion_verdict", "args": {"patterns": [], "paths": ["a"]}}"#,
+        r#"{"name": "exclusion_verdict", "args": {"patterns": "a", "paths": ["a"]}}"#,
+        r#"{"name": "GLOB_STAR_RUN", "args": {"text": "a***b**"}}"#,
+        r#"{"name": "GLOB_SET_OPERATOR", "args": {"text": "a&&b~|"}}"#,
+    ];
+    assert_snapshot!(probe(&sandbox, &requests)?, @r#"
+    {"returned":true}
+    {"returned":false}
+    {"returned":false}
+    {"returned":true}
+    {"returned":false}
+    {"returned":false}
+    {"returned":false}
+    {"returned":true}
+    {"returned":true}
+    {"returned":true}
+    {"returned":false}
+    {"returned":false}
+    {"returned":true}
+    {"returned":{"items":["a/b",false],"~":"tuple"}}
+    {"returned":{"items":["vendor",true],"~":"tuple"}}
+    {"returned":null}
+    {"returned":["a",null,"*.md",null,null]}
+    {"returned":[null]}
+    {"invalid":"the argument for `patterns` is not a list of strings"}
+    {"returned":{"finditer":[[[[1,4]],[]],[[[5,7]],[]]]}}
+    {"returned":{"finditer":[[[[1,2],[1,2]],[]],[[[2,3],[2,3]],[]],[[[4,5],[4,5]],[]],[[[5,6],[5,6]],[]]]}}
+    "#);
+    Ok(())
 }

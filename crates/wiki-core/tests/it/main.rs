@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod asset;
+mod glob;
 mod notice;
 mod root;
 mod search;
