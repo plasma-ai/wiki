@@ -1,0 +1,1351 @@
+//! A wiki's settings, `.wiki/settings.json`, read as v1 reads them: the file
+//! once, and each policy block when a command first reads it, as v1's
+//! `_settings` and its cached policies do.
+//!
+//! v1 checks a block when it first reads it, and that is observable: which
+//! of two malformed blocks a command names depends on which it reads first.
+//! So each block is a cell of its own, checked when it is first read and
+//! never again, and [`Settings::validate`] reads every cell in the order
+//! `docs/configuration.rst` lists them, as v1's `_validate_settings` does for
+//! the commands that read policy. Each error is v1's message, byte for byte,
+//! but where the engine refuses input v1 runs, a user's regex or a format
+//! past what the regex gateway runs.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::sync::OnceLock;
+
+use wiki_pytext::codec;
+use wiki_pytext::json;
+use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::Int;
+use wiki_pytext::json::Value;
+use wiki_pytext::re::CompileError;
+use wiki_pytext::re::Flags;
+use wiki_pytext::re::Pattern;
+use wiki_pytext::re::SearchError;
+use wiki_pytext::repr;
+use wiki_pytext::text;
+use wiki_pytext::time::DateTime;
+use wiki_pytext::time::Format;
+use wiki_pytext::time::StrptimeError;
+use wiki_pytext::time::TzInfo;
+use wiki_pytext::time::ZoneInfoError;
+
+use crate::exclusion::Exclusions;
+use crate::notice::Notice;
+
+/// The settings file, below a wiki's root.
+pub const SETTINGS: &str = ".wiki/settings.json";
+
+/// What v1's check of a `timestamp.format` finds each `%` with: the `%` and
+/// the character after it, or the `%` alone where it ends the format.
+pub static TIMESTAMP_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(
+        "%.?",
+        Flags {
+            dot_all: true,
+            ..Flags::default()
+        },
+    )
+    .expect("the gateway should compile the timestamp directive")
+});
+
+/// What v1's check of a `timestamp.format` cuts the format into: each
+/// directive, and each character of the literal text.
+pub static TIMESTAMP_TOKEN: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(
+        "%.|[^%]",
+        Flags {
+            dot_all: true,
+            ..Flags::default()
+        },
+    )
+    .expect("the gateway should compile the timestamp token")
+});
+
+/// The `timestamp.format` directives: each writes a number of fixed width,
+/// the offset or a percent sign, alike on every platform.
+const STAMP_DIRECTIVES: [&str; 8] = ["%Y", "%m", "%d", "%H", "%M", "%S", "%z", "%%"];
+
+/// What opens on a digit, which no `%z` may be followed by: a reader takes
+/// two digits straight after `%z` as the offset's seconds wherever the rest
+/// still reads.
+const STAMP_DIGITS: [&str; 16] = [
+    "%Y", "%m", "%d", "%H", "%M", "%S", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+];
+
+/// The instants an authored `timestamp.format` must read back, in seconds
+/// since the epoch: 2023-11-25T22:14:56Z and 2023-12-13T10:12:34Z. A misread
+/// regroups digits, which `%m` and `%d` allow only on nonzero ones, so the
+/// month, day, minute and second hold two nonzero digits in every zone, and
+/// the hours sit twelve apart, so one of the two opens on a nonzero digit.
+const STAMP_PROBES: [i64; 2] = [1_700_950_496, 1_702_462_354];
+
+/// The format of a stamp in UTC, whose literal `Z` states the zone.
+const UTC_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
+
+/// The format of a stamp in a named zone, which writes its offset.
+const ZONED_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%z";
+
+/// How much of a wrong value an error prints before it cuts the value: one
+/// terminal's width, so the value alone never wraps the error.
+const VALUE_CHARS: usize = 80;
+
+/// The characters a name never holds, whatever the naming block says: the
+/// path separator, the index delimiter's, an escape and the other path
+/// separator, the link and category grammar's, and a heading's.
+const ALWAYS_DENIED: [char; 7] = ['/', '*', '\\', '[', ']', '|', '#'];
+
+/// The name a page never takes, whatever the naming block says: the stem of
+/// every folder's index.
+const ALWAYS_RESERVED: &str = "_index";
+
+/// A block of the settings file, in the order `validate` reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Block {
+    /// `naming`, the rules a page or folder name follows.
+    Naming,
+    /// `timestamp`, the zone and the format of a stamp.
+    Timestamp,
+    /// `map`, how `map` writes a desc.
+    Map,
+    /// `titles`, whether every file needs a title.
+    Titles,
+    /// `lint`, whether a stale link fails `lint`.
+    Lint,
+    /// `exclude`, the patterns of what the wiki does not manage.
+    Exclude,
+    /// `links`, the folders outside the wiki a link may reach.
+    Links,
+}
+
+impl Block {
+    /// Every block, in the order `validate` reads them.
+    pub const ALL: [Self; 7] = [
+        Self::Naming,
+        Self::Timestamp,
+        Self::Map,
+        Self::Titles,
+        Self::Lint,
+        Self::Exclude,
+        Self::Links,
+    ];
+
+    /// Returns the block's key in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Naming => "naming",
+            Self::Timestamp => "timestamp",
+            Self::Map => "map",
+            Self::Titles => "titles",
+            Self::Lint => "lint",
+            Self::Exclude => "exclude",
+            Self::Links => "links",
+        }
+    }
+
+    /// Returns the keys the engine reads inside the block, v1's
+    /// `settings_keys`.
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Naming => &[
+                "validate",
+                "allow",
+                "deny",
+                "pattern",
+                "min_length",
+                "max_length",
+                "leading_digits",
+                "reserved",
+            ],
+            Self::Timestamp => &["timezone", "format"],
+            Self::Map => &["desc_limit", "indent", "ellipsis"],
+            Self::Titles => &["required"],
+            Self::Lint => &["strict"],
+            Self::Exclude => &["patterns"],
+            Self::Links => &["external"],
+        }
+    }
+
+    /// Returns the block whose key is `name`, if one is.
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|block| block.name() == name)
+    }
+}
+
+impl fmt::Display for Block {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// A rule of `naming.validate`: a test of Python's `str` that a name, less
+/// the characters `naming.allow` lists, must pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Predicate {
+    /// `ascii`, `str.isascii`.
+    Ascii,
+    /// `alpha`, `str.isalpha`.
+    Alpha,
+    /// `alphanum`, `str.isalnum`.
+    Alphanum,
+    /// `identifier`, `str.isidentifier`.
+    Identifier,
+}
+
+impl Predicate {
+    /// Every rule, in the order v1's error lists them.
+    const ALL: [Self; 4] = [Self::Ascii, Self::Alpha, Self::Alphanum, Self::Identifier];
+
+    /// Returns the rule's name in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ascii => "ascii",
+            Self::Alpha => "alpha",
+            Self::Alphanum => "alphanum",
+            Self::Identifier => "identifier",
+        }
+    }
+}
+
+/// The effective naming policy, v1's `_naming_policy`: the naming block over
+/// its defaults, with the characters and the name that are always refused.
+#[derive(Debug)]
+pub struct NamingPolicy {
+    /// The rules a name less the allowed characters passes, in the order
+    /// the block lists them.
+    pub validate: Vec<Predicate>,
+    /// The characters the rules do not test.
+    pub allow: HashSet<char>,
+    /// The characters no name holds: the block's and the structural ones.
+    pub deny: HashSet<char>,
+    /// The regex a whole name matches, if the block gives one.
+    pub pattern: Option<Pattern>,
+    /// The fewest characters a name holds, 1 by default.
+    pub min_length: Int,
+    /// The most characters a name holds, if the block gives a cap.
+    pub max_length: Option<Int>,
+    /// Whether the `identifier` rule takes a name that opens with a digit.
+    pub leading_digits: bool,
+    /// The names no page or folder takes: the block's and `_index`.
+    pub reserved: HashSet<String>,
+}
+
+/// The effective timestamp policy, v1's `_timestamp_policy`.
+#[derive(Debug)]
+pub struct TimestampPolicy {
+    /// The format of a stamp.
+    pub format: Format,
+    /// The format as the settings give it, or the default it is.
+    pub format_text: String,
+    /// The zone a stamp is written in.
+    pub zone: TzInfo,
+    /// The key of the zone, or `None` for UTC.
+    pub zone_key: Option<String>,
+}
+
+/// The effective map policy, v1's `_map_policy`.
+#[derive(Debug)]
+pub struct MapPolicy {
+    /// The most characters of a desc `map` writes, or `None` for no cut:
+    /// v1's `-1`.
+    pub desc_limit: Option<Int>,
+    /// What indents each level.
+    pub indent: String,
+    /// What marks a cut desc.
+    pub ellipsis: String,
+}
+
+/// The effective exclude policy, v1's `_exclude_policy`.
+#[derive(Debug)]
+pub struct ExcludePolicy {
+    /// The patterns as written, in their order.
+    pub patterns: Vec<String>,
+    /// The patterns, ready to test a path with.
+    pub exclusions: Exclusions,
+}
+
+/// A folder of `links.external`, one entry of v1's `_links_policy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkFolder {
+    /// The entry as written, which a note names.
+    pub folder: String,
+    /// The folder, joined onto the root by its text and never resolved.
+    pub joined: PathBuf,
+}
+
+/// A wiki's settings: the file, read once, and a cell for each block,
+/// checked when it is first read.
+///
+/// A cell keeps its verdict, an error included, so a block read twice is
+/// read alike; v1 reads the file again after an error, which differs only
+/// where the file changes during the run.
+#[derive(Debug)]
+pub struct Settings {
+    /// The wiki's root, resolved.
+    root: PathBuf,
+    /// The folders a zone's file is looked for in, `zoneinfo`'s search path.
+    tzpath: Vec<PathBuf>,
+    file: OnceLock<Result<Vec<(String, Value)>, SettingsError>>,
+    naming: OnceLock<Result<NamingPolicy, SettingsError>>,
+    timestamp: OnceLock<Result<TimestampPolicy, SettingsError>>,
+    map: OnceLock<Result<MapPolicy, SettingsError>>,
+    titles: OnceLock<Result<bool, SettingsError>>,
+    lint: OnceLock<Result<bool, SettingsError>>,
+    exclude: OnceLock<Result<ExcludePolicy, SettingsError>>,
+    links: OnceLock<Result<Vec<LinkFolder>, SettingsError>>,
+}
+
+impl Settings {
+    /// Returns the settings of the wiki at `root`, a resolved path, with
+    /// `tzpath` the folders a named zone's file is looked for in. Nothing is
+    /// read yet.
+    pub fn new(root: PathBuf, tzpath: Vec<PathBuf>) -> Self {
+        Self {
+            root,
+            tzpath,
+            file: OnceLock::new(),
+            naming: OnceLock::new(),
+            timestamp: OnceLock::new(),
+            map: OnceLock::new(),
+            titles: OnceLock::new(),
+            lint: OnceLock::new(),
+            exclude: OnceLock::new(),
+            links: OnceLock::new(),
+        }
+    }
+
+    /// Checks every block, in the order `docs/configuration.rst` lists them,
+    /// as v1's `_validate_settings` does before a command that reads policy
+    /// resolves a scope, walks, emits a notice or writes. The one check that
+    /// follows a path in the checkout, of a link folder reached through an
+    /// alias, is [`Settings::refuse_aliased_link_folders`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the first block that fails.
+    pub fn validate(&self) -> Result<(), SettingsError> {
+        self.naming()?;
+        self.timestamp()?;
+        self.map()?;
+        self.titles_required()?;
+        self.lint_strict()?;
+        self.exclude()?;
+        self.links()?;
+        Ok(())
+    }
+
+    /// Returns the keys and values of the file, in its order, as v1's
+    /// `_settings` reads them: none where the path holds nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingsError::Unreadable`] for a file the filesystem
+    /// cannot reach or read, that is no regular file or that opens with a
+    /// byte order mark, [`SettingsError::Malformed`] for bytes that are not
+    /// UTF-8 and text the strict reader refuses, and
+    /// [`SettingsError::NotAnObject`] for a value that is no object.
+    pub fn file(&self) -> Result<&[(String, Value)], SettingsError> {
+        self.file
+            .get_or_init(|| read(&self.root.join(SETTINGS)))
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
+    /// Returns the naming policy, v1's `_naming_policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the naming block.
+    pub fn naming(&self) -> Result<&NamingPolicy, SettingsError> {
+        cell(&self.naming, || naming_policy(self.block(Block::Naming)?))
+    }
+
+    /// Returns the timestamp policy, v1's `_timestamp_policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the timestamp block.
+    pub fn timestamp(&self) -> Result<&TimestampPolicy, SettingsError> {
+        cell(&self.timestamp, || {
+            timestamp_policy(self.block(Block::Timestamp)?, &self.tzpath)
+        })
+    }
+
+    /// Returns the map policy, v1's `_map_policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the map block.
+    pub fn map(&self) -> Result<&MapPolicy, SettingsError> {
+        cell(&self.map, || map_policy(self.block(Block::Map)?))
+    }
+
+    /// Returns whether every index and page needs an authored title, v1's
+    /// `_titles_required`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the titles block.
+    pub fn titles_required(&self) -> Result<bool, SettingsError> {
+        cell(&self.titles, || {
+            flag(self.block(Block::Titles)?, "required", "titles.required")
+        })
+        .copied()
+    }
+
+    /// Returns whether `lint` fails a stale link, v1's `_lint_strict`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the lint block.
+    pub fn lint_strict(&self) -> Result<bool, SettingsError> {
+        cell(&self.lint, || {
+            flag(self.block(Block::Lint)?, "strict", "lint.strict")
+        })
+        .copied()
+    }
+
+    /// Returns the exclude patterns, v1's `_exclude_policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the exclude block.
+    pub fn exclude(&self) -> Result<&ExcludePolicy, SettingsError> {
+        cell(&self.exclude, || {
+            exclude_policy(self.block(Block::Exclude)?)
+        })
+    }
+
+    /// Returns the folders outside the wiki a link may reach, v1's
+    /// `_links_policy`: each entry with its folder joined onto the root by
+    /// its text, the first spelling of each folder alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file or of the links block.
+    pub fn links(&self) -> Result<&[LinkFolder], SettingsError> {
+        cell(&self.links, || {
+            links_policy(self.block(Block::Links)?, &self.root)
+        })
+        .map(Vec::as_slice)
+    }
+
+    /// Returns a `settings_warning` notice for each setting the file holds
+    /// to no effect, in the file's order, as v1's `_warn_settings` emits
+    /// them: an unknown key, an exclude pattern with a space at either end,
+    /// and `naming.leading_digits` false without the `identifier` rule.
+    ///
+    /// The caller checks the settings first and says the warnings once in a
+    /// run, ahead of every other notice.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of the file, or of the naming block
+    /// where the warning about `leading_digits` reads it.
+    pub fn warnings(&self) -> Result<Vec<Notice>, SettingsError> {
+        let mut warnings = Vec::new();
+        for (key, block) in self.file()? {
+            let Some(known) = Block::named(key) else {
+                warnings.push((
+                    key.clone(),
+                    format!("unknown key {} (ignored)", repr::py_repr(key)),
+                ));
+                continue;
+            };
+            let Value::Dict(leaves) = block else {
+                continue;
+            };
+            for (leaf, value) in leaves {
+                let dotted = format!("{key}.{leaf}");
+                if !known.keys().contains(&leaf.as_str()) {
+                    let reason = format!("unknown key {} (ignored)", repr::py_repr(&dotted));
+                    warnings.push((dotted, reason));
+                } else if dotted == "exclude.patterns" {
+                    // A pattern is matched as written, so a space at either
+                    // end keeps it off the name it was typed beside.
+                    let Value::List(patterns) = value else {
+                        continue;
+                    };
+                    for pattern in patterns {
+                        let Value::Str(pattern) = pattern else {
+                            continue;
+                        };
+                        if pattern.as_str() != text::strip_chars(pattern, " ") {
+                            let reason = format!(
+                                "{dotted} entry {} starts or ends with a space (the space is part of the pattern)",
+                                repr::py_repr(pattern)
+                            );
+                            warnings.push((dotted.clone(), reason));
+                        }
+                    }
+                } else if (dotted == "naming.leading_digits")
+                    && (*value == Value::Bool(false))
+                    && !self.naming()?.validate.contains(&Predicate::Identifier)
+                {
+                    let reason = format!(
+                        "{dotted} is false without 'identifier' in naming.validate (it has no effect)"
+                    );
+                    warnings.push((dotted, reason));
+                }
+            }
+        }
+        Ok(warnings
+            .into_iter()
+            .map(|(key, reason)| Notice::SettingsWarning {
+                path: SETTINGS.to_owned(),
+                key,
+                reason,
+            })
+            .collect())
+    }
+
+    /// Returns the naming rule `name` breaks, or `None` for a valid name, as
+    /// v1's `_name_violation` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NameError::Settings`] for the error of the naming block,
+    /// and [`NameError::Search`] where `naming.pattern` runs out of the
+    /// backtracking engine's stack on the name, where v1 answers.
+    pub fn name_violation(&self, name: &str) -> Result<Option<Violation>, NameError> {
+        let policy = self.naming()?;
+        // reject empty, over-long, non-printable and hidden names
+        let length = Int::from(text::len(name));
+        if length < policy.min_length {
+            return Ok(Some(Violation::Short(policy.min_length.clone())));
+        }
+        if let Some(max_length) = &policy.max_length
+            && (length > *max_length)
+        {
+            return Ok(Some(Violation::Long(max_length.clone())));
+        }
+        if !text::isprintable(name) || name.starts_with('.') {
+            return Ok(Some(Violation::Hidden));
+        }
+        // reject reserved names and any denied character
+        if policy.reserved.contains(name) {
+            return Ok(Some(Violation::Reserved));
+        }
+        if name.chars().any(|char| policy.deny.contains(&char)) {
+            return Ok(Some(Violation::Denied));
+        }
+        // apply the rules to the name less the allowed characters
+        let probe: String = name
+            .chars()
+            .filter(|char| !policy.allow.contains(char))
+            .collect();
+        for &predicate in &policy.validate {
+            let valid = match predicate {
+                Predicate::Identifier if policy.leading_digits => {
+                    text::isidentifier(&format!("_{probe}"))
+                }
+                Predicate::Identifier => text::isidentifier(&probe),
+                Predicate::Ascii => probe.is_ascii(),
+                Predicate::Alpha => text::isalpha(&probe),
+                Predicate::Alphanum => text::isalnum(&probe),
+            };
+            if !valid {
+                return Ok(Some(Violation::Rule(predicate)));
+            }
+        }
+        // apply the full-match regex
+        if let Some(pattern) = &policy.pattern {
+            let matched = pattern
+                .try_fullmatch(name)
+                .map_err(|source| NameError::Search {
+                    pattern: pattern.as_str().to_owned(),
+                    name: name.to_owned(),
+                    source,
+                })?;
+            if matched.is_none() {
+                return Ok(Some(Violation::Unmatched));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns whether `name` follows the naming policy, as v1's
+    /// `validate_name` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`NameError`] of [`Settings::name_violation`].
+    pub fn validate_name(&self, name: &str) -> Result<bool, NameError> {
+        Ok(self.name_violation(name)?.is_none())
+    }
+
+    /// Returns the members of `block` in the file, none where the file does
+    /// not name it, as v1's `self._settings.get(block, {})` reads them.
+    fn block(&self, block: Block) -> Result<&[(String, Value)], SettingsError> {
+        match get(self.file()?, block.name()) {
+            None => Ok(&[]),
+            Some(Value::Dict(members)) => Ok(members),
+            Some(_) => Err(SettingsError::Block(block)),
+        }
+    }
+}
+
+/// The rule a name breaks, v1's words for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Violation {
+    /// The name is shorter than `naming.min_length`.
+    Short(Int),
+    /// The name is longer than `naming.max_length`.
+    Long(Int),
+    /// The name holds a character that does not print, or opens with a dot.
+    Hidden,
+    /// The name is reserved.
+    Reserved,
+    /// The name holds a denied character.
+    Denied,
+    /// The name less the allowed characters fails a rule of
+    /// `naming.validate`.
+    Rule(Predicate),
+    /// The name does not match `naming.pattern` whole.
+    Unmatched,
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Short(min_length) => write!(formatter, "shorter than {min_length} character(s)"),
+            Self::Long(max_length) => write!(formatter, "longer than {max_length} character(s)"),
+            Self::Hidden => formatter.write_str("non-printable or a leading-dot name"),
+            Self::Reserved => formatter.write_str("a reserved name"),
+            Self::Denied => formatter.write_str("contains a denied character"),
+            Self::Rule(predicate) => write!(formatter, "fails the '{}' rule", predicate.name()),
+            Self::Unmatched => formatter.write_str("does not match the required pattern"),
+        }
+    }
+}
+
+/// Why a name was not judged.
+#[derive(Debug, thiserror::Error)]
+pub enum NameError {
+    /// The naming block fails its check.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// `naming.pattern` runs out of the backtracking engine's stack on the
+    /// name, where Python's engine answers.
+    #[error(
+        "naming.pattern {} in {SETTINGS} runs out of this engine's backtracking stack on the name {}.",
+        repr::py_repr(.pattern),
+        repr::py_repr(.name)
+    )]
+    Search {
+        /// The pattern.
+        pattern: String,
+        /// The name.
+        name: String,
+        /// The error of the search.
+        #[source]
+        source: SearchError,
+    },
+}
+
+/// Why the settings fail their check: v1's message for each, but for the
+/// input the engine refuses where v1 runs it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsError {
+    /// The file cannot be read: why, in v1's words or the platform's.
+    #[error("Cannot read {SETTINGS} ({0}).")]
+    Unreadable(String),
+    /// The file is not UTF-8, or not strict JSON: why, in v1's words or the
+    /// reader's.
+    #[error("Malformed JSON in {SETTINGS}: {0}")]
+    Malformed(String),
+    /// The file holds a value that is no object.
+    #[error("{SETTINGS} must be a JSON object.")]
+    NotAnObject,
+    /// A block is no object.
+    #[error("The {0} block must be a JSON object in {SETTINGS}.")]
+    Block(Block),
+    /// A key holds a value of the wrong kind or range.
+    #[error("{key} must {rule}, got {value} in {SETTINGS}.")]
+    Value {
+        /// The key, or the key's entry.
+        key: &'static str,
+        /// What the value must be or do.
+        rule: &'static str,
+        /// The value, as [`as_json`] prints it.
+        value: String,
+    },
+    /// `naming.validate` names a rule there is none of.
+    #[error(
+        "Unknown naming predicate {} (must be one of ascii, alpha, alphanum, identifier) in {SETTINGS}.",
+        repr::py_repr(.0)
+    )]
+    Predicate(String),
+    /// `naming.min_length` is above `naming.max_length`.
+    #[error(
+        "naming.min_length ({min_length}) must not exceed naming.max_length ({max_length}) in {SETTINGS}."
+    )]
+    Lengths {
+        /// The least length.
+        min_length: Int,
+        /// The greatest length.
+        max_length: Int,
+    },
+    /// Python's `re` rejects `naming.pattern`: its text for the error.
+    #[error("naming.pattern in {SETTINGS} is not a valid regex: {0}")]
+    InvalidPattern(String),
+    /// Python's parser reads a number of `naming.pattern` past the digits
+    /// `int` reads, and raises a `ValueError` of its own, which v1 prints as
+    /// it is: its text.
+    #[error("{0}")]
+    PatternDigits(String),
+    /// `naming.pattern` is a regex Python compiles and the engine does not
+    /// run (D3): the gateway's reason.
+    #[error("naming.pattern in {SETTINGS} is a regex this engine does not run: {0}")]
+    UnsupportedPattern(String),
+    /// A `%` of `timestamp.format` opens no directive v1 takes.
+    #[error(
+        "Unsupported timestamp.format directive {} (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got {format} in {SETTINGS}.",
+        repr::py_repr(.directive)
+    )]
+    Directive {
+        /// The `%` and the character after it.
+        directive: String,
+        /// The format, as [`as_json`] prints it.
+        format: String,
+    },
+    /// A digit, or a directive that writes one, follows `%z`.
+    #[error(
+        "timestamp.format must not follow %z with a digit ({} does), got {format} in {SETTINGS}.",
+        repr::py_repr(.pair)
+    )]
+    OffsetDigit {
+        /// `%z` and what follows it.
+        pair: String,
+        /// The format, as [`as_json`] prints it.
+        format: String,
+    },
+    /// A stamp in `timestamp.format` does not read back as itself.
+    #[error(
+        "timestamp.format must read back the stamp it writes ({} does not), got {format} in {SETTINGS}.",
+        repr::py_repr(.stamp)
+    )]
+    ReadBack {
+        /// The stamp.
+        stamp: String,
+        /// The format, as [`as_json`] prints it.
+        format: String,
+    },
+    /// The pattern a stamp of `timestamp.format` is read by is past the
+    /// regex gateway's size limit, where Python reads it (D3): the format,
+    /// as [`as_json`] prints it, and the gateway's reason.
+    #[error(
+        "timestamp.format is too long for this engine to read back its stamps, got {format} in {SETTINGS}: {reason}"
+    )]
+    UnreadFormat {
+        /// The format, as [`as_json`] prints it.
+        format: String,
+        /// Why the gateway does not compile the pattern.
+        reason: String,
+    },
+    /// No zone file is found for `timestamp.timezone`.
+    #[error("Unknown timestamp.timezone {} in {SETTINGS}.", repr::py_repr(.key))]
+    UnknownZone {
+        /// The key.
+        key: String,
+        /// Whether the key is one `zoneinfo` takes and no folder of the
+        /// search path holds a file of: v1 then reads the zone from the
+        /// `tzdata` package where the interpreter has one, which the engine
+        /// cannot see (D3).
+        missing: bool,
+    },
+    /// The zone file of `timestamp.timezone` cannot write stamps.
+    #[error(
+        "timestamp.timezone {} names a zone file that cannot be used ({reason}) in {SETTINGS}.",
+        repr::py_repr(.key)
+    )]
+    UnusableZone {
+        /// The key.
+        key: String,
+        /// Why, in v1's words.
+        reason: String,
+    },
+    /// An exclude pattern breaks the grammar of a pattern.
+    #[error("Invalid exclude.patterns pattern {}: {reason} in {SETTINGS}.", repr::py_repr(.pattern))]
+    ExcludePattern {
+        /// The pattern.
+        pattern: String,
+        /// What it breaks.
+        reason: ExcludeReason,
+    },
+    /// A link folder breaks the grammar of a folder, or names one inside
+    /// the wiki.
+    #[error("Invalid links.external folder {}: {reason} in {SETTINGS}.", repr::py_repr(.folder))]
+    LinkFolder {
+        /// The folder, as written.
+        folder: String,
+        /// What it breaks.
+        reason: LinkReason,
+    },
+}
+
+/// What an exclude pattern breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludeReason {
+    /// It is empty, or white space.
+    Empty,
+    /// It opens with `!`.
+    Negation,
+    /// It holds a backslash.
+    Backslash,
+    /// It holds `[^`.
+    CaretClass,
+    /// A segment of it is empty.
+    EmptySegment,
+    /// A segment of it is `.` or `..`.
+    DotSegment,
+}
+
+impl fmt::Display for ExcludeReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Empty => "empty or whitespace-only pattern",
+            Self::Negation => "negation ('!') is not supported",
+            Self::Backslash => r"use '/' as the separator (no '\')",
+            Self::CaretClass => "'[^' does not negate a class (use '[!...]')",
+            Self::EmptySegment => "empty segment ('//')",
+            Self::DotSegment => "'.' and '..' segments are not allowed",
+        })
+    }
+}
+
+/// What a link folder breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkReason {
+    /// It is empty, or white space.
+    Empty,
+    /// It opens with `/` or `~`.
+    Absolute,
+    /// It holds a backslash.
+    Backslash,
+    /// It holds a character no wikilink target carries.
+    Unlinkable,
+    /// A segment of it is empty.
+    EmptySegment,
+    /// A segment of it is `.`.
+    DotSegment,
+    /// A `..` segment follows a name.
+    LateClimb,
+    /// It names the filesystem's root.
+    Filesystem,
+    /// It names a folder inside the root.
+    Inside,
+}
+
+impl fmt::Display for LinkReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Empty => "empty or whitespace-only path",
+            Self::Absolute => {
+                "absolute and '~' paths are not allowed (use a path relative to the wiki root)"
+            }
+            Self::Backslash => r"use '/' as the separator (no '\')",
+            Self::Unlinkable => {
+                "contains '#', '|', '[', ']', or a NUL character, which no wikilink target can carry"
+            }
+            Self::EmptySegment => "empty segment ('//')",
+            Self::DotSegment => "'.' segments are not allowed",
+            Self::LateClimb => "'..' segments are allowed only at the start",
+            Self::Filesystem => "names the whole filesystem",
+            Self::Inside => "inside the wiki root (in-wiki links need no allowlist)",
+        })
+    }
+}
+
+/// Returns a wrong value as an error prints it, v1's `_as_json`: as JSON,
+/// in the file's own notation, cut at [`VALUE_CHARS`] characters.
+pub fn as_json(value: &Value) -> String {
+    let mut text = json::dumps(value, DumpOptions::default());
+    // NOTE: The text escapes every character past ASCII, so a byte is a
+    // character.
+    if text.len() > VALUE_CHARS {
+        text.truncate(VALUE_CHARS);
+        text.push_str("...");
+    }
+    text
+}
+
+/// Returns the verdict of a cell, checking its block the first time.
+fn cell<T>(
+    cell: &OnceLock<Result<T, SettingsError>>,
+    check: impl FnOnce() -> Result<T, SettingsError>,
+) -> Result<&T, SettingsError> {
+    cell.get_or_init(check).as_ref().map_err(Clone::clone)
+}
+
+/// Reads the settings file at `path`, as v1's `_settings` does.
+fn read(path: &Path) -> Result<Vec<(String, Value)>, SettingsError> {
+    let unreadable = |error: &io::Error| {
+        let reason = error
+            .raw_os_error()
+            .map_or_else(|| error.to_string(), codec::strerror);
+        SettingsError::Unreadable(reason)
+    };
+    // NOTE: Only a path that holds nothing is an absent file: one the
+    // filesystem cannot reach, behind a loop of links or a folder that
+    // cannot be searched, is unreadable, never read as all defaults.
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(&error)),
+    };
+    // NOTE: A FIFO blocks its reader until a writer comes, so only a regular
+    // file is opened.
+    if !metadata.is_file() {
+        return Err(SettingsError::Unreadable("not a regular file".to_owned()));
+    }
+    let bytes = fs::read(path).map_err(|error| unreadable(&error))?;
+    let text = codec::read_text(&bytes).map_err(|error| {
+        SettingsError::Malformed(format!("not valid UTF-8 at byte {}", error.start()))
+    })?;
+    if text.starts_with('\u{feff}') {
+        return Err(SettingsError::Unreadable(
+            "it starts with a byte-order mark; remove the mark".to_owned(),
+        ));
+    }
+    match json::strict_loads(&text) {
+        Ok(Value::Dict(members)) => Ok(members),
+        Ok(_) => Err(SettingsError::NotAnObject),
+        Err(error) => Err(SettingsError::Malformed(error.to_string())),
+    }
+}
+
+/// Returns the value of `key` among `members`, as `dict.get` does.
+fn get<'v>(members: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
+    members
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
+}
+
+/// Returns whether `value` is true as Python's `bool` reads it.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Int(int) => int.as_str() != "0",
+        Value::Float(double) => *double != 0.0,
+        Value::Str(text) => !text.is_empty(),
+        Value::List(items) => !items.is_empty(),
+        Value::Dict(members) => !members.is_empty(),
+    }
+}
+
+/// Returns the error of a value of the wrong kind or range.
+fn wrong(key: &'static str, rule: &'static str, value: &Value) -> SettingsError {
+    SettingsError::Value {
+        key,
+        rule,
+        value: as_json(value),
+    }
+}
+
+/// Checks the naming block, as v1's `_naming_policy` does.
+fn naming_policy(block: &[(String, Value)]) -> Result<NamingPolicy, SettingsError> {
+    // the block over the defaults
+    let empty_list = Value::List(Vec::new());
+    let empty_text = Value::Str(String::new());
+    let leading = Value::Bool(true);
+    let read = |key: &str| get(block, key);
+    // validate the rules
+    let validate = read("validate").unwrap_or(&empty_list);
+    let Value::List(names) = validate else {
+        return Err(wrong(
+            "naming.validate",
+            "be a list of predicate names",
+            validate,
+        ));
+    };
+    let mut predicates = Vec::new();
+    for name in names {
+        let Value::Str(name) = name else {
+            return Err(wrong("naming.validate entry", "be a string", name));
+        };
+        let predicate = Predicate::ALL
+            .into_iter()
+            .find(|predicate| predicate.name() == name)
+            .ok_or_else(|| SettingsError::Predicate(name.clone()))?;
+        predicates.push(predicate);
+    }
+    // min_length is 1 by default, and any value an int of 1 or more: a
+    // boolean is no int here
+    let min_length = match read("min_length") {
+        None | Some(Value::Null) => Int::from(1_usize),
+        Some(Value::Int(int)) if *int >= Int::from(1_usize) => int.clone(),
+        Some(value) => return Err(wrong("naming.min_length", "be an int >= 1 or null", value)),
+    };
+    // max_length is no cap, or an int of 1 or more
+    let max_length = match read("max_length") {
+        None | Some(Value::Null) => None,
+        Some(Value::Int(int)) if *int >= Int::from(1_usize) => {
+            // a minimum above the maximum admits no name at all
+            if min_length > *int {
+                return Err(SettingsError::Lengths {
+                    min_length,
+                    max_length: int.clone(),
+                });
+            }
+            Some(int.clone())
+        }
+        Some(value) => return Err(wrong("naming.max_length", "be an int >= 1 or null", value)),
+    };
+    // deny and allow are strings of characters, reserved a list of names
+    let deny = read("deny").unwrap_or(&empty_text);
+    let Value::Str(deny) = deny else {
+        return Err(wrong("naming.deny", "be a string of characters", deny));
+    };
+    let allow = read("allow").unwrap_or(&empty_text);
+    let Value::Str(allow) = allow else {
+        return Err(wrong("naming.allow", "be a string of characters", allow));
+    };
+    let reserved = read("reserved").unwrap_or(&empty_list);
+    let Value::List(entries) = reserved else {
+        return Err(wrong("naming.reserved", "be a list of strings", reserved));
+    };
+    let mut names = HashSet::new();
+    for entry in entries {
+        let Value::Str(entry) = entry else {
+            return Err(wrong("naming.reserved entry", "be a string", entry));
+        };
+        names.insert(entry.clone());
+    }
+    let leading_digits = read("leading_digits").unwrap_or(&leading);
+    let Value::Bool(leading_digits) = *leading_digits else {
+        return Err(wrong(
+            "naming.leading_digits",
+            "be a boolean",
+            leading_digits,
+        ));
+    };
+    // always deny the structural characters, and reserve the index's stem
+    let mut denied: HashSet<char> = deny.chars().collect();
+    denied.extend(ALWAYS_DENIED);
+    names.insert(ALWAYS_RESERVED.to_owned());
+    // compile the full-match regex
+    let pattern =
+        match read("pattern") {
+            None | Some(Value::Null) => None,
+            Some(Value::Str(text)) => Some(Pattern::new(text, Flags::default()).map_err(
+                |error| match error {
+                    CompileError::Invalid { .. } => {
+                        SettingsError::InvalidPattern(error.to_string())
+                    }
+                    CompileError::Digits(_) => SettingsError::PatternDigits(error.to_string()),
+                    CompileError::Unsupported { .. } | CompileError::Native(_) => {
+                        SettingsError::UnsupportedPattern(error.to_string())
+                    }
+                },
+            )?),
+            Some(value) => return Err(wrong("naming.pattern", "be a string or null", value)),
+        };
+    Ok(NamingPolicy {
+        validate: predicates,
+        allow: allow.chars().collect(),
+        deny: denied,
+        pattern,
+        min_length,
+        max_length,
+        leading_digits,
+        reserved: names,
+    })
+}
+
+/// Checks the timestamp block, as v1's `_timestamp_policy` does, with
+/// `tzpath` the folders a named zone's file is looked for in.
+fn timestamp_policy(
+    block: &[(String, Value)],
+    tzpath: &[PathBuf],
+) -> Result<TimestampPolicy, SettingsError> {
+    // an authored format passes as written; the default's literal `Z`
+    // states UTC, so a named zone takes the format that writes the offset
+    let authored = get(block, "format");
+    let timezone = get(block, "timezone");
+    let default = if timezone.is_some_and(truthy) {
+        ZONED_FORMAT
+    } else {
+        UTC_FORMAT
+    };
+    let format = match authored {
+        Some(Value::Str(text)) => text.as_str(),
+        None => default,
+        Some(value) => return Err(wrong("timestamp.format", "be a string", value)),
+    };
+    let quoted = || as_json(&Value::Str(format.to_owned()));
+    // a blank or broken line would break the block it is written in
+    if text::strip(format).is_empty() || format.contains(['\n', '\r']) {
+        return Err(SettingsError::Value {
+            key: "timestamp.format",
+            rule: "render a single non-empty line",
+            value: quoted(),
+        });
+    }
+    // a NUL cuts a C string short, and never reads back from a block
+    if format.contains('\0') {
+        return Err(SettingsError::Value {
+            key: "timestamp.format",
+            rule: "not hold a NUL character",
+            value: quoted(),
+        });
+    }
+    // every `%` opens a directive of the list, so one that ends the format
+    // opens none
+    for directive in TIMESTAMP_DIRECTIVE.finditer(format) {
+        if !STAMP_DIRECTIVES.contains(&directive.as_str()) {
+            return Err(SettingsError::Directive {
+                directive: directive.as_str().to_owned(),
+                format: quoted(),
+            });
+        }
+    }
+    // no digit straight after `%z`, a rule for every stamp, where the read
+    // back below samples two
+    let tokens: Vec<&str> = TIMESTAMP_TOKEN
+        .finditer(format)
+        .map(|token| token.as_str())
+        .collect();
+    for pair in tokens.windows(2) {
+        if (pair[0] == "%z") && STAMP_DIGITS.contains(&pair[1]) {
+            return Err(SettingsError::OffsetDigit {
+                pair: pair.concat(),
+                format: quoted(),
+            });
+        }
+    }
+    let key = match timezone {
+        None | Some(Value::Null) => None,
+        Some(Value::Str(key)) => Some(key.as_str()).filter(|key| !key.is_empty()),
+        Some(value) => return Err(wrong("timestamp.timezone", "be a string or null", value)),
+    };
+    let zone = match key {
+        Some(key) => timestamp_zone(key, tzpath)?,
+        None => TzInfo::UTC,
+    };
+    let parsed = Format::new(format).expect("a format of the directives v1 takes should read");
+    // an authored format reads back the stamp it writes, or lint fails
+    // every stamp of the wiki; the defaults read back in every zone
+    if authored.is_some() {
+        for probe in STAMP_PROBES {
+            let stamp = DateTime::fromtimestamp(probe, &zone)
+                .ok()
+                .and_then(|moment| moment.strftime(&parsed).ok())
+                .expect("a probe instant should write in a zone the judge takes");
+            let reread = match DateTime::strptime(&stamp, &parsed) {
+                Ok(moment) => moment.strftime(&parsed).ok(),
+                Err(StrptimeError::Uncompiled(error)) => {
+                    return Err(SettingsError::UnreadFormat {
+                        format: quoted(),
+                        reason: error.to_string(),
+                    });
+                }
+                Err(_) => None,
+            };
+            if reread.as_deref() != Some(stamp.as_str()) {
+                return Err(SettingsError::ReadBack {
+                    stamp,
+                    format: quoted(),
+                });
+            }
+        }
+    }
+    Ok(TimestampPolicy {
+        format: parsed,
+        format_text: format.to_owned(),
+        zone,
+        zone_key: key.map(str::to_owned),
+    })
+}
+
+/// Returns the zone `timestamp.timezone` names, as v1's `_timestamp_zone`
+/// does: the zone file of the key on the search path `tzpath`, if it can
+/// write stamps.
+fn timestamp_zone(key: &str, tzpath: &[PathBuf]) -> Result<TzInfo, SettingsError> {
+    TzInfo::zoneinfo(key, tzpath).map_err(|error| match error.reason() {
+        Some(reason) => SettingsError::UnusableZone {
+            key: key.to_owned(),
+            reason,
+        },
+        None => SettingsError::UnknownZone {
+            key: key.to_owned(),
+            missing: matches!(error, ZoneInfoError::NotFound { .. }),
+        },
+    })
+}
+
+/// Checks the map block, as v1's `_map_policy` does.
+fn map_policy(block: &[(String, Value)]) -> Result<MapPolicy, SettingsError> {
+    // desc_limit cuts each desc; -1, null or none leaves it whole
+    let desc_limit = match get(block, "desc_limit") {
+        None | Some(Value::Null) => None,
+        Some(Value::Int(int)) if *int == Int::from(-1_i64) => None,
+        Some(Value::Int(int)) if *int > Int::from(-1_i64) => Some(int.clone()),
+        Some(value) => return Err(wrong("map.desc_limit", "be an int >= -1 or null", value)),
+    };
+    let indent = text_or(block, "indent", "  ", "map.indent")?;
+    let ellipsis = text_or(block, "ellipsis", "...", "map.ellipsis")?;
+    Ok(MapPolicy {
+        desc_limit,
+        indent,
+        ellipsis,
+    })
+}
+
+/// Returns the text `key` of `block` holds, or `default` where it holds
+/// none; `dotted` names the key in an error.
+fn text_or(
+    block: &[(String, Value)],
+    key: &str,
+    default: &str,
+    dotted: &'static str,
+) -> Result<String, SettingsError> {
+    match get(block, key) {
+        None => Ok(default.to_owned()),
+        Some(Value::Str(text)) => Ok(text.clone()),
+        Some(value) => Err(wrong(dotted, "be a string", value)),
+    }
+}
+
+/// Returns the flag `key` of `block` holds, false by default; `dotted`
+/// names the key in an error. v1's `_titles_required` and `_lint_strict`.
+fn flag(block: &[(String, Value)], key: &str, dotted: &'static str) -> Result<bool, SettingsError> {
+    match get(block, key) {
+        None => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(value) => Err(wrong(dotted, "be a boolean", value)),
+    }
+}
+
+/// Checks the exclude block, as v1's `_exclude_policy` does.
+fn exclude_policy(block: &[(String, Value)]) -> Result<ExcludePolicy, SettingsError> {
+    let empty = Value::List(Vec::new());
+    let value = get(block, "patterns").unwrap_or(&empty);
+    let Value::List(entries) = value else {
+        return Err(wrong(
+            "exclude.patterns",
+            "be a list of glob strings",
+            value,
+        ));
+    };
+    // the checks follow the grammar the glob reader takes: one trailing `/`
+    // dropped, and a leading `/` that anchors the pattern at the root
+    let mut patterns = Vec::new();
+    for entry in entries {
+        let Value::Str(pattern) = entry else {
+            return Err(wrong("exclude.patterns entry", "be a string", entry));
+        };
+        let stripped = pattern.strip_suffix('/').unwrap_or(pattern);
+        let body = stripped.strip_prefix('/').unwrap_or(stripped);
+        let mut segments = body.split('/');
+        let reason = if text::strip(stripped).is_empty() {
+            Some(ExcludeReason::Empty)
+        } else if pattern.starts_with('!') {
+            Some(ExcludeReason::Negation)
+        } else if pattern.contains('\\') {
+            Some(ExcludeReason::Backslash)
+        } else if pattern.contains("[^") {
+            Some(ExcludeReason::CaretClass)
+        } else if segments.clone().any(str::is_empty) {
+            Some(ExcludeReason::EmptySegment)
+        } else if segments.any(|segment| (segment == ".") || (segment == "..")) {
+            Some(ExcludeReason::DotSegment)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(SettingsError::ExcludePattern {
+                pattern: pattern.clone(),
+                reason,
+            });
+        }
+        patterns.push(pattern.clone());
+    }
+    let exclusions = Exclusions::new(patterns.clone());
+    Ok(ExcludePolicy {
+        patterns,
+        exclusions,
+    })
+}
+
+/// Checks the links block, as v1's `_links_policy` does, for the wiki at
+/// `root`.
+fn links_policy(block: &[(String, Value)], root: &Path) -> Result<Vec<LinkFolder>, SettingsError> {
+    let empty = Value::List(Vec::new());
+    let value = get(block, "external").unwrap_or(&empty);
+    let Value::List(entries) = value else {
+        return Err(wrong("links.external", "be a list of folder paths", value));
+    };
+    // the segment grammar is the exclude patterns', but that leading `..`
+    // segments are the point: a folder inside the root needs no allowlist
+    let mut folders: Vec<LinkFolder> = Vec::new();
+    for entry in entries {
+        let Value::Str(folder) = entry else {
+            return Err(wrong("links.external entry", "be a string", entry));
+        };
+        let stripped = folder.strip_suffix('/').unwrap_or(folder);
+        let segments: Vec<&str> = stripped.split('/').collect();
+        let climb = segments
+            .iter()
+            .take_while(|segment| **segment == "..")
+            .count();
+        let invalid = |reason| SettingsError::LinkFolder {
+            folder: folder.clone(),
+            reason,
+        };
+        if text::strip(stripped).is_empty() {
+            return Err(invalid(LinkReason::Empty));
+        }
+        if stripped.starts_with(['/', '~']) {
+            return Err(invalid(LinkReason::Absolute));
+        }
+        if folder.contains('\\') {
+            return Err(invalid(LinkReason::Backslash));
+        }
+        if folder.contains(['#', '|', '[', ']', '\0']) {
+            return Err(invalid(LinkReason::Unlinkable));
+        }
+        if segments.contains(&"") {
+            return Err(invalid(LinkReason::EmptySegment));
+        }
+        if segments.contains(&".") {
+            return Err(invalid(LinkReason::DotSegment));
+        }
+        if segments[climb..].contains(&"..") {
+            return Err(invalid(LinkReason::LateClimb));
+        }
+        // NOTE: v1 joins the text onto the root and normalizes it. The
+        // checks above leave a relative path of `..` segments and then
+        // names, so the join climbs from the root and descends, never above
+        // the filesystem's root.
+        let mut joined = root.to_path_buf();
+        for _ in 0..climb {
+            joined.pop();
+        }
+        joined.extend(&segments[climb..]);
+        if joined.parent().is_none() {
+            return Err(invalid(LinkReason::Filesystem));
+        }
+        if joined.starts_with(root) {
+            return Err(invalid(LinkReason::Inside));
+        }
+        // one folder, one entry: another spelling of it adds nothing
+        if folders.iter().any(|seen| seen.joined == joined) {
+            continue;
+        }
+        folders.push(LinkFolder {
+            folder: folder.clone(),
+            joined,
+        });
+    }
+    Ok(folders)
+}

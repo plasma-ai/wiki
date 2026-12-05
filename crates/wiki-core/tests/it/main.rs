@@ -7,5 +7,6 @@ mod glob;
 mod notice;
 mod root;
 mod search;
+mod settings;
 mod skill;
 mod support;
