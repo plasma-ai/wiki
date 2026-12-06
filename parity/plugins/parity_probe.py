@@ -1184,7 +1184,7 @@ def conflict_marker_lines(text: str) -> list[int]:
 
 
 def merge_hint_lines(text: str) -> list[int]:
-    """Return the lines of ``text`` v1's ``_merge_hint_lines`` finds the merge driver's hint on."""
+    """Return the lines of ``text`` v1's ``_merge_hint_lines`` finds a hint on."""
     # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
     #   collects this module for its doctests without it
     engine = importlib.import_module('wiki.core.wiki')

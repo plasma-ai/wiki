@@ -522,7 +522,8 @@ _CONFLICT_LINES = (
     '<<<<<<<', '>>>>>>>', '<<<<<<<<<< HEAD', '<<<<<<<\t', '<<<<<<', ' <<<<<<< HEAD',
     '<<<<<<<x', '>>>>>>>> b', '<<<<<<< \r', '`<<<<<<< HEAD`',
     '<!-- redo the merge, and delete this line when resolving -->',
-    'name: c <!-- delete this line when resolving -->', 'delete this line when resolving',
+    'name: c <!-- delete this line when resolving -->',
+    'delete this line when resolving',
 )  # fmt: skip
 _ENTRY_CHANGES = 2
 # the link texts that name no entry of a tree: blank ones, the root by a dot
@@ -3862,9 +3863,8 @@ PLAN_ZONE = Kind(
     fixed='UTC',
     zone_file=tzif.read,
 )
-#: the text of a page the scans for merge conflict markers and the merge
-#: driver's hint read, an index of a corpus each, or a page where the run reads
-#: them
+#: the text of a page the scans for conflict markers and the merge driver's
+#: hint read, an index of a corpus each, or a page where the run reads them
 CONFLICTED_PAGE = Kind(
     name='conflicted page',
     draw=conflicted_page,
