@@ -117,6 +117,36 @@ fn the_options_are_checked_in_v1s_order() -> TestResult {
     Ok(())
 }
 
+/// Checks that only the last value of a repeated number option is read, as
+/// v1's parser converts only that one, and that a last value that is no
+/// number is a usage error before the clock is judged.
+#[test]
+fn a_repeated_number_option_reads_its_last_value() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    assert_snapshot!(sandbox.run(&["map", "--depth", "x", "--depth", "-1"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --depth must be >= 0.
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["map", "--desc-limit", "x", "--desc-limit", "-2"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --desc-limit must be >= -1.
+    [exit status: 2]
+    ");
+    let mut command = sandbox.command(&["map", "--depth", "1", "--depth", "x"]);
+    command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    error: invalid value 'x' for '--depth <INTEGER>': 'x' is not a valid integer.
+
+    Usage: wiki map [OPTIONS] [NAME]
+
+    For more information, try '--help'.
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
 /// Checks that the counts go to the cache file of 2.0, beside a
 /// `.gitignore` that keeps git off the folder, and that v1's file is never
 /// made or read: a v1 cache that holds another count changes nothing.

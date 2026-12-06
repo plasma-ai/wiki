@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
+use clap::error::ErrorKind;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::map;
@@ -52,14 +53,17 @@ pub(crate) struct MapArgs {
             chain), else {cwd}/wiki/."
     )]
     path: Option<PathBuf>,
+    // Each number is read once the parse has kept the last value given, as
+    // v1's parser converts only that one (`MapArgs::read_numbers`).
     #[arg(
         long,
         allow_hyphen_values = true,
         value_name = "INTEGER",
-        value_parser = OsStringValueParser::new().try_map(|value| integer(&value)),
         help = "Maximum tree depth (0 means top-level only)."
     )]
-    depth: Option<i64>,
+    depth: Option<OsString>,
+    #[arg(skip)]
+    depth_number: Option<i64>,
     // Each pair of flags is two options, each with the help of v1's one
     // option for the pair; the last given wins, as in v1.
     #[arg(
@@ -78,11 +82,12 @@ pub(crate) struct MapArgs {
         long,
         allow_hyphen_values = true,
         value_name = "INTEGER",
-        value_parser = OsStringValueParser::new().try_map(|value| integer(&value)),
         help = "Max characters per description (defaults to the map.desc_limit \
             setting, else untruncated); -1 disables truncation."
     )]
-    desc_limit: Option<i64>,
+    desc_limit: Option<OsString>,
+    #[arg(skip)]
+    desc_limit_number: Option<i64>,
     #[arg(
         long,
         allow_hyphen_values = true,
@@ -125,6 +130,22 @@ pub(crate) struct MapArgs {
     stat: bool,
 }
 
+impl MapArgs {
+    /// Reads the values the parse kept for `--depth` and `--desc-limit` as
+    /// numbers, as v1's parser converts the last value of each, before the
+    /// command runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a usage error of `command`, the `map` command, for a value
+    /// that is no number of the form v1 takes.
+    pub(crate) fn read_numbers(&mut self, command: &mut clap::Command) -> Result<(), clap::Error> {
+        self.depth_number = number(command, "--depth", self.depth.as_deref())?;
+        self.desc_limit_number = number(command, "--desc-limit", self.desc_limit.as_deref())?;
+        Ok(())
+    }
+}
+
 /// Runs the `map` command: prints the tree of the wiki, or with `--stat` the
 /// size of the tree the same options print, as v1 does.
 ///
@@ -141,23 +162,23 @@ pub(crate) fn run(
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     root::refuse_empty_path(args.path.as_deref())?;
-    if args.depth.is_some_and(|depth| depth < 0) {
+    if args.depth_number.is_some_and(|depth| depth < 0) {
         return Err(CommandError::BelowBound {
             option: "--depth",
             bound: 0,
         });
     }
-    if args.desc_limit.is_some_and(|limit| limit < -1) {
+    if args.desc_limit_number.is_some_and(|limit| limit < -1) {
         return Err(CommandError::BelowBound {
             option: "--desc-limit",
             bound: -1,
         });
     }
-    let depth = args.depth.map(|depth| {
+    let depth = args.depth_number.map(|depth| {
         u64::try_from(depth).expect("a depth that passed its check should not be negative")
     });
     let desc_limit = args
-        .desc_limit
+        .desc_limit_number
         .map(|limit| u64::try_from(limit).map_or(DescLimit::Uncut, DescLimit::At));
     let category = args.category.as_deref().map(|category| {
         category
@@ -215,13 +236,32 @@ pub(crate) fn run(
     Ok(CommandOutcome::Success)
 }
 
-/// Reads `value` as a number of an option, as v1's `parse_int` does.
+/// Reads `value`, where `option` is given, as a number, as v1's `parse_int`
+/// does.
 ///
 /// # Errors
 ///
-/// Returns [`NotAnIntegerError`] for a value that is no number of the form.
-fn integer(value: &OsStr) -> Result<i64, NotAnIntegerError> {
-    read::parse_int(value.as_bytes()).ok_or_else(|| NotAnIntegerError(value.to_owned()))
+/// Returns a usage error of `command` that holds [`NotAnIntegerError`] for
+/// a value that is no number of the form.
+fn number(
+    command: &mut clap::Command,
+    option: &str,
+    value: Option<&OsStr>,
+) -> Result<Option<i64>, clap::Error> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match read::parse_int(value.as_bytes()) {
+        Some(number) => Ok(Some(number)),
+        None => {
+            let message = format!(
+                "invalid value '{}' for '{option} <INTEGER>': {}",
+                value.to_string_lossy(),
+                NotAnIntegerError(value.to_owned())
+            );
+            Err(clap::Error::raw(ErrorKind::ValueValidation, message).format(command))
+        }
+    }
 }
 
 /// A value of a number option that is no number of the form v1 takes, in

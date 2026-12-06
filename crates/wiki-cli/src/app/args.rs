@@ -67,7 +67,13 @@ impl Cli {
     ) -> Result<Self, clap::Error> {
         let mut command = Self::command();
         command.build();
-        Self::try_parse_from(separate_attached_values(&command, args))
+        let mut cli = Self::try_parse_from(separate_attached_values(&command, args))?;
+        if let (Command::Map(args), Some(map)) =
+            (&mut cli.command, command.find_subcommand_mut("map"))
+        {
+            args.read_numbers(map)?;
+        }
+        Ok(cli)
     }
 }
 
