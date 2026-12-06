@@ -218,6 +218,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"settle_stamps","rust":"wiki_core::stamp::settle_stamps"}
     {"name":"last_write_stamped","rust":"wiki_core::stamp::last_write_stamped"}
     {"name":"lint_file","rust":"wiki_core::lint::CheckedFile<'_>"}
+    {"name":"lint_stale_links","rust":"wiki_core::lint::links::LinkCheck<'_>::lint_stale_links"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
     {"flags":"","name":"REGION_DIRECTIVE","operations":["fullmatch"],"pattern":"<!--\\s+(start|end):\\s+([a-z0-9]+(?:-[a-z0-9]+)*)((?:\\s+[a-z0-9]+(?:-[a-z0-9]+)*)*)\\s+-->","rust":"wiki_format::patterns::REGION_DIRECTIVE"}
     {"flags":"","name":"ESCAPED_WIKILINK","operations":["search"],"pattern":"(?<!\\[)\\\\\\[\\\\?\\[","rust":"wiki_format::patterns::ESCAPED_WIKILINK"}
@@ -287,6 +288,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"LINK_ROW_SHAPE","operations":["match"],"pattern":"^\\[\\[.+?\\|.+?\\]\\](?::\\s*.*)?$","rust":"wiki_core::marker::LINK_ROW_SHAPE"}
     {"flags":"","name":"CATEGORY_LABEL","operations":["match"],"pattern":"^\\[([^\\]]+)\\] (.+)$","rust":"wiki_core::map::CATEGORY_LABEL"}
     {"flags":"","name":"CONFLICT_MARKER","operations":["match"],"pattern":"^(<{7,}|>{7,})( |$)","rust":"wiki_core::conflict::CONFLICT_MARKER"}
+    {"flags":"","name":"WIKILINK","operations":["finditer"],"pattern":"\\[\\[([^\\]|]+)(?:\\|([^\\]]*))?","rust":"wiki_core::lint::WIKILINK"}
     "#);
     Ok(())
 }

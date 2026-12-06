@@ -538,6 +538,20 @@ _LINK_ODD = (
     '../' * 40 + 'x',
 )
 _LINK_ELSEWHERE = 'elsewhere'
+# the links of prose that name no target as a page writes one: a stray
+# bracket in the target or after it, a same-page anchor, a blank target, an
+# empty display text, a target the table's escape ends, and an unclosed link
+# that runs on to the next line; the anchors and the display texts a link
+# takes; the white space at either end of a target; and how many links a
+# drawn prose holds at most
+_LINK_JUNK = (
+    '[[[x]]]', '[[a]b]]', '[[x[y]]', '[[#heading]]', '[[#^block|here]]', '[[ ]]',
+    '[[|x]]', '[[x|]]', '[[x\\]]', '[[x\\|y]]', '[[unclosed\nnext line]]', '[[a|b|c]]',
+)  # fmt: skip
+_LINK_ANCHORS = ('#heading', '#^block', '#', '#a#b', '#x|y')
+_LINK_DISPLAYS = ('shown', '', 'a b', 'caf\u00e9', '[[x', 'a|b')
+_LINK_PADS = (' ', '\t', '  ', ' \t')
+_LINKED_LINKS = 8
 # the pieces of a drawn glob: its wildcards; classes of fnmatch's form, with
 # `!`, a `]` first, ranges in order and reversed, set operators, a `/`, a `[`
 # with no `]` and the `[^` form v1 refuses; the characters a drawn class
@@ -2950,6 +2964,42 @@ def link_text(generator: random.Random, known: Sequence[Any], root: str) -> str:
     return target
 
 
+def linked_path(generator: random.Random, known: Sequence[Any], root: str) -> str:
+    """Draw the path of a markdown file below the wiki's root ``root``, a page or an index, as a walk spells it, written beside it.
+
+    Each is a file of the tree on disk whose text reads as UTF-8, one a dot,
+    a pattern or the fence takes out among them, or else the root's index.
+    """
+    files = _linked_files(root)
+    if not files:
+        return '_index.md'
+    return generator.choice(files)
+
+
+def linked_content(
+    generator: random.Random,
+    known: Sequence[Any],
+    root: str,
+) -> Optional[str]:
+    """Draw the prose ``lint`` scans for wikilinks, written beside the wiki's root ``root``: most often ``None``, the file's own, else the lines of a page with links put among them.
+
+    A link names a target a page writes (:func:`link_text`), now and then
+    the target of an earlier link again, and takes an anchor, a display
+    text, the escaped pipe of a table, white space at either end or the
+    ``!`` of an embed; a few links are junk no target is read from. Each sits
+    in a line of prose, or in a code span, a comment, an indented code block,
+    a fenced block or a ``no-lint`` region, which the check passes over.
+    """
+    if generator.random() < 0.4:
+        return None
+    lines = markdown(generator, ()).split(_NEWLINE)
+    targets: list[str] = []
+    for _ in range(generator.randint(1, _LINKED_LINKS)):
+        at = generator.randint(0, len(lines))
+        lines[at:at] = _linked_line(generator, root, targets).split(_NEWLINE)
+    return _NEWLINE.join(lines)
+
+
 def undrawn(generator: random.Random, known: Sequence[Any], *beside: Any) -> Any:
     """Refuse to draw a value of a function :data:`UNDRAWN` names.
 
@@ -4100,6 +4150,11 @@ LINK_TARGET = Kind(name='link target', draw=link_target, beside='root')
 #: beside a wiki's root on disk, the target of a link a page writes, which
 #: may leave the root for a folder its settings list in ``links.external``
 LINK_TEXT = Kind(name='link text', draw=link_text, beside='root')
+#: beside a wiki's root on disk, the path of a markdown file of its tree
+#: whose prose ``lint`` scans for wikilinks, and that prose: the file's own,
+#: or the lines of a page with links put among them
+LINKED_PATH = Kind(name='linked path', draw=linked_path, beside='root')
+LINKED_CONTENT = Kind(name='linked content', draw=linked_content, beside='root')
 #: the value of a scalar
 SCALAR = Kind(name='scalar', draw=scalar)
 #: a line of an index, the lines below its block and heading, a description
@@ -4415,6 +4470,12 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'format': LINT_FORMAT,
         'titles_required': BOOLEAN,
     },
+    'lint_stale_links': {
+        'root': WIKI_ROOT,
+        'path': LINKED_PATH,
+        'content': LINKED_CONTENT,
+        'strict': BOOLEAN,
+    },
 }
 #: the functions that take no frontmatter block and no index, so that no
 #: corpus case is theirs. Any other function with a row is given every value
@@ -4506,6 +4567,7 @@ DRAWN_ON_DISK: Mapping[str, int] = {
     'external_target': 2_000,
     'skip_cause': 2_000,
     'canonical_link_target': 2_000,
+    'lint_stale_links': 2_000,
 }
 
 
@@ -5614,6 +5676,60 @@ def _link_folders(root: str) -> tuple[str, ...]:
     if not isinstance(folders, list):
         return ()
     return tuple(folder for folder in folders if isinstance(folder, str))
+
+
+@functools.cache
+def _linked_files(root: str) -> tuple[str, ...]:
+    """Return every markdown file below the folder ``root`` whose text reads as UTF-8, as a walk spells its path."""
+    files = []
+    for path, kind in _entries(root):
+        if (kind != 'file') or not path.endswith('.md'):
+            continue
+        try:
+            with open(os.path.join(root, path), encoding='utf-8') as handle:
+                handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        files.append(path)
+    return tuple(files)
+
+
+def _linked_line(generator: random.Random, root: str, targets: list[str]) -> str:
+    """Return a line of prose that holds a wikilink below the wiki's root ``root``, as :func:`linked_content` draws one, and add its target to ``targets``."""
+    if generator.random() < 0.05:
+        link = generator.choice(_LINK_JUNK)
+    else:
+        if targets and (generator.random() < 0.15):
+            target = generator.choice(targets)
+        else:
+            target = link_text(generator, (), root)
+            targets.append(target)
+        if generator.random() < 0.15:
+            target += generator.choice(_LINK_ANCHORS)
+        if generator.random() < 0.1:
+            pad = generator.choice(_LINK_PADS)
+            target = f'{pad}{target}{pad}'
+        drawn = generator.random()
+        if drawn < 0.2:
+            link = f'[[{target}|{generator.choice(_LINK_DISPLAYS)}]]'
+        elif drawn < 0.27:
+            link = f'[[{target}\\|{generator.choice(_LINK_DISPLAYS)}]]'
+        else:
+            link = f'[[{target}]]'
+        if generator.random() < 0.05:
+            link = f'!{link}'
+    drawn = generator.random()
+    if drawn < 0.6:
+        return generator.choice((f'- {link}', f'See {link} here.', link))
+    if drawn < 0.68:
+        return f'Code `{link}` here.'
+    if drawn < 0.76:
+        return f'<!-- {link} -->'
+    if drawn < 0.84:
+        return f'{_NEWLINE}    {link}'
+    if drawn < 0.92:
+        return _NEWLINE.join(('<!-- start: no-lint -->', link, '<!-- end: no-lint -->'))
+    return _NEWLINE.join(('```', link, '```'))
 
 
 def _changed_entry(generator: random.Random, name: str, root: str) -> str:
