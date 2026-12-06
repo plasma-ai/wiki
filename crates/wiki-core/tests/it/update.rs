@@ -521,16 +521,17 @@ fn a_stopped_run_ends_with_the_interrupt(name: &str, lost: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that a `git status` that fails, or that cannot be started, leaves
-/// no file restamped, and that a run whose git cannot be started fails at
-/// the walk, which v1 runs first, not at the read of `status` it holds.
+/// Checks that a failing `git status`, read of the root's folder below the
+/// top of its repository, or read of HEAD's texts leaves no file restamped,
+/// and that a run whose git cannot be started fails at the walk, which v1
+/// runs first, not at the read of `status` it holds.
 #[test]
 fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
 
-    for command in ["status", "cat-file"] {
+    for command in ["status", "--show-prefix", "cat-file"] {
         let failing = sandbox.stand_in(command, "exit 128")?;
         let Run { result, notices } = sandbox.check_with(&failing, Context::new(&RUNNING));
         assert!(result?.is_empty(), "{command}");
@@ -594,6 +595,67 @@ fn a_git_answer_outside_its_format_fails_in_v1s_words(
         1,
         "{:?}",
         lines(&notices)
+    );
+    Ok(())
+}
+
+/// Checks that a file edited after its stamp is stamped again once, or not
+/// at all, as git answers about it: a status that lists no file of the plan,
+/// or the file twice; a file gone before its time is read; and a name HEAD
+/// holds as an object other than a file.
+#[test_case(
+    "status",
+    r"printf ' M %s\0' wiki/.wiki/settings.json; exit 0",
+    &[] ;
+    "no file of the plan"
+)]
+#[test_case(
+    "status",
+    r"printf ' M %s\0' wiki/notes/edited.md wiki/notes/edited.md; exit 0",
+    &["Restamped notes/edited.md: edited since its updated: stamp"] ;
+    "one file twice"
+)]
+#[test_case("cat-file", r#"rm "$2/notes/edited.md""#, &[] ; "gone")]
+#[test_case("cat-file", r"printf 'oid tree 0\n\n'; exit 0", &[] ; "folder in head")]
+fn a_file_is_restamped_as_git_answers_about_it(
+    command: &str,
+    script: &str,
+    restamps: &[&str],
+) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
+    sandbox.commit()?;
+    edit(&sandbox.path("notes/edited.md"), 7_200)?;
+    let answering = sandbox.stand_in(command, script)?;
+    let Run { result, notices } = sandbox.check_with(&answering, Context::new(&RUNNING));
+    result?;
+    let found: Vec<String> = lines(&notices)
+        .into_iter()
+        .filter(|line| line.starts_with("Restamped"))
+        .collect();
+    assert_eq!(found, restamps);
+    Ok(())
+}
+
+/// Checks that a scope that names no folder fails the check at its
+/// resolution, and a page that is not UTF-8 fails it at the plan, each in
+/// v1's words.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_missing_scope_and_a_page_that_is_not_utf8_fail_the_check() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let Run { result, .. } = sandbox.check_scope("missing", &sandbox.git, Context::new(&RUNNING));
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("Wiki folder not found: 'missing'".to_owned())
+    );
+    fs::write(sandbox.path("notes/alpha.md"), b"\xff\n")?;
+    let Run { result, .. } = sandbox.check();
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("notes/alpha.md: not valid UTF-8 at byte 0; re-save the file as UTF-8".to_owned())
     );
     Ok(())
 }
@@ -662,6 +724,56 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
     Ok(())
 }
 
+/// Checks that the untrackable check notes no path where its probe against
+/// git's index fails or names a negation as the last pattern of a hit, nor
+/// where the walk holds no folder, and that it fails where git cannot be
+/// started.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
+    sandbox.commit()?;
+    fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
+    let excludes = sandbox.top.join("home/git/ignore");
+    fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
+    fs::write(&excludes, "secret.md\n")?;
+    for script in [
+        "exit 128",
+        r"printf '%s\0' src 1 '!secret.md' ./notes/secret.md; exit 0",
+    ] {
+        let answering = sandbox.stand_in("-v", script)?;
+        let Run { result, notices } = sandbox.check_with(&answering, Context::new(&RUNNING));
+        result?;
+        assert!(
+            !notices
+                .iter()
+                .any(|notice| notice.kind() == "path_untrackable"),
+            "{script}: {:?}",
+            lines(&notices)
+        );
+    }
+
+    let context = Context::new(&RUNNING);
+    let empty = Tree {
+        folders: Vec::new(),
+        excluded: Vec::new(),
+    };
+    let mut notices = Vec::new();
+    sweep::untrackable_rows(&sandbox.git, &sandbox.root, &empty, context, &mut notices)?;
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    // The one `git` on the `PATH` is one no one may run.
+    let bin = sandbox.top.join("bin");
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
+    let unstartable = Git::new(vars(&sandbox.top, bin.into_os_string()));
+    let tree = sandbox.walk()?;
+    let probed = sweep::untrackable_rows(&unstartable, &sandbox.root, &tree, context, &mut notices);
+    assert!(matches!(probed, Err(SweepError::Git(_))), "{probed:?}");
+    Ok(())
+}
+
 /// Checks that a pattern of the user's own excludes file that is not UTF-8
 /// is noted with U+FFFD for each byte that does not decode, where v1 notes a
 /// surrogate escape (D17).
@@ -695,7 +807,8 @@ fn a_pattern_that_is_not_utf8_is_noted_with_replacement_characters() -> TestResu
 /// Checks the refusals of a sweep: a wiki of the legacy layout, and a
 /// settings file that is missing while git holds it, in HEAD or in the index
 /// of a repository with no commit; a missing file git does not hold is no
-/// refusal.
+/// refusal. git is asked from the nearest folder that exists, so it finds
+/// the file of a root the working tree lacks too.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -737,5 +850,11 @@ fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
                 .to_owned()
         )
     );
+    fs::remove_dir_all(&sandbox.root)?;
+    assert!(sweep::settings_in_git(
+        &sandbox.git,
+        &sandbox.root,
+        context
+    )?);
     Ok(())
 }
