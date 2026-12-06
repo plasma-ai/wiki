@@ -9,6 +9,7 @@ mod git;
 mod glob;
 mod link;
 mod lint;
+mod lint_links;
 mod map;
 mod matching;
 mod name;
