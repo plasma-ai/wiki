@@ -10,6 +10,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::ChildStdout;
+use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::thread;
@@ -134,6 +135,50 @@ fn a_second_signal_ends_the_run_at_once() -> TestResult {
     Ok(())
 }
 
+/// Checks that SIGINT or SIGTERM the run inherited as ignored stays
+/// ignored, as v1 leaves it: the run answers its next request and ends as it
+/// would have.
+#[test]
+fn a_signal_inherited_as_ignored_is_ignored() -> TestResult {
+    for name in ["INT", "TERM"] {
+        let sandbox = Sandbox::new()?;
+        let mut probe = Probe::spawn(ignoring(&sandbox, name))?;
+        signal::send(&probe.child, name)?;
+        probe.assert_running()?;
+        probe.stdin.write_all(REQUEST.as_bytes())?;
+        let mut line = String::new();
+        probe.stdout.read_line(&mut line)?;
+        assert_eq!(line, ANSWER, "{name}");
+        let (status, stdout, stderr) = probe.finish()?;
+        assert_eq!(status.code(), Some(0), "{name}: {stderr}");
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""), "{name}");
+    }
+    Ok(())
+}
+
+/// Builds the command that runs the probe from a shell that ignores the
+/// signal `name`, as a shell starts a background job with SIGINT ignored.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the shell execs the probe, so its wait is the probe's"
+)]
+fn ignoring(sandbox: &Sandbox, name: &str) -> Command {
+    let probe = sandbox.command(&["_probe"]);
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("trap '' {name}; exec \"$0\" _probe"))
+        .arg(probe.get_program())
+        .current_dir(sandbox.work())
+        .env_clear();
+    for (variable, value) in probe.get_envs() {
+        if let Some(value) = value {
+            command.env(variable, value);
+        }
+    }
+    command
+}
+
 /// A probe that has answered one request and waits for the next, so it
 /// watches for signals.
 struct Probe {
@@ -145,7 +190,11 @@ struct Probe {
 impl Probe {
     /// Starts the probe and has it answer one request.
     fn start(sandbox: &Sandbox) -> TestResult<Self> {
-        let mut command = sandbox.command(&["_probe"]);
+        Self::spawn(sandbox.command(&["_probe"]))
+    }
+
+    /// Starts the probe `command` runs and has it answer one request.
+    fn spawn(mut command: Command) -> TestResult<Self> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

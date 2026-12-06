@@ -2,7 +2,9 @@
 
 use std::ffi::c_int;
 use std::io;
+use std::mem::MaybeUninit;
 use std::process::ExitCode;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
@@ -34,10 +36,17 @@ impl Interrupt {
 
     /// Makes SIGINT and SIGTERM set this record instead of ending the process.
     ///
-    /// A second signal ends the process at once. It is called once a run:
-    /// registered twice, the actions would end the process on the first signal.
+    /// A second signal ends the process at once. A signal the process
+    /// inherited as ignored stays ignored, as v1 leaves it: Python installs
+    /// its SIGINT handler only over the default action and never touches
+    /// SIGTERM, and a shell starts a background job with SIGINT ignored. It
+    /// is called once a run: registered twice, the actions would end the
+    /// process on the first signal.
     pub(crate) fn watch(&self) -> io::Result<()> {
         for signal in [SIGINT, SIGTERM] {
+            if ignored(signal)? {
+                continue;
+            }
             // NOTE: the actions run in the order they are registered. The
             // conditional action goes first: after the flag, it would end the
             // process on the first signal. The number goes before the flag, so
@@ -65,6 +74,24 @@ impl Interrupt {
             signal => c_int::try_from(signal).ok(),
         }
     }
+}
+
+/// Returns whether the action the process holds for `signal` is to ignore it.
+#[expect(
+    unsafe_code,
+    reason = "no safe interface reads the action of a signal; see AGENTS.md, Rust Workspace"
+)]
+fn ignored(signal: c_int) -> io::Result<bool> {
+    let mut action = MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action makes `sigaction` only write the current one
+    // into `action`, which is valid for that write.
+    let status = unsafe { libc::sigaction(signal, ptr::null(), action.as_mut_ptr()) };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it wrote the whole action.
+    let action = unsafe { action.assume_init() };
+    Ok(action.sa_sigaction == libc::SIG_IGN)
 }
 
 /// Ends the process by `signal`, as if no handler had been installed.

@@ -3,7 +3,9 @@
 //! The crate exports one function, [`main`], which the `wiki` binary
 //! calls.
 
-#![forbid(unsafe_code)]
+// The one unsafe item, under its own `#[expect]`, reads a signal's action
+// (`interrupt::ignored`).
+#![deny(unsafe_code)]
 
 use std::ffi::c_int;
 use std::io;

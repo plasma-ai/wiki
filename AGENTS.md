@@ -41,10 +41,10 @@ about wikis, and each of the three others depends only on crates listed before
 it, so no crate depends on `wiki-cli`.
 
 - `wiki-yaml` reads YAML as libyaml 0.2.5 does, the parser under v1's
-  frontmatter loader. It is the one crate that may hold `unsafe`, and it keeps
-  the translation of libyaml it wraps beside it, in
-  `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its own that is no
-  member of the workspace.
+  frontmatter loader. It is the crate that holds `unsafe` (`wiki-cli` holds one
+  read of a signal's action besides), and it keeps the translation of libyaml it
+  wraps beside it, in `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its
+  own that is no member of the workspace.
 - `wiki-pytext` is Python's text behavior as the oracle's interpreter has it:
   the character tables, the rules of `str` and `re`, `repr`, the messages of the
   UTF-8 codec and of an `OSError`, JSON and float text, `difflib`, paths and
@@ -565,12 +565,12 @@ which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
 of wiki's own are files of `tests/it/support/`; `wiki-core`'s
 `tests/it/support.rs`, which takes `ran`, the helper of its property tests; and
 the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
-`[workspace.dependencies]`, which take `signal-hook` and `rayon` and leave out
-`anstream`, `anstyle` and `clap_complete`, since only the seed files it leaves
-out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which
-names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and the
-re-exports of the engine's modules. `cruft update` and `cruft diff` render the
-template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
+`[workspace.dependencies]`, which take `signal-hook`, `libc` and `rayon` and
+leave out `anstream`, `anstyle` and `clap_complete`, since only the seed files
+it leaves out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table,
+which names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and
+the re-exports of the engine's modules. `cruft update` and `cruft diff` render
+the template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
 `cruft check` does not.
 
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
@@ -855,7 +855,8 @@ full-text table, so a binary whose C code does not work leaves none.
   with v1's message and the message of each cause after it, and exits 2; a
   closed stdout or stderr in a command ends the run with exit 0, and help, the
   version or the line of a failure that meets a failed write exits 1, as in v1.
-  A command watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`):
+  A command watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`),
+  each but one the process inherited as ignored, which stays ignored as in v1:
   the first sets a flag that `wiki_core::Context` carries into the engine, which
   returns `Interrupted` at its next check, and a second ends the process at
   once. The error of an operation that checks the context has an
@@ -965,15 +966,20 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`.** The template's lint table forbids `unsafe_code`,
-  and a crate cannot relax `forbid`, so the root manifest lowers it to `deny`:
-  `wiki-yaml` wraps libyaml's translation, whose interface is C's. Every crate
-  root of the four other crates declares `#![forbid(unsafe_code)]` (each
-  library, the binary, each test binary and each build script), and so do the
-  test binary of `wiki-yaml` and both fuzz targets, so none of them can take an
-  exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item, each under
-  `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block holds one
-  operation under a `// SAFETY:` comment.
+- **One crate holds `unsafe`, and one function besides.** The template's lint
+  table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
+  manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
+  interface is C's. Every crate root of the three other engine crates declares
+  `#![forbid(unsafe_code)]` (each library, each test binary and each build
+  script), and so do the binary, the test binary and the build script of
+  `wiki-cli`, the test binary of `wiki-yaml` and both fuzz targets, so none of
+  them can take an exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe
+  item, each under `#[expect(unsafe_code, reason = "...")]`, and each `unsafe`
+  block holds one operation under a `// SAFETY:` comment. The library of
+  `wiki-cli` declares `#![deny(unsafe_code)]` for one function in the same form,
+  `interrupt::ignored`: it reads the action a signal holds through `libc`'s
+  `sigaction`, since no crate of the lock file reads it safely, so a signal the
+  process inherited as ignored stays ignored, as v1 leaves it.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does
