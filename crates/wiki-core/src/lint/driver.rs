@@ -195,7 +195,11 @@ impl From<LinkWikiError> for LintError {
 /// `pinned` is the instant `WIKI_FREEZE_TIME` pins, in seconds since the
 /// epoch, where it pins one.
 ///
-/// The run is described at the [module level](self).
+/// The run keeps v1's order of steps: the settings, the refusals, the
+/// notes of the merge driver's wiring, the untrackable check and the link
+/// folders, then the plan, with each file's checks run in the stage that
+/// reads it, and the pass that takes their findings in v1's order
+/// ([`pass`]).
 ///
 /// # Errors
 ///

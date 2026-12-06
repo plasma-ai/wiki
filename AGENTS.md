@@ -827,22 +827,22 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`install.rs`,
-  `map.rs`, `matching.rs`, `read.rs`, `update.rs`, `probe.rs`). The parser takes
-  what v1's takes wherever a script could notice: each option overrides itself,
-  `-h` and `--help` print one page, a run with no command prints it on stderr
-  with exit 2, a short option's value given after an `=` in its own argument
-  (`-l=1:2`) keeps the `=`, as click reads it, since the command line is split
-  there before clap reads it, and `--version` prints the bare version; every
-  help text is v1's, given as an attribute, since clap drops the period of a doc
-  comment's summary, and an unknown argument gets clap's own message (D2). A
-  valued option a command adds takes `allow_hyphen_values`, as click reads a
-  value that opens with a dash, and an option whose empty value the command
-  refuses in v1's words takes it as an `OsString` (`--path ""`). A parameter
-  error that v1's command raises is a `CommandError` whose message opens with
-  `Invalid value: `, printed with no usage lines (D2 excuses them). The writer
-  has three paths: `data` (and `data_text`, which adds no newline) for a
-  command's product and `status` for its narration, both on stdout, where v1
-  prints them, and `notice` for what v1 prints on stderr. stdout is written
+  `lint.rs`, `map.rs`, `matching.rs`, `read.rs`, `update.rs`, `probe.rs`). The
+  parser takes what v1's takes wherever a script could notice: each option
+  overrides itself, `-h` and `--help` print one page, a run with no command
+  prints it on stderr with exit 2, a short option's value given after an `=` in
+  its own argument (`-l=1:2`) keeps the `=`, as click reads it, since the
+  command line is split there before clap reads it, and `--version` prints the
+  bare version; every help text is v1's, given as an attribute, since clap drops
+  the period of a doc comment's summary, and an unknown argument gets clap's own
+  message (D2). A valued option a command adds takes `allow_hyphen_values`, as
+  click reads a value that opens with a dash, and an option whose empty value
+  the command refuses in v1's words takes it as an `OsString` (`--path ""`). A
+  parameter error that v1's command raises is a `CommandError` whose message
+  opens with `Invalid value: `, printed with no usage lines (D2 excuses them).
+  The writer has three paths: `data` (and `data_text`, which adds no newline)
+  for a command's product and `status` for its narration, both on stdout, where
+  v1 prints them, and `notice` for what v1 prints on stderr. stdout is written
   through a copy of its descriptor, since std's own handle reports a write to a
   descriptor opened for reading as done. It is buffered, and flushed after each
   line of narration, before each notice and once after the command: the streams
@@ -1469,6 +1469,29 @@ full-text table, so a binary whose C code does not work leaves none.
   that needs it, since v1 keeps no failed verdict, so every file that needs it
   fails, and the pass ends the run at the first failed file in the list's order.
   `lint::lint_links` is that pass for the link checks of a list of files.
+- **`lint` runs v1's steps, and its checks in the stages of the plan.**
+  `wiki_core::lint::lint` checks the settings, says their warnings and refuses a
+  link folder an alias leads into the wiki; resolves the scope and makes the
+  three refusals of `update --check`; notes a merge driver half wired (an index
+  map with no driver, or no page map, asked of `git check-attr` for the root's
+  index and `page.md`); walks and runs the untrackable check inside a
+  repository; notes the missing link folders; reads the clock; and plans, the
+  walk outside a repository coming after the notes, where v1's plan walks. The
+  checks run in the stages: `plan::stage_checked_pages` and
+  `plan::stage_checked_index_rows` are the plan's stages with a check run in
+  each worker while the file's texts are in hand, `lint::Checks` is that check
+  (a page's own, and a folder's with its index's and its files' names), and its
+  answer is a `lint::Findings`: the issues, what was noticed, and the failure
+  that ended the check. The plan's own notices are no notes of `lint`, and a
+  failure of the plan comes before any check's. `lint::pass` then takes the
+  findings folder by folder in the walk's order, the folder's own and its
+  index's, then each file's name and its page's, placing each fence's notice
+  where v1 first asks it and ending the run at the first failed finding. A page
+  stage A found gone is no file of its folder for the checks, as v1 lists the
+  folder again after the plan. The command prints the notes before the issues:
+  condensed by `lint`'s own table of kinds (`condense::condense_notes`), each
+  under `--full`, and none under `--count` or `--json`; the JSON document lists
+  the resolution's notices and the run's as its notes.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,
