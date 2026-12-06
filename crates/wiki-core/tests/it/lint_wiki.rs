@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
@@ -30,6 +31,7 @@ use wiki_core::lint::Issue;
 use wiki_core::lint::IssueKind;
 use wiki_core::lint::LinkCheck;
 use wiki_core::lint::LintError;
+use wiki_core::marker;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
 use wiki_core::plan::Listed;
@@ -429,6 +431,156 @@ fn each_check_reports_in_v1s_order() -> TestResult {
     Ok(())
 }
 
+/// Checks the issues and notes of each check of an index, in v1's order: its
+/// line ends, a conflict marker, which ends its checks, a delimiter missing
+/// or rewritten, an escaped wikilink, a block that is not there, a row to an
+/// excluded, an ignored or a page linked by its whole name, empty content and
+/// a control character in it; and a folder whose name the policy refuses.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test edits the files of the tree it builds"
+)]
+fn each_check_of_an_index_reports_in_v1s_order() -> TestResult {
+    let sandbox = Sandbox::new(&[
+        ("controls", &[]),
+        ("crlf", &["a"]),
+        ("empty", &[]),
+        ("escaped", &[]),
+        ("mangled", &["a"]),
+        ("plain", &["a"]),
+        ("stems", &["Makefile"]),
+        ("torn", &[]),
+        ("truncated", &[]),
+    ])?;
+    sandbox.git(&["init", "-q"])?;
+    write_outside(&sandbox.top.join(".gitignore"), "wiki/ignored/\n")?;
+    sandbox.write(
+        ".wiki/settings.json",
+        "{\"exclude\": {\"patterns\": [\"drafts\"]}, \"naming\": {\"deny\": \"!\"}}\n",
+    )?;
+    for folder in ["drafts", "ignored", "bad!name"] {
+        sandbox.write(
+            &format!("{folder}/_index.md"),
+            format!("---\nname: {folder}\ndesc: D.\n---\n\n# {folder}\n\n***\n\nText.\n"),
+        )?;
+    }
+    let edit = |file: &str, edit: &dyn Fn(String) -> String| -> TestResult {
+        let text = fs::read_to_string(sandbox.path(file))?;
+        sandbox.write(file, edit(text))
+    };
+    edit("_index.md", &|text| {
+        text.replace(
+            "\n***\n",
+            "\n[[drafts/_index|drafts/]]: D.\n\n[[ignored/_index|ignored/]]: I.\n\n***\n",
+        )
+    })?;
+    edit("controls/_index.md", &|text| {
+        text.replace("Overview", "Over\u{c}view")
+    })?;
+    edit("crlf/_index.md", &|text| text.replace('\n', "\r\n"))?;
+    edit("empty/_index.md", &|text| {
+        text.replace("\nOverview of empty.\n", "")
+    })?;
+    edit("escaped/_index.md", &|text| {
+        text.replace("Overview of escaped.", "See \\[\\[crlf/a\\]\\].")
+    })?;
+    edit("mangled/_index.md", &|text| {
+        text.replace("\n***\n", "\n---\n")
+    })?;
+    edit("plain/_index.md", &|text| text.replace("\n***\n", "\n"))?;
+    sandbox.write("stems/Makefile", "all:\n")?;
+    edit("stems/_index.md", &|text| {
+        text.replace(
+            "[[stems/Makefile|Makefile]]",
+            "[[stems/Makefile.md|Makefile.md]]",
+        )
+    })?;
+    edit("torn/_index.md", &|text| {
+        text.replace(
+            "Overview of torn.",
+            "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> x",
+        )
+    })?;
+    sandbox.write("truncated/_index.md", "# truncated\n")?;
+    let run = sandbox.lint();
+    let issues = run.result?;
+    assert_eq!(
+        found(&issues),
+        [
+            ("requires_update", "_index.md"),
+            ("excluded_link_target", "_index.md"),
+            ("gitignored_link_target", "_index.md"),
+            ("invalid_folder_name", "bad!name"),
+            ("requires_update", "bad!name/_index.md"),
+            ("escaped_wikilinks", "escaped/_index.md"),
+            ("requires_update", "mangled/_index.md"),
+            ("missing_delimiter", "mangled/_index.md"),
+            ("requires_update", "plain/_index.md"),
+            ("missing_delimiter", "plain/_index.md"),
+            ("requires_update", "stems/_index.md"),
+            ("conflict_markers", "torn/_index.md"),
+            ("truncated_index", "truncated/_index.md"),
+        ]
+    );
+    let mangled = issues
+        .iter()
+        .filter(|issue| issue.kind() == IssueKind::MissingDelimiter)
+        .map(|issue| issue.text().contains("thematic break"));
+    assert_eq!(mangled.collect::<Vec<_>>(), [true, false]);
+    assert_eq!(
+        kinds(&run.notices),
+        [
+            "content_control_character",
+            "crlf_notice",
+            "content_empty",
+            "content_empty"
+        ]
+    );
+    Ok(())
+}
+
+/// Checks that a page deleted after the walk, before stage A reads it, is
+/// gone from its folder for the checks too, as v1 lists the folder again
+/// after its plan: its row is broken, and the index's diff prunes it.
+#[test]
+fn a_page_gone_before_its_read_is_no_file_of_its_folder() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "doomed"])])?;
+    let doomed = sandbox.path("notes/doomed.md");
+    let issues = sandbox.lint_in_turn(|seam| {
+        if seam == Seam::Walked {
+            fs::remove_file(&doomed)?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        found(&issues),
+        [
+            ("requires_update", "notes/_index.md"),
+            ("broken_link", "notes/_index.md")
+        ]
+    );
+    Ok(())
+}
+
+/// Checks v1's verdict on whether a thematic break stands where an index's
+/// delimiter belongs: after the rows, escaped or not and with a description
+/// line under one, or after the heading alone; not past prose, past a line
+/// a gap parts from the rows, below a block that never closes, or where no
+/// break stands.
+#[test_case("---\nname: a\n---\n\n# a\n\n[[a/b|b]]: B.\n\n---\n", true ; "break after rows")]
+#[test_case("---\nname: a\n---\n\n# a\n\n___\n", true ; "break after the heading")]
+#[test_case("---\nname: a\n---\n\n\\[\\[a/b|b\\]\\]: B.\ncontinued\n***\n", true ; "escaped rows then break")]
+#[test_case("---\nname: a\n---\n\n# a\n\nProse.\n\n---\n", false ; "prose first")]
+#[test_case("---\nname: a\n---\n\n[[a/b|b]]: B.\n\nProse.\n---\n", false ; "line under a gap")]
+#[test_case("---\nname: a\n\n# a\n---\n", false ; "unclosed block")]
+#[test_case("---\nname: a\n---\n\n# a\n\n[[a/b|b]]: B.\n", false ; "no break")]
+#[test_case("\n\n# a\n\n[[a/b|b]]\n___\n", true ; "no block")]
+#[test_case("\u{feff}---\nname: a\n", false ; "unclosed block behind a byte order mark")]
+fn a_thematic_break_in_the_delimiters_place_is_found_as_v1_finds_it(text: &str, mangled: bool) {
+    assert_eq!(marker::index_mangled_marker(text), mangled);
+}
+
 /// Checks the notes of the merge driver's wiring: a map of the indexes with
 /// no driver configured and no map of the pages draws both, a configured
 /// driver and a map of the pages draw none, and a wiki its repository
@@ -536,7 +688,7 @@ fn the_run_refuses_before_its_checks() -> TestResult {
 
 /// Checks that a guest wiki whose settings fail ends the run at the first
 /// file whose links reach it, with the notes of the files before it, and
-/// that a run asked to stop ends before its checks.
+/// that a run asked to stop ends before its checks, whole or scoped.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -565,12 +717,14 @@ fn a_failing_check_ends_the_run_with_the_notes_before_it() -> TestResult {
         run.result
     );
     assert_eq!(kinds(&run.notices), ["link_stale"]);
-    let stopped = sandbox.lint_with("", &sandbox.git, Context::new(&STOPPED));
-    assert!(
-        matches!(stopped.result, Err(LintError::Interrupted(_))),
-        "{:?}",
-        stopped.result
-    );
+    for name in ["", "notes"] {
+        let stopped = sandbox.lint_with(name, &sandbox.git, Context::new(&STOPPED));
+        assert!(
+            matches!(stopped.result, Err(LintError::Interrupted(_))),
+            "{name}: {:?}",
+            stopped.result
+        );
+    }
     Ok(())
 }
 

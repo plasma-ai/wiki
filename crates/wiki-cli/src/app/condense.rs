@@ -261,6 +261,8 @@ fn row(notice: &Notice) -> Option<Row> {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use super::*;
 
     /// Returns a notice that a check prunes the row `target` from the root's
@@ -422,6 +424,85 @@ mod tests {
                 let lines = condense(&notices, POINTER, check);
                 assert_eq!(lines.first().map(String::as_str), Some(line));
             }
+        }
+    }
+
+    /// Checks that a note of `lint` with a row counts into its line from
+    /// two, at its first note's place, that a lone one prints as it is, that
+    /// a note of a kind with no row keeps its own place, and that the closing
+    /// line names `--full` only where a kind is counted.
+    #[test]
+    fn lints_notes_count_by_their_own_table() {
+        let path = || "a.md".to_owned();
+        let cases = [
+            (Notice::DescMissing { path: path() }, "2 pages need a desc"),
+            (
+                Notice::DescLong {
+                    path: path(),
+                    length: 600,
+                },
+                "2 long descs",
+            ),
+            (
+                Notice::ContentEmpty { path: path() },
+                "2 indexes have empty content",
+            ),
+            (
+                Notice::CrlfNotice { path: path() },
+                "2 files have CRLF line endings; update will normalize",
+            ),
+            (
+                Notice::ContentControlCharacter {
+                    path: path(),
+                    line: 1,
+                    character: "U+000C".to_owned(),
+                    count: 1,
+                },
+                "2 files have control characters in content",
+            ),
+            (
+                Notice::LinkStale {
+                    path: path(),
+                    target: "b".to_owned(),
+                    canonical: None,
+                },
+                "2 stale links",
+            ),
+            (
+                Notice::LinkFolderMissing {
+                    folder: "../b".to_owned(),
+                },
+                "2 links.external entries name no folder on this machine; links into them are \
+                 not checked",
+            ),
+            (
+                Notice::PathUntrackable {
+                    path: path(),
+                    source: ".gitignore".to_owned(),
+                    line: 1,
+                    pattern: "a.md".to_owned(),
+                },
+                "2 indexed paths this machine's git ignores; their rows ship where the files \
+                 cannot",
+            ),
+        ];
+        for (note, line) in cases {
+            assert_eq!(condense_notes(slice::from_ref(&note)), [note.description()]);
+            let notes = [
+                note.clone(),
+                Notice::GitFenceUnavailable,
+                note,
+                Notice::GitFenceUnavailable,
+            ];
+            assert_eq!(
+                condense_notes(&notes),
+                [
+                    line.to_owned(),
+                    Notice::GitFenceUnavailable.description(),
+                    Notice::GitFenceUnavailable.description(),
+                    NOTE_POINTER.to_owned(),
+                ]
+            );
         }
     }
 

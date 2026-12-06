@@ -143,7 +143,8 @@ fn a_report_holds_the_issues_and_the_notes_in_each_form() -> TestResult {
 
 /// Checks that a wiki with no issue exits 0, its summary counting the notes
 /// where there are some, and its JSON document too, and that a lone note of
-/// a kind that repeats prints as it is, with no closing line.
+/// a kind that repeats prints as it is, with no closing line; and the
+/// summary of one issue and no note.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -192,6 +193,18 @@ fn a_wiki_with_no_issue_exits_0() -> TestResult {
         ),
     )?;
     assert_snapshot!(sandbox.run(&["lint", "--path", &path, "notes"])?, @"No issues found.");
+    fs::write(
+        root.join("notes/_index.md"),
+        format!(
+            "---\nname: notes\ndesc: No period\n{STAMPS}\n---\n\n# notes\n\n[[_index|..]]\n\n***\n\nNotes overview.\n"
+        ),
+    )?;
+    assert_snapshot!(sandbox.run(&["lint", "--path", &path, "notes"])?, @"
+    notes/_index.md: Missing period in desc
+
+    1 issue found.
+    [exit status: 1]
+    ");
     Ok(())
 }
 
