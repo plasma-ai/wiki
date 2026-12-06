@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod asset;
+mod conflict;
 mod filesystem;
 mod floor;
 mod git;

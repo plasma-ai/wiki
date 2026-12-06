@@ -239,14 +239,15 @@ impl Sandbox {
         self.git(&["commit", "-q", "-m", "wiki"])
     }
 
-    /// Writes a stand-in `git` that runs the shell `script` for a `status`
-    /// and hands every other call to the real git, and returns the helper
-    /// of a run that finds it first on its `PATH`.
+    /// Writes a stand-in `git` that runs the shell `script` for a call of
+    /// its `command`, such as `status`, and hands every other call to the
+    /// real git, and returns the helper of a run that finds it first on its
+    /// `PATH`.
     #[expect(
         clippy::disallowed_methods,
         reason = "the test writes a stand-in `git`, and finds the real one on its own `PATH`"
     )]
-    fn stand_in(&self, script: &str) -> TestResult<Git> {
+    fn stand_in(&self, command: &str, script: &str) -> TestResult<Git> {
         let real = env::var_os("PATH")
             .and_then(|path| {
                 env::split_paths(&path)
@@ -260,7 +261,7 @@ impl Sandbox {
         fs::write(
             &program,
             format!(
-                "#!/bin/sh\nfor arg; do if [ \"$arg\" = status ]; then {script}; fi; done\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\nfor arg; do if [ \"$arg\" = {command} ]; then {script}; fi; done\nexec '{}' \"$@\"\n",
                 real.display()
             ),
         )?;
@@ -528,10 +529,12 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
 
-    let failing = sandbox.stand_in("exit 128")?;
-    let Run { result, notices } = sandbox.check_with(&failing, Context::new(&RUNNING));
-    assert!(result?.is_empty());
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    for command in ["status", "cat-file"] {
+        let failing = sandbox.stand_in(command, "exit 128")?;
+        let Run { result, notices } = sandbox.check_with(&failing, Context::new(&RUNNING));
+        assert!(result?.is_empty(), "{command}");
+        assert!(notices.is_empty(), "{command}: {:?}", lines(&notices));
+    }
 
     // The one `git` on the `PATH` is one no one may run.
     let bin = sandbox.top.join("bin");
@@ -545,13 +548,16 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     Ok(())
 }
 
-/// Checks that a run asked to stop while `git status` is still running
-/// stops it and ends with the interrupt, long before git would end.
-#[test]
-fn a_slow_git_status_stops_at_the_interrupt() -> TestResult {
+/// Checks that a run asked to stop while `git status`, or git's read of
+/// HEAD's texts, is still running stops it and ends with the interrupt, long
+/// before git would end.
+#[test_case("status" ; "status")]
+#[test_case("cat-file" ; "head texts")]
+fn a_slow_git_stops_at_the_interrupt(command: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     sandbox.commit()?;
-    let slow = sandbox.stand_in("exec sleep 60")?;
+    edit(&sandbox.path("notes/alpha.md"), 7_200)?;
+    let slow = sandbox.stand_in(command, "exec sleep 60")?;
     let interrupted = AtomicBool::new(false);
     let started = Instant::now();
     let result = thread::scope(|threads| {
