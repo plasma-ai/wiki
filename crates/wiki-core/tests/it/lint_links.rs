@@ -1,7 +1,7 @@
 //! Tests for the checks `lint` makes of a file's wikilinks: the verdict of
-//! each kind of link on one file's prose, as v1 gives it, where a run of
-//! files checked on several threads places a fence's notice and a guest's
-//! failure, and the stop of a run.
+//! each kind of link on one file's prose, as v1 gives it, and where the
+//! checks of several files place a fence's notice. A run of files checked
+//! on several threads is `lint_wiki`'s to test, through `lint::lint`.
 //!
 //! The probe's `lint_stale_links` holds the check of one file to v1's on
 //! the fixture families and on the pages of the corpora; the verdict table
@@ -25,7 +25,6 @@ use wiki_core::git::Git;
 use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
 use wiki_core::link::SharedFence;
-use wiki_core::lint;
 use wiki_core::lint::Issue;
 use wiki_core::lint::IssueValue;
 use wiki_core::lint::LinkCheck;
@@ -39,12 +38,6 @@ use crate::support::TestResult;
 
 /// The flag of a run that is never asked to stop.
 static RUNNING: AtomicBool = AtomicBool::new(false);
-
-/// The flag of a run that has been asked to stop.
-static STOPPED: AtomicBool = AtomicBool::new(true);
-
-/// The settings of a wiki that names the folder `manual` beside it.
-const LINKS_MANUAL: &str = r#"{"links": {"external": ["../manual"]}}"#;
 
 /// The tree of the verdict table: a wiki `w` that names the guest wiki
 /// `manual` and the absent folder `gone` beside it, with a folder `guides`
@@ -162,6 +155,37 @@ fn git(path: Option<&Path>) -> Git {
     Git::new([(OsString::from("PATH"), path)])
 }
 
+/// Checks the links of each of `files` in turn and places what each
+/// noticed in that order, with one set of the fences already placed, as
+/// the pass of a run places them.
+fn checked_in_order(
+    check: &LinkCheck<'_>,
+    files: &[(RelativePath, &str)],
+) -> Run<Vec<Issue>, LinkWikiError> {
+    let mut placed = HashSet::new();
+    let mut issues = Vec::new();
+    let mut notices = Vec::new();
+    for (path, content) in files {
+        let run = check
+            .lint_stale_links(path, content, Context::new(&RUNNING))
+            .place(&mut placed);
+        notices.extend(run.notices);
+        match run.result {
+            Ok(found) => issues.extend(found),
+            Err(error) => {
+                return Run {
+                    result: Err(error),
+                    notices,
+                };
+            }
+        }
+    }
+    Run {
+        result: Ok(issues),
+        notices,
+    }
+}
+
 /// Returns what `run` found.
 fn found(run: Run<Vec<Issue>, LinkWikiError>) -> Found {
     let (issues, failure) = match run.result {
@@ -196,44 +220,6 @@ fn files<'t>(files: &[(&str, &'t str)]) -> TestResult<Vec<(RelativePath, &'t str
         .collect()
 }
 
-/// Checks that where git cannot draw the wiki's fence, its notice comes
-/// once, at the first file in the run's order whose link asks the fence and
-/// after what that file noticed before it, on one thread and on four, as
-/// v1's one pass emits it where it first asks the fence.
-#[test_case(1; "one thread")]
-#[test_case(4; "four threads")]
-fn a_fence_git_cannot_draw_is_noticed_where_the_first_file_asks_it(threads: usize) -> TestResult {
-    let sandbox = Sandbox::in_repository()?;
-    let root = sandbox.top.join("w");
-    let nowhere = sandbox.top.join("nobin");
-    fs::create_dir(&nowhere)?;
-    let git = git(Some(&nowhere));
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
-    let files = files(&[
-        ("plain.md", "No link."),
-        ("a.md", "[[missing]] then [[guides]]."),
-        ("b.md", "[[guides]] again."),
-    ])?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
-    let run = pool.install(|| lint::lint_links(&check, &files, Context::new(&RUNNING)));
-    let folder = "targets a folder, not a page (use [[guides/_index]])";
-    let expected = Found {
-        issues: vec![
-            format!("a.md: Link [[guides]] {folder}"),
-            format!("b.md: Link [[guides]] {folder}"),
-        ],
-        notices: vec!["link_stale", "git_fence_unavailable"],
-        failure: None,
-    };
-    assert_eq!(found(run), expected);
-    Ok(())
-}
-
 /// Checks that the notice of a fence that a later file's check drew is
 /// placed at an earlier file in the run's order that asked it too, and not
 /// again at the file that drew it.
@@ -258,45 +244,6 @@ fn a_fence_drawn_by_a_later_file_is_noticed_at_the_earlier_one() -> TestResult {
     let drawn = found(drawn.place(&mut placed));
     assert_eq!(asked.notices, ["link_stale", "git_fence_unavailable"]);
     assert_eq!(drawn.notices, Vec::<&str>::new());
-    Ok(())
-}
-
-/// Checks that a run ends at the first file in its order whose link needs a
-/// guest wiki whose settings fail, with the notices of the files before it,
-/// as v1 raises where its one pass first needs the guest.
-#[test_case(1; "one thread")]
-#[test_case(4; "four threads")]
-fn a_guest_whose_settings_fail_ends_the_run_at_the_first_file_that_needs_it(
-    threads: usize,
-) -> TestResult {
-    let sandbox = Sandbox::new(&[
-        ("w/.wiki/settings.json", LINKS_MANUAL),
-        ("w/_index.md", ""),
-        ("manual/.wiki/settings.json", "{"),
-        ("manual/guides/_index.md", ""),
-    ])?;
-    let root = sandbox.top.join("w");
-    let git = git(None);
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
-    let files = files(&[
-        ("a.md", "[[missing]]"),
-        ("b.md", "[[other]] then [[../manual/guides]]"),
-        ("c.md", "[[../manual/guides]] and [[gone]]"),
-    ])?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
-    let run = pool.install(|| lint::lint_links(&check, &files, Context::new(&RUNNING)));
-    let found = found(run);
-    assert_eq!(found.notices, ["link_stale", "link_stale"]);
-    let failure = found.failure.unwrap_or_default();
-    assert!(
-        failure.starts_with("links.external wiki '../manual': Malformed JSON"),
-        "{failure}"
-    );
     Ok(())
 }
 
@@ -596,7 +543,7 @@ fn each_wiki_a_link_reaches_notices_its_fence(
     let fence = SharedFence::default();
     let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
     let files = files(prose)?;
-    let found = found(lint::lint_links(&check, &files, Context::new(&RUNNING)));
+    let found = found(checked_in_order(&check, &files));
     assert_eq!(found.issues.len(), 2, "{found:?}");
     assert_eq!(
         found.notices,
@@ -630,25 +577,8 @@ fn a_fence_the_walk_drew_is_not_noticed_again(walked: bool, notices: &[&str]) ->
     };
     let check = LinkCheck::new(&links, patterns, &fence, false);
     let files = files(&[("a.md", "[[guides]]")])?;
-    let found = found(lint::lint_links(&check, &files, Context::new(&RUNNING)));
+    let found = found(checked_in_order(&check, &files));
     assert_eq!(found.issues.len(), 1, "{found:?}");
     assert_eq!(found.notices, notices);
-    Ok(())
-}
-
-/// Checks that a run asked to stop checks no file and ends as interrupted.
-#[test]
-fn a_run_asked_to_stop_checks_no_file() -> TestResult {
-    let sandbox = Sandbox::new(&[("w/.wiki/settings.json", "{}"), ("w/_index.md", "")])?;
-    let root = sandbox.top.join("w");
-    let git = git(None);
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
-    let files = files(&[("a.md", "[[missing]]")])?;
-    let run = lint::lint_links(&check, &files, Context::new(&STOPPED));
-    assert!(matches!(run.result, Err(LinkWikiError::Interrupted(_))));
-    assert!(run.notices.is_empty());
     Ok(())
 }

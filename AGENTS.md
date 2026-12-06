@@ -1473,15 +1473,15 @@ full-text table, so a binary whose C code does not work leaves none.
   once a run, and v1 notices one git cannot draw where a question first asks it,
   while workers ask in any order: a `link::SharedFence` is drawn by the first
   question that needs it, under its lock, and a check returns what it noticed as
-  a `link::Noticed`, which keeps every question that asked such a fence; the
-  pass calls `CheckedLinks::place` in v1's order of files, with one set of
-  placed fences for the run, which puts `git_fence_unavailable` at the first. A
-  fence is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or
-  a guest by the folder it was judged at, so two folders that lead to one root
+  a `link::Noticed`, which keeps every question that asked such a fence;
+  `lint::pass` places each file's `Findings`' `Noticed` in v1's order of files,
+  with one set of placed fences for the run, which puts `git_fence_unavailable`
+  at the first, and `CheckedLinks::place` places the check of one file. A fence
+  is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or a
+  guest by the folder it was judged at, so two folders that lead to one root
   notice twice. A guest whose settings fail is judged again by each question
   that needs it, since v1 keeps no failed verdict, so every file that needs it
-  fails, and the pass ends the run at the first failed file in the list's order.
-  `lint::lint_links` is that pass for the link checks of a list of files.
+  fails, and the pass ends the run at the first failed file in v1's order.
 - **`lint` runs v1's steps, and its checks in the stages of the plan.**
   `wiki_core::lint::lint` checks the settings, says their warnings and refuses a
   link folder an alias leads into the wiki; resolves the scope and makes the
