@@ -1,12 +1,14 @@
 //! Tests for `update --check` that v1's tests do not hold: the flag the
 //! parser requires until the engine writes, the order of the checks, each
 //! form of the notices, the files that would change and the exit code, and
-//! a run that SIGINT stops while `git status` is still running. Every test
-//! of v1's also runs against the binary through the parity harness.
+//! a run that SIGINT or SIGTERM stops while `git status` is still running.
+//! Every test of v1's also runs against the binary through the parity
+//! harness.
 
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -26,6 +28,9 @@ const DEADLINE: Duration = Duration::from_secs(10);
 
 /// How often a test looks whether a run has reached a step.
 const POLL: Duration = Duration::from_millis(20);
+
+/// The number of SIGTERM.
+const SIGTERM: i32 = 15;
 
 /// The index of a folder with a row to a page that is gone and with none to
 /// the pages it holds.
@@ -176,18 +181,17 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
     Ok(())
 }
 
-/// Checks that SIGINT while `git status` is still running stops the run:
-/// it prints `Interrupted.` and exits 130, as v1 does, with nothing on
-/// stdout, long before git would end.
+/// Checks that a signal while `git status` is still running stops the run
+/// long before git would end, with nothing on stdout, as v1 is stopped:
+/// after SIGINT the run prints the notice it holds and `Interrupted.` and
+/// exits 130, and SIGTERM, which ends v1 before it prints what it holds,
+/// ends the run by the signal with nothing on stderr.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes a stand-in `git`, finds the real one on its own `PATH`, and waits for a file the stand-in writes"
 )]
-fn sigint_while_git_status_runs_exits_130() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    sandbox.git(&root, &["init", "-q"])?;
+fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1() -> TestResult {
     let real = env::var_os("PATH")
         .and_then(|path| {
             env::split_paths(&path)
@@ -195,29 +199,44 @@ fn sigint_while_git_status_runs_exits_130() -> TestResult {
                 .find(|program| program.is_file())
         })
         .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
-    let bin = sandbox.work().join("bin");
-    let started = sandbox.work().join("started");
-    stand_in(&bin, &real, &started)?;
-    let path = root.display().to_string();
-    let mut command = sandbox.command(&["update", "--check", "--path", &path]);
-    let mut search = bin.into_os_string();
-    search.push(":/usr/bin:/bin");
-    command
-        .env("PATH", search)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let begun = Instant::now();
-    let child = command.spawn()?;
-    while !started.exists() {
-        anyhow::ensure!(begun.elapsed() < DEADLINE, "git status should start");
-        thread::sleep(POLL);
+    for (name, code, signal, stderr) in [
+        (
+            "INT",
+            Some(130),
+            None,
+            ".wiki/settings.json: unknown key 'bogus' (ignored)\nInterrupted.\n",
+        ),
+        ("TERM", None, Some(SIGTERM), ""),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let root = wiki(&sandbox)?;
+        fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
+        sandbox.git(&root, &["init", "-q"])?;
+        let bin = sandbox.work().join("bin");
+        let started = sandbox.work().join("started");
+        stand_in(&bin, &real, &started)?;
+        let path = root.display().to_string();
+        let mut command = sandbox.command(&["update", "--check", "--path", &path]);
+        let mut search = bin.into_os_string();
+        search.push(":/usr/bin:/bin");
+        command
+            .env("PATH", search)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let begun = Instant::now();
+        let child = command.spawn()?;
+        while !started.exists() {
+            anyhow::ensure!(begun.elapsed() < DEADLINE, "git status should start");
+            thread::sleep(POLL);
+        }
+        signal::send(&child, name)?;
+        let output = child.wait_with_output()?;
+        assert!(begun.elapsed() < DEADLINE, "{:?}", begun.elapsed());
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), signal, "{name}");
+        assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
+        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
     }
-    signal::send(&child, "INT")?;
-    let output = child.wait_with_output()?;
-    assert!(begun.elapsed() < DEADLINE, "{:?}", begun.elapsed());
-    assert_eq!(output.status.code(), Some(130));
-    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
-    assert_eq!(String::from_utf8(output.stdout)?, "");
     Ok(())
 }
 

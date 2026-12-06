@@ -29,6 +29,7 @@ use crate::app::probe;
 use crate::app::read;
 use crate::app::update;
 use crate::config::Config;
+use crate::interrupt::Interrupt;
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -187,13 +188,14 @@ impl Command {
         &self,
         output: &mut Output,
         config: &Config,
+        interrupt: &Interrupt,
         context: Context<'_>,
     ) -> Result<CommandOutcome, CommandError> {
         match self {
             Self::Install(args) => install::run(output, args, config),
             Self::Read(args) => read::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),
-            Self::Update(args) => update::run(output, args, config, context),
+            Self::Update(args) => update::run(output, args, config, interrupt, context),
             Self::Map(args) => map::run(output, args, config, context),
             Self::Probe(args) => probe::run(output, args, config, context),
         }

@@ -1241,8 +1241,10 @@ full-text table, so a binary whose C code does not work leaves none.
   sends it to v1 (`update --check` in `parity/ported.toml`). The command
   condenses the notices as v1's `_condense` does (`app::condense`), `--full`
   words each change as pending (`condense::check_line`), and the notices print
-  before the files and before an error. `lint` makes the same checks of a sweep,
-  so `wiki_core::sweep` is shared.
+  before the files and before an error. After SIGTERM the condensed notices do
+  not print: v1 holds them until the command ends, and SIGTERM, which v1 does
+  not handle, ends it first. `lint` makes the same checks of a sweep, so
+  `wiki_core::sweep` is shared.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it

@@ -68,7 +68,7 @@ pub(crate) fn run(
         Some(timings) => interrupt.context().with_timings(timings),
         None => interrupt.context(),
     };
-    cli.command.run(output, config, context)
+    cli.command.run(output, config, interrupt, context)
 }
 
 /// Prints what the parser answers for a command line that runs no command:

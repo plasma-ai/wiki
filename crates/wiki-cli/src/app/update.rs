@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
+use signal_hook::consts::SIGTERM;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::root::Inside;
@@ -23,6 +24,7 @@ use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::config::Config;
+use crate::interrupt::Interrupt;
 
 /// The arguments of `update`.
 #[derive(Debug, Args)]
@@ -81,11 +83,13 @@ pub(crate) struct UpdateArgs {
 /// empty `--path`, then `--full` given with `--count`. The run's notices
 /// print on stderr before the files: each as a check words it under
 /// `--full`, and otherwise condensed, as v1 condenses them, which a failure
-/// follows.
+/// follows. After SIGTERM it prints no condensed notices, since SIGTERM ends
+/// v1 before it prints the notices it holds.
 pub(crate) fn run(
     output: &mut Output,
     args: &UpdateArgs,
     config: &Config,
+    interrupt: &Interrupt,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     root::refuse_empty_path(args.path.as_deref())?;
@@ -111,8 +115,13 @@ pub(crate) fn run(
     let name = args.name.as_deref().unwrap_or_default();
     let pinned = clock::pinned_now(config)?;
     let Run { result, notices } = update::check(&mut listing, &settings, name, pinned, context);
+    // NOTE: v1 streams each notice under `--full`, and otherwise holds them
+    // until the command ends, which SIGTERM, with no handler in v1, never
+    // lets it reach.
     let lines = if args.full {
         notices.iter().map(condense::check_line).collect()
+    } else if interrupt.signal() == Some(SIGTERM) {
+        Vec::new()
     } else {
         condense::condense(&notices, condense::POINTER, args.check)
     };
