@@ -45,6 +45,9 @@ _USAGE = re.compile(
     re.DOTALL,
 )
 _PARAMETER = b'Invalid value: '
+# the line both sides open stderr with while `WIKI_FREEZE_TIME` pins the clock,
+# ahead of a usage error a command raises
+_PINNED = b'WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n'
 # the usage errors v1's parser prints with no frame: a value an option lacks,
 # and a value given to a flag
 _UNFRAMED = re.compile(
@@ -199,17 +202,21 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
         return False
     if first.stdout or second.stdout:
         return False
-    error = _USAGE.match(first.stderr) or _UNFRAMED.match(first.stderr)
+    # a pinned clock's line opens both sides' stderr ahead of the error alike
+    shown, said = first.stderr, second.stderr
+    if shown.startswith(_PINNED) and said.startswith(_PINNED):
+        shown, said = shown[len(_PINNED) :], said[len(_PINNED) :]
+    error = _USAGE.match(shown) or _UNFRAMED.match(shown)
     # a run with no command prints the help page as its usage error
     if error is None:
         bare = command.args in ((), (_END,))
-        return bare and first.stderr.startswith(b'Usage: ') and bool(second.stderr)
+        return bare and shown.startswith(b'Usage: ') and bool(said)
     # leave the parser's own message to the second side's parser
     if not error['message'].startswith(_PARAMETER):
-        return bool(second.stderr)
+        return bool(said)
     lines = [
         line
-        for line in second.stderr.splitlines(keepends=True)
+        for line in said.splitlines(keepends=True)
         if line.strip() and not line.startswith(_FRAMING)
     ]
     return b''.join(lines) == _ERROR + error['message'] + b'\n'
