@@ -24,4 +24,5 @@ mod settings;
 mod skill;
 mod stamp;
 mod support;
+mod update;
 mod walk;

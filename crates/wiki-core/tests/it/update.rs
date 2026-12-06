@@ -1,0 +1,589 @@
+//! Tests for `update`'s check: the files a write would change, the checks
+//! of a run that plans a sweep, and the restamp of a file edited since its
+//! stamp.
+//!
+//! What a check reports on a tree is held to v1's by the CLI suite, the
+//! replay and the matrix. These tests pin what those cannot show: v1's tests
+//! that change the tree in the middle of a run, under v1's names less
+//! `test_`, each at the seam between two steps of a check and each ending in
+//! a check; a `git` that answers `status` late, wrongly or not at all; and
+//! the order in which the run's failures and notices come.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::fs::FileTimes;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+use std::time::UNIX_EPOCH;
+
+use tempfile::TempDir;
+use wiki_core::Context;
+use wiki_core::RelativePath;
+use wiki_core::Run;
+use wiki_core::git::Git;
+use wiki_core::notice::Notice;
+use wiki_core::plan;
+use wiki_core::plan::Listed;
+use wiki_core::plan::Plan;
+use wiki_core::settings::Settings;
+use wiki_core::sweep;
+use wiki_core::sweep::SweepError;
+use wiki_core::update;
+use wiki_core::update::UpdateError;
+use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
+use wiki_core::walk::Tree;
+use wiki_core::walk::WalkError;
+
+use crate::support::TestResult;
+
+/// The flag of a run that is never asked to stop.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The stamp every file of a test's wiki is written with.
+const NOW: &str = "2026-01-02T03:04:05Z";
+
+/// The instant of [`NOW`], in seconds since the epoch.
+const NOW_SECONDS: u64 = 1_767_323_045;
+
+/// The instant a test's check runs at, a day after [`NOW`].
+const LATER: i64 = 1_767_409_445;
+
+/// The longest a test waits on a run that is asked to stop, far above the
+/// time it needs.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+/// A temporary folder that holds a test's wiki, below the top of the
+/// repository a test may make there, and the home directory its git reads.
+struct Sandbox {
+    _guard: TempDir,
+    /// The folder, resolved.
+    top: PathBuf,
+    /// The wiki's root, `wiki` below the folder.
+    root: PathBuf,
+    /// How a run runs git.
+    git: Git,
+}
+
+impl Sandbox {
+    /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
+    /// its pages, each file with a desc and stamped [`NOW`], and plans it and
+    /// writes the plan until it changes nothing.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+    )]
+    fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
+        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let top = guard.path().canonicalize()?;
+        let root = top.join("wiki");
+        fs::create_dir_all(top.join("home"))?;
+        fs::create_dir_all(root.join(".wiki"))?;
+        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+        fs::write(
+            root.join("_index.md"),
+            format!(
+                "---\nname: root\ndesc: The root wiki.\nupdated: {NOW}\n---\n\n# root\n\n***\n\nRoot overview.\n"
+            ),
+        )?;
+        for (folder, pages) in folders {
+            fs::create_dir_all(root.join(folder))?;
+            fs::write(
+                root.join(folder).join("_index.md"),
+                format!(
+                    "---\nname: {folder}\ndesc: The {folder} section.\nupdated: {NOW}\n---\n\n# {folder}\n\n***\n\nOverview of {folder}.\n"
+                ),
+            )?;
+            for page in *pages {
+                fs::write(
+                    root.join(folder).join(format!("{page}.md")),
+                    page_text(page),
+                )?;
+            }
+        }
+        let path = env::var_os("PATH").unwrap_or_default();
+        let git = Git::new(vars(&top, path));
+        let sandbox = Self {
+            _guard: guard,
+            top,
+            root,
+            git,
+        };
+        sandbox.converge()?;
+        Ok(sandbox)
+    }
+
+    /// Returns the path of `relative` below the root.
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    /// Returns the settings of the wiki.
+    fn settings(&self) -> Settings {
+        Settings::new(self.root.clone(), Vec::new())
+    }
+
+    /// Returns a listing of the wiki under `settings`.
+    fn listing<'s>(&'s self, settings: &'s Settings) -> Listing<'s> {
+        Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(settings),
+            &self.git,
+        )
+    }
+
+    /// Walks the wiki from its root.
+    fn walk(&self) -> TestResult<Tree> {
+        let settings = self.settings();
+        let mut listing = self.listing(&settings);
+        Ok(listing
+            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .result?)
+    }
+
+    /// Plans `tree`, a walk of the wiki, under the stamp [`NOW`].
+    fn plan(&self, tree: Tree) -> TestResult<Plan> {
+        let settings = self.settings();
+        let mut listing = self.listing(&settings);
+        let planned = plan::plan(
+            &mut listing,
+            &settings,
+            tree,
+            NOW.to_owned(),
+            false,
+            &Listed::default(),
+            Context::new(&RUNNING),
+        );
+        Ok(planned.result?)
+    }
+
+    /// Checks the wiki whole at [`LATER`], as `update --check` does.
+    fn check(&self) -> Run<Vec<RelativePath>, UpdateError> {
+        self.check_with(&self.git, Context::new(&RUNNING))
+    }
+
+    /// Checks the wiki whole at [`LATER`], running git as `git` does, under
+    /// `context`.
+    fn check_with(&self, git: &Git, context: Context<'_>) -> Run<Vec<RelativePath>, UpdateError> {
+        let settings = self.settings();
+        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), git);
+        update::check(&mut listing, &settings, "", Some(LATER), context)
+    }
+
+    /// Plans the wiki and writes each file the plan changes, until a plan
+    /// changes none.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fn converge(&self) -> TestResult {
+        for _ in 0..3 {
+            let plan = self.plan(self.walk()?)?;
+            let changes: Vec<(String, String)> = plan
+                .changes()
+                .map(|(path, kept)| (path.as_str().to_owned(), kept.text().to_owned()))
+                .collect();
+            if changes.is_empty() {
+                return Ok(());
+            }
+            for (path, text) in changes {
+                fs::write(self.path(&path), text)?;
+            }
+        }
+        anyhow::bail!("the wiki should converge in three plans")
+    }
+
+    /// Runs git with `args` at the top of the sandbox, and fails unless it
+    /// ends with status 0.
+    fn git(&self, args: &[&str]) -> TestResult {
+        let mut all = vec!["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        all.extend(args);
+        let finished = self
+            .git
+            .run(&self.top, &all, None, Context::new(&RUNNING))?
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        anyhow::ensure!(
+            finished.status.success(),
+            "git {args:?} should succeed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        Ok(())
+    }
+
+    /// Makes the top of the sandbox a repository and commits the wiki.
+    fn commit(&self) -> TestResult {
+        self.git(&["init", "-q"])?;
+        self.git(&["add", "-A"])?;
+        self.git(&["commit", "-q", "-m", "wiki"])
+    }
+
+    /// Writes a stand-in `git` that runs the shell `script` for a `status`
+    /// and hands every other call to the real git, and returns the helper
+    /// of a run that finds it first on its `PATH`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a stand-in `git`, and finds the real one on its own `PATH`"
+    )]
+    fn stand_in(&self, script: &str) -> TestResult<Git> {
+        let real = env::var_os("PATH")
+            .and_then(|path| {
+                env::split_paths(&path)
+                    .map(|folder| folder.join("git"))
+                    .find(|program| program.is_file())
+            })
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        let bin = self.top.join("bin");
+        fs::create_dir_all(&bin)?;
+        let program = bin.join("git");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nfor arg; do if [ \"$arg\" = status ]; then {script}; fi; done\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        Ok(Git::new(vars(&self.top, path)))
+    }
+}
+
+/// Returns the environment of a run whose `PATH` is `path` and whose home,
+/// git's own config folder among it, is the sandbox's at `top`.
+fn vars(top: &Path, path: OsString) -> Vec<(OsString, OsString)> {
+    let home = top.join("home").into_os_string();
+    vec![
+        (OsString::from("PATH"), path),
+        (OsString::from("HOME"), home.clone()),
+        (OsString::from("XDG_CONFIG_HOME"), home),
+        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+    ]
+}
+
+/// Returns the text of the page `page`, with a desc and stamped [`NOW`].
+fn page_text(page: &str) -> String {
+    format!(
+        "---\nname: {page}\ndesc: The {page} page.\nupdated: {NOW}\n---\n\n# {page}\n\nContent for {page}.\n"
+    )
+}
+
+/// Returns the paths of `paths`, as text.
+fn texts(paths: &[RelativePath]) -> Vec<&str> {
+    paths.iter().map(RelativePath::as_str).collect()
+}
+
+/// Returns the lines of `notices`.
+fn lines(notices: &[Notice]) -> Vec<String> {
+    notices.iter().map(Notice::description).collect()
+}
+
+/// Edits the content of the page at `path` and dates its last write
+/// `seconds` after [`NOW`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test edits a file of the tree it builds and dates the edit"
+)]
+fn edit(path: &Path, seconds: u64) -> TestResult {
+    let text = fs::read_to_string(path)?;
+    fs::write(
+        path,
+        text.replacen("\nContent for ", "\nEdited content for ", 1),
+    )?;
+    let moment = UNIX_EPOCH + Duration::from_secs(NOW_SECONDS + seconds);
+    fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_times(FileTimes::new().set_modified(moment))?;
+    Ok(())
+}
+
+/// Checks that a folder deleted after the walk, before the plan, is pruned
+/// from its parent in the same run, which a check lists as the one file to
+/// change; once that is written, nothing is left to change.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the file the check lists, as a write would"
+)]
+fn update_survives_folder_deleted_mid_walk() -> TestResult {
+    let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
+    let tree = sandbox.walk()?;
+    fs::remove_dir_all(sandbox.path("doomed"))?;
+    let plan = sandbox.plan(tree)?;
+    let pending = update::pending(&sandbox.root, &plan, Context::new(&RUNNING))?;
+    assert_eq!(texts(&pending), ["_index.md"]);
+    assert!(
+        lines(plan.notices())
+            .iter()
+            .any(|line| line.starts_with("Pruned link: [[doomed/_index|doomed/]]")),
+        "{:?}",
+        lines(plan.notices())
+    );
+
+    for (path, kept) in plan.changes() {
+        fs::write(sandbox.path(path.as_str()), kept.text())?;
+    }
+    assert!(sandbox.check().result?.is_empty());
+    Ok(())
+}
+
+/// Checks that a folder deleted after the plan staged its fresh index, before
+/// the files that would change are read again, is listed: its index reads
+/// as absent, so it would change. Nothing was written, so the next check
+/// finds nothing to change.
+#[test]
+fn update_survives_folder_deleted_mid_write() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::create_dir(sandbox.path("doomed"))?;
+    let plan = sandbox.plan(sandbox.walk()?)?;
+    fs::remove_dir_all(sandbox.path("doomed"))?;
+    let pending = update::pending(&sandbox.root, &plan, Context::new(&RUNNING))?;
+    assert_eq!(texts(&pending), ["doomed/_index.md", "_index.md"]);
+
+    assert!(sandbox.check().result?.is_empty());
+    Ok(())
+}
+
+/// Checks that a file whose bytes hold carriage returns would change though
+/// it reads as its plan, and that one changed back to its plan's text since
+/// the plan would not.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_crlf_file_would_change_and_one_fixed_since_the_plan_would_not() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
+    let alpha = sandbox.path("notes/alpha.md");
+    let text = fs::read_to_string(&alpha)?;
+    fs::write(&alpha, text.replace('\n', "\r\n"))?;
+    fs::write(sandbox.path("notes/beta.md"), "Bare.\n")?;
+    let plan = sandbox.plan(sandbox.walk()?)?;
+    let beta = RelativePath::new("notes/beta.md")?;
+    let (_, kept) = plan
+        .changes()
+        .find(|(path, _)| **path == beta)
+        .ok_or_else(|| anyhow::anyhow!("the plan should adopt the bare page"))?;
+    fs::write(sandbox.path("notes/beta.md"), kept.text())?;
+    let pending = update::pending(&sandbox.root, &plan, Context::new(&RUNNING))?;
+    assert_eq!(texts(&pending), ["notes/alpha.md"]);
+    Ok(())
+}
+
+/// Checks that a file of the plan that holds a merge conflict marker fails
+/// the check, naming every such file in code-point order, and that the
+/// plan's notices are never emitted, as in v1.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn conflict_markers_fail_the_check_before_the_plans_notices() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("zeta", &[])])?;
+    for page in ["notes/beta.md", "notes/alpha.md"] {
+        let text = fs::read_to_string(sandbox.path(page))?;
+        fs::write(
+            sandbox.path(page),
+            format!("{text}<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n"),
+        )?;
+    }
+    fs::remove_dir_all(sandbox.path("zeta"))?;
+    let Run { result, notices } = sandbox.check();
+    let error = result.expect_err("the check should refuse the markers");
+    assert_eq!(
+        error.to_string(),
+        "Merge conflict markers in: notes/alpha.md, notes/beta.md; resolve them and rerun."
+    );
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    Ok(())
+}
+
+/// Checks that a tracked file edited after the period of its stamp and the
+/// grace after it is stamped again and would change, and that no other is:
+/// one edited within the grace, one whose line ends alone changed, one whose
+/// stamp moved since HEAD, and one git does not track.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_file_edited_after_its_stamp_is_restamped() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited", "graced", "ended", "moved"])])?;
+    sandbox.commit()?;
+    edit(&sandbox.path("notes/edited.md"), 7_200)?;
+    edit(&sandbox.path("notes/graced.md"), 30)?;
+    let ended = sandbox.path("notes/ended.md");
+    fs::write(&ended, fs::read_to_string(&ended)?.replace('\n', "\r\n"))?;
+    let moved = sandbox.path("notes/moved.md");
+    fs::write(
+        &moved,
+        fs::read_to_string(&moved)?.replace(NOW, "2026-01-02T04:00:00Z"),
+    )?;
+    edit(&moved, 7_200)?;
+    fs::write(sandbox.path("notes/fresh.md"), page_text("fresh"))?;
+    edit(&sandbox.path("notes/fresh.md"), 7_200)?;
+
+    let Run { result, notices } = sandbox.check();
+    let pending = result?;
+    let restamps: Vec<String> = lines(&notices)
+        .into_iter()
+        .filter(|line| line.starts_with("Restamped"))
+        .collect();
+    assert_eq!(
+        restamps,
+        ["Restamped notes/edited.md: edited since its updated: stamp"]
+    );
+    assert_eq!(
+        texts(&pending),
+        [
+            "notes/edited.md",
+            "notes/ended.md",
+            "notes/fresh.md",
+            "notes/_index.md"
+        ]
+    );
+    Ok(())
+}
+
+/// Checks that a `git status` that fails, or that cannot be started, leaves
+/// no file restamped, and that a run whose git cannot be started fails at
+/// the walk, which v1 runs first, not at the read of `status` it holds.
+#[test]
+fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
+    sandbox.commit()?;
+    edit(&sandbox.path("notes/edited.md"), 7_200)?;
+
+    let failing = sandbox.stand_in("exit 128")?;
+    let Run { result, notices } = sandbox.check_with(&failing, Context::new(&RUNNING));
+    assert!(result?.is_empty());
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+
+    // The one `git` on the `PATH` is one no one may run.
+    let bin = sandbox.top.join("bin");
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
+    let unstartable = Git::new(vars(&sandbox.top, bin.into_os_string()));
+    let Run { result, .. } = sandbox.check_with(&unstartable, Context::new(&RUNNING));
+    assert!(
+        matches!(result, Err(UpdateError::Walk(WalkError::Git(_)))),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+/// Checks that a run asked to stop while `git status` is still running
+/// stops it and ends with the interrupt, long before git would end.
+#[test]
+fn a_slow_git_status_stops_at_the_interrupt() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.commit()?;
+    let slow = sandbox.stand_in("exec sleep 60")?;
+    let interrupted = AtomicBool::new(false);
+    let started = Instant::now();
+    let result = thread::scope(|threads| {
+        threads.spawn(|| {
+            thread::sleep(Duration::from_millis(300));
+            interrupted.store(true, Ordering::Release);
+        });
+        sandbox.check_with(&slow, Context::new(&interrupted)).result
+    });
+    assert!(
+        matches!(result, Err(UpdateError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < DEADLINE, "{:?}", started.elapsed());
+    Ok(())
+}
+
+/// Checks that a file the user's own excludes file ignores is noted where a
+/// check walks it, and that a tracked file the same pattern ignores is not,
+/// as git would commit it.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
+    sandbox.commit()?;
+    fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
+    let excludes = sandbox.top.join("home/git/ignore");
+    fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
+    fs::write(&excludes, "# mine\nsecret.md\ntracked.md\n")?;
+
+    let Run { result, notices } = sandbox.check();
+    result?;
+    assert_eq!(
+        notices.first(),
+        Some(&Notice::PathUntrackable {
+            path: "notes/secret.md".to_owned(),
+            source: excludes.display().to_string(),
+            line: 2,
+            pattern: "secret.md".to_owned(),
+        })
+    );
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.kind() == "path_untrackable")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+/// Checks the refusals of a sweep: a wiki of the legacy layout, and a
+/// settings file that is missing while git holds it, in HEAD or in the index
+/// of a repository with no commit; a missing file git does not hold is no
+/// refusal.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    let context = Context::new(&RUNNING);
+    let settings = sandbox.path(".wiki/settings.json");
+    fs::create_dir(sandbox.path("_config"))?;
+    fs::write(sandbox.path("_config/settings.json"), "{}\n")?;
+    assert!(matches!(
+        sweep::refuse_legacy_layout(&sandbox.root),
+        Err(SweepError::LegacyLayout)
+    ));
+    fs::remove_dir_all(sandbox.path("_config"))?;
+    assert!(sweep::refuse_legacy_layout(&sandbox.root).is_ok());
+
+    fs::remove_file(&settings)?;
+    assert!(sweep::refuse_lost_settings(&sandbox.git, &sandbox.root, context).is_ok());
+    fs::write(&settings, "{}\n")?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["add", "wiki/.wiki/settings.json"])?;
+    fs::remove_file(&settings)?;
+    assert!(matches!(
+        sweep::refuse_lost_settings(&sandbox.git, &sandbox.root, context),
+        Err(SweepError::LostSettings)
+    ));
+    fs::write(&settings, "{}\n")?;
+    sandbox.git(&["commit", "-q", "-m", "settings"])?;
+    fs::remove_file(&settings)?;
+    let Run { result, .. } = sandbox.check();
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(
+            ".wiki/settings.json is missing, but git still holds it. Restore it from git \
+            and rerun: the file is recreated with default settings only when git does not \
+            hold it."
+                .to_owned()
+        )
+    );
+    Ok(())
+}

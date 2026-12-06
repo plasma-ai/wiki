@@ -12,11 +12,21 @@ tests = [
     "tests/test_core/test_lint.py::test_lint_survives_page_deleted_mid_walk",
     "tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh",
     "tests/test_core/test_plan.py::test_update_preserves_concurrent_edit",
-    "tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_walk",
-    "tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_write",
 ]
 to = "rust"
 reason = "The test changes the tree between two steps of one call, through a function it patches. A command starts from the tree as it stood before the call and meets no change."
+
+[[route]]
+tests = ["tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_walk"]
+to = "rust"
+target = "crates/wiki-core/tests/it/update.rs::update_survives_folder_deleted_mid_walk"
+reason = "The test deletes a folder as the walk lists it, through a function it patches, and ends in a check. The engine lists a folder once, so its test walks the tree, deletes the folder, plans it and lists what a write would change; once that is written, a check finds nothing to change."
+
+[[route]]
+tests = ["tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_write"]
+to = "rust"
+target = "crates/wiki-core/tests/it/update.rs::update_survives_folder_deleted_mid_write"
+reason = "The test deletes a folder after the plan staged its fresh index, through a function it patches, and ends in a check. The engine's test plans the tree, deletes the folder, and lists what a write would change, the fresh index among it, as v1 reads it absent; a check then finds nothing to change."
 
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_fails_on_folder_unreadable_before_plan"]

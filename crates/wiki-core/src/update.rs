@@ -309,8 +309,9 @@ fn walk(
 /// wiki's root `root` as it now stands, or whose bytes hold a carriage
 /// return, in the plan's order, as v1's `update` lists them in check mode.
 ///
-/// Only a file the plan would change is read again: any other reads as the
-/// plan read it, but where another process changed it since (D8). A file
+/// Only a file the plan would change is read again. v1 reads every file of
+/// the plan again, and another differs from its plan only where another
+/// process changed it after the plan read it, an outcome D8 covers. A file
 /// gone since the plan reads as absent, so it would change.
 ///
 /// # Errors
@@ -318,7 +319,7 @@ fn walk(
 /// Returns [`UpdateError::Read`] for a file that cannot be read, or whose
 /// bytes are not UTF-8, and [`UpdateError::Interrupted`] where `context`
 /// asks the run to stop.
-fn pending(
+pub fn pending(
     root: &Path,
     plan: &Plan,
     context: Context<'_>,
