@@ -1482,10 +1482,12 @@ full-text table, so a binary whose C code does not work leaves none.
   each worker while the file's texts are in hand, `lint::Checks` is that check
   (a page's own, and a folder's with its index's and its files' names), and its
   answer is a `lint::Findings`: the issues, what was noticed, and the failure
-  that ended the check. The plan's own notices are no notes of `lint`, and a
-  failure of the plan comes before any check's. `lint::pass` then takes the
-  findings folder by folder in the walk's order, the folder's own and its
-  index's, then each file's name and its page's, placing each fence's notice
+  that ended the check. `lint::check_pages` and `lint::check_folders` run the
+  two stages with the checks, the steps both `lint` and the race tests that
+  change the tree between them run. The plan's own notices are no notes of
+  `lint`, and a failure of the plan comes before any check's. `lint::pass` then
+  takes the findings folder by folder in the walk's order, the folder's own and
+  its index's, then each file's name and its page's, placing each fence's notice
   where v1 first asks it and ending the run at the first failed finding. A page
   stage A found gone is no file of its folder for the checks, as v1 lists the
   folder again after the plan. The command prints the notes before the issues:

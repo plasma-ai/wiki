@@ -344,12 +344,10 @@ pub fn stage_index_rows(
     listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<IndexStage>, Interrupted> {
-    let gone = gone_pages(tree, pages.iter().map(Option::is_none));
     let staged = stage_checked_index_rows(
         root,
         tree,
         pages,
-        &gone,
         drafts,
         now,
         settings,
@@ -365,24 +363,23 @@ pub fn stage_index_rows(
 /// the fields of the plan's files are in hand: what `lint` checks of a
 /// folder and its index.
 ///
-/// `gone` names the pages stage A found gone, and `pages` is stage A's
-/// answer for the pages: each page's fields, read from it as the plan of
-/// its index needs them. The check sees an [`IndexView`] of the folder, and
-/// runs where the plan of the index does not fail; its answer is handed on
-/// beside the index's record, `None` where it did not run.
+/// `pages` is stage A's answer for the pages: each page's fields, read
+/// from it as the plan of its index needs them, `None` for a page found
+/// gone. The check sees an [`IndexView`] of the folder, and runs where the
+/// plan of the index does not fail; its answer is handed on beside the
+/// index's record, `None` where it did not run.
 ///
 /// # Errors
 ///
 /// Returns [`Interrupted`] where `context` asks the run to stop.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each is an input of the stage: the walk, stage A's answers and the pages gone, the stamp, the naming policy, the files git lists, the check and the run"
+    reason = "each is an input of the stage: the walk, stage A's answers, the stamp, the naming policy, the files git lists, the check and the run"
 )]
 pub fn stage_checked_index_rows<T: Send>(
     root: &Path,
     tree: &Tree,
     pages: &[Option<PageStage>],
-    gone: &HashSet<&RelativePath>,
     drafts: Vec<Result<IndexDraft, PlanError>>,
     now: &str,
     settings: &Settings,
@@ -391,9 +388,15 @@ pub fn stage_checked_index_rows<T: Send>(
     context: Context<'_>,
 ) -> Result<Vec<(IndexStage, Option<T>)>, Interrupted> {
     let mut children = Children::default();
+    let mut gone: HashSet<&RelativePath> = HashSet::new();
     for (path, stage) in page::pages(tree).into_iter().zip(pages) {
-        if let Some(stage) = stage {
-            children.insert(path.clone(), stage.staged.position, stage.fields.clone());
+        match stage {
+            Some(stage) => {
+                children.insert(path.clone(), stage.staged.position, stage.fields.clone());
+            }
+            None => {
+                gone.insert(path);
+            }
         }
     }
     for draft in drafts.iter().flatten() {
@@ -463,16 +466,6 @@ pub fn stage_checked_index_rows<T: Send>(
             (IndexStage { outcome }, checked)
         })
         .collect())
-}
-
-/// Returns the pages of `tree` that stage A found gone, given whether it
-/// found each of them gone, in the order of its pages.
-pub fn gone_pages(tree: &Tree, gone: impl IntoIterator<Item = bool>) -> HashSet<&RelativePath> {
-    page::pages(tree)
-        .into_iter()
-        .zip(gone)
-        .filter_map(|(path, gone)| gone.then_some(path))
-        .collect()
 }
 
 /// Makes the plan stamped `now` from what the stages found, as the pass
@@ -1009,18 +1002,7 @@ fn propagated(
             propagated.push(link);
             continue;
         }
-        // The page is the target as written where it holds its suffix, and
-        // else the target with the suffix a link drops, which the name of the
-        // file found tells apart.
-        let literal = child.file_name().map(|name| name.as_bytes())
-            == Some(PurePath::new(&link.target).name().as_bytes());
-        let page = if literal {
-            link.target.clone()
-        } else {
-            format!("{}{PAGE_SUFFIX}", link.target)
-        };
-        let relative = RelativePath::new(page.as_str())
-            .expect("a row's target is a path the walk spells, in one normal form or another");
+        let relative = row_page(&link.target, &child);
         let Some(fields) = child_read(root, &relative, children, reader, now)? else {
             propagated.push(link);
             continue;
@@ -1046,7 +1028,7 @@ fn propagated(
                 path: index.to_owned(),
                 target: link.target.clone(),
                 label: link.label.clone(),
-                page: Some(page),
+                page: Some(relative.as_str().to_owned()),
             });
         }
         propagated.push(Link { desc, ..link });
@@ -1091,10 +1073,40 @@ fn child_read(
     if let Some(fields) = children.seen_from(reader, path) {
         return Ok(Some(fields.clone()));
     }
+    Ok(disk_fields(root, path, now)?)
+}
+
+/// Returns the fields of the block of `path` below `root` as its text on
+/// the disk holds them, under the stamp `now`, `None` where it is gone.
+///
+/// # Errors
+///
+/// Returns the failure of the read.
+pub(crate) fn disk_fields(
+    root: &Path,
+    path: &RelativePath,
+    now: &str,
+) -> Result<Option<ChildFields>, ReadError> {
     let Some(text) = read::current_text(root, path, None)? else {
         return Ok(None);
     };
     Ok(Some(page::child_fields(&text, None, None, now)))
+}
+
+/// Returns the page the row target `target` names, where `child` is the
+/// file [`name::target_page`] finds for it: the target as written where it
+/// holds its suffix, and else the target with the suffix a link drops,
+/// which the name of the file found tells apart.
+pub(crate) fn row_page(target: &str, child: &Path) -> RelativePath {
+    let literal = child.file_name().map(|name| name.as_bytes())
+        == Some(PurePath::new(target).name().as_bytes());
+    let page = if literal {
+        target.to_owned()
+    } else {
+        format!("{target}{PAGE_SUFFIX}")
+    };
+    RelativePath::new(page)
+        .expect("a row's target is a path the walk spells, in one normal form or another")
 }
 
 /// Returns the failure of the read of another file's field, where v1

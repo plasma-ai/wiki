@@ -209,41 +209,23 @@ impl Sandbox {
         let fence = SharedFence::of(&listing);
         let link_check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
         let policy = settings.timestamp()?;
-        let checks = Checks::new(&self.root, &settings, false, policy, &link_check, context);
-        let listed = Listed::default();
-        let staged = plan::stage_checked_pages(
+        let checks = Checks::new(
             &self.root,
-            &tree,
-            NOW,
+            &settings,
             false,
-            &listed,
-            &|file| checks.page(file),
+            policy,
+            NOW,
+            &link_check,
             context,
-        )?;
+        );
+        let (pages, page_findings) =
+            lint::check_pages(&self.root, &tree, NOW, false, &checks, context)?;
         at(Seam::PagesStaged)?;
-        let (pages, page_findings): (Vec<_>, Vec<_>) = staged
-            .into_iter()
-            .map(|stage| match stage {
-                Some((stage, found)) => (Some(stage), Some(found)),
-                None => (None, None),
-            })
-            .unzip();
         let drafts = plan::stage_index_blocks(&self.root, &tree, NOW, false, context)?;
         at(Seam::BlocksStaged)?;
-        let gone = plan::gone_pages(&tree, pages.iter().map(Option::is_none));
-        let staged = plan::stage_checked_index_rows(
-            &self.root,
-            &tree,
-            &pages,
-            &gone,
-            drafts,
-            NOW,
-            &settings,
-            &listed,
-            &|view| checks.folder(view),
-            context,
+        let (indexes, folder_findings) = lint::check_folders(
+            &self.root, &tree, &pages, drafts, NOW, &settings, &checks, context,
         )?;
-        let (indexes, folder_findings): (Vec<_>, Vec<_>) = staged.into_iter().unzip();
         let Run {
             result,
             mut notices,

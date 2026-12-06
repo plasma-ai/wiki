@@ -13,7 +13,6 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use wiki_format::Link;
@@ -39,7 +38,6 @@ use crate::name;
 use crate::notice::Notice;
 use crate::plan;
 use crate::plan::IndexView;
-use crate::read;
 use crate::relative::RelativePath;
 use crate::settings::SETTINGS;
 use crate::settings::Settings;
@@ -69,6 +67,9 @@ pub struct Checks<'a> {
     titles_required: bool,
     /// The timestamp policy, which reads a stamp.
     timestamp: &'a TimestampPolicy,
+    /// The stamp of the plan, under which a file the plan does not hold is
+    /// read.
+    now: &'a str,
     /// The check of the links of a file's prose.
     links: &'a LinkCheck<'a>,
     /// The run.
@@ -100,12 +101,14 @@ pub struct FolderFindings {
 impl<'a> Checks<'a> {
     /// Returns the checks of the wiki at `root`, a resolved path, with its
     /// settings `settings`, whether it requires titles, its timestamp
-    /// policy, the check of its links and the run `context`.
+    /// policy, the plan's stamp `now`, the check of its links and the run
+    /// `context`.
     pub fn new(
         root: &'a Path,
         settings: &'a Settings,
         titles_required: bool,
         timestamp: &'a TimestampPolicy,
+        now: &'a str,
         links: &'a LinkCheck<'a>,
         context: Context<'a>,
     ) -> Self {
@@ -114,6 +117,7 @@ impl<'a> Checks<'a> {
             settings,
             titles_required,
             timestamp,
+            now,
             links,
             context,
         }
@@ -475,34 +479,15 @@ impl<'a> Checks<'a> {
         let Some(child) = name::target_page(self.root, target) else {
             return Ok(None);
         };
-        // The page is the target as written where it holds its suffix, and
-        // else the target with the suffix a link drops.
-        let literal = child.file_name().map(|name| name.as_bytes())
-            == Some(PurePath::new(target).name().as_bytes());
-        let page = if literal {
-            target.to_owned()
-        } else {
-            format!("{target}.md")
+        let page = plan::row_page(target, &child);
+        let desc = match view.children.get(&page) {
+            Some(fields) => fields.planned_desc.clone(),
+            None => match plan::disk_fields(self.root, &page, self.now)? {
+                Some(fields) => fields.planned_desc,
+                None => return Ok(None),
+            },
         };
-        let relative = RelativePath::new(page).expect(
-            "a listed row's target is a path the walk spells, in one normal form or another",
-        );
-        if let Some(fields) = view.children.get(&relative) {
-            return Ok(fields.planned_desc.clone().map_err(CheckFileError::from)?);
-        }
-        let Some(text) = read::current_text(self.root, &relative, None)? else {
-            return Ok(None);
-        };
-        let (block, _) = wiki_format::parse_page(&text);
-        let desc = block
-            .map(|block| {
-                block
-                    .desc()
-                    .map(|desc| desc.map(Cow::into_owned))
-                    .map_err(CheckFileError::from)
-            })
-            .transpose()?;
-        Ok(desc.flatten())
+        Ok(desc.map_err(CheckFileError::from)?)
     }
 
     /// Checks the links of `content`, the prose of the file `path`, and keeps

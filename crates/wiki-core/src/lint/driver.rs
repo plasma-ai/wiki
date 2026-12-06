@@ -48,6 +48,8 @@ use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
 use crate::notice::Notice;
 use crate::plan;
+use crate::plan::IndexDraft;
+use crate::plan::IndexStage;
 use crate::plan::Listed;
 use crate::plan::PageStage;
 use crate::plan::PlanError;
@@ -296,6 +298,7 @@ fn linted(
         settings,
         titles_required,
         policy,
+        &now,
         &link_check,
         context,
     );
@@ -337,12 +340,22 @@ fn linted(
 type Staged = (
     Vec<Option<PageStage>>,
     Vec<Option<Findings>>,
-    Vec<plan::IndexStage>,
+    Vec<IndexStage>,
     Vec<Option<FolderFindings>>,
 );
 
+/// What stage A hands on, with what the checks found: each page's record
+/// and findings, in the order of the pages, `None` for a page found gone.
+type CheckedPages = (Vec<Option<PageStage>>, Vec<Option<Findings>>);
+
+/// What stage B hands on for the indexes, with what the checks found: each
+/// index's record and its folder's findings, deepest folder first.
+type CheckedFolders = (Vec<IndexStage>, Vec<Option<FolderFindings>>);
+
 /// Runs the stages of the plan of `tree`, the judged walk of the wiki at
-/// `root`, under the stamp `now`, with `checks` run in each.
+/// `root`, under the stamp `now`, with `checks` run in each: the pages
+/// ([`check_pages`]), the blocks of the indexes, and the rows of the
+/// indexes ([`check_folders`]).
 ///
 /// # Errors
 ///
@@ -358,40 +371,89 @@ fn staged(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<Staged, LintError> {
+    let (pages, page_findings) = check_pages(root, tree, now, titles_required, checks, context)?;
+    let drafts = plan::stage_index_blocks(root, tree, now, titles_required, context)?;
+    let (indexes, folder_findings) =
+        check_folders(root, tree, &pages, drafts, now, settings, checks, context)?;
+    Ok((pages, page_findings, indexes, folder_findings))
+}
+
+/// Runs stage A of the plan of `tree`, the judged walk of the wiki at
+/// `root`, under the stamp `now`, with `checks` run on each page: each
+/// page's record and its findings, in the order of the pages, `None` for a
+/// page found gone. The first step of [`lint`]'s stages, which a test runs
+/// in turn with the others.
+///
+/// # Errors
+///
+/// Returns the failure of the first page in the walk's order whose plan
+/// failed, and [`LintError::Interrupted`] where `context` asks the run to
+/// stop.
+pub fn check_pages(
+    root: &Path,
+    tree: &Tree,
+    now: &str,
+    titles_required: bool,
+    checks: &Checks<'_>,
+    context: Context<'_>,
+) -> Result<CheckedPages, LintError> {
     // NOTE: `lint` reads no text git lists, so no text is kept for it.
-    let listed = Listed::default();
     let staged = plan::stage_checked_pages(
         root,
         tree,
         now,
         titles_required,
-        &listed,
+        &Listed::default(),
         &|file| checks.page(file),
         context,
     )?;
-    let (pages, page_findings): (Vec<_>, Vec<_>) = staged
+    Ok(staged
         .into_iter()
         .map(|stage| match stage {
             Some((stage, found)) => (Some(stage), Some(found)),
             None => (None, None),
         })
-        .unzip();
-    let drafts = plan::stage_index_blocks(root, tree, now, titles_required, context)?;
-    let gone = plan::gone_pages(tree, pages.iter().map(Option::is_none));
+        .unzip())
+}
+
+/// Runs stage B for the indexes of the plan of `tree`, the judged walk of
+/// the wiki at `root`, from `pages`, stage A's records, and `drafts`, the
+/// indexes' blocks, under the stamp `now`, with `checks` run on each
+/// folder: each index's record and its folder's findings, deepest folder
+/// first. The last step of [`lint`]'s stages, which a test runs in turn
+/// with the others.
+///
+/// # Errors
+///
+/// Returns [`LintError::Interrupted`] where `context` asks the run to stop.
+/// An index's failure is kept with its record, for the plan's pass.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an input of the stage: the walk, stage A's records and the indexes' blocks, the stamp, the naming policy, the checks and the run"
+)]
+pub fn check_folders(
+    root: &Path,
+    tree: &Tree,
+    pages: &[Option<PageStage>],
+    drafts: Vec<Result<IndexDraft, PlanError>>,
+    now: &str,
+    settings: &Settings,
+    checks: &Checks<'_>,
+    context: Context<'_>,
+) -> Result<CheckedFolders, LintError> {
+    // NOTE: `lint` reads no text git lists, so no text is kept for it.
     let staged = plan::stage_checked_index_rows(
         root,
         tree,
-        &pages,
-        &gone,
+        pages,
         drafts,
         now,
         settings,
-        &listed,
+        &Listed::default(),
         &|view| checks.folder(view),
         context,
     )?;
-    let (indexes, folder_findings) = staged.into_iter().unzip();
-    Ok((pages, page_findings, indexes, folder_findings))
+    Ok(staged.into_iter().unzip())
 }
 
 /// Takes the findings of the checks in v1's order, folder by folder in the

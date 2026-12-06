@@ -34,6 +34,8 @@ pub use crate::lint::check::Checks;
 pub use crate::lint::check::Findings;
 pub use crate::lint::check::FolderFindings;
 pub use crate::lint::driver::LintError;
+pub use crate::lint::driver::check_folders;
+pub use crate::lint::driver::check_pages;
 pub use crate::lint::driver::lint;
 pub use crate::lint::driver::pass;
 pub use crate::lint::file::CheckFileError;
