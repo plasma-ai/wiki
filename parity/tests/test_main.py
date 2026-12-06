@@ -684,20 +684,23 @@ def test_registry_command_proves_the_classifiers(
     checks = {check['name']: check for check in document['checks']}
     assert all(check['passed'] for check in checks.values())
     excused = {item['entry'] for check in checks.values() for item in check['excused']}
-    assert excused == {'D1', 'D2', 'D3'}
+    assert excused == {'D1', 'D2', 'D3', 'D20'}
     reported = {item['case'] for check in checks.values() for item in check['found']}
-    assert reported == {
+    expected = {
         'changed prefix',
         'changed parameter message',
+        'help page without a sentence',
         'unknown option before help',
         'help before an extra argument',
         'separator before a command',
+        'option that lacks its value before help',
         'commented name',
         'rejected pattern',
         'supported construct',
         'supported nesting',
         'unnamed field',
     }
+    assert reported == expected
     # the snapshot and every clone are gone
     assert not (work / 'example').exists()
     assert cli.main([*argv, '--release']) == (1 if waits else 0)
