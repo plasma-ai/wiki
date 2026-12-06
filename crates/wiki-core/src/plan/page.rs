@@ -22,6 +22,8 @@ use wiki_pytext::text;
 
 use crate::conflict;
 use crate::context::Context;
+use crate::lint::CheckedFile;
+use crate::lint::FileKind;
 use crate::name;
 use crate::notice;
 use crate::notice::Notice;
@@ -212,6 +214,34 @@ pub fn stage_pages(
     listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<Option<PageStage>>, PlanError> {
+    let staged = stage_checked_pages(root, tree, now, titles_required, listed, &|_| (), context)?;
+    Ok(staged
+        .into_iter()
+        .map(|stage| stage.map(|(stage, ())| stage))
+        .collect())
+}
+
+/// Runs stage A for pages as [`stage_pages`] does, and runs `check` on each
+/// page its worker plans, while the page's texts are in hand: what `lint`
+/// checks of a page's own text.
+///
+/// The check sees the page as the plan read it ([`CheckedFile`]): its text,
+/// whether its bytes hold a carriage return, the block the planner read,
+/// the planned text and the reason the planner keeps the block as it is
+/// written, where it does. Its answer is handed on with the page's record.
+///
+/// # Errors
+///
+/// Returns the errors of [`stage_pages`].
+pub fn stage_checked_pages<T: Send>(
+    root: &Path,
+    tree: &Tree,
+    now: &str,
+    titles_required: bool,
+    listed: &Listed,
+    check: &(impl Fn(&CheckedFile<'_>) -> T + Sync),
+    context: Context<'_>,
+) -> Result<Vec<Option<(PageStage, T)>>, PlanError> {
     let numbered: Vec<(usize, &RelativePath)> = pages(tree).into_iter().enumerate().collect();
     parallel::map(&numbered, context, |&(number, path)| {
         stage_page(
@@ -221,6 +251,7 @@ pub fn stage_pages(
             now,
             titles_required,
             listed,
+            check,
         )
     })
 }
@@ -236,15 +267,17 @@ pub(super) fn pages(tree: &Tree) -> Vec<&RelativePath> {
 }
 
 /// Reads and plans the page `path` below `root`, which stands at
-/// `position`, or returns `None` for a page that is gone since the walk.
-fn stage_page(
+/// `position`, and runs `check` on it, or returns `None` for a page that is
+/// gone since the walk.
+fn stage_page<T>(
     root: &Path,
     path: &RelativePath,
     position: Position,
     now: &str,
     titles_required: bool,
     listed: &Listed,
-) -> Result<Option<PageStage>, PlanError> {
+    check: &impl Fn(&CheckedFile<'_>) -> T,
+) -> Result<Option<(PageStage, T)>, PlanError> {
     let Some((text, crlf)) = read_page(root, path)? else {
         return Ok(None);
     };
@@ -254,14 +287,27 @@ fn stage_page(
         text: planned,
         notices,
         fields,
-        ..
+        block,
     } = plan_page(path, &name, &text, now, titles_required)?;
+    let refusal = notices.iter().find_map(|notice| match notice {
+        Notice::FrontmatterMalformed { reason, .. } => Some(reason.as_str()),
+        _ => None,
+    });
+    let checked = check(&CheckedFile {
+        kind: FileKind::Page,
+        path,
+        text: &text,
+        crlf,
+        block: block.as_ref(),
+        planned: &planned,
+        refusal,
+    });
     let source = Source {
         text: Some(text),
         crlf,
     };
     let kept = Kept::admit(source, planned, listed.holds(path));
-    Ok(Some(PageStage {
+    let stage = PageStage {
         staged: Staged {
             position,
             path: path.clone(),
@@ -270,7 +316,8 @@ fn stage_page(
             notices,
         },
         fields,
-    }))
+    };
+    Ok(Some((stage, checked)))
 }
 
 /// Reads the page `path` below `root` once, as v1's page pass reads it:

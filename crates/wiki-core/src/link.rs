@@ -576,6 +576,11 @@ impl Noticed {
         self.entries.push(Noted::Notice(notice));
     }
 
+    /// Adds what `other` noticed after what is noticed so far.
+    pub fn append(&mut self, other: Self) {
+        self.entries.extend(other.entries);
+    }
+
     /// Returns the notices in order, with `git_fence_unavailable` where a
     /// question first asked each fence git could not draw that `placed`
     /// does not hold, and adds those fences to `placed`.
