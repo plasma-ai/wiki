@@ -1445,13 +1445,17 @@ full-text table, so a binary whose C code does not work leaves none.
   notices kept where the check fails. It runs in the stage that holds the file's
   text, a page's in stage A and an index's in stage B, where its rows and the
   fields of its files are at hand, and it reads the `Frontmatter` the planner
-  read, so `lint` reads no file twice and composes no text again. A check that
-  asks the file system about a link's target reads no other file's text, so it
-  runs there too. A guest wiki of `links.external` is judged once a run: v1
-  emits its notices and raises its settings failure at the first file that
-  reaches it. Workers reach guests in any order, so a check returns the guests
-  it reached beside its `Run`, and the pass places each guest's notices and
-  failure at the first file in v1's order that reached it.
+  read, so `lint` reads no file twice and composes no text again. The checks of
+  a file's own text are v1's helpers of the same names, less the underscore
+  (`_diff` is `diff`): each reads what the plan hands on, the six checks of a
+  block run as one, `lint_block`, and the pass places the checks between them
+  that read more than the file. A check that asks the file system about a link's
+  target reads no other file's text, so it runs there too. A guest wiki of
+  `links.external` is judged once a run: v1 emits its notices and raises its
+  settings failure at the first file that reaches it. Workers reach guests in
+  any order, so a check returns the guests it reached beside its `Run`, and the
+  pass places each guest's notices and failure at the first file in v1's order
+  that reached it.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,

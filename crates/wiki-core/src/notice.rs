@@ -15,7 +15,7 @@ use wiki_pytext::repr;
 pub const UNCLOSED: &str = "no closing ---";
 
 /// The length past which `lint` notes a desc, as v1's notice names it.
-const DESC_NOTE_CHARS: usize = 500;
+pub(crate) const DESC_NOTE_CHARS: usize = 500;
 
 /// One notice, of one of v1's kinds, with the fields of v1's event in v1's
 /// order.

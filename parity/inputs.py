@@ -1329,6 +1329,77 @@ _REGION_NAMES = ('no-lint', 'no-lint', 'no-lint', 'a-b', 'x')
 # start of a new directive and then one of a directive closed above it
 _REGION_SPOILED = 0.1
 _REGION_LEFT_OPEN = 0.1
+# the fields of a block the checks of one file read, in the spellings each
+# check tells apart: a desc that ends in a period or in none, behind a
+# bracket, the placeholder, cut by a comment, a block scalar a hyphen or a
+# list marker breaks, a mapping or a list, escapes that decode to controls
+# and one that decodes to nothing, and an empty one; a title absent, blank,
+# null in its spellings, a collection, or with a control; a name and a
+# category with a control or as a collection; stamps that read in the
+# default format, in the other default, in none, or as a collection; and
+# lines a strict reader rejects, a key that is a collection among them
+_LINT_FIELDS = (
+    'desc: A desc.', 'desc: A desc.', 'desc: A desc', 'desc: A desc. ', 'desc: ...',
+    'desc: "..."', 'desc: Ends.)', 'desc: Ends?', 'desc: text # a comment',
+    'desc: text. # c', 'desc: "a # b"', 'desc: two\n  lines # c\n  more',
+    'desc: >-\n  a well-\n  known one.', 'desc: |\n  first line\n  - wrapped item',
+    'desc: >\n  prose\n  * star item.', 'desc:\n  Key: value', 'desc: [a, b]',
+    'desc:\n  - a\n  - b', 'desc: "\\frac{a}{b}."', 'desc: "\\theta, \\nu and \\x01."',
+    'desc: "\\N\\L\\P"', 'desc: "a\\tb\\tc."', 'desc: "\\x7f\\e"', "desc: ''",
+    'desc:', 'desc: "bad \\q escape."', 'desc: "\\x4"', 'desc: a: b.',
+    'title:', 'title: null', 'title: ~', "title: 'null'", 'title: Mine',
+    'title: [a, b]', 'title: {k: v}', 'title: "a\\fb"', 'title: |\n  null',
+    'name: x', 'name: "\\a"', 'name:\n  - a', 'category: "\\L"', 'category: [a]',
+    'category: x',
+    'created: 2026-01-02T03:04:05Z', 'updated: 2026-01-02T03:04:05Z',
+    'created: 2026-01-02T03:04:05+00:00', 'updated: 2026-01-02', 'created: yesterday',
+    'updated: [2026, 1]', 'created:\n  - 2026-01-02T03:04:05Z', 'updated:\n  a: b',
+    'created: "2026-01-02T03:04:05Z"', "updated: ''", 'created: 2026-13-02T03:04:05Z',
+    'updated: \uff12\uff10\uff12\uff16-01-02T03:04:05Z',
+    'created: 2026-01-02T03:04:05Z # c', 'updated: [2026,\n  1]', 'created: ~',
+    'tags: [unclosed', '? [a]\n: b', 'tags: *missing', 'k: v\n k2: v2', '\ttabbed: x',
+)  # fmt: skip
+# whole blocks the checks meet besides fields: bodies that are no mapping, a
+# mapping indented as a whole and a flow mapping, which hold no key line a
+# writer can reach, and a body a byte order mark opens
+_LINT_BLOCKS = (
+    '---\n- a\n- b\n---', '---\njust text\n---', '---\n  name: x\n  desc: "\\f"\n---',
+    '---\n{name: x, desc: "\\x01", title: [a]}\n---',
+    '---\n\ufeffname: x\ndesc: d\n---', '---\n\ufeff\ufeff\ufeff\ndesc:\n  - a\n---',
+    '---\n---',
+)  # fmt: skip
+# the characters a long desc is written in, one code point each but the last,
+# and the lengths it takes, around the length past which lint notes a desc
+_LONG_DESC_CHARS = ('a', '\xe9', '\U0001f600', 'e\u0301')
+_LONG_DESC_LENGTHS = (499, 500, 500, 501, 501, 502, 1000)
+# the paths of a file below a wiki's root a check is given: pages and
+# indexes, in folders or not
+_LINTED_PATHS = (
+    'page.md', 'page.md', 'a/page.md', 'a b/\xe9.md', 'notes.txt.md', '_index.md',
+    '_index.md', 'a/_index.md', 'a/b/_index.md',
+)  # fmt: skip
+# the reasons a planner keeps a block as written: a body that is no
+# mapping, keys no writer reaches, a repair that breaks the block, and a
+# block whose closing fence is missing
+_REFUSALS = (
+    'not a key: value mapping',
+    'keys are not column-0 key: value lines',
+    'its repair would break the YAML',
+    'no closing ---',
+)
+# the format of v1's default timestamp policy, which a corpus case takes, the
+# default with an offset, which a wiki that names a zone takes, and a format
+# of dates alone, in which one stamp of the checks' fields reads
+_DEFAULT_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+_ZONED_FORMAT = '%Y-%m-%dT%H:%M:%S%z'
+_DATE_FORMAT = '%Y-%m-%d'
+# rows of an index whose description lint judges: with a period, with none,
+# the placeholder, a parent's row, and a description that goes on below
+_LINT_ROWS = (
+    '[[a|a]]: A desc.', '[[a|a]]: A desc', '[[a|a]]: ...', '[[a|a]]',
+    '[[../_index|..]]: Up', '[[a/_index|a/]]: Goes\n  on.', '[[b|b]]: Ends?',
+    '[[b|b]]: ends.)', '[[c|c]]: a-\n  b',
+)  # fmt: skip
 
 # the kinds of v1's notices, by the name `lint --json` gives each, with the
 # fields of its event in their order: a text, a count, a text the event may
@@ -1436,6 +1507,10 @@ class Kind:
             together, such as a wiki's exclude patterns beside the paths of
             its tree. Each parameter's draws change its own arguments of the
             parts. ``False`` for a part the parameter takes alone.
+        located: The parameter of the same call that takes, in a corpus
+            case where this parameter takes a file's text, the path of that
+            file below its wiki's root, as a check of the file reads it.
+            Empty for a call that takes no path beside the text.
 
     """
 
@@ -1451,6 +1526,7 @@ class Kind:
     copied: bool = False
     zone_file: Optional[Callable[[Any], Optional[tzif.File]]] = None
     whole: bool = False
+    located: str = ''
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3738,6 +3814,97 @@ def unmasked(generator: random.Random, known: Sequence[Any], masked: str) -> str
     return _NEWLINE.join(lines)
 
 
+def linted_file(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the text of a file as lint's checks of one file read it: a known one with lines put in, or a block of the fields the checks read above the body of a page or of an index.
+
+    A known file takes fields of a block, rows of an index or lines of a
+    page anywhere among its lines. A written one most often opens with a
+    block of the fields each check reads, a long desc now and then among
+    them, or with a whole block of another shape; an index then holds a
+    heading, rows whose descriptions the check of a row reads and a
+    delimiter, and a page a heading or none. Each ends with the lines of a
+    page as the masks and the scans read one, ``no-lint`` regions among
+    them. A few end each line with a carriage return too, and a few with a
+    start of a region on the last line.
+    """
+    drawn = generator.random()
+    if known and (drawn < 0.25):
+        value = generator.choice(known)
+        lines = value.split(_NEWLINE) if isinstance(value, str) else ['']
+        for _ in range(generator.randint(1, _CHANGES)):
+            at = generator.randint(0, len(lines))
+            lines[at:at] = _linted_line(generator).split(_NEWLINE)
+        return _NEWLINE.join(lines)
+    lines = _linted_block(generator) if drawn < 0.9 else []
+    if generator.random() < 0.5:
+        lines.extend(generator.choice(_BLANKS) for _ in range(generator.randint(0, 1)))
+        if generator.random() < 0.8:
+            lines.append(generator.choice(_HEADINGS))
+        for _ in range(generator.randint(0, _ROWS)):
+            if generator.random() < 0.6:
+                row = generator.choice(_LINT_ROWS)
+            else:
+                row = _row(generator)
+            lines.extend(row.split(_NEWLINE))
+        if generator.random() < 0.85:
+            lines.append(generator.choice(_DELIMITERS))
+    elif generator.random() < 0.7:
+        lines.extend(['', generator.choice(_MARKDOWN_HEADINGS)])
+    lines.extend(markdown(generator, ()).split(_NEWLINE))
+    end = '\r\n' if generator.random() < 0.05 else _NEWLINE
+    text = end.join(lines)
+    if generator.random() < 0.05:
+        text += _NEWLINE + generator.choice(_MARKDOWN_DIRECTIVES[:4])
+    return text
+
+
+def linted_path(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the path of a file below a wiki's root as a check of one file reads it: a page or an index, in a folder or not."""
+    return generator.choice(_LINTED_PATHS)
+
+
+def planned_text(generator: random.Random, known: Sequence[Any], text: str) -> str:
+    """Draw the text ``update`` would write to a file beside its ``text``: the text itself, or a changed copy of it.
+
+    Most often ``text`` is first read as v1's planner reads a file, each
+    carriage return a newline, so for a file whose lines end in carriage
+    returns the text itself differs from the file in its line endings
+    alone. A copy differs in its final newline alone, gains blank lines at
+    its end, or has its lines changed as the second sequence of a diff is.
+    """
+    if generator.random() < 0.8:
+        text = text.replace('\r\n', _NEWLINE).replace('\r', _NEWLINE)
+    drawn = generator.random()
+    if drawn < 0.35:
+        return text
+    if drawn < 0.5:
+        return (
+            text.removesuffix(_NEWLINE) if text.endswith(_NEWLINE) else text + _NEWLINE
+        )
+    if drawn < 0.6:
+        return text + generator.choice((_NEWLINE, _NEWLINE * 3, '\n \n', '\n\t'))
+    return _NEWLINE.join(changed_lines(generator, (), text.split(_NEWLINE)))
+
+
+def refusal(generator: random.Random, known: Sequence[Any]) -> Optional[str]:
+    """Draw the reason a planner keeps a file's block as written: most often none, else one of the planners' reasons."""
+    if generator.random() < 0.7:
+        return None
+    return generator.choice(_REFUSALS)
+
+
+def lint_format(generator: random.Random, known: Sequence[Any]) -> str:
+    """Draw the format of a wiki's timestamp policy as lint reads stamps by it: most often v1's default, else the default with an offset, a format of dates alone or a format drawn as a policy's is."""
+    drawn = generator.random()
+    if drawn < 0.7:
+        return _DEFAULT_FORMAT
+    if drawn < 0.8:
+        return _ZONED_FORMAT
+    if drawn < 0.9:
+        return _DATE_FORMAT
+    return policy_format(generator, known)
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -3967,6 +4134,23 @@ FILE_LINES = Kind(
 #: case
 MARKDOWN = Kind(name='markdown', draw=markdown, pool=INDEXES, wider=PAGES)
 UNMASKED = Kind(name='unmasked', draw=unmasked, beside='masked', copied=True)
+#: the text of a file lint's checks of one file read, an index of a corpus
+#: each or a page where the run reads them, beside the path of its file; the
+#: path of a drawn file; the text ``update`` would write to the file, its own
+#: text in a corpus case; the reason a planner keeps its block as written, or
+#: none; and the format of the wiki's timestamp policy, which a corpus case
+#: takes as v1's default
+LINTED_FILE = Kind(
+    name='linted file',
+    draw=linted_file,
+    pool=INDEXES,
+    wider=PAGES,
+    located='path',
+)
+LINTED_PATH = Kind(name='linted path', draw=linted_path)
+PLANNED_TEXT = Kind(name='planned text', draw=planned_text, beside='text', copied=True)
+REFUSAL = Kind(name='refusal', draw=refusal)
+LINT_FORMAT = Kind(name='lint format', draw=lint_format, fixed=_DEFAULT_FORMAT)
 # the masks `lint` puts a page through before a scan reads it, or before the
 # mask of comments, which the mask of indented code follows
 _MASKED_BY = ('mask_code',)
@@ -4227,6 +4411,14 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'nanoseconds': WRITE_NANOSECONDS,
         'format': POLICY_FORMAT,
         'zone': PLAN_ZONE,
+    },
+    'lint_file': {
+        'text': LINTED_FILE,
+        'path': LINTED_PATH,
+        'planned': PLANNED_TEXT,
+        'refusal': REFUSAL,
+        'format': LINT_FORMAT,
+        'titles_required': BOOLEAN,
     },
 }
 #: the functions that take no frontmatter block and no index, so that no
@@ -5872,6 +6064,54 @@ def _touched(generator: random.Random, value: str) -> str:
     if drawn < 0.9:
         return value[:at] + value[at + 1 :]
     return value[:at] + odd + value[at + 1 :]
+
+
+def _linted_block(generator: random.Random) -> list[str]:
+    """Draw the lines of a block as the checks of one file read it: fields of the keys they read, or a whole block of another shape.
+
+    Most blocks hold a few fields the checks tell apart, the same field
+    twice now and then, with comment lines and blank lines between them and
+    now and then a long desc; some are a block a repair or a reader of a
+    field meets, and a few a body that is no mapping, a mapping no writer
+    reaches or an empty block. A few are left open.
+    """
+    drawn = generator.random()
+    if drawn < 0.1:
+        return generator.choice(_LINT_BLOCKS).split(_NEWLINE)
+    if drawn < 0.25:
+        drawer = repaired if generator.random() < 0.5 else read_block
+        return drawer(generator, ()).split(_NEWLINE)
+    lines = ['---']
+    for _ in range(generator.randint(0, 5)):
+        if generator.random() < 0.15:
+            lines.append(generator.choice(_READ_BETWEEN))
+        lines.extend(generator.choice(_LINT_FIELDS).split(_NEWLINE))
+    if generator.random() < 0.1:
+        lines.extend(_long_desc(generator).split(_NEWLINE))
+    if generator.random() < 0.95:
+        lines.append('---')
+    return lines
+
+
+def _linted_line(generator: random.Random) -> str:
+    """Draw what a known file takes among its lines: a field of a block, a row of an index, or a line of a page."""
+    drawn = generator.random()
+    if drawn < 0.4:
+        return generator.choice(_LINT_FIELDS)
+    if drawn < 0.55:
+        return generator.choice(_LINT_ROWS)
+    return _markdown_line(generator)
+
+
+def _long_desc(generator: random.Random) -> str:
+    """Draw a desc about as long as lint notes one: of one character, on one line or folded over several, with a period at its end."""
+    char = generator.choice(_LONG_DESC_CHARS)
+    text = char * (generator.choice(_LONG_DESC_LENGTHS) - 1) + '.'
+    if generator.random() < 0.5:
+        return f'desc: {text}'
+    width = generator.randint(40, 120)
+    folded = [text[at : at + width] for at in range(0, len(text), width)]
+    return 'desc: >-\n' + _NEWLINE.join(f'  {line}' for line in folded)
 
 
 def _markdown_line(generator: random.Random) -> str:
