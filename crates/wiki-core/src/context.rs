@@ -19,8 +19,8 @@ pub struct Context<'a> {
     interrupted: &'a AtomicBool,
     /// Where each stage's wall time is recorded, when the run records them.
     timings: Option<&'a Timings>,
-    /// Set once the caller no longer wants the operation's answer, where it
-    /// may give it up.
+    /// Set once the caller has given up the operation's answer, where it
+    /// may.
     abandoned: Option<&'a AtomicBool>,
 }
 
@@ -45,9 +45,9 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Returns this context, which `abandoned` marks as no longer wanted
-    /// once it is set: a child the operation waits for is then stopped at
-    /// once.
+    /// Returns this context, whose answer the caller gives up once
+    /// `abandoned` is set: a child the operation waits for is then stopped
+    /// at once.
     #[must_use]
     pub fn with_abandon(self, abandoned: &'a AtomicBool) -> Self {
         Self {
@@ -56,7 +56,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Returns whether the caller no longer wants the operation's answer.
+    /// Returns whether the caller has given up the operation's answer.
     pub fn abandoned(&self) -> bool {
         self.abandoned
             .is_some_and(|abandoned| abandoned.load(Ordering::Acquire))

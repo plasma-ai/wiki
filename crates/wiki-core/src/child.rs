@@ -242,7 +242,7 @@ fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
     }
 }
 
-/// Kills `child`, whose answer the caller no longer wants, and reaps it, and
+/// Kills `child`, whose answer the caller has given up, and reaps it, and
 /// returns the error the run then reads, as an interrupt's.
 ///
 /// No signal reached the child, so it has no grace: it would not end by
