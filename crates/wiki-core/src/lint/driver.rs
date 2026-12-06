@@ -391,19 +391,27 @@ fn staged(
 }
 
 /// Takes the findings of the checks in v1's order, folder by folder in the
-/// walk's order of `tree`: the folder's own and its index's, then each
-/// file's name and, for a page, its own. Each finding's notices are pushed
-/// onto `notices`, with a fence git cannot draw noticed at the first file
-/// that asked it that `placed` does not hold.
+/// walk's order of `tree`, the judged walk the plan was made from: the
+/// folder's own and its index's, then each file's name and, for a page, its
+/// own. Each finding's notices are pushed onto `notices`, with a fence git
+/// cannot draw noticed at the first file that asked it that `placed` does
+/// not hold, which then holds it.
 ///
-/// `page_findings` are in the order of the tree's pages, `None` for a page
-/// stage A found gone, which the pass passes by, and `folder_findings` are
-/// deepest folder first.
+/// `page_findings` are stage A's, in the order of the tree's pages, `None`
+/// for a page stage A found gone, which the pass passes by, and
+/// `folder_findings` are stage B's, deepest folder first, one for every
+/// folder of a plan that did not fail. The pass is the last step of
+/// [`lint`], and a test runs the stages and the pass in turn.
 ///
 /// # Errors
 ///
 /// Returns the failure of the first finding in that order that holds one.
-fn pass(
+///
+/// # Panics
+///
+/// Panics where a folder has no findings, or the findings do not answer
+/// for each page of the tree and each file of a folder.
+pub fn pass(
     tree: &Tree,
     page_findings: Vec<Option<Findings>>,
     mut folder_findings: Vec<Option<FolderFindings>>,

@@ -58,7 +58,7 @@ pub use crate::plan::index::IndexStage;
 pub use crate::plan::index::IndexView;
 pub(crate) use crate::plan::index::expected_links;
 pub use crate::plan::index::finish;
-pub(crate) use crate::plan::index::gone_pages;
+pub use crate::plan::index::gone_pages;
 pub use crate::plan::index::judge;
 pub use crate::plan::index::plan;
 pub use crate::plan::index::stage_checked_index_rows;

@@ -467,10 +467,7 @@ pub fn stage_checked_index_rows<T: Send>(
 
 /// Returns the pages of `tree` that stage A found gone, given whether it
 /// found each of them gone, in the order of its pages.
-pub(crate) fn gone_pages(
-    tree: &Tree,
-    gone: impl IntoIterator<Item = bool>,
-) -> HashSet<&RelativePath> {
+pub fn gone_pages(tree: &Tree, gone: impl IntoIterator<Item = bool>) -> HashSet<&RelativePath> {
     page::pages(tree)
         .into_iter()
         .zip(gone)

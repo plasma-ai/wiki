@@ -1,0 +1,703 @@
+//! Tests for the `lint` operation: the order of its steps and of what it
+//! reports, the notes of the merge driver's wiring, a check that fails, and
+//! a tree changed at the seam between two of its stages.
+//!
+//! What `lint` reports on a tree is held to v1's by the CLI suite, the
+//! replay and the matrix. These tests pin what those cannot show: a tree
+//! changed in the middle of a run, each test under v1's own name less
+//! `test_` where it stands for one of v1's; the order in which the run's
+//! failures and notes come; and that the size of the pool changes nothing.
+
+use std::collections::HashSet;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs as unix_fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use tempfile::TempDir;
+use wiki_core::Context;
+use wiki_core::RelativePath;
+use wiki_core::Run;
+use wiki_core::git::Git;
+use wiki_core::link::Links;
+use wiki_core::link::SharedFence;
+use wiki_core::lint;
+use wiki_core::lint::Checks;
+use wiki_core::lint::Issue;
+use wiki_core::lint::IssueKind;
+use wiki_core::lint::LinkCheck;
+use wiki_core::lint::LintError;
+use wiki_core::notice::Notice;
+use wiki_core::plan;
+use wiki_core::plan::Listed;
+use wiki_core::plan::Plan;
+use wiki_core::root::Places;
+use wiki_core::settings::Settings;
+use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
+use wiki_core::walk::Tree;
+
+use crate::support::TestResult;
+
+/// The flag of a run that is never asked to stop.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The flag of a run asked to stop before it begins.
+static STOPPED: AtomicBool = AtomicBool::new(true);
+
+/// The stamp every file of a test's wiki is written with, and the stamp of
+/// its runs.
+const NOW: &str = "2026-01-02T03:04:05Z";
+
+/// The instant of [`NOW`], in seconds since the epoch.
+const NOW_SECONDS: i64 = 1_767_323_045;
+
+/// A temporary folder that holds a test's wiki, below the top of the
+/// repository a test may make there, and the home directory its git reads.
+struct Sandbox {
+    _guard: TempDir,
+    /// The folder, resolved.
+    top: PathBuf,
+    /// The wiki's root, `wiki` below the folder.
+    root: PathBuf,
+    /// The home directory, which holds git's own config.
+    home: PathBuf,
+    /// How a run runs git.
+    git: Git,
+}
+
+/// The seam between two steps of a run, where a test changes the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seam {
+    /// The walk has listed the tree.
+    Walked,
+    /// Stage A has read and checked every page.
+    PagesStaged,
+    /// Stage A has read every index.
+    BlocksStaged,
+}
+
+impl Sandbox {
+    /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
+    /// its pages, each file with a desc and stamped [`NOW`], and plans it and
+    /// writes the plan until it changes nothing.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+    )]
+    fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
+        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let top = guard.path().canonicalize()?;
+        let root = top.join("wiki");
+        let home = top.join("home");
+        fs::create_dir_all(&home)?;
+        fs::create_dir_all(root.join(".wiki"))?;
+        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+        fs::write(
+            root.join("_index.md"),
+            format!(
+                "---\nname: root\ndesc: The root wiki.\nupdated: {NOW}\n---\n\n# root\n\n***\n\nRoot overview.\n"
+            ),
+        )?;
+        for (folder, pages) in folders {
+            fs::create_dir_all(root.join(folder))?;
+            fs::write(
+                root.join(folder).join("_index.md"),
+                format!(
+                    "---\nname: {folder}\ndesc: The {folder} section.\nupdated: {NOW}\n---\n\n# {folder}\n\n***\n\nOverview of {folder}.\n"
+                ),
+            )?;
+            for page in *pages {
+                fs::write(
+                    root.join(folder).join(format!("{page}.md")),
+                    format!(
+                        "---\nname: {page}\ndesc: The {page} page.\nupdated: {NOW}\n---\n\n# {page}\n\nContent for {page}.\n"
+                    ),
+                )?;
+            }
+        }
+        let path = env::var_os("PATH").unwrap_or_default();
+        let git = Git::new(vars(&home, path));
+        let sandbox = Self {
+            _guard: guard,
+            top,
+            root,
+            home,
+            git,
+        };
+        sandbox.converge()?;
+        Ok(sandbox)
+    }
+
+    /// Returns the path of `relative` below the root.
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    /// Writes `text` to the file `relative` below the root, making the
+    /// folders on its way.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    fn write(&self, relative: &str, text: impl AsRef<[u8]>) -> TestResult {
+        let path = self.path(relative);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// Returns the settings of the wiki.
+    fn settings(&self) -> Settings {
+        Settings::new(self.root.clone(), Vec::new())
+    }
+
+    /// Returns a listing of the wiki under `settings`, which runs git as
+    /// `git` does.
+    fn listing<'s>(&'s self, settings: &'s Settings, git: &'s Git) -> Listing<'s> {
+        Listing::new(self.root.clone(), PatternSource::Settings(settings), git)
+    }
+
+    /// Returns the homes a run reads.
+    fn places(&self) -> Places<'_> {
+        Places {
+            cwd: Ok(&self.top),
+            home: Some(&self.home),
+            config_dir: None,
+        }
+    }
+
+    /// Lints the wiki whole at [`NOW`].
+    fn lint(&self) -> Run<Vec<Issue>, LintError> {
+        self.lint_with("", &self.git, Context::new(&RUNNING))
+    }
+
+    /// Lints the scope `name` of the wiki at [`NOW`], running git as `git`
+    /// does, under `context`.
+    fn lint_with(&self, name: &str, git: &Git, context: Context<'_>) -> Run<Vec<Issue>, LintError> {
+        let settings = self.settings();
+        let mut listing = self.listing(&settings, git);
+        lint::lint(
+            &mut listing,
+            &settings,
+            name,
+            self.places(),
+            &[],
+            Some(NOW_SECONDS),
+            context,
+        )
+    }
+
+    /// Lints the wiki whole at [`NOW`] as [`lint::lint`] runs its walk, its
+    /// stages and its pass, and calls `at` at each seam between two of
+    /// them, where a test changes the tree. Returns the issues.
+    fn lint_in_turn(&self, at: impl Fn(Seam) -> TestResult) -> TestResult<Vec<Issue>> {
+        let settings = self.settings();
+        let mut listing = self.listing(&settings, &self.git);
+        let context = Context::new(&RUNNING);
+        let tree = listing.walk(&RelativePath::root(), context).result?;
+        at(Seam::Walked)?;
+        let tree = plan::judge(&self.root, tree);
+        let links = Links::new(&self.root, settings.links()?, self.places(), &[], &self.git);
+        let fence = SharedFence::of(&listing);
+        let link_check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
+        let policy = settings.timestamp()?;
+        let checks = Checks::new(&self.root, &settings, false, policy, &link_check, context);
+        let listed = Listed::default();
+        let staged = plan::stage_checked_pages(
+            &self.root,
+            &tree,
+            NOW,
+            false,
+            &listed,
+            &|file| checks.page(file),
+            context,
+        )?;
+        at(Seam::PagesStaged)?;
+        let (pages, page_findings): (Vec<_>, Vec<_>) = staged
+            .into_iter()
+            .map(|stage| match stage {
+                Some((stage, found)) => (Some(stage), Some(found)),
+                None => (None, None),
+            })
+            .unzip();
+        let drafts = plan::stage_index_blocks(&self.root, &tree, NOW, false, context)?;
+        at(Seam::BlocksStaged)?;
+        let gone = plan::gone_pages(&tree, pages.iter().map(Option::is_none));
+        let staged = plan::stage_checked_index_rows(
+            &self.root,
+            &tree,
+            &pages,
+            &gone,
+            drafts,
+            NOW,
+            &settings,
+            &listed,
+            &|view| checks.folder(view),
+            context,
+        )?;
+        let (indexes, folder_findings): (Vec<_>, Vec<_>) = staged.into_iter().unzip();
+        let Run {
+            result,
+            mut notices,
+        } = plan::finish(&mut listing, NOW.to_owned(), pages, indexes, context);
+        result?;
+        let issues = lint::pass(
+            &tree,
+            page_findings,
+            folder_findings,
+            &mut HashSet::new(),
+            &mut notices,
+        )?;
+        Ok(issues)
+    }
+
+    /// Plans the wiki and writes each file the plan changes, until a plan
+    /// changes none.
+    fn converge(&self) -> TestResult {
+        for _ in 0..3 {
+            let plan = self.plan(self.walk()?)?;
+            let changes: Vec<(String, String)> = plan
+                .changes()
+                .map(|(path, kept)| (path.as_str().to_owned(), kept.text().to_owned()))
+                .collect();
+            if changes.is_empty() {
+                return Ok(());
+            }
+            for (path, text) in changes {
+                self.write(&path, text)?;
+            }
+        }
+        anyhow::bail!("the wiki should converge in three plans")
+    }
+
+    /// Walks the wiki from its root.
+    fn walk(&self) -> TestResult<Tree> {
+        let settings = self.settings();
+        let mut listing = self.listing(&settings, &self.git);
+        Ok(listing
+            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .result?)
+    }
+
+    /// Plans `tree`, a walk of the wiki, under the stamp [`NOW`].
+    fn plan(&self, tree: Tree) -> TestResult<Plan> {
+        let settings = self.settings();
+        let mut listing = self.listing(&settings, &self.git);
+        let planned = plan::plan(
+            &mut listing,
+            &settings,
+            tree,
+            NOW.to_owned(),
+            false,
+            &Listed::default(),
+            Context::new(&RUNNING),
+        );
+        Ok(planned.result?)
+    }
+
+    /// Runs git with `args` at the top of the sandbox, and fails unless it
+    /// ends with status 0.
+    fn git(&self, args: &[&str]) -> TestResult {
+        let finished = self
+            .git
+            .run(&self.top, args, None, Context::new(&RUNNING))?
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        anyhow::ensure!(
+            finished.status.success(),
+            "git {args:?} should succeed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        Ok(())
+    }
+}
+
+/// Returns the environment of a run whose `PATH` is `path` and whose home,
+/// git's own config folder among it, is `home`.
+fn vars(home: &Path, path: OsString) -> Vec<(OsString, OsString)> {
+    let home = home.as_os_str().to_owned();
+    vec![
+        (OsString::from("PATH"), path),
+        (OsString::from("HOME"), home.clone()),
+        (OsString::from("XDG_CONFIG_HOME"), home),
+        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+    ]
+}
+
+/// Returns each issue of `issues` as its kind and its path.
+fn found(issues: &[Issue]) -> Vec<(&'static str, &str)> {
+    issues
+        .iter()
+        .map(|issue| (issue.kind().name(), issue.path()))
+        .collect()
+}
+
+/// Returns the kind of each notice of `notices`.
+fn kinds(notices: &[Notice]) -> Vec<&'static str> {
+    notices.iter().map(Notice::kind).collect()
+}
+
+/// Checks that a wiki as `update` leaves it has no issue and no note.
+#[test]
+fn a_converged_wiki_has_no_issue() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
+    let run = sandbox.lint();
+    assert_eq!(run.result?, []);
+    assert_eq!(run.notices, []);
+    Ok(())
+}
+
+/// Checks the issues and notes of a tree that holds one of each finding the
+/// checks of a folder, an index and a page make, in v1's order: folder by
+/// folder in the walk's order, the folder's own and its index's, then each
+/// file's name and its page's.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test edits the files of the tree it builds"
+)]
+fn each_check_reports_in_v1s_order() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("rows", &["one"])])?;
+    // The root: a name the naming policy refuses, a page a folder shadows,
+    // and a folder with no index below a nested wiki's root.
+    let root = sandbox.path("_index.md");
+    let text = fs::read_to_string(&root)?.replace("name: root", "name: .hidden");
+    sandbox.write("_index.md", text)?;
+    sandbox.write(
+        "notes.md",
+        format!("---\nname: notes\ndesc: Shadowed.\nupdated: {NOW}\n---\n\n# notes\n"),
+    )?;
+    sandbox.write("nested/.wiki/settings.json", "{}\n")?;
+    sandbox.write("nested/inner.txt", "x\n")?;
+    // An index whose rows hold a stale row, a row to a link and one with no
+    // period, below a hint the merge driver left and a dangling region end.
+    unix_fs::symlink("one.md", sandbox.path("rows/link.md"))?;
+    let rows = fs::read_to_string(sandbox.path("rows/_index.md"))?.replace(
+        "\n***\n",
+        "\n[[rows/ghost|ghost]]: Ghost.\n\n[[rows/link|link]]: Link.\n\n***\n<!-- end: no-lint -->\n<!-- wiki: delete this line when resolving -->\n",
+    );
+    sandbox.write("rows/_index.md", rows)?;
+    let one = fs::read_to_string(sandbox.path("rows/one.md"))?
+        .replace("desc: The one page.", "desc: No period");
+    sandbox.write("rows/one.md", one)?;
+    // Pages: a bare one, one whose block never closes, one with conflict
+    // markers, one with CRLF line ends and an escaped wikilink, and a file
+    // whose name the policy refuses.
+    sandbox.write("notes/bare.md", "# Bare\n\nText.\n")?;
+    sandbox.write("notes/open.md", "---\nname: open\n\n# open\n")?;
+    sandbox.write("notes/torn.md", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n")?;
+    let beta = fs::read_to_string(sandbox.path("notes/beta.md"))?.replace(
+        "Content for beta.",
+        "See \\[\\[notes/alpha\\]\\] and [[gone]].",
+    );
+    sandbox.write("notes/beta.md", beta.replace('\n', "\r\n"))?;
+    sandbox.write("notes/.x y.txt", "hidden\n")?;
+    sandbox.write("notes/x y.txt", "x\n")?;
+    sandbox.write(".wiki/settings.json", "{\"naming\": {\"deny\": \" \"}}\n")?;
+    let run = sandbox.lint();
+    let issues = run.result?;
+    assert_eq!(
+        found(&issues),
+        [
+            ("shadowed_page", "notes.md"),
+            ("requires_update", "_index.md"),
+            ("invalid_wiki_name", "_index.md"),
+            ("requires_update", "notes.md"),
+            ("nested_wiki_root", "nested"),
+            ("missing_index", "nested"),
+            ("requires_update", "notes/_index.md"),
+            ("requires_update", "notes/bare.md"),
+            ("bare_page", "notes/bare.md"),
+            ("escaped_wikilinks", "notes/beta.md"),
+            ("malformed_frontmatter", "notes/open.md"),
+            ("conflict_markers", "notes/torn.md"),
+            ("invalid_page_name", "notes/x y.txt"),
+            ("region_marker", "rows/_index.md"),
+            ("merge_hint", "rows/_index.md"),
+            ("requires_update", "rows/_index.md"),
+            ("broken_link", "rows/_index.md"),
+            ("symlink_link_target", "rows/_index.md"),
+            ("missing_period", "rows/one.md"),
+        ]
+    );
+    assert_eq!(kinds(&run.notices), ["crlf_notice", "link_stale"]);
+    Ok(())
+}
+
+/// Checks the notes of the merge driver's wiring: a map of the indexes with
+/// no driver configured and no map of the pages draws both, a configured
+/// driver and a map of the pages draw none, and a wiki its repository
+/// ignores draws no note of its pages, only the untrackable check's of each
+/// file.
+#[test]
+fn a_half_wired_merge_driver_is_noted() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.git(&["init", "-q"])?;
+    let attributes = sandbox.top.join(".gitattributes");
+    write_outside(&attributes, "_index.md merge=wiki\n")?;
+    let run = sandbox.lint();
+    assert_eq!(run.result?, []);
+    assert_eq!(
+        kinds(&run.notices),
+        ["merge_driver_unconfigured", "page_merge_unmapped"]
+    );
+    sandbox.git(&["config", "merge.wiki.driver", "wiki _merge %O %A %B %L %P"])?;
+    write_outside(&attributes, "_index.md merge=wiki\n*.md merge=wiki\n")?;
+    let run = sandbox.lint();
+    assert_eq!(run.result?, []);
+    assert_eq!(run.notices, []);
+    write_outside(&attributes, "_index.md merge=wiki\n")?;
+    write_outside(&sandbox.top.join(".gitignore"), "wiki/\n")?;
+    let run = sandbox.lint();
+    assert_eq!(run.result?, []);
+    assert_eq!(kinds(&run.notices), ["path_untrackable"; 3]);
+    Ok(())
+}
+
+/// Checks that the notes of the global steps come in v1's order before the
+/// checks' own: the settings' warnings, the untrackable check, and the link
+/// folders that name no folder on this machine.
+#[test]
+fn the_global_notes_come_first_in_v1s_order() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.git(&["init", "-q"])?;
+    write_outside(
+        &sandbox.home.join(".gitconfig"),
+        &format!(
+            "[core]\n\texcludesFile = {}\n",
+            sandbox.home.join("ignore").display()
+        ),
+    )?;
+    write_outside(&sandbox.home.join("ignore"), "alpha.md\n")?;
+    sandbox.write(
+        ".wiki/settings.json",
+        "{\"bogus\": 1, \"links\": {\"external\": [\"../absent\"]}}\n",
+    )?;
+    sandbox.write("notes/gamma.md", "---\nname: gamma\ndesc: ...\n---\n")?;
+    let run = sandbox.lint();
+    run.result?;
+    assert_eq!(
+        kinds(&run.notices),
+        [
+            "settings_warning",
+            "path_untrackable",
+            "link_folder_missing",
+            "desc_missing"
+        ]
+    );
+    Ok(())
+}
+
+/// Checks each refusal of the run before its checks, by its words: a link
+/// folder an alias leads into the wiki, a scope inside a wiki of its own,
+/// a wiki of the legacy layout, and a scope that names no folder.
+#[test]
+fn the_run_refuses_before_its_checks() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.write("deep/sub/_index.md", "---\nname: sub\ndesc: Sub.\n---\n")?;
+    sandbox.write("deep/.wiki/settings.json", "{}\n")?;
+    let refusal = |name: &str| -> TestResult<String> {
+        match sandbox
+            .lint_with(name, &sandbox.git, Context::new(&RUNNING))
+            .result
+        {
+            Ok(issues) => anyhow::bail!("the run should be refused, not find {issues:?}"),
+            Err(error) => Ok(error.to_string()),
+        }
+    };
+    assert_eq!(
+        refusal("deep/sub")?,
+        format!(
+            "Path is inside the wiki at: {}; nested wikis are not supported.",
+            sandbox.path("deep").display()
+        )
+    );
+    assert!(refusal("nowhere")?.contains("'nowhere'"));
+    unix_fs::symlink(&sandbox.root, sandbox.top.join("alias"))?;
+    sandbox.write(
+        ".wiki/settings.json",
+        "{\"links\": {\"external\": [\"../alias\"]}}\n",
+    )?;
+    assert!(
+        refusal("")?.contains("resolves inside the wiki root through an alias"),
+        "{}",
+        refusal("")?
+    );
+    sandbox.write(".wiki/settings.json", "{}\n")?;
+    sandbox.write("_config/settings.json", "{}\n")?;
+    assert!(refusal("")?.starts_with("Legacy wiki layout."));
+    Ok(())
+}
+
+/// Checks that a guest wiki whose settings fail ends the run at the first
+/// file whose links reach it, with the notes of the files before it, and
+/// that a run asked to stop ends before its checks.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test edits the files of the tree it builds"
+)]
+fn a_failing_check_ends_the_run_with_the_notes_before_it() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
+    write_outside(
+        &sandbox.top.join("guest/.wiki/settings.json"),
+        "{\"exclude\": 1}\n",
+    )?;
+    sandbox.write(
+        ".wiki/settings.json",
+        "{\"links\": {\"external\": [\"../guest\"]}}\n",
+    )?;
+    let alpha = fs::read_to_string(sandbox.path("notes/alpha.md"))?
+        .replace("Content for alpha.", "See [[nowhere]].");
+    sandbox.write("notes/alpha.md", alpha)?;
+    let beta = fs::read_to_string(sandbox.path("notes/beta.md"))?
+        .replace("Content for beta.", "See [[../guest/page]].");
+    sandbox.write("notes/beta.md", beta)?;
+    let run = sandbox.lint();
+    assert!(
+        matches!(run.result, Err(LintError::Links(_))),
+        "{:?}",
+        run.result
+    );
+    assert_eq!(kinds(&run.notices), ["link_stale"]);
+    let stopped = sandbox.lint_with("", &sandbox.git, Context::new(&STOPPED));
+    assert!(
+        matches!(stopped.result, Err(LintError::Interrupted(_))),
+        "{:?}",
+        stopped.result
+    );
+    Ok(())
+}
+
+/// Checks that one thread and four find the same issues and notes.
+#[test]
+fn the_run_does_not_turn_on_the_size_of_the_pool() -> TestResult {
+    let sandbox = Sandbox::new(&[("a", &["one", "two"]), ("b", &["three"]), ("c", &[])])?;
+    for page in ["a/one.md", "a/two.md", "b/three.md"] {
+        sandbox.write(page, "# Bare\n\nSee [[nowhere]] and [[../out]].\n")?;
+    }
+    let on = |threads: usize| -> TestResult<(Vec<String>, Vec<Notice>)> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()?;
+        let run = pool.install(|| sandbox.lint());
+        let issues = run
+            .result?
+            .iter()
+            .map(|issue| issue.text().to_owned())
+            .collect();
+        Ok((issues, run.notices))
+    };
+    let one = on(1)?;
+    assert!(!one.0.is_empty() && !one.1.is_empty());
+    assert_eq!(one, on(4)?);
+    Ok(())
+}
+
+/// Checks that a page deleted once stage A has read it lints as the read
+/// found it, and that the next run flags the row it leaves behind: the
+/// engine reads each page once, where v1 reads it again after a sibling's
+/// check or after its own read, at its probe of CRLF line ends.
+#[test]
+fn lint_survives_page_deleted_mid_walk() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "doomed"])])?;
+    let doomed = sandbox.path("notes/doomed.md");
+    let issues = sandbox.lint_in_turn(|seam| {
+        if seam == Seam::PagesStaged {
+            fs::remove_file(&doomed)?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(issues, []);
+    let issues = sandbox.lint().result?;
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.kind() == IssueKind::BrokenLink),
+        "{issues:?}"
+    );
+    Ok(())
+}
+
+/// Checks that a folder deleted after the walk, before the plan, lints as
+/// absent in the same run: its parent's row to it is broken, and the
+/// parent's diff prunes it.
+#[test]
+fn lint_survives_folder_deleted_mid_walk() -> TestResult {
+    let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
+    let doomed = sandbox.path("doomed");
+    let issues = sandbox.lint_in_turn(|seam| {
+        if seam == Seam::Walked {
+            fs::remove_dir_all(&doomed)?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        found(&issues),
+        [
+            ("requires_update", "_index.md"),
+            ("broken_link", "_index.md")
+        ]
+    );
+    assert!(issues.iter().all(|issue| issue.text().contains("doomed")));
+    Ok(())
+}
+
+/// Checks that a folder deleted once stage A has read its index and its
+/// pages lints as the reads found it, and that the next run flags the row
+/// its parent holds: the engine lists a folder once, where v1 lists it
+/// again after it reads the folder's index (D8).
+#[test]
+fn lint_survives_folder_deleted_before_listing() -> TestResult {
+    let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
+    let doomed = sandbox.path("doomed");
+    let issues = sandbox.lint_in_turn(|seam| {
+        if seam == Seam::BlocksStaged {
+            fs::remove_dir_all(&doomed)?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(issues, []);
+    let issues = sandbox.lint().result?;
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.kind() == IssueKind::BrokenLink),
+        "{issues:?}"
+    );
+    Ok(())
+}
+
+/// Checks that an index deleted before stage A reads it lints as missing,
+/// and as nothing else.
+#[test]
+fn lint_survives_index_deleted_mid_check() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let index = sandbox.path("notes/_index.md");
+    let issues = sandbox.lint_in_turn(|seam| {
+        if seam == Seam::PagesStaged {
+            fs::remove_file(&index)?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(found(&issues), [("missing_index", "notes")]);
+    Ok(())
+}
+
+/// Writes `text` to `path`, a file outside the wiki.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a file of its own sandbox"
+)]
+fn write_outside(path: &Path, text: &str) -> TestResult {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(path, text)?;
+    Ok(())
+}

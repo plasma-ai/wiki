@@ -5,11 +5,6 @@
 # a test changes the tree, or makes a read fail, while its call runs
 [[route]]
 tests = [
-    "tests/test_core/test_lint.py::test_lint_survives_folder_deleted_before_listing",
-    "tests/test_core/test_lint.py::test_lint_survives_folder_deleted_mid_walk",
-    "tests/test_core/test_lint.py::test_lint_survives_index_deleted_mid_check",
-    "tests/test_core/test_lint.py::test_lint_survives_page_deleted_before_crlf_probe",
-    "tests/test_core/test_lint.py::test_lint_survives_page_deleted_mid_walk",
     "tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh",
     "tests/test_core/test_plan.py::test_update_preserves_concurrent_edit",
     "tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_write",
@@ -67,6 +62,33 @@ tests = ["tests/test_core/test_plan.py::test_update_survives_root_replaced_after
 to = "rust"
 target = "crates/wiki-core/tests/it/plan_index.rs::update_survives_root_replaced_after_walk"
 reason = "The test swaps the root for a file or a link as the clock is read ahead of the plan, through a function it patches. The engine's test walks the tree, changes it, then plans it."
+
+[[route]]
+tests = [
+    "tests/test_core/test_lint.py::test_lint_survives_page_deleted_before_crlf_probe",
+    "tests/test_core/test_lint.py::test_lint_survives_page_deleted_mid_walk",
+]
+to = "rust"
+target = "crates/wiki-core/tests/it/lint_wiki.rs::lint_survives_page_deleted_mid_walk"
+reason = "The test deletes a page after lint has listed it, while a sibling lints or once lint has read the page, through a function it patches. The engine reads a page once, so its test runs the walk, the stages and the pass of a run in turn and deletes the page once stage A has read it; the next run flags its row."
+
+[[route]]
+tests = ["tests/test_core/test_lint.py::test_lint_survives_folder_deleted_mid_walk"]
+to = "rust"
+target = "crates/wiki-core/tests/it/lint_wiki.rs::lint_survives_folder_deleted_mid_walk"
+reason = "The test deletes a folder while the root lints, after the plan, through a function it patches. The engine lists a folder once, so its test runs the walk, the stages and the pass of a run in turn and deletes the folder after the walk, where the plan finds it gone and its parent's row broken (D8)."
+
+[[route]]
+tests = ["tests/test_core/test_lint.py::test_lint_survives_folder_deleted_before_listing"]
+to = "rust"
+target = "crates/wiki-core/tests/it/lint_wiki.rs::lint_survives_folder_deleted_before_listing"
+reason = "The test deletes a folder once lint has read its index and before it lists the folder again, through a function it patches. The engine lists a folder once, so its test runs the walk, the stages and the pass of a run in turn and deletes the folder once stage A has read its files; the next run flags its parent's row (D8)."
+
+[[route]]
+tests = ["tests/test_core/test_lint.py::test_lint_survives_index_deleted_mid_check"]
+to = "rust"
+target = "crates/wiki-core/tests/it/lint_wiki.rs::lint_survives_index_deleted_mid_check"
+reason = "The test deletes an index between the plan's read of it and lint's own, through a function it patches. The engine reads an index once, for the plan and the checks, so its test runs the walk, the stages and the pass of a run in turn and deletes the index before stage A reads it."
 
 [[route]]
 tests = ["tests/test_core/test_match.py::test_match_survives_page_deleted_mid_scan"]

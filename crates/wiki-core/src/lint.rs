@@ -35,6 +35,7 @@ pub use crate::lint::check::Findings;
 pub use crate::lint::check::FolderFindings;
 pub use crate::lint::driver::LintError;
 pub use crate::lint::driver::lint;
+pub use crate::lint::driver::pass;
 pub use crate::lint::file::CheckFileError;
 pub use crate::lint::file::diff;
 pub use crate::lint::file::lint_block;
