@@ -212,6 +212,7 @@ def test_engine_that_differs_on_a_command_line_is_reported(
         work=tmp_path / 'work',
         versions=versions,
         second=second,
+        refuses=second,
     )
     shown = {(item.case, item.aspect, item.detail) for item in result.differences}
     assert shown == found

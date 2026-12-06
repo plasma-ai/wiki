@@ -5,13 +5,31 @@ use std::fs::File;
 use std::io;
 use std::io::BufWriter;
 use std::io::IsTerminal as _;
-use std::io::Stderr;
 use std::io::Write;
 use std::os::fd::AsFd as _;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::SyncSender;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 use wiki_pytext::codec;
 
 use crate::app::outcome::CommandError;
+
+/// How often a write that has not ended checks whether the run was asked to
+/// stop.
+const POLL: Duration = Duration::from_millis(20);
+
+/// How long a write may still take once the run has been asked to stop: a
+/// stream that takes the bytes takes them at once, and one whose reader has
+/// stalled is left.
+const GRACE: Duration = Duration::from_millis(250);
 
 /// The output of a run, written as v1 writes it: the command's product and
 /// its narration on stdout, and on stderr the notices, the other text v1
@@ -24,10 +42,12 @@ use crate::app::outcome::CommandError;
 /// line that reports how the run ended, so the two streams keep the order of
 /// v1's writes, each of which it flushes. A line of narration is flushed as
 /// it is written, as v1 flushes each, so a stdout that fails stops the
-/// command before what it does next.
+/// command before what it does next. Each stream is written by a thread of
+/// its own, so a signal ends a run whose write waits on a reader that has
+/// stalled, as it ends v1's.
 pub(crate) struct Output {
-    stdout: BufWriter<Box<dyn Write>>,
-    stderr: Stderr,
+    stdout: BufWriter<Stream>,
+    stderr: Stream,
     /// Whether stdout is a terminal, where each write is flushed as written.
     interactive: bool,
 }
@@ -38,22 +58,23 @@ impl Output {
     /// stdout is written through a copy of its descriptor, since std's own
     /// handle reports a write to a descriptor opened for reading as done,
     /// where v1 reports it as a failure. Where no copy can be made, the run
-    /// writes through std's handle.
+    /// writes through std's handle. A write that has not ended once
+    /// `stop` is set is left after [`GRACE`].
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the one place that opens stdout and stderr"
     )]
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(stop: Arc<AtomicBool>) -> Self {
         let stdout = io::stdout();
         let interactive = stdout.is_terminal();
-        let stdout: Box<dyn Write> = match stdout.as_fd().try_clone_to_owned() {
+        let stdout: Box<dyn Write + Send> = match stdout.as_fd().try_clone_to_owned() {
             Ok(descriptor) => Box::new(File::from(descriptor)),
             Err(_) => Box::new(stdout),
         };
         Self {
             interactive,
-            stdout: BufWriter::new(stdout),
-            stderr: io::stderr(),
+            stdout: BufWriter::new(Stream::new(stdout, Arc::clone(&stop))),
+            stderr: Stream::new(Box::new(io::stderr()), stop),
         }
     }
 
@@ -122,9 +143,17 @@ impl Output {
     }
 
     /// Writes `text` and then `end` to stdout, and flushes it on a terminal.
+    ///
+    /// The two go in one write, as v1 writes them: a text too long for the
+    /// buffer is written at once, and its end with it, so a reader that
+    /// closes after it does not fail a later flush of the end alone.
     fn write_stdout(&mut self, text: &str, end: &str) -> Result<(), WriteError> {
-        self.stdout.write_all(text.as_bytes()).map_err(WriteError)?;
-        self.stdout.write_all(end.as_bytes()).map_err(WriteError)?;
+        let written = if end.is_empty() {
+            self.stdout.write_all(text.as_bytes())
+        } else {
+            self.stdout.write_all([text, end].concat().as_bytes())
+        };
+        written.map_err(WriteError)?;
         if self.interactive {
             self.flush()?;
         }
@@ -134,6 +163,97 @@ impl Output {
     /// Writes `text` to stderr in one call.
     fn write_stderr(&mut self, text: &str) -> Result<(), WriteError> {
         self.stderr.write_all(text.as_bytes()).map_err(WriteError)
+    }
+}
+
+/// A stream written by a thread of its own, one write at a time, which the
+/// run stops waiting for once it has been asked to stop.
+///
+/// A write to a full pipe restarts after a signal's handler, so a run that
+/// wrote itself would wait for the reader. A write the run has left is
+/// still the thread's: the stream refuses the next one until it ends, and
+/// the process ends without it. The error of a write the run has left is
+/// not of the kind [`io::ErrorKind::Interrupted`], which a buffered writer
+/// would retry.
+struct Stream {
+    /// Hands the thread the bytes of one write.
+    requests: SyncSender<Vec<u8>>,
+    /// The outcome of each write, in order.
+    outcomes: Receiver<io::Result<()>>,
+    /// Whether the thread is still on a write the run has left.
+    left: bool,
+    /// Set once the run has been asked to stop.
+    stop: Arc<AtomicBool>,
+}
+
+impl Stream {
+    /// Starts the thread that writes to `writer`.
+    fn new(mut writer: Box<dyn Write + Send>, stop: Arc<AtomicBool>) -> Self {
+        let (requests, received) = mpsc::sync_channel::<Vec<u8>>(0);
+        let (done, outcomes) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            for bytes in received {
+                if done.send(writer.write_all(&bytes)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            requests,
+            outcomes,
+            left: false,
+            stop,
+        }
+    }
+
+    /// Returns the error of a write the run has left.
+    fn left_error() -> io::Error {
+        io::Error::other("the run was asked to stop")
+    }
+
+    /// Returns the error of a write after the thread has ended, which only a
+    /// panic of the writer ends.
+    fn ended_error() -> io::Error {
+        io::Error::other("the writer of the stream has ended")
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.left {
+            // The outcome of the write left behind has no reader.
+            if self.outcomes.try_recv().is_err() {
+                return Err(Self::left_error());
+            }
+            self.left = false;
+        }
+        if self.requests.send(bytes.to_vec()).is_err() {
+            return Err(Self::ended_error());
+        }
+        let mut deadline = None;
+        loop {
+            match self.outcomes.recv_timeout(POLL) {
+                Ok(outcome) => return outcome,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Self::ended_error()),
+            }
+            if self.stop.load(Ordering::Acquire)
+                && Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + GRACE)
+            {
+                self.left = true;
+                return Err(Self::left_error());
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // Each write has ended, through the thread's unbuffered writer.
+        Ok(())
     }
 }
 
@@ -158,5 +278,73 @@ fn oserror_text(error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(errno) => format!("[Errno {errno}] {}", codec::strerror(errno)),
         None => error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use super::*;
+
+    /// A writer whose every write panics, as it flushes first.
+    struct Panicking;
+
+    impl Write for Panicking {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.flush()?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("the writer panics");
+        }
+    }
+
+    /// Checks that a write to a pipe whose reader has stalled is left once
+    /// the run has been asked to stop, that the stream refuses each write
+    /// after it until the left one ends, and that it writes again once it
+    /// has.
+    #[test]
+    fn a_write_the_run_has_left_holds_back_the_next() -> io::Result<()> {
+        let (mut reader, writer) = io::pipe()?;
+        let mut stream = Stream::new(Box::new(writer), Arc::new(AtomicBool::new(true)));
+        // More than any pipe holds, so the write waits for the reader.
+        let left = vec![b'x'; 1 << 20];
+
+        for bytes in [left.as_slice(), b"refused"] {
+            let error = stream
+                .write_all(bytes)
+                .expect_err("the write should be left");
+            assert_eq!(error.to_string(), "the run was asked to stop");
+        }
+        let drained = thread::spawn(move || {
+            let mut read = Vec::new();
+            reader.read_to_end(&mut read).map(|_| read)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.write_all(b"written").is_err() {
+            assert!(Instant::now() < deadline, "the left write should end");
+            thread::sleep(POLL);
+        }
+        // The pipe ends once the thread has dropped its end.
+        drop(stream);
+        let read = drained.join().expect("the reader should not panic")?;
+        assert_eq!(read, [left.as_slice(), b"written"].concat());
+        Ok(())
+    }
+
+    /// Checks that a stream whose writer has panicked fails the write that
+    /// panicked and each write after it.
+    #[test]
+    fn a_stream_whose_writer_panicked_fails_each_write() {
+        let mut stream = Stream::new(Box::new(Panicking), Arc::new(AtomicBool::new(false)));
+
+        for _ in 0..2 {
+            let error = stream
+                .write_all(b"text")
+                .expect_err("the write should fail");
+            assert_eq!(error.to_string(), "the writer of the stream has ended");
+        }
     }
 }

@@ -684,20 +684,23 @@ def test_registry_command_proves_the_classifiers(
     checks = {check['name']: check for check in document['checks']}
     assert all(check['passed'] for check in checks.values())
     excused = {item['entry'] for check in checks.values() for item in check['excused']}
-    assert excused == {'D1', 'D2', 'D3'}
+    assert excused == {'D1', 'D2', 'D3', 'D20'}
     reported = {item['case'] for check in checks.values() for item in check['found']}
-    assert reported == {
+    expected = {
         'changed prefix',
         'changed parameter message',
+        'help page without a sentence',
         'unknown option before help',
         'help before an extra argument',
         'separator before a command',
+        'option that lacks its value before help',
         'commented name',
         'rejected pattern',
         'supported construct',
         'supported nesting',
         'unnamed field',
     }
+    assert reported == expected
     # the snapshot and every clone are gone
     assert not (work / 'example').exists()
     assert cli.main([*argv, '--release']) == (1 if waits else 0)
@@ -1262,6 +1265,8 @@ def test_argv_command_runs_the_table_on_v1_and_on_an_engine(
     table = tmp_path / 'argv.toml'
     version = '[[case]]\nargs = ["--version"]\n' + f'exit = {code}\n'
     text = version + '[[case]]\nargs = ["--bogus"]\nexit = 2\n'
+    # a row with an entry, which a build of v1 answers as v1 does
+    text += '[[case]]\nargs = ["--install-completion"]\nentry = "D2"\n'
     table.write_text(text, encoding='utf-8')
     monkeypatch.setattr(argv, 'PATH', table)
     out = tmp_path / 'out'
@@ -1276,10 +1281,11 @@ def test_argv_command_runs_the_table_on_v1_and_on_an_engine(
     if second is not None:
         names = ['oracle', second, f'{second} on one thread']
     assert document['runs'] == names
-    assert [row['args'] for row in document['cases']] == [['--version'], ['--bogus']]
+    given = [row['args'] for row in document['cases']]
+    assert given == [['--version'], ['--bogus'], ['--install-completion']]
     assert ('control' in document) == (second is None)
     if expected == 0:
-        assert 'argv: 2 command lines: 0 differences' in lines
+        assert 'argv: 3 command lines: 0 differences' in lines
         assert not (work / 'argv').exists()
         return
     found = {(item['run'], item['aspect']) for item in document['differences']}

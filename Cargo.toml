@@ -20,6 +20,7 @@ insta = "1.49.0"
 # zone is found on the search path the oracle's `zoneinfo` reads, and what a
 # stamp says depends on which file that is.
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+libc = "0.2.191"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rayon = "1.12.0"
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf"] }

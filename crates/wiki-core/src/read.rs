@@ -9,12 +9,10 @@
 //! that spelling.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
@@ -35,7 +33,6 @@ use crate::path_error::os_error_text;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::walk::Listing;
-use crate::walk::WalkError;
 
 /// A word of a page's body, as `read` slices the body by words: a run of
 /// characters that are not white space.
@@ -71,13 +68,26 @@ pub struct Slice {
 /// The failure of [`read`].
 #[derive(Debug, thiserror::Error)]
 pub enum ReadEntryError {
-    /// The name resolves to no file, or to one whose path is not UTF-8,
-    /// which is refused as the walk refuses such a name (D4).
+    /// The name resolves to no file.
     #[error(transparent)]
     Resolve(ResolveNameError),
     /// The file cannot be read, or its bytes are not UTF-8.
     #[error(transparent)]
     Read(#[from] ReadError),
+    /// The file, whose path below the root is not UTF-8, holds bytes that
+    /// are not UTF-8, as v1's `PageDecodeError` words it: the path is shown
+    /// as Python shows the surrogate escape of each byte that does not
+    /// decode.
+    #[error(
+        "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
+        path::py_display(.path)
+    )]
+    UndecodedName {
+        /// The file, below the root.
+        path: PathBuf,
+        /// Where in the file the first byte that does not decode is.
+        start: usize,
+    },
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -193,10 +203,12 @@ pub fn current_text(
 /// # Errors
 ///
 /// Returns the errors of [`name::resolve_path`] and of [`read_text`]. A
-/// resolved file whose path below the root is not UTF-8 is refused as
-/// [`WalkError::NotUtf8`], and [`ReadEntryError::Interrupted`] is returned
-/// where `context` asks the run to stop before the text is sliced. The
-/// notices of the resolution stay in the [`Run`].
+/// resolved file whose path below the root is not UTF-8, which a link
+/// leads to, is read by its bytes, and fails as
+/// [`ReadEntryError::UndecodedName`] where its own bytes are not UTF-8;
+/// [`ReadEntryError::Interrupted`] is returned where `context` asks the run
+/// to stop before the text is sliced. The notices of the resolution stay in
+/// the [`Run`].
 pub fn read(
     listing: &mut Listing<'_>,
     name: &str,
@@ -218,35 +230,52 @@ fn read_entry(
     slice: Option<Slice>,
     context: Context<'_>,
 ) -> Result<String, ReadEntryError> {
-    let spelled = name::relpath(root, path).as_bytes();
-    let relative = match str::from_utf8(spelled) {
+    let spelled = name::relpath(root, path);
+    // A name that leads through a link to a file whose path is not UTF-8,
+    // which a managed name cannot be (D4), is read by its bytes, as v1
+    // reads any file the link leads to.
+    let content = match str::from_utf8(spelled.as_bytes()) {
         // The path is spelled from a resolved file inside the root, so it
         // has no empty name, `.` or `..`.
-        Ok(text) => RelativePath::new(text)
-            .expect("a resolved file inside the root should be a path below it"),
-        Err(error) => {
-            return Err(ReadEntryError::Resolve(ResolveNameError::Walk(
-                WalkError::NotUtf8 {
-                    path: PathBuf::from(OsString::from_vec(spelled.to_vec())),
-                    at: error.valid_up_to(),
-                },
-            )));
-        }
+        Ok(text) => read_text(
+            root,
+            &RelativePath::new(text)
+                .expect("a resolved file inside the root should be a path below it"),
+        )?,
+        Err(_) => read_undecoded_name(root, Path::new(&spelled))?,
     };
-    let content = read_text(root, &relative)?;
     let Some(slice) = slice.filter(|slice| slice.start.is_some() || slice.stop.is_some()) else {
         return Ok(content);
     };
     context.check_interrupt()?;
-    Ok(sliced(&content, &relative, slice))
+    let shown = path::py_display(Path::new(&spelled));
+    Ok(sliced(&content, &shown, slice))
+}
+
+/// Reads the file `relative` below the wiki's root `root`, whose path is
+/// not UTF-8, as [`read_text`] reads a file.
+///
+/// # Errors
+///
+/// Returns [`ReadEntryError::UndecodedName`] for bytes that are not UTF-8,
+/// and [`ReadError::Os`] where the file cannot be read.
+fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntryError> {
+    let path = root.join(relative);
+    let bytes = fs::read(&path).map_err(|error| ReadError::Os { path, error })?;
+    codec::read_text(&bytes)
+        .map(|text| text.into_owned())
+        .map_err(|error| ReadEntryError::UndecodedName {
+            path: relative.to_path_buf(),
+            start: error.start(),
+        })
 }
 
 /// Returns the part of `content`, the text of the file `path`, that `slice`
 /// names, as v1's `_slice` does.
-fn sliced(content: &str, path: &RelativePath, slice: Slice) -> String {
+fn sliced(content: &str, path: &str, slice: Slice) -> String {
     // A Markdown file's frontmatter is lifted off, so the slice is put back
     // below it as a valid page.
-    let (frontmatter, body) = if PurePath::new(path.as_str()).suffix() == ".md" {
+    let (frontmatter, body) = if PurePath::new(path).suffix() == ".md" {
         let (frontmatter, body) = wiki_format::parse_page(content);
         (frontmatter.map(|block| block.as_str().to_owned()), body)
     } else {

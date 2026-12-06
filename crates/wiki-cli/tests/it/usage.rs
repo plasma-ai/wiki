@@ -66,7 +66,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
               Maximum tree depth (0 means top-level only).
 
           --desc
-              Show descriptions from parent index.
+              Show descriptions from parent index.  [default: desc]
 
           --no-desc
               Show descriptions from parent index.
@@ -84,7 +84,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
               Show only markdown or non-markdown entries (folders always shown).
 
           --words
-              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.
+              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.  [default: words]
 
           --no-words
               Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.
@@ -227,6 +227,19 @@ fn version_prints_the_bare_workspace_version() -> TestResult {
         let output = sandbox.run(args)?;
         assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
     }
+    Ok(())
+}
+
+/// Checks that a relative folder of `PYTHONTZPATH` is left out without a
+/// line on stderr, where v1's interpreter warns of it as every run starts
+/// (D18).
+#[test]
+fn a_relative_zone_folder_is_left_out_without_a_warning() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["--version"]);
+    command.env("PYTHONTZPATH", "zones:/usr/share/zoneinfo");
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
     Ok(())
 }
 

@@ -170,7 +170,9 @@ impl ZoneInfoError {
 
 /// Returns the folders `zoneinfo` looks for the file of a zone in, in order:
 /// the absolute paths of `variable`, the value of `PYTHONTZPATH`, split at
-/// each `:`, or those of the interpreter's build where it is not set.
+/// each `:`, or those of the interpreter's build where it is not set. A
+/// relative path is left out without the warning `zoneinfo` writes for it
+/// (D18).
 pub fn tzpath(variable: Option<&OsStr>) -> Vec<PathBuf> {
     let value = variable.unwrap_or_else(|| OsStr::new(DEFAULT_TZPATH));
     env::split_paths(value)

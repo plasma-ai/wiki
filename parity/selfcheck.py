@@ -92,6 +92,10 @@ _NAMING_TEXT = (
 _QUERY_TEXT = r"""(?m)^(Error: Invalid FTS5 query '"': ).*$"""
 _FRAME = r"Usage: .*\nTry '.*' for help\.\n\n(Error: .*\n)"
 _REFRAMED = "\n\nUsage: wiki [OPTIONS]\n\nFor more information, try '--help'.\n"
+# a help page with its usage line moved to the end, as another layout, and the
+# text of one of `lint`'s options, which a page that says less leaves out
+_USAGE_LAST = r'(?s)\A(Usage: [^\n]*\n)(.*)\Z'
+_SENTENCE = r'Print only the closing issue/note summary\.'
 # a refusal: nothing on stdout, one error line behind the notice, exit code 2
 _NOTICE = re.escape(NOTICE.decode('ascii'))
 _KEPT = rf'(?s)\A({_NOTICE})?.*\Z'
@@ -275,9 +279,19 @@ FIXTURES = (
         entry='D2',
         tree='snapshot',
         args=('lint', '--help'),
-        edit={'stdout': [_WHOLE, f'Check wiki health.{_REFRAMED}']},
+        edit={'stdout': [_USAGE_LAST, r'\2\n\1']},
         codes=frozenset({0}),
         notice=False,
+    ),
+    Fixture(
+        name='help page without a sentence',
+        entry='D2',
+        tree='snapshot',
+        args=('lint', '-h'),
+        edit={'stdout': [_SENTENCE, '']},
+        codes=frozenset({0}),
+        notice=False,
+        shows=(('stdout', ''),),
     ),
     # D2: where the parsers read one command line in another order, a help
     # page, the version or a refusal, and beside each a shape that keeps the
@@ -451,6 +465,44 @@ FIXTURES = (
         codes=frozenset({0, 1}),
         inside='',
         shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
+    ),
+    # D20: where the parsers read a command line with a valued option in
+    # another order, a help page or a refusal, and beside them a shape that
+    # keeps the answer v1 gives
+    Fixture(
+        name='help before an option that lacks its value',
+        entry='D20',
+        tree='snapshot',
+        args=('read', '--help', '--lines'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='extra argument beside a valued option before help',
+        entry='D20',
+        tree='snapshot',
+        args=('read', 'page', 'extra', '--path', 'elsewhere', '--help'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='extra')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='option that lacks its value before help',
+        entry='D20',
+        tree='snapshot',
+        args=('read', '--lines', '--help'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 0')),
     ),
     # D3: a refusal of input that v1 runs
     Fixture(

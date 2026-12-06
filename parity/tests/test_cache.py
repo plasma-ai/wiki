@@ -226,6 +226,34 @@ def test_lent_caches_stand_under_the_names_of_the_command(
         assert kept.read_bytes() == b'of the snapshot\n'
 
 
+def test_caches_that_lead_out_of_the_tree_are_not_written(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A side's caches are neither copied nor lent through a link out of the tree.
+
+    A clone keeps the target of a symlink as it is written, so a cache
+    folder that is an absolute link leads to the checkout the snapshot
+    was taken from. Copying or lending a cache there would write in it:
+    both are refused, and the folder outside stays as it was. A side that
+    has nothing to copy or move is refused nothing.
+    """
+    root = _side(tmp_path / 'wiki', stamp=_STAMPS[0])
+    outside = tmp_path / 'outside'
+    (root / cache.CACHE).rename(outside)
+    (root / cache.CACHE).symlink_to(outside)
+    held = sorted(os.listdir(outside))
+    declared = [cache.Names(), _OWN]
+    with pytest.raises(ValueError, match='leads out of'):
+        cache.seed(root, _OWN, declared)
+    with pytest.raises(ValueError, match='leads out of'):
+        with cache.lent(root, cache.Names(), _OWN):
+            pass
+    assert not cache.seed(root, cache.Names(), declared)
+    with cache.lent(root, cache.Names(), cache.Names()):
+        pass
+    assert sorted(os.listdir(outside)) == held
+
+
 @pytest.mark.parametrize(
     argnames=('line', 'printed', 'read'),
     argvalues=[

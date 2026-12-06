@@ -2,19 +2,24 @@
 //!
 //! The first are v1's tests of the slice options, named as v1 names them:
 //! each slice form and unit, the short options, and the order of the checks.
-//! The rest are tests v1's do not hold: a slice with neither bound, a long
-//! page whose reader stops reading or is interrupted, a notice of the walk,
-//! and the refusals that differ from v1 (D6, and D4 on Linux). Every test of
-//! v1's also runs against the binary through the parity harness.
+//! The rest are tests v1's do not hold: a slice with neither bound, a `~`
+//! under an empty `HOME`, a page under a locale that is not UTF-8, a long
+//! page whose reader stops reading or is
+//! interrupted, a notice of the walk, the refusals that differ from v1 (D6,
+//! and D4 on Linux), and a link to a file whose name is not UTF-8 (Linux).
+//! Every test of v1's also runs against the binary through the parity
+//! harness.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use insta::assert_snapshot;
 
@@ -28,6 +33,9 @@ const LONG_SIZE: usize = 4_000_000;
 
 /// How long a signal is given to arrive.
 const PATIENCE: Duration = Duration::from_millis(300);
+
+/// The number of SIGTERM.
+const SIGTERM: i32 = 15;
 
 /// The text of the page the slice tests read, as `update` leaves it: the
 /// frontmatter, then a body of a heading and two lines of prose.
@@ -259,6 +267,38 @@ fn a_slice_with_neither_bound_prints_the_file_as_it_is() -> TestResult {
     Ok(())
 }
 
+/// Checks that an empty `HOME` expands a leading `~` to `/`, as Python's
+/// `expanduser` reads a `HOME` that is set, rather than to the user's entry
+/// in the user database.
+#[test]
+fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["read", "page", "--path", "~"]);
+    command.env("HOME", "");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    Error: No wiki at: / (missing .wiki/settings.json and _index.md).
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
+/// Checks that a page is printed as its UTF-8 bytes whatever encoding the
+/// locale names, where v1 encodes it in the locale's (D19).
+#[test]
+fn a_page_prints_as_utf8_under_any_locale() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let page = "---\nname: price\ndesc: A price.\n---\n\n# price\n\n10 \u{20ac}\n";
+    let root = wiki(&sandbox, &[("price.md", page)])?;
+    let mut command = sandbox.command(&["read", "price", "--path", &root.display().to_string()]);
+    command
+        .env("LC_ALL", "en_US.ISO8859-1")
+        .env("PYTHONIOENCODING", "latin-1");
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.to_string(), page);
+    Ok(())
+}
+
 /// Checks that a reader that closes stdout in the middle of a long page ends
 /// the run with exit 0 and nothing on stderr.
 #[test]
@@ -282,39 +322,50 @@ fn a_reader_that_closes_stdout_in_a_long_page_ends_the_run_silently() -> TestRes
     Ok(())
 }
 
-/// Checks that SIGINT in the middle of a long page prints `Interrupted.` and
-/// exits 130, as v1 does, once the write the signal met has ended, and that
-/// what reached stdout is the start of the page, cut short.
+/// Checks that a signal ends a run whose write of a long page waits on a
+/// reader that never reads, as it ends v1's: SIGINT prints `Interrupted.` and
+/// exits 130, SIGTERM ends the run by the signal, and what reached stdout is
+/// the start of the page, cut short.
 #[test]
-fn sigint_in_a_long_page_exits_130() -> TestResult {
+fn a_signal_ends_a_long_page_that_nothing_reads() -> TestResult {
     let sandbox = Sandbox::new()?;
     let page = long_page();
     let root = wiki(&sandbox, &[("long.md", &page)])?;
-    let mut command = sandbox.command(&["read", "long", "--path", &root.display().to_string()]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-    // Nothing reads the rest yet, so the page fills the pipe and the run
-    // waits on its write.
-    let mut head = [0; 3];
-    stdout.read_exact(&mut head)?;
-    thread::sleep(PATIENCE);
-    signal::send(&child, "INT")?;
-    thread::sleep(PATIENCE);
-    let mut rest = Vec::new();
-    stdout.read_to_end(&mut rest)?;
-    let output = child.wait_with_output()?;
-    let shown = [&head[..], &rest].concat();
-    assert_eq!(output.status.code(), Some(130));
-    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
-    assert!(
-        page.as_bytes().starts_with(&shown),
-        "not the start of the page"
-    );
-    assert!(shown.len() < page.len(), "the whole page");
+    for (name, code, signal, stderr) in [
+        ("INT", Some(130), None, "Interrupted.\n"),
+        ("TERM", None, Some(SIGTERM), ""),
+    ] {
+        let mut command = sandbox.command(&["read", "long", "--path", &root.display().to_string()]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+        // Nothing reads the rest until the run has ended, so the page fills
+        // the pipe and the run waits on its write.
+        let mut head = [0; 3];
+        stdout.read_exact(&mut head)?;
+        thread::sleep(PATIENCE);
+        signal::send(&child, name)?;
+        let deadline = Instant::now() + 10 * PATIENCE;
+        while child.try_wait()?.is_none() {
+            anyhow::ensure!(Instant::now() < deadline, "{name}: the run did not end");
+            thread::sleep(PATIENCE / 10);
+        }
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest)?;
+        let output = child.wait_with_output()?;
+        let shown = [&head[..], &rest].concat();
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), signal, "{name}");
+        assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
+        assert!(
+            page.as_bytes().starts_with(&shown),
+            "{name}: not the start of the page"
+        );
+        assert!(shown.len() < page.len(), "{name}: the whole page");
+    }
     Ok(())
 }
 
@@ -389,29 +440,43 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     Ok(())
 }
 
-/// Checks that a name that resolves, through a link, to a file whose name
-/// is not UTF-8 is refused with exit 2 and a message that names the file
-/// (D4), where v1 reads the file.
+/// Checks that a name that leads, through a link, to a file whose name is
+/// not UTF-8 reads that file as v1 does, in the root or in a dot folder,
+/// and that a file there whose bytes are not UTF-8 is named as v1 names it,
+/// with the surrogate escape of each byte of its name that does not decode.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds, which nothing reads yet"
 )]
-fn a_name_a_link_leads_to_a_name_that_is_not_utf8_is_refused() -> TestResult {
+fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
 
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[])?;
-    let target = root.join(OsStr::from_bytes(b"caf\xe9.txt"));
-    fs::write(&target, "text\n")?;
-    symlink(&target, root.join("alias.md"))?;
     let path = root.display().to_string();
-    assert_snapshot!(sandbox.run(&["read", "alias", "--path", &path])?, @r"
+    fs::create_dir(root.join(".attic"))?;
+    for (folder, link) in [("", "alias"), (".attic/", "hidden")] {
+        let target = root.join(OsStr::from_bytes(
+            &[folder.as_bytes(), b"caf\xe9.txt"].concat(),
+        ));
+        fs::write(&target, "text\n")?;
+        symlink(&target, root.join(format!("{link}.md")))?;
+        assert_eq!(
+            sandbox.run(&["read", link, "--path", &path])?.to_string(),
+            "text\n"
+        );
+    }
+    fs::write(
+        root.join(OsStr::from_bytes(b".attic/caf\xe9.txt")),
+        b"text\xe9\n",
+    )?;
+    assert_snapshot!(sandbox.run(&["read", "hidden", "--path", &path])?, @r"
     ------- stderr -------
-    Error: caf\udce9.txt: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it
+    Error: .attic/caf\udce9.txt: not valid UTF-8 at byte 4; re-save the file as UTF-8
     [exit status: 2]
     ");
     Ok(())

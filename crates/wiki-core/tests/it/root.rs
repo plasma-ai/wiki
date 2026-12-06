@@ -524,6 +524,36 @@ fn an_undeclared_root_takes_in_no_other_wiki() -> TestResult {
     Ok(())
 }
 
+/// Checks that the search for an islanded wiki sorts a folder's names as
+/// Python does, by their code points: a byte that does not decode is its
+/// surrogate and sorts after every other name here, so its folder, met
+/// last, is read first.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_island_search_sorts_a_name_that_is_not_utf8_as_its_surrogate() -> TestResult {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let sandbox = Sandbox::new()?;
+    let places = sandbox.places(&sandbox.top);
+    let host = sandbox.top.join("host");
+    index(&host)?;
+    index(&host.join("\u{e9}/island"))?;
+    index(&host.join(OsStr::from_bytes(b"\x80")).join("island"))?;
+    let (refused, _) = resolve(Some(&host), &[], &places);
+    let refused = refused.map_err(|error| error.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|text| text.starts_with(&format!(
+                "Path encloses the wiki at: {}/\\udc80/island,",
+                host.display()
+            ))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// Checks that the home directory and the parent of the config home are no
 /// roots, though each holds a file named as a root's marker, wherever
 /// `WIKI_CONFIG_DIR` puts the config home.

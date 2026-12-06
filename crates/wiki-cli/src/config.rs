@@ -60,10 +60,14 @@ impl Config {
             home: env::var_os("HOME")
                 .filter(|home| !home.is_empty())
                 .map(PathBuf::from),
-            // NOTE: On Unix, std reads `HOME` as Python does, and falls back
-            // to `getpwuid_r` for the user's own entry as Python falls back
-            // to `pwd.getpwuid`.
-            user_home: env::home_dir(),
+            // NOTE: Python reads a `HOME` that is set, even empty, and only
+            // where it is not set the user's own entry, through
+            // `pwd.getpwuid`. std reads an empty `HOME` as not set, so it
+            // serves for the entry alone, which it reads through
+            // `getpwuid_r`.
+            user_home: env::var_os("HOME")
+                .map(PathBuf::from)
+                .or_else(env::home_dir),
             config_dir: env::var_os("WIKI_CONFIG_DIR")
                 .filter(|config_dir| !config_dir.is_empty())
                 .map(PathBuf::from),

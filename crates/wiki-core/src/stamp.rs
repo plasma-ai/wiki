@@ -198,7 +198,8 @@ pub fn last_write_stamped(
     modified: SystemTime,
     policy: &TimestampPolicy,
 ) -> Result<bool, OutOfRangeError> {
-    let (seconds, micros) = fromtimestamp_parts(st_mtime(modified)).ok_or(OutOfRangeError)?;
+    let (seconds, micros) =
+        fromtimestamp_parts(modified_seconds(modified)).ok_or(OutOfRangeError)?;
     let moment = DateTime::fromtimestamp(seconds, &policy.zone)?;
     // NOTE: The zone of a policy has an offset of less than a day, which
     // `%z` writes.
@@ -244,9 +245,8 @@ fn settled(text: &str, block: Option<&Frontmatter>, settled: Option<&Frontmatter
 }
 
 /// Returns the time of `modified` in seconds since the epoch, as Python's
-/// `os.stat` gives it as `st_mtime`: the whole seconds and the nanoseconds
-/// added as doubles.
-fn st_mtime(modified: SystemTime) -> f64 {
+/// `os.stat` gives it as `st_mtime` ([`st_mtime`]).
+fn modified_seconds(modified: SystemTime) -> f64 {
     let (seconds, nanos) = match modified.duration_since(UNIX_EPOCH) {
         Ok(since) => (since.as_secs() as f64, since.subsec_nanos()),
         Err(before) => {
@@ -257,7 +257,22 @@ fn st_mtime(modified: SystemTime) -> f64 {
             }
         }
     };
-    seconds + f64::from(nanos) * 1e-9
+    st_mtime(seconds, f64::from(nanos))
+}
+
+/// Returns a time of `seconds` and `nanoseconds` since the epoch as Python's
+/// `os.stat` gives it as `st_mtime`, a double.
+///
+/// CPython computes `sec + nsec * 1e-9` in one statement. The oracle's
+/// build for aarch64 fuses it into one multiply-add, rounded once, and a
+/// build for a target with no such instruction rounds twice; the two differ
+/// for some times with a fraction within about 100 seconds of the epoch.
+pub(crate) fn st_mtime(seconds: f64, nanoseconds: f64) -> f64 {
+    if cfg!(target_arch = "aarch64") {
+        nanoseconds.mul_add(1e-9, seconds)
+    } else {
+        seconds + nanoseconds * 1e-9
+    }
 }
 
 /// Returns the whole seconds and the microseconds of `timestamp`, as
@@ -283,4 +298,32 @@ fn fromtimestamp_parts(timestamp: f64) -> Option<(i64, i64)> {
         return None;
     }
     Some((seconds as i64, fraction as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that a time near the epoch reads as the oracle's `st_mtime`
+    /// reads it on this target, where the two ways of rounding part.
+    #[test]
+    fn a_time_near_the_epoch_reads_as_the_oracle_reads_it() {
+        let fused = cfg!(target_arch = "aarch64");
+        for (seconds, nanoseconds, oracle, unfused) in [
+            (5.0, 3_945_007.0, 5.003_945_007, 5.003_945_007_000_000_4),
+            (
+                -1.0,
+                999_999_999.0,
+                -9.999_999_377_184_086e-10,
+                -9.999_999_717_180_685e-10,
+            ),
+        ] {
+            let expected = if fused { oracle } else { unfused };
+            assert_eq!(
+                st_mtime(seconds, nanoseconds).to_bits(),
+                f64::to_bits(expected),
+                "{seconds} {nanoseconds}"
+            );
+        }
+    }
 }

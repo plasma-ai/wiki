@@ -801,6 +801,7 @@ dependencies = [
  "anyhow",
  "clap",
  "insta",
+ "libc",
  "rayon",
  "serde_json",
  "signal-hook",

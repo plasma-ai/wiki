@@ -113,7 +113,6 @@ tests = [
     "wiki-core::it walk::not_utf8::a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does",
     "wiki-core::it name::not_utf8::a_name_a_link_leads_to_that_is_not_utf8",
     "wiki-cli::it read::a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss",
-    "wiki-cli::it read::a_name_a_link_leads_to_a_name_that_is_not_utf8_is_refused",
 ]
 
 [D5]
@@ -303,18 +302,83 @@ tests = [
 
 [D17]
 scope = """
-A `path_untrackable` notice whose pattern is not valid UTF-8 shows each byte \
-that does not decode as U+FFFD, where v1's `repr` of the pattern shows it as \
-a surrogate escape, `\\udcXX`. Only the user's own excludes file can hold \
-such a pattern for a path the walk indexes.\
+Under `lint --json`, a `path_untrackable` note whose path, ignore file or \
+pattern is not valid UTF-8 is written into the document with the escape \
+`\\udcXX` in place of each byte that does not decode, and the run exits as \
+its issues say. v1 holds a surrogate there: under a UTF-8 locale it cannot \
+encode it and fails with exit 2 and nothing on stdout, and under the C locale \
+it writes the byte itself. The note's line on stderr matches v1's.\
 """
 reason = """
-The notice catalog holds the pattern as UTF-8 text, which holds no \
-surrogate. Such a pattern draws a note on one machine alone, and the note \
-still names the path, the ignore file and the line.\
+The engine's text is UTF-8, which holds no surrogate, and the engine reads no \
+locale. Only the user's own excludes file, or an ignore file whose path is \
+not UTF-8, gives such a note for a path the walk indexes, and the escape \
+keeps the byte's value in a document every reader can decode.\
 """
 status = "proposed"
 check = "test"
 tests = [
-    "wiki-core::it update::a_pattern_that_is_not_utf8_is_noted_with_replacement_characters",
+    "wiki-cli::it lint::a_pattern_that_is_not_utf8_is_escaped_in_the_document",
 ]
+
+[D18]
+scope = """
+A relative folder of `PYTHONTZPATH` is left out of the search for zone \
+files, as in v1, but silently: v1's interpreter writes an \
+`InvalidTZPathWarning` on stderr as each run starts, help and `--version` \
+included, which names the folders it leaves out and the file and line of v1's \
+own source that imports `zoneinfo`.\
+"""
+reason = """
+The warning is the interpreter's, not wiki's, and its first line names where \
+v1 is installed, so no engine can print it. Both sides search the same \
+folders, so every zone reads the same.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-cli::it usage::a_relative_zone_folder_is_left_out_without_a_warning",
+]
+
+[D19]
+scope = """
+Under a locale whose `LC_CTYPE` is not UTF-8, v1 encodes stdout and stderr \
+in the locale's encoding, and exits 2 on a character it lacks; on Linux it \
+also decodes file names and arguments with it, so a non-ASCII name is \
+written into indexes and `name:` in a doubled encoding. \
+`PYTHONIOENCODING` changes the two streams alone. The engine reads and \
+writes UTF-8 whatever the locale says. Under `C`, `POSIX` or an empty locale \
+the two agree, since Python then uses UTF-8.\
+"""
+reason = """
+A wiki's files are UTF-8, so text in another encoding on a stream no longer \
+matches the file it came from, and a name decoded in another encoding is \
+written back into the wiki changed. The write half reaches `update` in \
+Phase 4.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-cli::it read::a_page_prints_as_utf8_under_any_locale",
+]
+
+[D20]
+scope = """
+Two more command lines where the two parsers read in another order, beside \
+D2's, each where an option that takes a value takes part: a help option \
+before an option that takes a value and lacks it, as the last argument, at \
+one level of the command line, prints the page where v1 prints the usage \
+error `Option '<option>' requires an argument.`; and an argument more than a \
+command takes, before its help option, among flags and options with their \
+values, one such option at least, is refused where v1 prints the help page. \
+Every other command line keeps v1's answer.\
+"""
+reason = """
+D2's order clause was ruled before a ported command had an option that \
+takes a value. v1's parser reads a whole command line before it acts on a \
+help option; the second engine's acts on each argument as it reaches it, \
+which matching would replace with a parser of its own.\
+"""
+status = "proposed"
+check = "classifier"
+tests = []

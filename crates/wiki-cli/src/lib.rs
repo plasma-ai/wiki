@@ -3,7 +3,9 @@
 //! The crate exports one function, [`main`], which the `wiki` binary
 //! calls.
 
-#![forbid(unsafe_code)]
+// The one unsafe item, under its own `#[expect]`, reads a signal's action
+// (`interrupt::ignored`).
+#![deny(unsafe_code)]
 
 use std::ffi::c_int;
 use std::io;
@@ -45,7 +47,7 @@ pub fn main() -> ExitCode {
         trace::append(path);
     }
     let interrupt = Interrupt::new();
-    let mut output = Output::new();
+    let mut output = Output::new(interrupt.flag());
     let timings = config.timings.as_ref().map(|_| Timings::default());
     let result = app::run(&mut output, &config, &interrupt, timings.as_ref());
     // The one flush after the command: a failed write keeps its bytes in the

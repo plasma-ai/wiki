@@ -67,6 +67,10 @@ _REFUSED_OPTION = re.compile(
     rb'\ANo such option: (?P<unknown>\S+)(?: \(Possible options: [^\n]*\))?\Z'
     rb"|\AOption '(?P<flag>[^'\n]+)' does not take a value\.\Z"
 )
+# the message of a usage error that names an option given no value
+_LACKING = re.compile(
+    rb"\AOption '(?P<option>[^'\n]+)' requires (?:an argument|[0-9]+ arguments)\.\Z",
+)
 # the first line of a command's help page as v1 prints it: the command, and
 # the metavar of each argument it takes
 _USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.*)')
@@ -76,6 +80,18 @@ _USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.
 _OPTIONS = b'\nOptions:\n'
 _FLAG_LINE = re.compile(rb'^  (?P<names>-\S*(?:(?:, | / )-\S*)*)(?:  |$)', re.MULTILINE)
 _FLAG_NAMES = re.compile(rb', | / ')
+# a section heading of a help page as v1 prints it, an entry under one (its
+# names, then a gap of two spaces or more before its text), an option's name
+# among an entry's names, and the marker v1 puts after an argument's text
+# that clap's layout says another way
+_SECTION = re.compile(rb'\A[A-Z][a-z]+:\Z')
+_ENTRY = re.compile(rb'\A  (?P<names>\S+(?: \S+)*)(?: {2,}(?P<text>.*))?\Z')
+_NAME = re.compile(rb'(?<![\w-])--?\w[\w-]*')
+_REQUIRED = b'[required]'
+# the section of v1's root page that lists commands a second engine may not
+# have, and typer's two completion options, which no second engine has
+_COMMANDS = b'Commands:'
+_COMPLETION = (b'--install-completion', b'--show-completion')
 # a refusal: one error line
 _REFUSAL = re.compile(rb'\AError: [^\n]+\n\Z')
 # the options of `match` that take a value
@@ -197,7 +213,8 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
     if command.aspects == {'stdout'}:
         asked = any(_asks(arg) for arg in command.args)
         shown = asked and (first.code == second.code == 0)
-        return shown and first.stdout.startswith(b'Usage: ') and bool(second.stdout)
+        page = first.stdout
+        return shown and page.startswith(b'Usage: ') and _keeps(page, second.stdout)
     if (command.aspects != {'stderr'}) or not (first.code == second.code == 2):
         return False
     if first.stdout or second.stdout:
@@ -210,7 +227,7 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
     # a run with no command prints the help page as its usage error
     if error is None:
         bare = command.args in ((), (_END,))
-        return bare and shown.startswith(b'Usage: ') and bool(said)
+        return bare and shown.startswith(b'Usage: ') and _keeps(shown, said)
     # leave the parser's own message to the second side's parser
     if not error['message'].startswith(_PARAMETER):
         return bool(said)
@@ -220,6 +237,56 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
         if line.strip() and not line.startswith(_FRAMING)
     ]
     return b''.join(lines) == _ERROR + error['message'] + b'\n'
+
+
+def _keeps(page: bytes, other: bytes) -> bool:
+    """Return whether the help page ``other`` keeps what v1's ``page`` says.
+
+    The layout is the parser's, but the page keeps v1's description, the
+    name of each option, and the text of each argument and option with its
+    ``[default: ...]`` marker: a page that leaves out an option, its text
+    or its default says less than v1's. Texts are compared without their
+    whitespace, since v1 wraps a hyphenated word at its hyphen. The
+    commands of the root page and typer's completion options are left out,
+    and so is the ``[required]`` marker, which clap's layout states by its
+    brackets.
+    """
+    if not other:
+        return False
+    # the description's paragraphs and each entry's text, each a list of
+    # lines, and the names of the options
+    texts: list[list[bytes]] = [[]]
+    names: list[bytes] = []
+    section, skipped = None, False
+    for line in page.splitlines()[1:]:
+        if _SECTION.match(line) is not None:
+            section, skipped = line, line == _COMMANDS
+            texts.append([])
+            continue
+        if not line.strip():
+            if section is None:
+                texts.append([])
+            continue
+        entry = _ENTRY.match(line) if section is not None else None
+        if entry is not None:
+            given = _NAME.findall(entry['names'])
+            completion = any(name in _COMPLETION for name in given)
+            skipped = (section == _COMMANDS) or completion
+            if skipped:
+                continue
+            names.extend(given)
+            texts.append([])
+            line = entry['text'] or b''
+        if not skipped:
+            texts[-1].append(line.replace(_REQUIRED, b''))
+    said = b''.join(other.split())
+    pieces = [b''.join(b''.join(text).split()) for text in texts]
+    if not all(piece in said for piece in pieces):
+        return False
+    return all(
+        re.search(rb'(?<![\w-])' + re.escape(name) + rb'(?![\w-])', other) is not None
+        for name in names
+    )
 
 
 def _reordered(command: Command) -> bool:
@@ -257,6 +324,37 @@ def _reordered(command: Command) -> bool:
     if args[:1] == [_END]:
         return _separated(args[1:], first.stdout)
     return _extra(head, first.stdout)
+
+
+def valued_order(command: Command, judge: Optional[Judge]) -> bool:
+    """Return whether the parsers read a valued option in another order (D20).
+
+    Two shapes part the two parsers where an option that takes a value
+    takes part, and the sides may differ there in the exit code and both
+    streams, and in nothing else:
+
+    - a help option before an option that takes a value and lacks it, as
+      the last argument, at one level of the command line: v1 exits 2 with
+      ``Option '<option>' requires an argument.``, and the other side
+      prints the page;
+    - an argument more than a command takes, before its help option, among
+      flags and valued options with their values, one at least: v1 prints
+      the help page, and the other side refuses the argument.
+    """
+    if command.aspects - {'stdout', 'stderr', 'exit'}:
+        return False
+    first, second = command.first.outcome, command.second.outcome
+    args = list(command.args)
+    head = args[: args.index(_END)] if _END in args else args
+    if (first.code, second.code) == (2, 0):
+        if first.stdout or second.stderr or not second.stdout:
+            return False
+        return _lacking(head, first.stderr)
+    if (first.code, second.code) != (0, 2):
+        return False
+    if first.stderr or second.stdout or not second.stderr:
+        return False
+    return _extra_valued(head, first.stdout)
 
 
 def refusal(command: Command, judge: Optional[Judge]) -> bool:
@@ -358,6 +456,7 @@ CLASSIFIERS: Mapping[str, Callable[[Command, Optional[Judge]], bool]] = {
     'D1': library_text,
     'D2': usage,
     'D3': refusal,
+    'D20': valued_order,
 }
 
 
@@ -548,13 +647,8 @@ def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
     if refused is None:
         return False
     option = (refused['unknown'] or refused['flag']).decode('utf-8', 'surrogateescape')
-    # the argument that spells the refused option: alone, with its value, or
-    # as a letter of a short cluster behind the `h` that asks for help
-    spelled = [
-        index
-        for index, arg in enumerate(head)
-        if (arg == option) or arg.startswith(f'{option}=') or _clustered(arg, option)
-    ]
+    # the argument that spells the refused option (`-2:` spells `-2`)
+    spelled = [index for index, arg in enumerate(head) if _spells(arg, option)]
     # the version is the root's option: no command stands before it
     asked = [
         index
@@ -597,6 +691,74 @@ def _extra(head: Sequence[str], page: bytes) -> bool:
     return len(given) > len(taken)
 
 
+def _lacking(head: Sequence[str], error: bytes) -> bool:
+    """Return whether a help option comes before the last argument, an option v1 gives no value.
+
+    Args:
+        head: The arguments before any ``--``.
+        error: v1's stderr, a usage error.
+
+    """
+    usage = _USAGE.match(error) or _UNFRAMED.match(error)
+    lacking = None if usage is None else _LACKING.match(usage['message'])
+    if (lacking is None) or (not head):
+        return False
+    if head[-1] != lacking['option'].decode('utf-8', 'surrogateescape'):
+        return False
+    asked = [index for index, arg in enumerate(head[:-1]) if _asks(arg)]
+    return bool(asked) and (_commanded(head[: asked[0]]) == _commanded(head[:-1]))
+
+
+def _extra_valued(head: Sequence[str], page: bytes) -> bool:
+    """Return whether a command is given more arguments than it takes before its help, beside a valued option.
+
+    As :func:`_extra`, but the arguments before the help option may hold
+    the options v1's help page ``page`` lists with a value, each with its
+    value in the next argument or after an ``=``, and hold one at least.
+    """
+    usage = _USAGE_LINE.match(page)
+    if (usage is None) or (not head):
+        return False
+    if usage['command'] != head[0].encode('utf-8', 'surrogateescape'):
+        return False
+    asked = [index for index, arg in enumerate(head) if _asks(arg)]
+    if not asked:
+        return False
+    flags = _flags(page)
+    valued = _options(page) - flags
+    given = []
+    seen = False
+    rest = iter(head[1 : asked[0]])
+    for arg in rest:
+        if arg in flags:
+            continue
+        if (arg in valued) or (arg.partition('=')[0] in valued):
+            seen = True
+            if arg in valued and next(rest, None) is None:
+                return False
+            continue
+        # a lone `-` is an argument, standing for a standard stream
+        if arg.startswith('-') and (arg != '-'):
+            return False
+        given.append(arg)
+    taken = usage['taken'].split()
+    if (not seen) or any(name.endswith(b'...') for name in taken):
+        return False
+    return len(given) > len(taken)
+
+
+def _options(page: bytes) -> frozenset[str]:
+    """Return the names of every option v1's help page ``page`` lists under its options."""
+    options = page.partition(_OPTIONS)[2]
+    names = [
+        name
+        for line in options.splitlines()
+        if (entry := _ENTRY.match(line)) is not None
+        for name in _NAME.findall(entry['names'])
+    ]
+    return frozenset(name.decode('utf-8', 'surrogateescape') for name in names)
+
+
 def _separated(rest: Sequence[str], shown: bytes) -> bool:
     """Return whether v1 printed a help page or the version behind a first ``--``.
 
@@ -623,6 +785,29 @@ def _asks(arg: str) -> bool:
         return True
     short = arg.startswith('-') and not arg.startswith(_END)
     return short and ('h' in arg)
+
+
+def _spells(arg: str, option: str) -> bool:
+    """Return whether ``arg`` spells the option ``option`` v1 refuses.
+
+    It does alone, with its value, as the first letter of a short argument
+    v1 names alone, or as a letter of a short cluster behind the ``h`` that
+    asks for help.
+    """
+    if (arg == option) or arg.startswith(f'{option}='):
+        return True
+    return _first_letter(arg, option) or _clustered(arg, option)
+
+
+def _first_letter(arg: str, option: str) -> bool:
+    """Return whether the short argument ``arg`` opens with the letter ``option``.
+
+    v1 names a short argument it refuses by its first letter, ``-<letter>``.
+    One that asks for help itself is a cluster, which :func:`_clustered`
+    reads.
+    """
+    short = (len(option) == 2) and (option != _END) and not arg.startswith(_END)
+    return short and arg.startswith(option) and not _asks(arg)
 
 
 def _clustered(arg: str, option: str) -> bool:

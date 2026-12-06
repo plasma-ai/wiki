@@ -7,6 +7,9 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::BufRead as _;
+use std::io::BufReader;
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
@@ -24,6 +27,13 @@ use crate::support::signal;
 
 /// How long a search is given to be under way before SIGINT.
 const PATIENCE: Duration = Duration::from_millis(300);
+
+/// The instant the signal tests pin the clock to.
+const FROZEN: &str = "2026-01-02T03:04:05Z";
+
+/// The line a run that pins the clock opens stderr with.
+const PINNED_CLOCK_NOTICE: &str =
+    "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
 
 /// The lines of the page SIGINT stops in the middle of.
 const MANY_LINES: usize = 4_000;
@@ -307,7 +317,8 @@ fn sigint_in_the_middle_of_a_long_line_exits_130() -> TestResult {
 
 /// Checks that SIGTERM in the middle of the search of one line, which the
 /// backtracking engine would take ages over, ends the run by the signal,
-/// with nothing printed.
+/// with nothing more printed. The run ends so with or without a handler; the
+/// test shows only that the signal arrived while the run watched for it.
 #[test]
 fn sigterm_in_the_middle_of_a_long_line_ends_the_run_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -320,21 +331,43 @@ fn sigterm_in_the_middle_of_a_long_line_ends_the_run_by_the_signal() -> TestResu
 
 /// Runs `match` with `pattern` over a wiki whose one page holds `page`,
 /// sends it the signal `name` once the search is under way, and returns
-/// what the run printed and how it ended, which is long before the search
-/// would end.
+/// what the run printed after its first line of stderr and how it ended,
+/// which is long before the search would end.
+///
+/// The run pins the clock, so it opens stderr with the line that says so,
+/// which it prints once it watches for signals: a binary built anew takes
+/// longer to start than any fixed wait on macOS. The search is then given
+/// [`PATIENCE`] to be under way.
 fn search_until(sandbox: &Sandbox, page: &str, pattern: &str, name: &str) -> TestResult<Output> {
     let path = wiki(sandbox, &[("long.md", page.as_bytes())])?
         .display()
         .to_string();
     let mut command = sandbox.command(&["match", pattern, "--path", &path]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let started = Instant::now();
-    let child = command.spawn()?;
+    command
+        .env("WIKI_FREEZE_TIME", FROZEN)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut stderr = BufReader::new(
+        child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no stderr"))?,
+    );
+    let mut first = String::new();
+    stderr.read_line(&mut first)?;
+    assert_eq!(first, PINNED_CLOCK_NOTICE);
+    let watched = Instant::now();
     thread::sleep(PATIENCE);
     signal::send(&child, name)?;
+    let mut rest = Vec::new();
+    stderr.read_to_end(&mut rest)?;
     let output = child.wait_with_output()?;
-    assert!(started.elapsed() < PATIENCE * 10, "{:?}", started.elapsed());
-    Ok(output)
+    assert!(watched.elapsed() < PATIENCE * 10, "{:?}", watched.elapsed());
+    Ok(Output {
+        stderr: rest,
+        ..output
+    })
 }
 
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an

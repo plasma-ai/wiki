@@ -679,9 +679,14 @@ fn the_run_refuses_before_its_checks() -> TestResult {
 /// file whose links reach it, a page or a folder's index, with the notes of
 /// the files before it, and that a run asked to stop ends before its
 /// checks, whole or scoped.
-#[test_case("notes/alpha.md", "notes/beta.md" ; "at a page")]
-#[test_case("_index.md", "notes/_index.md" ; "at an index")]
-fn a_failing_check_ends_the_run_with_the_notes_before_it(stale: &str, failing: &str) -> TestResult {
+#[test_case("notes/alpha.md", "notes/beta.md", 1 ; "at a page")]
+#[test_case("notes/alpha.md", "notes/beta.md", 4 ; "at a page on four threads")]
+#[test_case("_index.md", "notes/_index.md", 1 ; "at an index")]
+fn a_failing_check_ends_the_run_with_the_notes_before_it(
+    stale: &str,
+    failing: &str,
+    threads: usize,
+) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
     write_outside(
         &sandbox.top.join("guest/.wiki/settings.json"),
@@ -701,7 +706,10 @@ fn a_failing_check_ends_the_run_with_the_notes_before_it(stale: &str, failing: &
     );
     sandbox.write(stale, texts.0 + "\nSee [[nowhere]].\n")?;
     sandbox.write(failing, texts.1 + "\nSee [[../guest/page]].\n")?;
-    let run = sandbox.lint();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    let run = pool.install(|| sandbox.lint());
     assert!(
         matches!(run.result, Err(LintError::Links(_))),
         "{:?}",
@@ -767,6 +775,53 @@ fn a_fence_the_plan_asked_is_noted_once() -> TestResult {
         ]
     );
     assert_eq!(kinds(&run.notices), ["git_fence_unavailable"]);
+    Ok(())
+}
+
+/// Checks that a guest wiki's fence that git cannot draw is noted once, at
+/// the first file in v1's order whose link asks it, on one thread and on
+/// four, though a later file asks it too, after a note of its own.
+#[test_case(1 ; "one thread")]
+#[test_case(4 ; "four threads")]
+fn a_guest_fence_git_cannot_draw_is_noted_at_the_first_file_that_asks_it(
+    threads: usize,
+) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
+    write_outside(&sandbox.top.join("guest/.wiki/settings.json"), "{}\n")?;
+    write_outside(&sandbox.top.join("guest/_index.md"), "")?;
+    write_outside(&sandbox.top.join("guest/guides/_index.md"), "")?;
+    sandbox.write(
+        ".wiki/settings.json",
+        "{\"links\": {\"external\": [\"../guest\"]}}\n",
+    )?;
+    sandbox.git(&["init", "-q"])?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test edits the files of the tree it builds"
+    )]
+    let texts = (
+        fs::read_to_string(sandbox.path("notes/alpha.md"))?,
+        fs::read_to_string(sandbox.path("notes/beta.md"))?,
+    );
+    sandbox.write("notes/alpha.md", texts.0 + "\nSee [[../guest/guides]].\n")?;
+    sandbox.write(
+        "notes/beta.md",
+        texts.1 + "\nSee [[nowhere]] then [[../guest/guides]].\n",
+    )?;
+    let missing = Git::new(vars(&sandbox.home, OsString::from("/nonexistent")));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    let run = pool.install(|| sandbox.lint_with("", &missing, Context::new(&RUNNING)));
+    run.result?;
+    assert_eq!(
+        kinds(&run.notices),
+        [
+            "git_fence_unavailable",
+            "git_fence_unavailable",
+            "link_stale"
+        ]
+    );
     Ok(())
 }
 

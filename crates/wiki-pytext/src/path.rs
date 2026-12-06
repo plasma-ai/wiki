@@ -230,6 +230,35 @@ pub fn py_display(path: &Path) -> String {
     text
 }
 
+/// Returns the code points of the `str` that [`py_display`] writes as
+/// `text`: each escape `\udcXX` it writes for a surrogate of
+/// `surrogateescape` is that surrogate again.
+///
+/// `text` that held such an escape of its own reads as the surrogate too:
+/// the display keeps no trace of which it was.
+pub fn py_display_points(text: &str) -> Vec<u32> {
+    let mut points = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let escaped = rest
+            .strip_prefix(r"\udc")
+            .and_then(|after| after.get(..2))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .filter(|&byte| byte >= 0x80);
+        match escaped {
+            Some(byte) => {
+                points.push(0xDC00 + u32::from(byte));
+                rest = &rest[r"\udcXX".len()..];
+            }
+            None => {
+                points.push(u32::from(c));
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    points
+}
+
 /// Returns the text Python's `repr` writes for the `str` of `path`, in which
 /// a byte that is no UTF-8 is the surrogate `os.fsdecode` reads it as.
 pub fn py_repr(path: &Path) -> String {

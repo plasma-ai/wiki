@@ -95,6 +95,41 @@ _CLUSTERED = (
 )
 _BARE = b"Usage: wiki _merge [OPTIONS] BASE\n\nError: Missing argument 'BASE'.\n"
 _UNEXPECTED = b"error: unexpected argument 'extra' found\n"
+# v1's usage errors of an option given no value and of a short argument it
+# names by its first letter, and the help page of `read` with an option that
+# takes a value
+_LACKS = b"Error: Option '--lines' requires an argument.\n"
+_FIELD_LACKS = b"Error: Option '--field' requires an argument.\n"
+_FIRST_LETTER = (
+    b"Usage: wiki read [OPTIONS] {name}\nTry 'wiki read --help' for help.\n\n"
+    b'Error: No such option: -2\n'
+)
+_READ_PAGE = (
+    b'Usage: wiki read [OPTIONS] {name}\n\n  Read.\n\nOptions:\n'
+    b'  --path <str>  Root.\n  -h, --help    Help.\n'
+)
+# a help page of `map` as v1 prints it, with a default, and one in the other
+# parser's layout; and the root page with a completion option and the commands
+_DEFAULTED = (
+    b'Usage: wiki map [OPTIONS] [name]\n\n  Print a tree.\n\nArguments:\n'
+    b'  name <str>  Restrict scope.  [required]\n\nOptions:\n'
+    b'  --desc / --no-desc  Show descriptions from parent index.  [default:\n'
+    b'                      desc]\n  -h, --help          Show help.\n'
+)
+_LAID_OUT = (
+    b'Print a tree.\n\nUsage: wiki map [OPTIONS] <NAME>\n\nArguments:\n'
+    b'  <NAME>\n          Restrict scope.\n\nOptions:\n      --desc\n'
+    b'          Show descriptions from parent index.  [default: desc]\n\n'
+    b'      --no-desc\n          Show descriptions from parent index.\n\n'
+    b'  -h, --help\n          Show help.\n'
+)
+_COMPLETED = (
+    b'Usage: wiki [OPTIONS] COMMAND [ARGS]...\n\n  Wiki.\n\nOptions:\n'
+    b'  --version             Show the version.\n'
+    b'  --install-completion  Install completion for\n'
+    b'                        the shell.\n'
+    b'  -h, --help            Show help.\n\nCommands:\n  map  Print a tree.\n'
+)
 # a settings file whose `timestamp.timezone` is outside the supported set
 _ZONE = b'{"timestamp": {"timezone": "Parity/Other"}}'
 # a pattern `re` rejects past a name it holds, and v1's hint and error for
@@ -681,6 +716,43 @@ def _record(
         ),
         (('lint', '--help'), None, (b'Usage: a\n', b'', 0), (b'', b'', 0), (), None),
         (('lint', '-h'), None, (b'Usage: a\n', b'', 0), (b'b\n', b'', 0), (), 'D2'),
+        (('map', '--help'), None, (_DEFAULTED, b'', 0), (_LAID_OUT, b'', 0), (), 'D2'),
+        (
+            ('map', '--help'),
+            None,
+            (_DEFAULTED, b'', 0),
+            (_LAID_OUT.replace(b'  [default: desc]', b''), b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('map', '--help'),
+            None,
+            (_DEFAULTED, b'', 0),
+            (_LAID_OUT.replace(b'--no-desc', b'--none'), b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('map', '--help'),
+            None,
+            (_DEFAULTED, b'', 0),
+            (_LAID_OUT.replace(b'Restrict scope.', b'Scope.'), b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('--help',),
+            None,
+            (_COMPLETED, b'', 0),
+            (
+                b'Wiki.\n\nOptions:\n  --version\n    Show the version.\n  -h, --help\n    Show help.\n',
+                b'',
+                0,
+            ),
+            (),
+            'D2',
+        ),
         # D2: the help page as the usage error of a run with no command
         ((), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), 'D2'),
         (('--',), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), 'D2'),
@@ -789,6 +861,89 @@ def _record(
             (b'', _UNKNOWN, 2),
             (b'page\n', b'', 0),
             ('tree/page.md',),
+            None,
+        ),
+        # D2: the first letter of a short argument v1 refuses, behind help
+        (
+            ('read', '--help', '-2:'),
+            None,
+            (b'', _FIRST_LETTER, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('read', '-2:', '--help'),
+            None,
+            (b'', _FIRST_LETTER, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        # D20: a help option before an option that lacks its value
+        (
+            ('read', '--help', '--lines'),
+            None,
+            (b'', _LACKS, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D20',
+        ),
+        (
+            ('match', '-h', '--field'),
+            None,
+            (b'', _FIELD_LACKS, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D20',
+        ),
+        (
+            ('read', '--lines', '--help'),
+            None,
+            (b'', _LACKS, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('read', '--help', '--lines'),
+            None,
+            (b'', _LACKS, 2),
+            (b'page\n', b'x\n', 0),
+            (),
+            None,
+        ),
+        # D20: an argument too many beside a valued option, before help
+        (
+            ('read', 'p', 'extra', '--path', 'x', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D20',
+        ),
+        (
+            ('read', 'p', 'extra', '--path=x', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D20',
+        ),
+        (
+            ('read', 'p', '--path', 'x', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('read', 'p', 'extra', '--path', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
             None,
         ),
         # D2: the parser's order, an argument too many first
@@ -966,6 +1121,11 @@ def _record(
         'page that is no help',
         'help with no page',
         'short help page',
+        'help page with its default',
+        'help page without its default',
+        'help page without an option',
+        'help page without an argument text',
+        'root page without its completion options and commands',
         'empty command line',
         'lone separator',
         'help page as the error of a command',
@@ -983,6 +1143,16 @@ def _record(
         'help with a line on stderr',
         'option behind a separator',
         'help that wrote',
+        'help before the first letter v1 refuses',
+        'first letter v1 refuses before help',
+        'help before an option that lacks its value',
+        'short help before an option that lacks its value',
+        'option that lacks its value before help',
+        'help before a lacking option with a line on stderr',
+        'argument too many beside a valued option',
+        'argument too many beside a valued option with an equals sign',
+        'valued option and no argument too many',
+        'valued option whose value is the help option',
         'argument too many before help',
         'argument past the optional one',
         'argument the command takes',

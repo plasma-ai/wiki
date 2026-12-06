@@ -41,10 +41,10 @@ about wikis, and each of the three others depends only on crates listed before
 it, so no crate depends on `wiki-cli`.
 
 - `wiki-yaml` reads YAML as libyaml 0.2.5 does, the parser under v1's
-  frontmatter loader. It is the one crate that may hold `unsafe`, and it keeps
-  the translation of libyaml it wraps beside it, in
-  `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its own that is no
-  member of the workspace.
+  frontmatter loader. It is the crate that holds `unsafe` (`wiki-cli` holds one
+  read of a signal's action besides), and it keeps the translation of libyaml it
+  wraps beside it, in `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its
+  own that is no member of the workspace.
 - `wiki-pytext` is Python's text behavior as the oracle's interpreter has it:
   the character tables, the rules of `str` and `re`, `repr`, the messages of the
   UTF-8 codec and of an `OSError`, JSON and float text, `difflib`, paths and
@@ -565,12 +565,12 @@ which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
 of wiki's own are files of `tests/it/support/`; `wiki-core`'s
 `tests/it/support.rs`, which takes `ran`, the helper of its property tests; and
 the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
-`[workspace.dependencies]`, which take `signal-hook` and `rayon` and leave out
-`anstream`, `anstyle` and `clap_complete`, since only the seed files it leaves
-out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table, which
-names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and the
-re-exports of the engine's modules. `cruft update` and `cruft diff` render the
-template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
+`[workspace.dependencies]`, which take `signal-hook`, `libc` and `rayon` and
+leave out `anstream`, `anstyle` and `clap_complete`, since only the seed files
+it leaves out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table,
+which names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and
+the re-exports of the engine's modules. `cruft update` and `cruft diff` render
+the template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
 `cruft check` does not.
 
 `crates/wiki-cli/build.rs` records the commit of the checkout as the build id.
@@ -848,17 +848,28 @@ full-text table, so a binary whose C code does not work leaves none.
   line of narration, before each notice and once after the command: the streams
   keep v1's order, and a failing stdout stops a command before its next step, as
   v1 flushes each line. The line that reports how the run ended is written
-  without a second flush, since a failed write keeps its bytes in the buffer.
-  Nothing is stripped from either stream: v1 writes with color on. A command
-  that narrates each thing it does as it does it hands the engine a callback
-  that writes the line (`skill::install`). A failure prints `Error: <message>`,
-  with v1's message and the message of each cause after it, and exits 2; a
-  closed stdout or stderr in a command ends the run with exit 0, and help, the
-  version or the line of a failure that meets a failed write exits 1, as in v1.
-  A command watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`):
-  the first sets a flag that `wiki_core::Context` carries into the engine, which
-  returns `Interrupted` at its next check, and a second ends the process at
-  once. The error of an operation that checks the context has an
+  without a second flush, since a failed write keeps its bytes in the buffer. A
+  line and its newline go in one write, as v1 writes them. Each stream is
+  written by a thread of its own, one write at a time: a write to a full pipe
+  restarts after a signal's handler, so the run waits for each write's outcome
+  and checks the signal's flag as it waits, and once the flag is set it leaves a
+  write that has not ended within a grace of 250 ms (`app/output.rs`). A signal
+  thus ends a run whose reader has stalled, as it ends v1's, and the last flush
+  after a signal still writes what a pipe with room takes. Nothing is stripped
+  from either stream: v1 writes with color on. Test data may hold raw escape
+  bytes where the test is about them, as the stream tests' `SEQUENCES` and
+  `wiki-format`'s fuzz alphabet do: the org's rule against escape sequences in
+  source is about what the binary writes. A command that narrates each thing it
+  does as it does it hands the engine a callback that writes the line
+  (`skill::install`). A failure prints `Error: <message>`, with v1's message and
+  the message of each cause after it, and exits 2; a closed stdout or stderr in
+  a command ends the run with exit 0, and help, the version or the line of a
+  failure that meets a failed write exits 1, as in v1. A command watches for
+  SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but one the
+  process inherited as ignored, which stays ignored as in v1: the first sets a
+  flag that `wiki_core::Context` carries into the engine, which returns
+  `Interrupted` at its next check, and a second ends the process at once. The
+  error of an operation that checks the context has an
   `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
   error that has one, its conversion from that error is written by hand and
   lifts the interrupt to its own variant, and `CommandError`'s conversion from
@@ -965,15 +976,20 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`.** The template's lint table forbids `unsafe_code`,
-  and a crate cannot relax `forbid`, so the root manifest lowers it to `deny`:
-  `wiki-yaml` wraps libyaml's translation, whose interface is C's. Every crate
-  root of the four other crates declares `#![forbid(unsafe_code)]` (each
-  library, the binary, each test binary and each build script), and so do the
-  test binary of `wiki-yaml` and both fuzz targets, so none of them can take an
-  exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item, each under
-  `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block holds one
-  operation under a `// SAFETY:` comment.
+- **One crate holds `unsafe`, and one function besides.** The template's lint
+  table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
+  manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
+  interface is C's. Every crate root of the three other engine crates declares
+  `#![forbid(unsafe_code)]` (each library, each test binary and each build
+  script), and so do the binary, the test binary and the build script of
+  `wiki-cli`, the test binary of `wiki-yaml` and both fuzz targets, so none of
+  them can take an exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe
+  item, each under `#[expect(unsafe_code, reason = "...")]`, and each `unsafe`
+  block holds one operation under a `// SAFETY:` comment. The library of
+  `wiki-cli` declares `#![deny(unsafe_code)]` for one function in the same form,
+  `interrupt::ignored`: it reads the action a signal holds through `libc`'s
+  `sigaction`, since no crate of the lock file reads it safely, so a signal the
+  process inherited as ignored stays ignored, as v1 leaves it.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does
@@ -1460,15 +1476,15 @@ full-text table, so a binary whose C code does not work leaves none.
   once a run, and v1 notices one git cannot draw where a question first asks it,
   while workers ask in any order: a `link::SharedFence` is drawn by the first
   question that needs it, under its lock, and a check returns what it noticed as
-  a `link::Noticed`, which keeps every question that asked such a fence; the
-  pass calls `CheckedLinks::place` in v1's order of files, with one set of
-  placed fences for the run, which puts `git_fence_unavailable` at the first. A
-  fence is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or
-  a guest by the folder it was judged at, so two folders that lead to one root
+  a `link::Noticed`, which keeps every question that asked such a fence;
+  `lint::pass` places each file's `Findings`' `Noticed` in v1's order of files,
+  with one set of placed fences for the run, which puts `git_fence_unavailable`
+  at the first, and `CheckedLinks::place` places the check of one file. A fence
+  is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or a
+  guest by the folder it was judged at, so two folders that lead to one root
   notice twice. A guest whose settings fail is judged again by each question
   that needs it, since v1 keeps no failed verdict, so every file that needs it
-  fails, and the pass ends the run at the first failed file in the list's order.
-  `lint::lint_links` is that pass for the link checks of a list of files.
+  fails, and the pass ends the run at the first failed file in v1's order.
 - **`lint` runs v1's steps, and its checks in the stages of the plan.**
   `wiki_core::lint::lint` checks the settings, says their warnings and refuses a
   link folder an alias leads into the wiki; resolves the scope and makes the

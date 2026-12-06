@@ -687,6 +687,27 @@ fn a_slow_git_stops_at_the_interrupt(command: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that a walk that fails, here at a wiki of its own below the scope,
+/// gives up `git status`, which v1 never starts on that path: the run ends
+/// with the refusal long before git would end.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_failed_walk_gives_up_git_status() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::create_dir_all(sandbox.path("notes/inner/.wiki"))?;
+    fs::write(sandbox.path("notes/inner/.wiki/settings.json"), "{}\n")?;
+    sandbox.commit()?;
+    let slow = sandbox.stand_in("status", "exec sleep 60")?;
+    let started = Instant::now();
+    let result = sandbox.check_with(&slow, Context::new(&RUNNING)).result;
+    assert!(matches!(result, Err(UpdateError::Nested(_))), "{result:?}");
+    assert!(started.elapsed() < DEADLINE, "{:?}", started.elapsed());
+    Ok(())
+}
+
 /// Checks that a file the user's own excludes file ignores is noted where a
 /// check walks it, and that a tracked file the same pattern ignores is not,
 /// as git would commit it.
@@ -775,14 +796,14 @@ fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
 }
 
 /// Checks that a pattern of the user's own excludes file that is not UTF-8
-/// is noted with U+FFFD for each byte that does not decode, where v1 notes a
-/// surrogate escape (D17).
+/// is noted as v1 notes it, with the surrogate escape of each byte that does
+/// not decode, in the pattern and in its `repr` in the note's line.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds"
 )]
-fn a_pattern_that_is_not_utf8_is_noted_with_replacement_characters() -> TestResult {
+fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
     sandbox.commit()?;
     fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
@@ -792,14 +813,19 @@ fn a_pattern_that_is_not_utf8_is_noted_with_replacement_characters() -> TestResu
 
     let Run { result, notices } = sandbox.check();
     result?;
-    assert_eq!(
-        notices.first(),
-        Some(&Notice::PathUntrackable {
-            path: "notes/secret.md".to_owned(),
-            source: excludes.display().to_string(),
-            line: 1,
-            pattern: "secret[.\u{fffd}]md".to_owned(),
-        })
+    let notice = Notice::PathUntrackable {
+        path: "notes/secret.md".to_owned(),
+        source: excludes.display().to_string(),
+        line: 1,
+        pattern: r"secret[.\udcff]md".to_owned(),
+    };
+    assert_eq!(notices.first(), Some(&notice));
+    assert!(
+        notice
+            .description()
+            .contains(&format!(r"{}:1 'secret[.\udcff]md')", excludes.display())),
+        "{}",
+        notice.description()
     );
     Ok(())
 }

@@ -13,9 +13,9 @@
 //! The files of a run are checked on several threads, each by itself: a
 //! check reads no other file's text, and asks the file system, the wiki's
 //! fence and the guest wikis of `links.external`, which the run shares. A
-//! check returns what it noticed as a [`Noticed`], which the pass places in
-//! the run's order of files ([`CheckedLinks::place`]), so a fence's notice
-//! lands where v1 emits it.
+//! check returns what it noticed as a [`Noticed`], which the run's pass
+//! places in its order of files (`lint::pass`), so a fence's notice lands
+//! where v1 emits it; [`CheckedLinks::place`] places the check of one file.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -29,7 +29,6 @@ use wiki_pytext::repr;
 use wiki_pytext::text;
 
 use crate::context::Context;
-use crate::context::Interrupted;
 use crate::link;
 use crate::link::FenceOwner;
 use crate::link::LinkWikiError;
@@ -41,10 +40,10 @@ use crate::lint::Issue;
 use crate::lint::IssueKind;
 use crate::name;
 use crate::notice::Notice;
-use crate::parallel;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::SETTINGS;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
 use crate::walk::WalkError;
@@ -56,9 +55,6 @@ pub static WIKILINK: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"\[\[([^\]|]+)(?:\|([^\]]*))?", Flags::default())
         .expect("the gateway should compile the pattern of a wikilink")
 });
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The index of a folder as a link names it, by its stem.
 const INDEX_STEM: &str = "_index";
@@ -484,53 +480,6 @@ impl CheckedLinks {
             result: self.result,
             notices: self.noticed.place(placed),
         }
-    }
-}
-
-/// Checks the wikilinks of each file of `files`, its path and its prose, as
-/// [`LinkCheck::lint_stale_links`] does, in parallel through the engine's
-/// map, and returns the issues and the notices in the order of `files`, as
-/// v1 checks one file after another.
-///
-/// The run ends at the first file in that order whose check fails, and
-/// keeps the notices of the files before it and those the file emitted
-/// before it failed.
-pub fn lint_links(
-    check: &LinkCheck<'_>,
-    files: &[(RelativePath, &str)],
-    context: Context<'_>,
-) -> Run<Vec<Issue>, LinkWikiError> {
-    let checked = parallel::map(files, context, |(path, content)| {
-        Ok::<_, Interrupted>(check.lint_stale_links(path, content, context))
-    });
-    let checked = match checked {
-        Ok(checked) => checked,
-        Err(interrupted) => {
-            return Run {
-                result: Err(interrupted.into()),
-                notices: Vec::new(),
-            };
-        }
-    };
-    let mut placed = HashSet::new();
-    let mut issues = Vec::new();
-    let mut notices = Vec::new();
-    for file in checked {
-        let run = file.place(&mut placed);
-        notices.extend(run.notices);
-        match run.result {
-            Ok(found) => issues.extend(found),
-            Err(error) => {
-                return Run {
-                    result: Err(error),
-                    notices,
-                };
-            }
-        }
-    }
-    Run {
-        result: Ok(issues),
-        notices,
     }
 }
 

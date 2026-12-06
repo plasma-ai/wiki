@@ -20,9 +20,14 @@
 //! large wiki, so it starts beside the walk on a thread of its own. Its
 //! answer, or its failure, is held until the check of a file edited since
 //! its stamp reads it, where v1 runs it, so the failure a run reports is
-//! v1's.
+//! v1's. A walk that fails gives the read up and kills git at once, since
+//! v1 never starts it then. A refusal of a conflict marker and a failure of
+//! the plan still wait for it, since the plan reads its answer first; v1
+//! never starts it on those paths either.
 
 use std::panic;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::thread;
 
 use crate::clock;
@@ -201,10 +206,16 @@ fn checked(
     name::refuse_enclosing_wiki(&root, &scope)?;
     sweep::refuse_legacy_layout(&root)?;
     sweep::refuse_lost_settings(git, &root, context)?;
-    // Read the files that differ from HEAD beside the walk.
+    // Read the files that differ from HEAD beside the walk, and give the
+    // read up where the walk fails, as v1 never starts it on that path.
+    let abandoned = AtomicBool::new(false);
     let (walked, status) = thread::scope(|threads| {
-        let status = threads.spawn(|| edited::status(git, &root, &scope, context));
+        let status =
+            threads.spawn(|| edited::status(git, &root, &scope, context.with_abandon(&abandoned)));
         let walked = walk(listing, &scope, context, notices);
+        if walked.is_err() {
+            abandoned.store(true, Ordering::Release);
+        }
         let status = status
             .join()
             .unwrap_or_else(|payload| panic::resume_unwind(payload));

@@ -25,14 +25,15 @@ use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::timing::Stage;
+use crate::walk::INDEX;
 
 /// The variables a caller sets to restrict git around the wiki, a discovery
 /// ceiling and a lock-free read, which pass the scrub of git's variables.
 const RESTRICTING: [&str; 2] = ["GIT_CEILING_DIRECTORIES", "GIT_OPTIONAL_LOCKS"];
 
-/// The index of a wiki's root, which a fence probe asks about beside the
-/// root.
-const INDEX: &[u8] = b"_index.md";
+/// The search path Python's `subprocess` reads where the child's
+/// environment has no `PATH` (`os.defpath`).
+const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 
 /// The arguments of the fence's probe: a lock-free read of the patterns
 /// alone, with the user's own excludes file left out, of NUL-separated
@@ -109,11 +110,49 @@ impl Git {
             || child::run("git", &argv, &self.env, input, context),
         );
         match ran {
-            Err(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(None)
+            Err(RunChildError::Spawn { program, error })
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                match self.search_error() {
+                    None => Ok(None),
+                    Some(error) => Err(RunChildError::Spawn { program, error }),
+                }
             }
             ran => ran.map(Some),
         }
+    }
+
+    /// Returns the failure Python's search of the `PATH` ends with where
+    /// git is on no entry of it, or `None` where that failure is a missing
+    /// file, as std's search reports.
+    ///
+    /// Python tries each entry of the child's `PATH`, or of `/bin:/usr/bin`
+    /// where it has none, and reports the first failure that is neither a
+    /// missing file nor a part of the path that is no folder, or else the
+    /// failure of the last entry. libc reports a missing file for both, so
+    /// a last entry that leads through a file would read as a missing git
+    /// where v1 fails the command. Since libc found no git it can run, the
+    /// failure of each entry is the one its file's metadata gives.
+    fn search_error(&self) -> Option<io::Error> {
+        let entries = self
+            .env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map_or(DEFAULT_PATH, |(_, value)| value.as_bytes());
+        let mut last = None;
+        for entry in entries.split(|&byte| byte == b':') {
+            let Err(error) = Path::new(OsStr::from_bytes(entry)).join("git").metadata() else {
+                continue;
+            };
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) {
+                return Some(error);
+            }
+            last = Some(error);
+        }
+        last.filter(|error| error.kind() != io::ErrorKind::NotFound)
     }
 
     /// Runs a git command that reads, in the folder `cwd`, and returns what
@@ -174,7 +213,9 @@ impl IgnoreProbe {
     /// take paths back.
     pub fn ignores_wiki(&self) -> bool {
         match self {
-            Self::Matched(matched) => matched.contains(b".".as_slice()) && matched.contains(INDEX),
+            Self::Matched(matched) => {
+                matched.contains(b".".as_slice()) && matched.contains(INDEX.as_bytes())
+            }
             Self::NoRepository | Self::Unavailable => false,
         }
     }
@@ -270,7 +311,7 @@ pub fn gitignore_matches<C: AsRef<[u8]>>(
 ) -> Result<IgnoreProbe, RunChildError> {
     let mut payload = Vec::new();
     push_candidate(&mut payload, b".");
-    push_candidate(&mut payload, INDEX);
+    push_candidate(&mut payload, INDEX.as_bytes());
     for path in listing {
         push_candidate(&mut payload, path.as_ref());
     }
@@ -299,8 +340,8 @@ pub fn probe_gitignore_fence(
 ) -> Result<FolderFence, RunChildError> {
     let mut index = relative.to_vec();
     index.push(b'/');
-    index.extend_from_slice(INDEX);
-    let probed: [&[u8]; 3] = [b".", INDEX, &index];
+    index.extend_from_slice(INDEX.as_bytes());
+    let probed: [&[u8]; 3] = [b".", INDEX.as_bytes(), &index];
     let probe = check_ignore(git, root, probed, context)?;
     Ok(FolderFence {
         fenced: probe.fences(&index),

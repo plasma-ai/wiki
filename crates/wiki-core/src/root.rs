@@ -20,6 +20,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
+use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::RealpathError;
 
@@ -29,12 +30,8 @@ use crate::notice::Notice;
 use crate::path_error::os_error_text;
 use crate::run::Run;
 use crate::settings::SETTINGS;
-
-/// The control folder that declares a wiki's root.
-const WIKI_DIR: &str = ".wiki";
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
+use crate::settings::WIKI_DIR;
+use crate::walk::INDEX;
 
 /// The folder a project's wiki is looked for in, below the working folder.
 const DEFAULT_WIKI_NAME: &str = "wiki";
@@ -603,9 +600,13 @@ fn island_wiki_root(
         let mut names = list(&folder).map_err(|error| ResolveWikiError::ListFolder {
             text: format!("{}: {}", os_error_text(&error), path::py_repr(&folder)),
         })?;
-        // NOTE: The bytes sort as Python sorts the names only where each is
-        // UTF-8: Python sorts a byte that does not decode as its surrogate.
-        names.sort();
+        // NOTE: Python sorts the names by their code points, a byte that
+        // does not decode as its surrogate, so the name's code points are the
+        // key, never its bytes.
+        names.sort_by(|left, right| {
+            codec::decode_surrogateescape(left.as_bytes())
+                .cmp(codec::decode_surrogateescape(right.as_bytes()))
+        });
         for name in names {
             let child = folder.join(&name);
             if name.as_bytes().starts_with(b".") || is_link(&child) || !child.is_dir() {

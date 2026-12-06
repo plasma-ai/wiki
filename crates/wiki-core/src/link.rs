@@ -58,15 +58,11 @@ use crate::settings::LinkFolder;
 use crate::settings::LinkReason;
 use crate::settings::SETTINGS;
 use crate::settings::Settings;
+use crate::settings::WIKI_DIR;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
 use crate::walk::WalkError;
-
-/// The control folder that declares a wiki's root.
-const WIKI_DIR: &str = ".wiki";
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The suffix of a page.
 const PAGE_SUFFIX: &str = ".md";

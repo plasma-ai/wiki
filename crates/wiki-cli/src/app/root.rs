@@ -69,6 +69,7 @@ pub(crate) fn resolve(
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
@@ -102,7 +103,7 @@ mod tests {
         fs::create_dir(&wiki)?;
         fs::write(wiki.join("_index.md"), "x\n")?;
         let config = config(&top);
-        let mut output = Output::new();
+        let mut output = Output::new(Arc::default());
         let running = AtomicBool::new(false);
         let context = Context::new(&running);
 
@@ -139,7 +140,7 @@ mod tests {
         let folder = TempDir::new()?;
         let top = folder.path().canonicalize()?;
         let config = config(&top);
-        let mut output = Output::new();
+        let mut output = Output::new(Arc::default());
         let stopped = AtomicBool::new(true);
 
         let resolved = resolve(

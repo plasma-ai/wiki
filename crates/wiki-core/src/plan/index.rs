@@ -72,11 +72,9 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::Settings;
 use crate::walk::Folder;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::Tree;
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The suffix of a page.
 const PAGE_SUFFIX: &str = ".md";

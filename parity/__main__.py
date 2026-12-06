@@ -1402,6 +1402,7 @@ def _argv(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         work=work / 'runs',
         versions=versions,
         second=bool(engines),
+        refuses=bool(engines) and (options.engine not in oracle.load().builds),
     )
     document = {
         **header,

@@ -1,7 +1,6 @@
 //! Tests for SIGINT and SIGTERM, sent to a probe that waits for its next
 //! request.
 
-use std::io;
 use std::io::BufRead as _;
 use std::io::BufReader;
 use std::io::Read as _;
@@ -10,6 +9,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::ChildStdout;
+use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::thread;
@@ -65,37 +65,6 @@ fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
     Ok(())
 }
 
-/// Checks that SIGINT still prints `Interrupted.` and exits 130, as v1 does,
-/// when the reader closes stdout while an answer waits to be written to it.
-#[test]
-fn sigint_exits_130_after_stdout_closes_on_a_held_answer() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let Probe {
-        mut child,
-        mut stdin,
-        stdout,
-    } = Probe::start(&sandbox)?;
-    // Nothing reads the answers, so they fill the pipe, and the probe then
-    // waits on the write of one; the requests fail once the run has ended.
-    let writer = thread::spawn(move || -> io::Result<()> {
-        for _ in 0..100_000 {
-            stdin.write_all(REQUEST.as_bytes())?;
-        }
-        Ok(())
-    });
-    thread::sleep(PATIENCE);
-    signal::send(&child, "INT")?;
-    thread::sleep(PATIENCE);
-    anyhow::ensure!(child.try_wait()?.is_none(), "the run ended");
-    drop(stdout);
-    let output = child.wait_with_output()?;
-    assert!(writer.join().is_ok_and(|written| written.is_err()));
-    let stderr = String::from_utf8(output.stderr)?;
-    assert_eq!(output.status.code(), Some(130), "{stderr}");
-    assert_eq!(stderr, "Interrupted.\n");
-    Ok(())
-}
-
 /// Checks that SIGINT whose `Interrupted.` meets a closed stderr ends the
 /// run with exit 1, as v1's parser ends a run whose write meets a closed
 /// pipe outside the command body.
@@ -134,6 +103,29 @@ fn a_second_signal_ends_the_run_at_once() -> TestResult {
     Ok(())
 }
 
+/// Checks that SIGINT or SIGTERM the run inherited as ignored stays
+/// ignored, as v1 leaves it: the run answers its next request and ends as it
+/// would have.
+#[test]
+fn a_signal_inherited_as_ignored_is_ignored() -> TestResult {
+    for name in ["INT", "TERM"] {
+        let sandbox = Sandbox::new()?;
+        // A shell starts a background job with SIGINT ignored the same way.
+        let ignoring = sandbox.shell(&format!("trap '' {name}; exec \"$0\" _probe"));
+        let mut probe = Probe::spawn(ignoring)?;
+        signal::send(&probe.child, name)?;
+        probe.assert_running()?;
+        probe.stdin.write_all(REQUEST.as_bytes())?;
+        let mut line = String::new();
+        probe.stdout.read_line(&mut line)?;
+        assert_eq!(line, ANSWER, "{name}");
+        let (status, stdout, stderr) = probe.finish()?;
+        assert_eq!(status.code(), Some(0), "{name}: {stderr}");
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""), "{name}");
+    }
+    Ok(())
+}
+
 /// A probe that has answered one request and waits for the next, so it
 /// watches for signals.
 struct Probe {
@@ -145,7 +137,11 @@ struct Probe {
 impl Probe {
     /// Starts the probe and has it answer one request.
     fn start(sandbox: &Sandbox) -> TestResult<Self> {
-        let mut command = sandbox.command(&["_probe"]);
+        Self::spawn(sandbox.command(&["_probe"]))
+    }
+
+    /// Starts the probe `command` runs and has it answer one request.
+    fn spawn(mut command: Command) -> TestResult<Self> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

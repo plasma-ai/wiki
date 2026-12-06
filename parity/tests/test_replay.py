@@ -1717,7 +1717,9 @@ def test_registry_entry_excuses_nothing_between_two_builds_of_v1(
     """
     recording = _record(tmp_path, engine, cli=_CLI_HELP)
     (call,) = recording.calls
-    edits = [[list(call.argv), {'stdout': [r'(?s)\A.*\Z', 'Another layout.\n']}]]
+    # the usage line moved to the end: v1's page in another layout
+    moved = [r'(?s)\A(Usage: [^\n]*\n)(.*)\Z', r'\2\n\1']
+    edits = [[list(call.argv), {'stdout': moved}]]
     argv = (
         sys.executable,
         '-P',
