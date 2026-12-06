@@ -278,6 +278,39 @@ fn a_report_the_reader_closes_on_still_exits_1() -> TestResult {
     Ok(())
 }
 
+/// Checks that a note whose pattern is not UTF-8 is written into the
+/// `--json` document with the escape `\udcXX` of each byte that does not
+/// decode, and the run exits as its issues say, where v1 holds a surrogate
+/// that a UTF-8 locale cannot encode (D17).
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_pattern_that_is_not_utf8_is_escaped_in_the_document() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    sandbox.git(&root, &["init", "-q"])?;
+    sandbox.git(&root, &["add", "-A"])?;
+    sandbox.git(&root, &["commit", "-q", "-m", "wiki"])?;
+    fs::write(
+        root.join("notes/secret.md"),
+        format!("---\nname: notes/secret\ndesc: ...\n{STAMPS}\n---\n\n# notes/secret\n"),
+    )?;
+    let ignore = sandbox.home().join(".config/git/ignore");
+    fs::create_dir_all(sandbox.home().join(".config/git"))?;
+    fs::write(&ignore, b"secret[.\xff]md\n")?;
+    let output = sandbox.run(&["lint", "--path", &root.display().to_string(), "--json"])?;
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    assert!(
+        output
+            .stdout
+            .contains(r#"      "pattern": "secret[.\\udcff]md","#),
+        "{output}"
+    );
+    Ok(())
+}
+
 /// Checks that the notes print before the error that ends a run, condensed
 /// by default, where a kind with a row repeats, and each under `--full`, and
 /// none under `--json`, with exit 2.

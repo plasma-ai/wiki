@@ -272,7 +272,7 @@ pub fn untrackable_rows(
             path: path::py_display(Path::new(OsStr::from_bytes(path))),
             source: path::py_display(Path::new(OsStr::from_bytes(source))),
             line,
-            pattern: String::from_utf8_lossy(pattern).into_owned(),
+            pattern: path::py_display(Path::new(OsStr::from_bytes(pattern))),
         });
     }
     Ok(())

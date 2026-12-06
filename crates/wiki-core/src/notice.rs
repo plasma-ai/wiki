@@ -8,6 +8,7 @@
 
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
+use wiki_pytext::path;
 use wiki_pytext::repr;
 
 /// The reason a malformed-frontmatter notice gives where its emitter names
@@ -117,7 +118,9 @@ pub enum Notice {
         source: String,
         /// The line of that pattern in the file, counted from 1.
         line: usize,
-        /// The pattern.
+        /// The pattern. Each of the three texts holds a byte that is no
+        /// UTF-8 as the escape `\udcXX` of its surrogate, as stderr writes
+        /// it (`wiki_pytext::path::py_display`).
         pattern: String,
     },
     /// `.gitattributes` maps `merge=wiki`, and no merge driver is
@@ -402,7 +405,7 @@ impl Notice {
                 pattern,
             } => format!(
                 "{path}: indexed, but this machine's git ignores it ({source}:{line} {}); its generated row ships where the file cannot, so every other clone reds on a broken link",
-                repr::py_repr(pattern)
+                repr::py_repr_code_points(path::py_display_points(pattern).into_iter())
             ),
             Self::MergeDriverUnconfigured => ".gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)".to_owned(),
             Self::PageMergeUnmapped => ".gitattributes maps _index.md files to merge=wiki but not the wiki's pages; run `wiki config` to map them (pages merge as plain text, and conflict on their updated: lines, until then)".to_owned(),

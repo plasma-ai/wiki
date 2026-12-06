@@ -775,14 +775,14 @@ fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
 }
 
 /// Checks that a pattern of the user's own excludes file that is not UTF-8
-/// is noted with U+FFFD for each byte that does not decode, where v1 notes a
-/// surrogate escape (D17).
+/// is noted as v1 notes it, with the surrogate escape of each byte that does
+/// not decode, in the pattern and in its `repr` in the note's line.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds"
 )]
-fn a_pattern_that_is_not_utf8_is_noted_with_replacement_characters() -> TestResult {
+fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
     sandbox.commit()?;
     fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
@@ -792,14 +792,19 @@ fn a_pattern_that_is_not_utf8_is_noted_with_replacement_characters() -> TestResu
 
     let Run { result, notices } = sandbox.check();
     result?;
-    assert_eq!(
-        notices.first(),
-        Some(&Notice::PathUntrackable {
-            path: "notes/secret.md".to_owned(),
-            source: excludes.display().to_string(),
-            line: 1,
-            pattern: "secret[.\u{fffd}]md".to_owned(),
-        })
+    let notice = Notice::PathUntrackable {
+        path: "notes/secret.md".to_owned(),
+        source: excludes.display().to_string(),
+        line: 1,
+        pattern: r"secret[.\udcff]md".to_owned(),
+    };
+    assert_eq!(notices.first(), Some(&notice));
+    assert!(
+        notice
+            .description()
+            .contains(&format!(r"{}:1 'secret[.\udcff]md')", excludes.display())),
+        "{}",
+        notice.description()
     );
     Ok(())
 }
