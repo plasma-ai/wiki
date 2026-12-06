@@ -827,46 +827,47 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`install.rs`,
-  `map.rs`, `matching.rs`, `read.rs`, `probe.rs`). The parser takes what v1's
-  takes wherever a script could notice: each option overrides itself, `-h` and
-  `--help` print one page, a run with no command prints it on stderr with exit
-  2, a short option's value given after an `=` in its own argument (`-l=1:2`)
-  keeps the `=`, as click reads it, since the command line is split there before
-  clap reads it, and `--version` prints the bare version; every help text is
-  v1's, given as an attribute, since clap drops the period of a doc comment's
-  summary, and an unknown argument gets clap's own message (D2). A valued option
-  a command adds takes `allow_hyphen_values`, as click reads a value that opens
-  with a dash, and an option whose empty value the command refuses in v1's words
-  takes it as an `OsString` (`--path ""`). A parameter error that v1's command
-  raises is a `CommandError` whose message opens with `Invalid value: `, printed
-  with no usage lines (D2 excuses them). The writer has three paths: `data` (and
-  `data_text`, which adds no newline) for a command's product and `status` for
-  its narration, both on stdout, where v1 prints them, and `notice` for what v1
-  prints on stderr. stdout is written through a copy of its descriptor, since
-  std's own handle reports a write to a descriptor opened for reading as done.
-  It is buffered, and flushed after each line of narration, before each notice
-  and once after the command: the streams keep v1's order, and a failing stdout
-  stops a command before its next step, as v1 flushes each line. The line that
-  reports how the run ended is written without a second flush, since a failed
-  write keeps its bytes in the buffer. Nothing is stripped from either stream:
-  v1 writes with color on. A command that narrates each thing it does as it does
-  it hands the engine a callback that writes the line (`skill::install`). A
-  failure prints `Error: <message>`, with v1's message and the message of each
-  cause after it, and exits 2; a closed stdout or stderr in a command ends the
-  run with exit 0, and help, the version or the line of a failure that meets a
-  failed write exits 1, as in v1. A command watches for SIGINT and SIGTERM from
-  its start (`src/interrupt.rs`): the first sets a flag that
-  `wiki_core::Context` carries into the engine, which returns `Interrupted` at
-  its next check, and a second ends the process at once. The error of an
-  operation that checks the context has an `Interrupted(#[from] Interrupted)`
-  variant of its own; where it wraps a lower error that has one, its conversion
-  from that error is written by hand and lifts the interrupt to its own variant,
-  and `CommandError`'s conversion from it, written by hand too, sends the
-  variant to `CommandError::Interrupted` (`ResolveWikiError` is the first).
-  `main` reads the flag before it maps any result: after SIGINT the run prints
-  `Interrupted.` and exits 130, and after SIGTERM it ends by the signal. A
-  public command then judges `WIKI_FREEZE_TIME` and opens stderr with v1's line
-  while it is set; what the parser answers itself and the probe read no clock.
+  `map.rs`, `matching.rs`, `read.rs`, `update.rs`, `probe.rs`). The parser takes
+  what v1's takes wherever a script could notice: each option overrides itself,
+  `-h` and `--help` print one page, a run with no command prints it on stderr
+  with exit 2, a short option's value given after an `=` in its own argument
+  (`-l=1:2`) keeps the `=`, as click reads it, since the command line is split
+  there before clap reads it, and `--version` prints the bare version; every
+  help text is v1's, given as an attribute, since clap drops the period of a doc
+  comment's summary, and an unknown argument gets clap's own message (D2). A
+  valued option a command adds takes `allow_hyphen_values`, as click reads a
+  value that opens with a dash, and an option whose empty value the command
+  refuses in v1's words takes it as an `OsString` (`--path ""`). A parameter
+  error that v1's command raises is a `CommandError` whose message opens with
+  `Invalid value: `, printed with no usage lines (D2 excuses them). The writer
+  has three paths: `data` (and `data_text`, which adds no newline) for a
+  command's product and `status` for its narration, both on stdout, where v1
+  prints them, and `notice` for what v1 prints on stderr. stdout is written
+  through a copy of its descriptor, since std's own handle reports a write to a
+  descriptor opened for reading as done. It is buffered, and flushed after each
+  line of narration, before each notice and once after the command: the streams
+  keep v1's order, and a failing stdout stops a command before its next step, as
+  v1 flushes each line. The line that reports how the run ended is written
+  without a second flush, since a failed write keeps its bytes in the buffer.
+  Nothing is stripped from either stream: v1 writes with color on. A command
+  that narrates each thing it does as it does it hands the engine a callback
+  that writes the line (`skill::install`). A failure prints `Error: <message>`,
+  with v1's message and the message of each cause after it, and exits 2; a
+  closed stdout or stderr in a command ends the run with exit 0, and help, the
+  version or the line of a failure that meets a failed write exits 1, as in v1.
+  A command watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`):
+  the first sets a flag that `wiki_core::Context` carries into the engine, which
+  returns `Interrupted` at its next check, and a second ends the process at
+  once. The error of an operation that checks the context has an
+  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
+  error that has one, its conversion from that error is written by hand and
+  lifts the interrupt to its own variant, and `CommandError`'s conversion from
+  it, written by hand too, sends the variant to `CommandError::Interrupted`
+  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
+  result: after SIGINT the run prints `Interrupted.` and exits 130, and after
+  SIGTERM it ends by the signal. A public command then judges `WIKI_FREEZE_TIME`
+  and opens stderr with v1's line while it is set; what the parser answers
+  itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
@@ -953,9 +954,9 @@ full-text table, so a binary whose C code does not work leaves none.
   runs the replay and the fixture families with `--engine rust` (every family on
   Linux alone, since macOS cannot hold names that are not UTF-8), and the
   `replay` job builds the binary and replays every mode with it. The
-  perturbation loop takes `--engine rust` in CI once the binary holds `lint` or
-  `update --check`: before that no case it runs shows a kind, and the loop fails
-  on each kind its operators name.
+  perturbation loop takes `--engine rust` in CI once the binary holds `lint`:
+  before that no case it runs shows the kinds only `lint` emits, and the loop
+  fails on each of them.
 - **The Miri job names the components of its toolchain.** Every other
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
@@ -1224,6 +1225,26 @@ full-text table, so a binary whose C code does not work leaves none.
   learns from `compile` whether the engine runs the pattern before it prints a
   hint line: a refusal (D3) prints none, since the one line that refuses the
   pattern stands for v1's hint lines and its error.
+- **`update --check` runs v1's steps in v1's order, with `git status` beside the
+  walk.** `wiki_core::update::check` checks the settings and says their
+  warnings, resolves the scope, makes the refusals of `wiki_core::sweep` (the
+  legacy layout, a settings file git still holds) after the refusal of a scope
+  inside a wiki of its own, walks, notes inside a repository each path the
+  user's own excludes file ignores (`sweep::untrackable_rows`, the two probes of
+  1.10.0), refuses a walk that reaches a wiki of its own, plans, refuses
+  conflict markers (`conflict::refuse_conflicted`), restamps each file edited
+  since its stamp (`wiki_core::edited`) and lists the plan's changes. Nothing is
+  read again after the plan. `edited::status` runs on a scoped thread beside the
+  walk; its answer and its failure are judged after the conflict refusal, and
+  `git cat-file` reads HEAD's texts there. `--check` is required by the parser
+  until the engine writes, so plain `update` is a usage error and the harness
+  sends it to v1 (`update --check` in `parity/ported.toml`). The command
+  condenses the notices as v1's `_condense` does (`app::condense`), `--full`
+  words each change as pending (`condense::check_line`), and the notices print
+  before the files and before an error. After SIGTERM the condensed notices do
+  not print: v1 holds them until the command ends, and SIGTERM, which v1 does
+  not handle, ends it first. `lint` makes the same checks of a sweep, so
+  `wiki_core::sweep` is shared.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it

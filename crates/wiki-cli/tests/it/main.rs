@@ -15,4 +15,5 @@ mod support;
 mod threads;
 mod timings;
 mod trace;
+mod update;
 mod usage;

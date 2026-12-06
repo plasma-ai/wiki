@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod asset;
+mod conflict;
 mod filesystem;
 mod floor;
 mod git;
@@ -25,4 +26,5 @@ mod settings;
 mod skill;
 mod stamp;
 mod support;
+mod update;
 mod walk;

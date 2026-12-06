@@ -3713,14 +3713,15 @@ turns on something its arguments do not hold shows as a difference.
   form, a case, a dot or markup tells apart below up to two folders, the last
   most often with `.md`. `zone` is UTC most often, and the database's `UTC` in a
   corpus case, so every page of a corpus is planned. A key no zone file is found
-  for, or a file v1 refuses, is answered as `strftime` answers it. v1's scan of
-  a page for merge conflict markers stands behind two names, each of which takes
-  `text`, every index of the corpora or every page where the run reads them, or
-  a page drawn as the masks read one with the lines of a conflict, git's markers
-  in their sizes and lines only shaped like one put anywhere among its lines.
-  `conflict_marker_lines` returns the lines `_conflict_marker_lines` finds, and
-  `conflicted` whether `_refuse_conflicted` refuses a plan of one page that
-  holds the text.
+  for, or a file v1 refuses, is answered as `strftime` answers it. v1's scans of
+  a page for merge conflict markers and for the merge driver's hint stand behind
+  three names, each of which takes `text`, every index of the corpora or every
+  page where the run reads them, or a page drawn as the masks read one with the
+  lines of a conflict, git's markers in their sizes, the hint line and lines
+  only shaped like one put anywhere among its lines. `conflict_marker_lines`
+  returns the lines `_conflict_marker_lines` finds, `merge_hint_lines` those
+  `_merge_hint_lines` finds, and `conflicted` whether `_refuse_conflicted`
+  refuses a plan of one page that holds the text.
 
 - **Plan.** v1's plan of a run stands behind `plan`, which takes `root`, a
   wiki's root on disk from the pool `plan roots`, beside `scope`, a folder a

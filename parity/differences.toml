@@ -283,11 +283,11 @@ tests = [
 
 [D16]
 scope = """
-A `match` pattern, or a `match` or `read` name, that is not valid UTF-8 is \
-refused as a usage error, with exit 2 and nothing on stdout, before the \
-command runs. v1 reads each such byte as a surrogate escape: it searches \
-with the pattern, whose other parts may match, and looks the name up, which \
-on macOS finds nothing and exits 2 with its own message.\
+A `match` pattern, or a `match`, `read`, `map` or `update --check` name, \
+that is not valid UTF-8 is refused as a usage error, with exit 2 and nothing \
+on stdout, before the command runs. v1 reads each such byte as a surrogate \
+escape: it searches with the pattern, whose other parts may match, and looks \
+the name up, which on macOS finds nothing and exits 2 with its own message.\
 """
 reason = """
 The engine's text is UTF-8, which holds no surrogate: its regex libraries \
@@ -298,4 +298,22 @@ status = "proposed"
 check = "test"
 tests = [
     "wiki-cli::it matching::a_pattern_or_a_name_that_is_not_utf8_is_a_usage_error",
+]
+
+[D17]
+scope = """
+A `path_untrackable` notice whose pattern is not valid UTF-8 shows each byte \
+that does not decode as U+FFFD, where v1's `repr` of the pattern shows it as \
+a surrogate escape, `\\udcXX`. Only the user's own excludes file can hold \
+such a pattern for a path the walk indexes.\
+"""
+reason = """
+The notice catalog holds the pattern as UTF-8 text, which holds no \
+surrogate. Such a pattern draws a note on one machine alone, and the note \
+still names the path, the ignore file and the line.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-core::it update::a_pattern_that_is_not_utf8_is_noted_with_replacement_characters",
 ]

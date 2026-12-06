@@ -39,7 +39,7 @@ use crate::config::Config;
 )]
 pub(crate) struct MapArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
-    // that is not is a usage error where v1 resolves it.
+    // that is not is a usage error where v1 resolves it (D16).
     #[arg(help = "Restrict scope to named subtree (relative path).")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.

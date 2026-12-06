@@ -55,6 +55,40 @@ text = "relpath"
 command = "match"
 route = "product"
 
+# update: each file a check would change and the count of them, the count of
+# the files a write changed, and the line that says nothing would change
+[[site]]
+function = "wiki.cli.cmd.wiki.update._update"
+text = "f'Would update: {relpath}'"
+command = "update"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.update._update"
+text = "f'\\n{file_count} file{s} would change (run without --check to apply).'"
+command = "update"
+route = "narration"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.update._update"
+text = "'Nothing to update.'"
+command = "update"
+route = "narration"
+occurrence = 1
+
+[[site]]
+function = "wiki.cli.cmd.wiki.update._update"
+text = "'Nothing to update.'"
+command = "update"
+route = "narration"
+occurrence = 2
+
+[[site]]
+function = "wiki.cli.cmd.wiki.update._update"
+text = "f'Updated {file_count} file{s}.'"
+command = "update"
+route = "narration"
+
 # map: the tree, or its size summary, and the line that says why it is empty
 [[site]]
 function = "wiki.cli.cmd.wiki.map._map"

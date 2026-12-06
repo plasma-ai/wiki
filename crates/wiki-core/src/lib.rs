@@ -8,6 +8,7 @@ pub mod clock;
 pub mod conflict;
 mod context;
 pub mod counts;
+pub mod edited;
 pub mod exclusion;
 pub mod filesystem;
 pub mod floor;
@@ -31,7 +32,9 @@ pub mod search;
 pub mod settings;
 pub mod skill;
 pub mod stamp;
+pub mod sweep;
 pub mod timing;
+pub mod update;
 pub mod walk;
 
 pub use crate::context::Context;
