@@ -23,6 +23,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
       read     Return content for a named wiki entry.
       match    Match wiki content lines against a regex pattern.
       update   Update wiki files.
+      lint     Check wiki health.
       map      Print a compact tree overview of the wiki.
 
     Options:

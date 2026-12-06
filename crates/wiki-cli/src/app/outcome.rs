@@ -5,6 +5,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
+use wiki_core::lint::LintError;
 use wiki_core::map::MapError;
 use wiki_core::matching::MatchError;
 use wiki_core::read::ReadEntryError;
@@ -66,6 +67,10 @@ pub(crate) enum CommandError {
         /// The other.
         second: &'static str,
     },
+    /// `--json` is given with `--full` or `--count`, which v1 refuses in its
+    /// parser's words.
+    #[error("Invalid value: --json cannot combine with --full/--count.")]
+    JsonWithOutputMode,
     /// A slice option is given a value that is no slice, which v1 refuses in
     /// its parser's words.
     #[error(
@@ -100,6 +105,9 @@ pub(crate) enum CommandError {
     /// The files `update` would change cannot be found.
     #[error(transparent)]
     Update(UpdateError),
+    /// The issues `lint` reports cannot be found.
+    #[error(transparent)]
+    Lint(LintError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
@@ -169,6 +177,16 @@ impl From<UpdateError> for CommandError {
         match error {
             UpdateError::Interrupted(_) => Self::Interrupted,
             error => Self::Update(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<LintError> for CommandError {
+    fn from(error: LintError) -> Self {
+        match error {
+            LintError::Interrupted(_) => Self::Interrupted,
+            error => Self::Lint(error),
         }
     }
 }

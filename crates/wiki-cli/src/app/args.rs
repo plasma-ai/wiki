@@ -20,6 +20,7 @@ use clap::Subcommand;
 use wiki_core::Context;
 
 use crate::app::install;
+use crate::app::lint;
 use crate::app::map;
 use crate::app::matching;
 use crate::app::outcome::CommandError;
@@ -166,6 +167,7 @@ pub(crate) enum Command {
     Read(read::ReadArgs),
     Match(matching::MatchArgs),
     Update(update::UpdateArgs),
+    Lint(lint::LintArgs),
     Map(map::MapArgs),
     #[command(name = "_probe", hide = true)]
     Probe(probe::ProbeArgs),
@@ -176,9 +178,12 @@ impl Command {
     /// underscore.
     pub(crate) fn is_public(&self) -> bool {
         match self {
-            Self::Install(_) | Self::Read(_) | Self::Match(_) | Self::Update(_) | Self::Map(_) => {
-                true
-            }
+            Self::Install(_)
+            | Self::Read(_)
+            | Self::Match(_)
+            | Self::Update(_)
+            | Self::Lint(_)
+            | Self::Map(_) => true,
             Self::Probe(_) => false,
         }
     }
@@ -196,6 +201,7 @@ impl Command {
             Self::Read(args) => read::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),
             Self::Update(args) => update::run(output, args, config, interrupt, context),
+            Self::Lint(args) => lint::run(output, args, config, interrupt, context),
             Self::Map(args) => map::run(output, args, config, context),
             Self::Probe(args) => probe::run(output, args, config, context),
         }

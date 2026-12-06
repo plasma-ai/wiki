@@ -22,6 +22,7 @@ mod args;
 mod clock;
 mod condense;
 mod install;
+mod lint;
 mod map;
 mod matching;
 pub(crate) mod outcome;
