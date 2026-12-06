@@ -13,8 +13,10 @@
 //! A wiki's fence, the host's or a guest's, is drawn once a run, and v1
 //! notices one git cannot draw at the first file that asks it, so the check
 //! of a file's links returns what it noticed for the pass to place in v1's
-//! order of files ([`CheckedLinks::place`]); a guest whose settings fail
-//! fails each file that needs it, so the first in v1's order ends the run.
+//! order of files ([`CheckedLinks::place`]), keyed by the wiki whose fence it
+//! is, as v1 holds one wiki for the host and one for each guest folder; a
+//! guest whose settings fail fails each file that needs it, so the first in
+//! v1's order ends the run.
 //! The command line renders the issues: an engine operation prints nothing.
 
 use wiki_format::Frontmatter;

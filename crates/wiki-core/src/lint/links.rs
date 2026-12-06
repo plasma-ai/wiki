@@ -21,7 +21,6 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use wiki_pytext::re::Flags;
@@ -32,6 +31,7 @@ use wiki_pytext::text;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::link;
+use crate::link::FenceOwner;
 use crate::link::LinkWikiError;
 use crate::link::Links;
 use crate::link::Noticed;
@@ -459,7 +459,7 @@ impl CheckedLinks {
     /// its failure, and its notices, with `git_fence_unavailable` where it
     /// first asked a fence git could not draw that `placed` does not hold,
     /// which then holds it.
-    pub fn place(self, placed: &mut HashSet<PathBuf>) -> Run<Vec<Issue>, LinkWikiError> {
+    pub fn place(self, placed: &mut HashSet<FenceOwner>) -> Run<Vec<Issue>, LinkWikiError> {
         Run {
             result: self.result,
             notices: self.noticed.place(placed),

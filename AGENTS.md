@@ -1442,10 +1442,12 @@ full-text table, so a binary whose C code does not work leaves none.
   a `link::Noticed`, which keeps every question that asked such a fence; the
   pass calls `CheckedLinks::place` in v1's order of files, with one set of
   placed fences for the run, which puts `git_fence_unavailable` at the first. A
-  guest whose settings fail is judged again by each question that needs it,
-  since v1 keeps no failed verdict, so the first failure in v1's order is the
-  run's, as `parallel::map` reports it. `lint::lint_links` is that pass for the
-  link checks of a list of files.
+  fence is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or
+  a guest by the folder it was judged at, so two folders that lead to one root
+  notice twice. A guest whose settings fail is judged again by each question
+  that needs it, since v1 keeps no failed verdict, so every file that needs it
+  fails, and the pass ends the run at the first failed file in the list's order.
+  `lint::lint_links` is that pass for the link checks of a list of files.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,

@@ -22,7 +22,9 @@
 //! [`SharedFence`], drawn once by the first question that needs it, and what
 //! the questions notice is a [`Noticed`], which keeps each question that
 //! asked a fence git could not draw: v1 notices such a fence once a run, at
-//! the first question in its order that asks it.
+//! the first question in its order that asks it. A fence is the host's or a
+//! guest's, by the folder the guest was judged at ([`FenceOwner`]), so two
+//! folders that lead to one root notice two fences, as v1's two wikis do.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -173,8 +175,22 @@ struct Guest {
 /// once a run, and every later question reads it.
 #[derive(Debug, Default)]
 pub struct SharedFence {
+    /// The wiki whose fence it is.
+    owner: FenceOwner,
     /// The fence, once drawn.
     drawn: Mutex<Option<Drawn>>,
+}
+
+/// The wiki whose fence a question asks, as v1 holds one wiki for each: the
+/// host, or the guest judged at a folder, spelled as the links reach it, so
+/// two folders that lead to one root are two guests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum FenceOwner {
+    /// The wiki the run is of.
+    #[default]
+    Host,
+    /// The guest judged at this folder, never resolved.
+    Guest(PathBuf),
 }
 
 /// A fence drawn for a run.
@@ -205,9 +221,8 @@ pub struct Noticed {
 enum Noted {
     /// A notice.
     Notice(Notice),
-    /// A question asked the fence of the wiki rooted here, which git could
-    /// not draw.
-    Unavailable(PathBuf),
+    /// A question asked the fence of this wiki, which git could not draw.
+    Unavailable(FenceOwner),
 }
 
 impl<'a> Links<'a> {
@@ -414,7 +429,10 @@ impl<'a> Links<'a> {
         Ok(Some(Arc::new(Guest {
             root,
             settings,
-            fence: SharedFence::default(),
+            fence: SharedFence {
+                owner: FenceOwner::Guest(folder.to_path_buf()),
+                drawn: Mutex::default(),
+            },
         })))
     }
 
@@ -486,13 +504,15 @@ impl Guest {
 }
 
 impl SharedFence {
-    /// Returns the fence of the wiki `listing` is of, drawn where its walk
-    /// drew it, whose notice the walk emitted, or for a question to draw.
+    /// Returns the host's fence, of the wiki `listing` is of, drawn where its
+    /// walk drew it, whose notice the walk emitted, or for a question to
+    /// draw.
     pub fn of(listing: &Listing<'_>) -> Self {
         let drawn = listing
             .drawn_fence()
             .map(|paths| Drawn { paths, owed: false });
         Self {
+            owner: FenceOwner::Host,
             drawn: Mutex::new(drawn),
         }
     }
@@ -504,7 +524,8 @@ impl SharedFence {
     ///
     /// The lock is held while no fence is drawn, so the question that draws
     /// it is the only one that runs git; once it is drawn, questions run on
-    /// their own.
+    /// their own. A question never waits on the engine's pool while it holds
+    /// the lock.
     ///
     /// # Errors
     ///
@@ -517,6 +538,9 @@ impl SharedFence {
         noticed: &mut Noticed,
         question: impl FnOnce(&mut Listing<'_>, &mut Vec<Notice>) -> Result<T, WalkError>,
     ) -> Result<T, WalkError> {
+        // NOTE: A question that waited on the pool while the fence is undrawn
+        // could have its thread run another file's check, which would lock
+        // the fence again and never return.
         let guard = self
             .drawn
             .lock()
@@ -540,7 +564,7 @@ impl SharedFence {
             }
         };
         if owed && listing.fence_asked() {
-            noticed.entries.push(Noted::Unavailable(root.to_path_buf()));
+            noticed.entries.push(Noted::Unavailable(self.owner.clone()));
         }
         answer
     }
@@ -558,13 +582,13 @@ impl Noticed {
     ///
     /// The caller places what the questions of each file noticed in the
     /// run's order of files, with one `placed` for the run.
-    pub fn place(self, placed: &mut HashSet<PathBuf>) -> Vec<Notice> {
+    pub fn place(self, placed: &mut HashSet<FenceOwner>) -> Vec<Notice> {
         self.entries
             .into_iter()
             .filter_map(|noted| match noted {
                 Noted::Notice(notice) => Some(notice),
-                Noted::Unavailable(root) => {
-                    placed.insert(root).then_some(Notice::GitFenceUnavailable)
+                Noted::Unavailable(owner) => {
+                    placed.insert(owner).then_some(Notice::GitFenceUnavailable)
                 }
             })
             .collect()
