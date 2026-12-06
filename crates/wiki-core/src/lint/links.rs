@@ -36,6 +36,7 @@ use crate::link::LinkWikiError;
 use crate::link::Links;
 use crate::link::Noticed;
 use crate::link::SharedFence;
+use crate::link::SkipCause;
 use crate::lint::Issue;
 use crate::lint::IssueKind;
 use crate::name;
@@ -375,6 +376,25 @@ impl<'a> LinkCheck<'a> {
             self.report_stale(&mut issues, noticed, relpath, &link, canonical.as_deref());
         }
         Ok(issues)
+    }
+
+    /// Returns why the walk takes out the target `target` of an index row,
+    /// as [`link::skip_cause`] asks the wiki's listing, through the fence the
+    /// run shares, and keeps on `noticed` that it asked a fence git could not
+    /// draw.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`link::skip_cause`].
+    pub(crate) fn skip_cause(
+        &self,
+        target: &str,
+        context: Context<'_>,
+        noticed: &mut Noticed,
+    ) -> Result<Option<SkipCause>, WalkError> {
+        self.host(noticed, |listing, notices| {
+            link::skip_cause(listing, target, context, notices)
+        })
     }
 
     /// Returns the answer of `question`, asked of a listing of the wiki that

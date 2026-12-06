@@ -201,6 +201,9 @@ pub struct Listing<'a> {
     /// The paths the fence holds, once git is asked, which another listing
     /// of the same wiki may share.
     fence: Option<Arc<HashSet<Vec<u8>>>>,
+    /// Whether the repository's ignore rules match the root and its index,
+    /// once this listing has asked git for the fence.
+    ignored: bool,
     /// Whether a question of this listing has asked the fence, drawn or not.
     fence_asked: bool,
 }
@@ -268,6 +271,7 @@ impl<'a> Listing<'a> {
             git,
             folders: HashMap::new(),
             fence: None,
+            ignored: false,
             fence_asked: false,
         }
     }
@@ -344,6 +348,28 @@ impl<'a> Listing<'a> {
         let mut notices = Vec::new();
         let result = self.probed(context, &mut notices);
         Run { result, notices }
+    }
+
+    /// Returns whether the repository that encloses the root ignores the wiki
+    /// itself, as v1's `_gitignored_wiki` does: its ignore rules match the
+    /// root and its index. git is asked for the fence if no walk has, by the
+    /// one probe that draws both, and the notice of a fence git cannot draw
+    /// is pushed onto `notices`.
+    ///
+    /// A listing given the fence of another asks git nothing, and answers
+    /// `false`: only the listing that draws the fence knows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::Git`] where git cannot be run and
+    /// [`WalkError::Interrupted`] where `context` asks the run to stop.
+    pub fn ignores_wiki(
+        &mut self,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<bool, WalkError> {
+        self.probed(context, notices)?;
+        Ok(self.ignored)
     }
 
     /// Lists the folder `folder` below the root as v1's `_find_entries` does:
@@ -639,6 +665,7 @@ impl<'a> Listing<'a> {
             if probe == IgnoreProbe::Unavailable {
                 notices.push(Notice::GitFenceUnavailable);
             }
+            self.ignored = probe.ignores_wiki();
             self.fence = Some(Arc::new(probe.into_fence()));
         }
         let fence: &HashSet<Vec<u8>> = self.fence.get_or_insert_default();

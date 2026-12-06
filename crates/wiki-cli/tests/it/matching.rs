@@ -242,18 +242,19 @@ fn lines_and_lineno_together_are_refused_before_the_wiki_is_found() -> TestResul
 /// Checks that a pattern or a name that is not UTF-8 is refused as a usage
 /// error before the command runs, with exit 2 and nothing on stdout, where
 /// v1 searches with such a pattern and looks such a name up (D16): the
-/// pattern and the name of `match`, and the name of `read`, `map` and
-/// `update --check`.
+/// pattern and the name of `match`, and the name of `read`, `map`,
+/// `update --check` and `lint`.
 #[test]
 fn a_pattern_or_a_name_that_is_not_utf8_is_a_usage_error() -> TestResult {
     let sandbox = Sandbox::new()?;
     let path = wiki(&sandbox, &[("page.md", b"two\n")])?;
-    let cases: [&[&[u8]]; 5] = [
+    let cases: [&[&[u8]]; 6] = [
         &[b"match", b"tw\xffo"],
         &[b"match", b"two", b"\xff"],
         &[b"read", b"pa\xffge"],
         &[b"map", b"pa\xffge"],
         &[b"update", b"pa\xffge", b"--check"],
+        &[b"lint", b"pa\xffge"],
     ];
     for args in cases {
         let mut command = sandbox.command(&[]);

@@ -22,10 +22,6 @@ pub(crate) struct Resolved {
     /// The wiki's root, resolved.
     pub(crate) root: PathBuf,
     /// The notices of the resolution, in the order they were printed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no command of the binary reports its notes yet")
-    )]
     pub(crate) notices: Vec<Notice>,
 }
 

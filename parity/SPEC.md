@@ -1518,7 +1518,10 @@ harness did not choose: D1, D2 and D3.
   other side's stderr, without its empty lines and the lines that open with
   `Usage:`, `Try '` or `For more information`, must be `Error: <message>` and
   nothing else. Any other message is the parser's own, and the other side's
-  stderr only has to hold something.
+  stderr only has to hold something. Where both sides open stderr with the line
+  a pinned clock prints (`WIKI_FREEZE_TIME is set: ...`), which a command prints
+  before it raises a parameter error, the usage error is read after that line on
+  each side.
 - **D2, a run with no command.** v1 prints its help page on stderr, as the usage
   error of an empty command line and of a lone `--`, and exits 2. The other
   side's stderr only has to hold something.

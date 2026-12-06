@@ -11,6 +11,7 @@ mod glob;
 mod link;
 mod lint;
 mod lint_links;
+mod lint_wiki;
 mod map;
 mod matching;
 mod name;

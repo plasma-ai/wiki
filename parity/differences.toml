@@ -283,11 +283,12 @@ tests = [
 
 [D16]
 scope = """
-A `match` pattern, or a `match`, `read`, `map` or `update --check` name, \
-that is not valid UTF-8 is refused as a usage error, with exit 2 and nothing \
-on stdout, before the command runs. v1 reads each such byte as a surrogate \
-escape: it searches with the pattern, whose other parts may match, and looks \
-the name up, which on macOS finds nothing and exits 2 with its own message.\
+A `match` pattern, or a `match`, `read`, `map`, `update --check` or `lint` \
+name, that is not valid UTF-8 is refused as a usage error, with exit 2 and \
+nothing on stdout, before the command runs. v1 reads each such byte as a \
+surrogate escape: it searches with the pattern, whose other parts may match, \
+and looks the name up, which on macOS finds nothing and exits 2 with its own \
+message.\
 """
 reason = """
 The engine's text is UTF-8, which holds no surrogate: its regex libraries \

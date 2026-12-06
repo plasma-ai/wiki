@@ -43,6 +43,8 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::link;
 use crate::link::SkipCause;
+use crate::lint::CheckedFile;
+use crate::lint::FileKind;
 use crate::map;
 use crate::marker::DELIMITER;
 use crate::name;
@@ -99,8 +101,23 @@ pub struct IndexDraft {
     conflicted: bool,
     /// What the index of the folder above reads of the planned block.
     fields: ChildFields,
+    /// The block of the text read, where it holds a closed one: the value
+    /// the planner read, which `lint` checks.
+    block: Option<Frontmatter>,
     /// The index kept as it is written, or what its rows are built on.
     body: Body,
+}
+
+impl IndexDraft {
+    /// Returns the reason the planner keeps the block as it is written,
+    /// where it does: the reason of the draft's `frontmatter_malformed`
+    /// notice.
+    fn refusal(&self) -> Option<&str> {
+        match &self.body {
+            Body::Kept(Notice::FrontmatterMalformed { reason, .. }) => Some(reason),
+            Body::Kept(_) | Body::Planned(_) => None,
+        }
+    }
 }
 
 /// What stage B builds an index's text from.
@@ -124,6 +141,23 @@ struct Drafted {
     /// The heading, the block's title as a write leaves the block or else
     /// the index's name, or the error v1 raises as it reads the title.
     heading: Result<String, PlanPageError>,
+}
+
+/// What stage B hands a check of one folder's index: the folder, its
+/// listing, and the index as the plan read it.
+#[derive(Debug, Clone, Copy)]
+pub struct IndexView<'a> {
+    /// The folder, as the judged walk holds it.
+    pub folder: &'a Folder,
+    /// The files of the folder that the walk keeps, less the pages stage A
+    /// found gone, in the walk's order.
+    pub files: &'a [&'a RelativePath],
+    /// Whether each of `files` is linked by its stem.
+    pub stems: &'a [bool],
+    /// The index as the plan read it, or `None` where it is not there.
+    pub index: Option<CheckedFile<'a>>,
+    /// What stage A read of each file of the plan.
+    pub children: &'a Children,
 }
 
 /// What stage B hands on of one index.
@@ -310,6 +344,49 @@ pub fn stage_index_rows(
     listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<IndexStage>, Interrupted> {
+    let staged = stage_checked_index_rows(
+        root,
+        tree,
+        pages,
+        drafts,
+        now,
+        settings,
+        listed,
+        &|_| (),
+        context,
+    )?;
+    Ok(staged.into_iter().map(|(stage, _)| stage).collect())
+}
+
+/// Runs stage B for indexes as [`stage_index_rows`] does, and runs `check`
+/// on each folder whose index its worker plans, while the index's texts and
+/// the fields of the plan's files are in hand: what `lint` checks of a
+/// folder and its index.
+///
+/// `pages` is stage A's answer for the pages: each page's fields, read
+/// from it as the plan of its index needs them, `None` for a page found
+/// gone. The check sees an [`IndexView`] of the folder, and runs where the
+/// plan of the index does not fail; its answer is handed on beside the
+/// index's record, `None` where it did not run.
+///
+/// # Errors
+///
+/// Returns [`Interrupted`] where `context` asks the run to stop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an input of the stage: the walk, stage A's answers, the stamp, the naming policy, the files git lists, the check and the run"
+)]
+pub fn stage_checked_index_rows<T: Send>(
+    root: &Path,
+    tree: &Tree,
+    pages: &[Option<PageStage>],
+    drafts: Vec<Result<IndexDraft, PlanError>>,
+    now: &str,
+    settings: &Settings,
+    listed: &Listed,
+    check: &(impl Fn(&IndexView<'_>) -> T + Sync),
+    context: Context<'_>,
+) -> Result<Vec<(IndexStage, Option<T>)>, Interrupted> {
     let mut children = Children::default();
     let mut gone: HashSet<&RelativePath> = HashSet::new();
     for (path, stage) in page::pages(tree).into_iter().zip(pages) {
@@ -329,23 +406,54 @@ pub fn stage_index_rows(
         tree.folders.iter().rev().zip(&drafts).collect();
     let built = parallel::map(&items, context, |&(folder, draft)| {
         Ok::<_, Interrupted>(draft.as_ref().ok().map(|draft| {
-            let (head, pruned, rest) =
-                index_rows(root, folder, draft, &gone, &children, now, settings)?;
+            // List the folder as the walk did, less the pages gone since.
+            let files: Vec<&RelativePath> = folder
+                .files
+                .iter()
+                .filter(|file| !gone.contains(file))
+                .collect();
+            let stems: Vec<bool> = files
+                .iter()
+                .map(|file| name::links_by_stem(root, file))
+                .collect();
+            let (head, pruned, rest) = index_rows(
+                root, folder, draft, &files, &stems, &children, now, settings,
+            )?;
+            let checked = rest.as_ref().ok().map(|(planned, _)| {
+                let index = draft.source.text.as_deref().map(|text| CheckedFile {
+                    kind: FileKind::Index,
+                    path: &draft.path,
+                    text,
+                    crlf: draft.source.crlf,
+                    block: draft.block.as_ref(),
+                    planned,
+                    refusal: draft.refusal(),
+                });
+                check(&IndexView {
+                    folder,
+                    files: &files,
+                    stems: &stems,
+                    index,
+                    children: &children,
+                })
+            });
             // Keep the texts a later step reads as the worker returns:
             // the text read goes with the draft.
             let listed = listed.holds(&draft.path);
             let rest = rest
                 .map(|(planned, tail)| (Kept::admit(draft.source.clone(), planned, listed), tail));
-            Ok::<_, PlanError>((head, pruned, rest))
+            Ok::<_, PlanError>(((head, pruned, rest), checked))
         }))
     })?;
     Ok(drafts
         .into_iter()
         .zip(built)
         .map(|(draft, built)| {
+            let mut checked = None;
             let outcome = draft.and_then(|draft| {
                 let built = built.expect("stage B builds the rows of every index stage A drafted");
-                let (head, pruned, rest) = built?;
+                let ((head, pruned, rest), found) = built?;
+                checked = found;
                 Ok(Box::new(Rows {
                     position: draft.position,
                     path: draft.path,
@@ -355,7 +463,7 @@ pub fn stage_index_rows(
                     rest,
                 }))
             });
-            IndexStage { outcome }
+            (IndexStage { outcome }, checked)
         })
         .collect())
 }
@@ -509,7 +617,7 @@ fn draft_index(
                     path,
                     source,
                     conflicted,
-                    Some(&read),
+                    Some(read),
                     now,
                     notice,
                 ));
@@ -530,7 +638,7 @@ fn draft_index(
                     path,
                     source,
                     conflicted,
-                    Some(&read),
+                    Some(read),
                     now,
                     notice,
                 ));
@@ -573,6 +681,7 @@ fn draft_index(
         source,
         conflicted,
         fields,
+        block: read,
         body: Body::Planned(Box::new(Drafted {
             frontmatter,
             links,
@@ -625,18 +734,19 @@ fn kept(
     path: RelativePath,
     source: Source,
     conflicted: bool,
-    block: Option<&Frontmatter>,
+    block: Option<Frontmatter>,
     now: &str,
     notice: Notice,
 ) -> IndexDraft {
     let text = source.text.as_deref().unwrap_or_default();
-    let fields = page::child_fields(text, block, None, now);
+    let fields = page::child_fields(text, block.as_ref(), None, now);
     IndexDraft {
         position,
         path,
         source,
         conflicted,
         fields,
+        block,
         body: Body::Kept(notice),
     }
 }
@@ -696,16 +806,23 @@ type Built = (
 
 /// Builds the rows of the index of `folder` below `root` from `draft`, and
 /// renders it, as the steps of v1's `_plan_index` from its listing on do.
+/// `files` are the files of the folder the plan lists, and `stems` says
+/// whether each is linked by its stem.
 ///
 /// # Errors
 ///
 /// Returns the failure v1 raises before it prunes a row: the naming policy
 /// fails on an entry's name, or a category cannot be read.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an input of one index's rows: the root, the folder and its listing, the draft, the fields of the plan's files, the stamp and the naming policy"
+)]
 fn index_rows(
     root: &Path,
     folder: &Folder,
     draft: &IndexDraft,
-    gone: &HashSet<&RelativePath>,
+    files: &[&RelativePath],
+    stems: &[bool],
     children: &Children,
     now: &str,
     settings: &Settings,
@@ -718,17 +835,7 @@ fn index_rows(
         Body::Planned(drafted) => drafted,
     };
     let index = draft.path.as_str();
-    // List the folder as the walk did, less the pages gone since.
-    let files: Vec<&RelativePath> = folder
-        .files
-        .iter()
-        .filter(|file| !gone.contains(file))
-        .collect();
-    let stems: Vec<bool> = files
-        .iter()
-        .map(|file| name::links_by_stem(root, file))
-        .collect();
-    let expected = expected_links(&folder.path, &folder.folders, &files, &stems);
+    let expected = expected_links(&folder.path, &folder.folders, files, stems);
     let mut head = Vec::new();
     if draft.source.text.is_none() {
         head.push(Notice::IndexCreate {
@@ -746,7 +853,7 @@ fn index_rows(
             invalid.insert(folder_target(child));
         }
     }
-    for (file, &stem) in files.iter().zip(&stems) {
+    for (file, &stem) in files.iter().zip(stems) {
         let spelled = PurePath::new(file.as_str());
         let linked = if stem { spelled.stem() } else { spelled.name() };
         if let Some(violation) = settings.name_violation(linked)? {
@@ -761,7 +868,7 @@ fn index_rows(
         .into_iter()
         .filter(|(target, _)| !invalid.contains(target))
         .collect();
-    let labels = child_labels(root, folder, &files, &stems, children, draft.position, now)?;
+    let labels = child_labels(root, folder, files, stems, children, draft.position, now)?;
     let (links, pruned, new) = merge_links(&drafted.links, &expected, &labels);
     let links = sort_links(links);
     let rest = (|| {
@@ -791,7 +898,7 @@ fn index_rows(
 /// label, as v1's `_build_expected_links` does: the parent's index, but for
 /// the root's own, then each folder in it, then each file, a page by its
 /// stem where `stems` says so and any other file by its name.
-fn expected_links(
+pub(crate) fn expected_links(
     folder: &RelativePath,
     folders: &[RelativePath],
     files: &[&RelativePath],
@@ -895,18 +1002,7 @@ fn propagated(
             propagated.push(link);
             continue;
         }
-        // The page is the target as written where it holds its suffix, and
-        // else the target with the suffix a link drops, which the name of the
-        // file found tells apart.
-        let literal = child.file_name().map(|name| name.as_bytes())
-            == Some(PurePath::new(&link.target).name().as_bytes());
-        let page = if literal {
-            link.target.clone()
-        } else {
-            format!("{}{PAGE_SUFFIX}", link.target)
-        };
-        let relative = RelativePath::new(page.as_str())
-            .expect("a row's target is a path the walk spells, in one normal form or another");
+        let relative = row_page(&link.target, &child);
         let Some(fields) = child_read(root, &relative, children, reader, now)? else {
             propagated.push(link);
             continue;
@@ -932,7 +1028,7 @@ fn propagated(
                 path: index.to_owned(),
                 target: link.target.clone(),
                 label: link.label.clone(),
-                page: Some(page),
+                page: Some(relative.as_str().to_owned()),
             });
         }
         propagated.push(Link { desc, ..link });
@@ -977,10 +1073,40 @@ fn child_read(
     if let Some(fields) = children.seen_from(reader, path) {
         return Ok(Some(fields.clone()));
     }
+    Ok(disk_fields(root, path, now)?)
+}
+
+/// Returns the fields of the block of `path` below `root` as its text on
+/// the disk holds them, under the stamp `now`, `None` where it is gone.
+///
+/// # Errors
+///
+/// Returns the failure of the read.
+pub(crate) fn disk_fields(
+    root: &Path,
+    path: &RelativePath,
+    now: &str,
+) -> Result<Option<ChildFields>, ReadError> {
     let Some(text) = read::current_text(root, path, None)? else {
         return Ok(None);
     };
     Ok(Some(page::child_fields(&text, None, None, now)))
+}
+
+/// Returns the page the row target `target` names, where `child` is the
+/// file [`name::target_page`] finds for it: the target as written where it
+/// holds its suffix, and else the target with the suffix a link drops,
+/// which the name of the file found tells apart.
+pub(crate) fn row_page(target: &str, child: &Path) -> RelativePath {
+    let literal = child.file_name().map(|name| name.as_bytes())
+        == Some(PurePath::new(target).name().as_bytes());
+    let page = if literal {
+        target.to_owned()
+    } else {
+        format!("{target}{PAGE_SUFFIX}")
+    };
+    RelativePath::new(page)
+        .expect("a row's target is a path the walk spells, in one normal form or another")
 }
 
 /// Returns the failure of the read of another file's field, where v1

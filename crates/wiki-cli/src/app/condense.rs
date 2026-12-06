@@ -1,18 +1,23 @@
 //! The condensing of `update`'s notices, v1's `_condense` and `_check_line`
-//! with the category tables they read.
+//! with the category tables they read, and of `lint`'s notes, v1's
+//! `_condense_notes` with its table.
 //!
 //! A notice of a kind that changes a file counts into its kind's line,
 //! worded for a write or for a check, which stands where the first notice
 //! of the kind stood. A notice of a kind that changes no file is the only
 //! record of what it names, so a lone one prints as it is and two or more
 //! count into the kind's line, with a closing line that says how to list
-//! them. A notice of any other kind prints as it is, in its place.
+//! them. A note of `lint` is condensed as such a notice is, by `lint`'s own
+//! table. A notice of any other kind prints as it is, in its place.
 
 use wiki_core::notice::Notice;
 
 /// The line that closes a condensed run where a kind that changes no file
 /// is counted, which says how to list what the count stands for.
 pub(crate) const POINTER: &str = "Run with --full to list each line.";
+
+/// The line that closes `lint`'s condensed notes where a kind is counted.
+const NOTE_POINTER: &str = "Run with --full to list each note.";
 
 /// How the notices of a kind with a row read once they are counted.
 enum Row {
@@ -87,6 +92,68 @@ pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<St
     }
     lines.sort_unstable_by_key(|&(position, _)| position);
     lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// Returns the lines `notes`, each in the order it was emitted, print as
+/// once condensed, as v1's `_condense_notes` gives them: a kind with a row
+/// in `lint`'s table counts its notes into its row's line, which stands where
+/// its first note stood, but a lone note, which prints as it is; a note of
+/// any other kind prints as it is, in its place; and where a kind is
+/// counted, a closing line says how to list each note.
+pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<String> {
+    // Count each kind and remember where its first note stood.
+    let mut counted: Vec<(usize, &Notice, &str, usize)> = Vec::new();
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for (position, note) in notes.iter().enumerate() {
+        let Some(many) = note_row(note) else {
+            lines.push((position, note.description()));
+            continue;
+        };
+        match counted
+            .iter_mut()
+            .find(|(_, first, _, _)| first.kind() == note.kind())
+        {
+            Some((_, _, _, count)) => *count += 1,
+            None => counted.push((position, note, many, 1)),
+        }
+    }
+    let mut pointed = false;
+    for (position, first, many, count) in counted {
+        let line = if count == 1 {
+            first.description()
+        } else {
+            pointed = true;
+            many.replace("{n}", &count.to_string())
+        };
+        lines.push((position, line));
+    }
+    if pointed {
+        lines.push((notes.len(), NOTE_POINTER.to_owned()));
+    }
+    lines.sort_unstable_by_key(|&(position, _)| position);
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// Returns the line of `{n}` notes of `note`'s kind, where `lint`'s table,
+/// v1's `_LINT_NOTE_CATEGORIES`, has a row for it.
+fn note_row(note: &Notice) -> Option<&'static str> {
+    let many = match note {
+        Notice::DescMissing { .. } => "{n} pages need a desc",
+        Notice::DescLong { .. } => "{n} long descs",
+        Notice::ContentEmpty { .. } => "{n} indexes have empty content",
+        Notice::CrlfNotice { .. } => "{n} files have CRLF line endings; update will normalize",
+        Notice::ContentControlCharacter { .. } => "{n} files have control characters in content",
+        Notice::LinkStale { .. } => "{n} stale links",
+        Notice::LinkFolderMissing { .. } => {
+            "{n} links.external entries name no folder on this machine; links into them are not \
+             checked"
+        }
+        Notice::PathUntrackable { .. } => {
+            "{n} indexed paths this machine's git ignores; their rows ship where the files cannot"
+        }
+        _ => return None,
+    };
+    Some(many)
 }
 
 /// Returns the line a check that prints each notice prints for `notice`,
@@ -194,6 +261,8 @@ fn row(notice: &Notice) -> Option<Row> {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use super::*;
 
     /// Returns a notice that a check prunes the row `target` from the root's
@@ -355,6 +424,85 @@ mod tests {
                 let lines = condense(&notices, POINTER, check);
                 assert_eq!(lines.first().map(String::as_str), Some(line));
             }
+        }
+    }
+
+    /// Checks that a note of `lint` with a row counts into its line from
+    /// two, at its first note's place, that a lone one prints as it is, that
+    /// a note of a kind with no row keeps its own place, and that the closing
+    /// line names `--full` only where a kind is counted.
+    #[test]
+    fn lints_notes_count_by_their_own_table() {
+        let path = || "a.md".to_owned();
+        let cases = [
+            (Notice::DescMissing { path: path() }, "2 pages need a desc"),
+            (
+                Notice::DescLong {
+                    path: path(),
+                    length: 600,
+                },
+                "2 long descs",
+            ),
+            (
+                Notice::ContentEmpty { path: path() },
+                "2 indexes have empty content",
+            ),
+            (
+                Notice::CrlfNotice { path: path() },
+                "2 files have CRLF line endings; update will normalize",
+            ),
+            (
+                Notice::ContentControlCharacter {
+                    path: path(),
+                    line: 1,
+                    character: "U+000C".to_owned(),
+                    count: 1,
+                },
+                "2 files have control characters in content",
+            ),
+            (
+                Notice::LinkStale {
+                    path: path(),
+                    target: "b".to_owned(),
+                    canonical: None,
+                },
+                "2 stale links",
+            ),
+            (
+                Notice::LinkFolderMissing {
+                    folder: "../b".to_owned(),
+                },
+                "2 links.external entries name no folder on this machine; links into them are \
+                 not checked",
+            ),
+            (
+                Notice::PathUntrackable {
+                    path: path(),
+                    source: ".gitignore".to_owned(),
+                    line: 1,
+                    pattern: "a.md".to_owned(),
+                },
+                "2 indexed paths this machine's git ignores; their rows ship where the files \
+                 cannot",
+            ),
+        ];
+        for (note, line) in cases {
+            assert_eq!(condense_notes(slice::from_ref(&note)), [note.description()]);
+            let notes = [
+                note.clone(),
+                Notice::GitFenceUnavailable,
+                note,
+                Notice::GitFenceUnavailable,
+            ];
+            assert_eq!(
+                condense_notes(&notes),
+                [
+                    line.to_owned(),
+                    Notice::GitFenceUnavailable.description(),
+                    Notice::GitFenceUnavailable.description(),
+                    NOTE_POINTER.to_owned(),
+                ]
+            );
         }
     }
 

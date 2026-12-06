@@ -58,6 +58,8 @@ _USAGE = (
     b'Error: Invalid value: --depth must be >= 0.\n'
 )
 _KEPT = b'Error: Invalid value: --depth must be >= 0.\n\nUsage: wiki map [NAME]\n'
+# the line both sides open stderr with while `WIKI_FREEZE_TIME` pins the clock
+_PINNED = b'WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n'
 _PARSER = (
     b"Usage: wiki lint [OPTIONS]\nTry 'wiki lint --help' for help.\n\n"
     b'Error: No such option: --parity\n'
@@ -615,6 +617,22 @@ def _record(
             (),
             None,
         ),
+        (
+            ('map', '--depth', '-1'),
+            None,
+            (b'', _PINNED + _USAGE, 2),
+            (b'', _PINNED + _KEPT, 2),
+            (),
+            'D2',
+        ),
+        (
+            ('map', '--depth', '-1'),
+            None,
+            (b'', _PINNED + _USAGE, 2),
+            (b'', _KEPT, 2),
+            (),
+            None,
+        ),
         # D2: the message line of the parser, in the other parser's words
         (
             ('lint', '--parity'),
@@ -935,6 +953,8 @@ def _record(
         'usage error that exits 1',
         'usage error that wrote',
         'usage error that printed',
+        'kept message behind the pinned clock',
+        'kept message where v1 alone pinned the clock',
         'parser message',
         'parser message with no words',
         'parser message with no frame',
@@ -1002,10 +1022,11 @@ def test_classifier_excuses_only_its_own_frame(
     v1 words its own refusal of the JSON text before its reader raises (an
     integer past the digit limit, NaN, a key named twice, deep nesting); a
     usage error that wrote, printed, said nothing or holds a line beside
-    the kept message; a page where no help was asked for or none was
-    shown, and a help page as the usage error of a command line that holds
-    a command. Where the parsers read in another order, a page or a
-    version stands for v1's usage error only behind a help or the version
+    the kept message, or that a pinned clock's line opens on one side
+    alone; a page where no help was asked for or none was shown, and a help
+    page as the usage error of a command line that holds a command. Where
+    the parsers read in another order, a page or a version stands for v1's
+    usage error only behind a help or the version
     option that comes first at the refused option's level, or an ``h``
     that comes first in the refused letter's cluster; a refusal for v1's
     help page only past the arguments its usage line names, beside the
