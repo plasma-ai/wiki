@@ -1,15 +1,35 @@
 //! Tests for `lint` that v1's tests do not hold: the order in which the
-//! options are checked, each form of the report with the exit code, and
-//! the notes that print before an error. Every test of v1's also runs
-//! against the binary through the parity harness.
+//! options are checked, each form of the report with the exit code, the
+//! notes that print before an error, and a run that SIGINT or SIGTERM stops
+//! while git is still running. Every test of v1's also runs against the
+//! binary through the parity harness.
 
+use std::env;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 use insta::assert_snapshot;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::signal;
+
+/// The longest a test waits for a run to reach a step, or to end once it is
+/// asked to stop, far above the time it needs.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+/// How often a test looks whether a run has reached a step.
+const POLL: Duration = Duration::from_millis(20);
+
+/// The number of SIGTERM.
+const SIGTERM: i32 = 15;
 
 /// The stamps of every file of the test's wiki, which `update` leaves as
 /// they are.
@@ -209,8 +229,8 @@ fn a_wiki_with_no_issue_exits_0() -> TestResult {
 }
 
 /// Checks that the notes print before the error that ends a run, condensed
-/// by default and each under `--full`, and none under `--json`, with exit
-/// 2.
+/// by default, where a kind with a row repeats, and each under `--full`, and
+/// none under `--json`, with exit 2.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -220,11 +240,24 @@ fn the_notes_print_before_the_error() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
     let path = root.display().to_string();
-    fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        "{\"bogus\": 1, \"links\": {\"external\": [\"../absent\", \"../gone\"]}}\n",
+    )?;
     fs::write(root.join("notes/delta.md"), b"\xff\n")?;
     assert_snapshot!(sandbox.run(&["lint", "--path", &path])?, @"
     ------- stderr -------
     .wiki/settings.json: unknown key 'bogus' (ignored)
+    2 links.external entries name no folder on this machine; links into them are not checked
+    Run with --full to list each note.
+    Error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["lint", "--path", &path, "--full"])?, @"
+    ------- stderr -------
+    .wiki/settings.json: unknown key 'bogus' (ignored)
+    links.external entry '../absent' names no folder on this machine; links into it are not checked
+    links.external entry '../gone' names no folder on this machine; links into it are not checked
     Error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
     [exit status: 2]
     ");
@@ -233,6 +266,90 @@ fn the_notes_print_before_the_error() -> TestResult {
     Error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
     [exit status: 2]
     ");
+    Ok(())
+}
+
+/// Checks that a signal while git is still running stops the run long
+/// before git would end, with nothing on stdout, as v1 is stopped: after
+/// SIGINT the run prints the notes it holds and `Interrupted.` and exits
+/// 130, and SIGTERM, which ends v1 before it prints what it holds, ends the
+/// run by the signal with nothing on stderr.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a stand-in `git`, finds the real one on its own `PATH`, and waits for a file the stand-in writes"
+)]
+fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
+    let real = env::var_os("PATH")
+        .and_then(|path| {
+            env::split_paths(&path)
+                .map(|folder| folder.join("git"))
+                .find(|program| program.is_file())
+        })
+        .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+    for (name, code, signal, stderr) in [
+        (
+            "INT",
+            Some(130),
+            None,
+            ".wiki/settings.json: unknown key 'bogus' (ignored)\n.wiki/settings.json: unknown key 'other' (ignored)\nInterrupted.\n",
+        ),
+        ("TERM", None, Some(SIGTERM), ""),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let root = wiki(&sandbox)?;
+        fs::write(
+            root.join(".wiki/settings.json"),
+            "{\"bogus\": 1, \"other\": 2}\n",
+        )?;
+        sandbox.git(&root, &["init", "-q"])?;
+        let bin = sandbox.work().join("bin");
+        let started = sandbox.work().join("started");
+        stand_in(&bin, &real, &started)?;
+        let path = root.display().to_string();
+        let mut command = sandbox.command(&["lint", "--path", &path]);
+        let mut search = bin.into_os_string();
+        search.push(":/usr/bin:/bin");
+        command
+            .env("PATH", search)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let begun = Instant::now();
+        let child = command.spawn()?;
+        while !started.exists() {
+            anyhow::ensure!(begun.elapsed() < DEADLINE, "git check-attr should start");
+            thread::sleep(POLL);
+        }
+        signal::send(&child, name)?;
+        let output = child.wait_with_output()?;
+        assert!(begun.elapsed() < DEADLINE, "{:?}", begun.elapsed());
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), signal, "{name}");
+        assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
+        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
+    }
+    Ok(())
+}
+
+/// Writes to `bin` a stand-in `git` that, for a `check-attr`, makes the
+/// file `started` and then sleeps far past the test, and hands every other
+/// call to the real git at `real`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the stand-in it runs"
+)]
+fn stand_in(bin: &Path, real: &Path, started: &Path) -> TestResult {
+    fs::create_dir_all(bin)?;
+    let program = bin.join("git");
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nfor arg; do if [ \"$arg\" = check-attr ]; then : > '{}'; exec sleep 60; fi; done\nexec '{}' \"$@\"\n",
+            started.display(),
+            real.display()
+        ),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 
