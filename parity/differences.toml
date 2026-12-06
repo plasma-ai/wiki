@@ -361,3 +361,24 @@ check = "test"
 tests = [
     "wiki-cli::it read::a_page_prints_as_utf8_under_any_locale",
 ]
+
+[D20]
+scope = """
+Two more command lines where the two parsers read in another order, beside \
+D2's, each where an option that takes a value takes part: a help option \
+before an option that takes a value and lacks it, as the last argument, at \
+one level of the command line, prints the page where v1 prints the usage \
+error `Option '<option>' requires an argument.`; and an argument more than a \
+command takes, before its help option, among flags and options with their \
+values, one such option at least, is refused where v1 prints the help page. \
+Every other command line keeps v1's answer.\
+"""
+reason = """
+D2's order clause was ruled before a ported command had an option that \
+takes a value. v1's parser reads a whole command line before it acts on a \
+help option; the second engine's acts on each argument as it reaches it, \
+which matching would replace with a parser of its own.\
+"""
+status = "proposed"
+check = "classifier"
+tests = []

@@ -52,6 +52,12 @@ reason = "It is loud."
 status = "approved"
 question = [7]
 check = "classifier"
+
+[D20]
+scope = "The parser's order around a valued option."
+reason = "It belongs to the parser."
+status = "proposed"
+check = "classifier"
 """
 
 
@@ -104,7 +110,7 @@ def test_registry_file_that_breaks_a_rule_is_refused(
     """
     path = tmp_path / 'differences.toml'
     path.write_text(_FILE, encoding='utf-8')
-    assert list(registry.load(path)) == ['D1', 'D2', 'D3']
+    assert list(registry.load(path)) == ['D1', 'D2', 'D3', 'D20']
     path.write_text(_FILE.replace(old, new, 1), encoding='utf-8')
     with pytest.raises(ValueError, match=message):
         registry.load(path)
@@ -194,6 +200,8 @@ def test_reference_without_a_judge_excuses_no_judged_difference(
         'lone dash before help': 'D2',
         'separator before command help': 'D2',
         'separator before the version': 'D2',
+        'help before an option that lacks its value': 'D20',
+        'extra argument beside a valued option before help': 'D20',
     }
     reported = {difference.case for difference in check.found}
     assert {'pattern text', 'regex construct', 'supported construct'} <= reported

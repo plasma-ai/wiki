@@ -95,6 +95,19 @@ _CLUSTERED = (
 )
 _BARE = b"Usage: wiki _merge [OPTIONS] BASE\n\nError: Missing argument 'BASE'.\n"
 _UNEXPECTED = b"error: unexpected argument 'extra' found\n"
+# v1's usage errors of an option given no value and of a short argument it
+# names by its first letter, and the help page of `read` with an option that
+# takes a value
+_LACKS = b"Error: Option '--lines' requires an argument.\n"
+_FIELD_LACKS = b"Error: Option '--field' requires an argument.\n"
+_FIRST_LETTER = (
+    b"Usage: wiki read [OPTIONS] {name}\nTry 'wiki read --help' for help.\n\n"
+    b'Error: No such option: -2\n'
+)
+_READ_PAGE = (
+    b'Usage: wiki read [OPTIONS] {name}\n\n  Read.\n\nOptions:\n'
+    b'  --path <str>  Root.\n  -h, --help    Help.\n'
+)
 # a help page of `map` as v1 prints it, with a default, and one in the other
 # parser's layout; and the root page with a completion option and the commands
 _DEFAULTED = (
@@ -850,6 +863,89 @@ def _record(
             ('tree/page.md',),
             None,
         ),
+        # D2: the first letter of a short argument v1 refuses, behind help
+        (
+            ('read', '--help', '-2:'),
+            None,
+            (b'', _FIRST_LETTER, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D2',
+        ),
+        (
+            ('read', '-2:', '--help'),
+            None,
+            (b'', _FIRST_LETTER, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        # D20: a help option before an option that lacks its value
+        (
+            ('read', '--help', '--lines'),
+            None,
+            (b'', _LACKS, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D20',
+        ),
+        (
+            ('match', '-h', '--field'),
+            None,
+            (b'', _FIELD_LACKS, 2),
+            (b'page\n', b'', 0),
+            (),
+            'D20',
+        ),
+        (
+            ('read', '--lines', '--help'),
+            None,
+            (b'', _LACKS, 2),
+            (b'page\n', b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('read', '--help', '--lines'),
+            None,
+            (b'', _LACKS, 2),
+            (b'page\n', b'x\n', 0),
+            (),
+            None,
+        ),
+        # D20: an argument too many beside a valued option, before help
+        (
+            ('read', 'p', 'extra', '--path', 'x', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D20',
+        ),
+        (
+            ('read', 'p', 'extra', '--path=x', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            'D20',
+        ),
+        (
+            ('read', 'p', '--path', 'x', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
+        (
+            ('read', 'p', 'extra', '--path', '--help'),
+            None,
+            (_READ_PAGE, b'', 0),
+            (b'', _UNEXPECTED, 2),
+            (),
+            None,
+        ),
         # D2: the parser's order, an argument too many first
         (
             ('install', 'extra', '--help'),
@@ -1047,6 +1143,16 @@ def _record(
         'help with a line on stderr',
         'option behind a separator',
         'help that wrote',
+        'help before the first letter v1 refuses',
+        'first letter v1 refuses before help',
+        'help before an option that lacks its value',
+        'short help before an option that lacks its value',
+        'option that lacks its value before help',
+        'help before a lacking option with a line on stderr',
+        'argument too many beside a valued option',
+        'argument too many beside a valued option with an equals sign',
+        'valued option and no argument too many',
+        'valued option whose value is the help option',
         'argument too many before help',
         'argument past the optional one',
         'argument the command takes',

@@ -94,9 +94,11 @@ args = ["--help", "install"]
 exit = 0
 
 # the parser's order: a help or the version option before an option v1
-# refuses, an `h` before the letter v1 refuses in a short cluster, and a first
-# `--` before help or the version, which registry entry D2 excuses; beside
-# each, a shape that keeps v1's answer
+# refuses, a short argument v1 refuses by its first letter, an `h` before the
+# letter v1 refuses in a short cluster, and a first `--` before help or the
+# version, which registry entry D2 excuses; a help option before an option
+# that lacks its value, and an argument too many beside a valued option before
+# help, which D20 excuses; beside each, a shape that keeps v1's answer
 [[case]]
 args = ["--help", "--bogus"]
 exit = 2
@@ -148,6 +150,34 @@ exit = 2
 [[case]]
 args = ["--", "bogus"]
 exit = 2
+
+[[case]]
+args = ["read", "--help", "-2:"]
+exit = 2
+
+[[case]]
+args = ["read", "-2:", "--help"]
+exit = 2
+
+[[case]]
+args = ["read", "--help", "--lines"]
+exit = 2
+
+[[case]]
+args = ["match", "-h", "--field"]
+exit = 2
+
+[[case]]
+args = ["read", "--lines", "--help"]
+exit = 2
+
+[[case]]
+args = ["read", "page", "extra", "--path", ".", "--help"]
+exit = 0
+
+[[case]]
+args = ["read", "page", "--path", ".", "--help"]
+exit = 0
 
 # install: its help, a flag given a value, an extra argument, and the parser's
 # order around each

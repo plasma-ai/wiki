@@ -466,6 +466,44 @@ FIXTURES = (
         inside='',
         shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 2')),
     ),
+    # D20: where the parsers read a command line with a valued option in
+    # another order, a help page or a refusal, and beside them a shape that
+    # keeps the answer v1 gives
+    Fixture(
+        name='help before an option that lacks its value',
+        entry='D20',
+        tree='snapshot',
+        args=('read', '--help', '--lines'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='extra argument beside a valued option before help',
+        entry='D20',
+        tree='snapshot',
+        args=('read', 'page', 'extra', '--path', 'elsewhere', '--help'),
+        edit={
+            'stdout': [_WHOLE, ''],
+            'stderr': [_KEPT, _UNEXPECTED.format(arg='extra')],
+            'exit': 2,
+        },
+        codes=frozenset({0}),
+        notice=False,
+        inside='',
+    ),
+    Fixture(
+        name='option that lacks its value before help',
+        entry='D20',
+        tree='snapshot',
+        args=('read', '--lines', '--help'),
+        edit=_PAGE,
+        codes=frozenset({2}),
+        notice=False,
+        inside='',
+        shows=(('stdout', ''), ('stderr', ''), ('exit', ''), ('unexpected', 'exit 0')),
+    ),
     # D3: a refusal of input that v1 runs
     Fixture(
         name='regex construct',

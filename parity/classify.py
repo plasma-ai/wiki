@@ -67,6 +67,10 @@ _REFUSED_OPTION = re.compile(
     rb'\ANo such option: (?P<unknown>\S+)(?: \(Possible options: [^\n]*\))?\Z'
     rb"|\AOption '(?P<flag>[^'\n]+)' does not take a value\.\Z"
 )
+# the message of a usage error that names an option given no value
+_LACKING = re.compile(
+    rb"\AOption '(?P<option>[^'\n]+)' requires (?:an argument|[0-9]+ arguments)\.\Z"
+)
 # the first line of a command's help page as v1 prints it: the command, and
 # the metavar of each argument it takes
 _USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.*)')
@@ -324,6 +328,37 @@ def _reordered(command: Command) -> bool:
     return _extra(head, first.stdout)
 
 
+def valued_order(command: Command, judge: Optional[Judge]) -> bool:
+    """Return whether the parsers read a valued option in another order (D20).
+
+    Two shapes part the two parsers where an option that takes a value
+    takes part, and the sides may differ there in the exit code and both
+    streams, and in nothing else:
+
+    - a help option before an option that takes a value and lacks it, as
+      the last argument, at one level of the command line: v1 exits 2 with
+      ``Option '<option>' requires an argument.``, and the other side
+      prints the page;
+    - an argument more than a command takes, before its help option, among
+      flags and valued options with their values, one at least: v1 prints
+      the help page, and the other side refuses the argument.
+    """
+    if command.aspects - {'stdout', 'stderr', 'exit'}:
+        return False
+    first, second = command.first.outcome, command.second.outcome
+    args = list(command.args)
+    head = args[: args.index(_END)] if _END in args else args
+    if (first.code, second.code) == (2, 0):
+        if first.stdout or second.stderr or not second.stdout:
+            return False
+        return _lacking(head, first.stderr)
+    if (first.code, second.code) != (0, 2):
+        return False
+    if first.stderr or second.stdout or not second.stderr:
+        return False
+    return _extra_valued(head, first.stdout)
+
+
 def refusal(command: Command, judge: Optional[Judge]) -> bool:
     """Return whether the second side refused input outside the supported set (D3).
 
@@ -423,6 +458,7 @@ CLASSIFIERS: Mapping[str, Callable[[Command, Optional[Judge]], bool]] = {
     'D1': library_text,
     'D2': usage,
     'D3': refusal,
+    'D20': valued_order,
 }
 
 
@@ -613,12 +649,16 @@ def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
     if refused is None:
         return False
     option = (refused['unknown'] or refused['flag']).decode('utf-8', 'surrogateescape')
-    # the argument that spells the refused option: alone, with its value, or
-    # as a letter of a short cluster behind the `h` that asks for help
+    # the argument that spells the refused option: alone, with its value, as
+    # the first letter of a short argument v1 names alone (`-2:` for `-2`),
+    # or as a letter of a short cluster behind the `h` that asks for help
     spelled = [
         index
         for index, arg in enumerate(head)
-        if (arg == option) or arg.startswith(f'{option}=') or _clustered(arg, option)
+        if (arg == option)
+        or arg.startswith(f'{option}=')
+        or _first_letter(arg, option)
+        or _clustered(arg, option)
     ]
     # the version is the root's option: no command stands before it
     asked = [
@@ -662,6 +702,74 @@ def _extra(head: Sequence[str], page: bytes) -> bool:
     return len(given) > len(taken)
 
 
+def _lacking(head: Sequence[str], error: bytes) -> bool:
+    """Return whether a help option comes before the last argument, an option v1 gives no value.
+
+    Args:
+        head: The arguments before any ``--``.
+        error: v1's stderr, a usage error.
+
+    """
+    usage = _USAGE.match(error) or _UNFRAMED.match(error)
+    lacking = None if usage is None else _LACKING.match(usage['message'])
+    if (lacking is None) or (not head):
+        return False
+    if head[-1] != lacking['option'].decode('utf-8', 'surrogateescape'):
+        return False
+    asked = [index for index, arg in enumerate(head[:-1]) if _asks(arg)]
+    return bool(asked) and (_commanded(head[: asked[0]]) == _commanded(head[:-1]))
+
+
+def _extra_valued(head: Sequence[str], page: bytes) -> bool:
+    """Return whether a command is given more arguments than it takes before its help, beside a valued option.
+
+    As :func:`_extra`, but the arguments before the help option may hold
+    the options v1's help page ``page`` lists with a value, each with its
+    value in the next argument or after an ``=``, and hold one at least.
+    """
+    usage = _USAGE_LINE.match(page)
+    if (usage is None) or (not head):
+        return False
+    if usage['command'] != head[0].encode('utf-8', 'surrogateescape'):
+        return False
+    asked = [index for index, arg in enumerate(head) if _asks(arg)]
+    if not asked:
+        return False
+    flags = _flags(page)
+    valued = _options(page) - flags
+    given = []
+    seen = False
+    rest = iter(head[1 : asked[0]])
+    for arg in rest:
+        if arg in flags:
+            continue
+        if (arg in valued) or (arg.partition('=')[0] in valued):
+            seen = True
+            if arg in valued and next(rest, None) is None:
+                return False
+            continue
+        # a lone `-` is an argument, standing for a standard stream
+        if arg.startswith('-') and (arg != '-'):
+            return False
+        given.append(arg)
+    taken = usage['taken'].split()
+    if (not seen) or any(name.endswith(b'...') for name in taken):
+        return False
+    return len(given) > len(taken)
+
+
+def _options(page: bytes) -> frozenset[str]:
+    """Return the names of every option v1's help page ``page`` lists under its options."""
+    options = page.partition(_OPTIONS)[2]
+    names = [
+        name
+        for line in options.splitlines()
+        if (entry := _ENTRY.match(line)) is not None
+        for name in _NAME.findall(entry['names'])
+    ]
+    return frozenset(name.decode('utf-8', 'surrogateescape') for name in names)
+
+
 def _separated(rest: Sequence[str], shown: bytes) -> bool:
     """Return whether v1 printed a help page or the version behind a first ``--``.
 
@@ -688,6 +796,17 @@ def _asks(arg: str) -> bool:
         return True
     short = arg.startswith('-') and not arg.startswith(_END)
     return short and ('h' in arg)
+
+
+def _first_letter(arg: str, option: str) -> bool:
+    """Return whether the short argument ``arg`` opens with the letter ``option``.
+
+    v1 names a short argument it refuses by its first letter, ``-<letter>``.
+    One that asks for help itself is a cluster, which :func:`_clustered`
+    reads.
+    """
+    short = (len(option) == 2) and (option != _END) and not arg.startswith(_END)
+    return short and arg.startswith(option) and not _asks(arg)
 
 
 def _clustered(arg: str, option: str) -> bool:
