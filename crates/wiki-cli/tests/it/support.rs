@@ -89,6 +89,9 @@ impl Sandbox {
     )]
     pub(crate) fn shell(&self, script: &str) -> Command {
         let binary = self.command(&[]);
+        // NOTE: the one shell the tests start, an exception to the org's rule
+        // against shells: a test of what a shell does to the process it starts,
+        // such as a signal its `trap` leaves ignored, needs the shell itself.
         let mut command = Command::new("sh");
         command
             .arg("-c")
