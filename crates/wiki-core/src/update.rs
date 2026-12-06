@@ -25,7 +25,6 @@
 use std::panic;
 use std::thread;
 
-use crate::child::RunChildError;
 use crate::clock;
 use crate::conflict;
 use crate::conflict::ConflictedError;
@@ -73,17 +72,14 @@ pub enum UpdateError {
     /// The walk of the scope fails.
     #[error(transparent)]
     Walk(WalkError),
-    /// git is found but cannot be run, or a pipe to it fails, in the read
-    /// of the files that differ from HEAD.
-    #[error(transparent)]
-    Git(RunChildError),
     /// The plan fails.
     #[error(transparent)]
     Plan(PlanError),
     /// A file of the plan holds a merge conflict marker.
     #[error(transparent)]
     Conflicted(#[from] ConflictedError),
-    /// The check of a file edited since its stamp fails.
+    /// The read of the files that differ from HEAD, or the check of a file
+    /// edited since its stamp, fails.
     #[error(transparent)]
     Edited(EditedError),
     /// The stamp of a file edited since its stamp cannot be written again.
@@ -123,17 +119,6 @@ impl From<WalkError> for UpdateError {
         match error {
             WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
             error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for UpdateError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
         }
     }
 }

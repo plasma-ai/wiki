@@ -78,7 +78,7 @@ impl Status {
     }
 }
 
-/// The failure of [`edited_since_stamp`], where v1 raises.
+/// The failure of [`status`] and [`edited_since_stamp`], where v1 raises.
 #[derive(Debug, thiserror::Error)]
 pub enum EditedError {
     /// The `updated` stamp of HEAD's text cannot be read.
@@ -123,14 +123,15 @@ impl From<RunChildError> for EditedError {
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started, where
-/// a pipe fails, or where `context` asks the run to stop.
+/// Returns [`EditedError::Git`] where git is found but cannot be started or
+/// where a pipe fails, and [`EditedError::Interrupted`] where `context` asks
+/// the run to stop.
 pub fn status(
     git: &Git,
     root: &Path,
     scope: &RelativePath,
     context: Context<'_>,
-) -> Result<Status, RunChildError> {
+) -> Result<Status, EditedError> {
     if !git::in_repository(git, root) {
         return Ok(Status::default());
     }

@@ -151,13 +151,10 @@ pub fn settings_in_git(
     }
     // git runs in a folder that exists: the root, or the nearest folder
     // above a root the working tree lacks too.
-    let mut folder = root;
-    while !fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) {
-        let Some(parent) = folder.parent() else {
-            break;
-        };
-        folder = parent;
-    }
+    let folder = root
+        .ancestors()
+        .find(|folder| fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()))
+        .unwrap_or(root);
     let settings = root.join(SETTINGS);
     let relative = settings.strip_prefix(folder).unwrap_or(&settings);
     // The path goes as a literal `./<path>`, so no name of a folder reads as
