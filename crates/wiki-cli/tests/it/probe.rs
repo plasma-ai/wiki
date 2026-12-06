@@ -2681,3 +2681,90 @@ fn a_file_lint_answers_as_v1_does() -> TestResult {
     "##);
     Ok(())
 }
+
+/// Checks that the checks of a file's wikilinks answer as v1's do: given
+/// prose with a relative link, a stale one with display text and an
+/// outside one, and a stale link under `lint.strict`; a page's own body and
+/// an index's own text below its delimiter, with a guest's directory link;
+/// a guest whose settings fail; the wiki's own settings that fail; and the
+/// spans of `WIKILINK`. v1's answers to the same requests on the same tree,
+/// from the reference side, are the ones below.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn a_files_wikilinks_answer_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    for folder in [
+        "w/.wiki",
+        "w/guides",
+        "guest/.wiki",
+        "guest/area",
+        "broken/.wiki",
+        "broken/area",
+        "bad/.wiki",
+    ] {
+        fs::create_dir_all(work.join(folder))?;
+    }
+    for (file, text) in [
+        (
+            "w/.wiki/settings.json",
+            r#"{"links": {"external": ["../guest", "../broken"]}}"#,
+        ),
+        ("w/_index.md", "# W\n\n***\n\n[[nothing]] and [[guides]]\n"),
+        (
+            "w/guides/setup.md",
+            "---\nname: setup\n---\n\n# Setup\n\n[[../guest/area]] and [[gone]]\n",
+        ),
+        ("guest/.wiki/settings.json", "{}"),
+        ("guest/_index.md", ""),
+        ("guest/area/_index.md", ""),
+        (
+            "broken/.wiki/settings.json",
+            r#"{"exclude": {"patterns": [""]}}"#,
+        ),
+        ("broken/area/_index.md", ""),
+        ("bad/.wiki/settings.json", r#"{"links": {"external": 7}}"#),
+    ] {
+        fs::write(work.join(file), text)?;
+    }
+    let root = work.join("w");
+    let root = root.to_string_lossy();
+    let bad = work.join("bad");
+    let bad = bad.to_string_lossy();
+    let requests = [
+        format!(
+            r#"{{"name": "lint_stale_links", "args": {{"root": "{root}", "path": "page.md", "content": "[[./guides/setup]] [[nothing|N]] [[../elsewhere/x]]", "strict": false}}}}"#
+        ),
+        format!(
+            r#"{{"name": "lint_stale_links", "args": {{"root": "{root}", "path": "page.md", "content": "[[nothing]] `[[code]]`", "strict": true}}}}"#
+        ),
+        format!(
+            r#"{{"name": "lint_stale_links", "args": {{"root": "{root}", "path": "guides/setup.md", "content": null, "strict": false}}}}"#
+        ),
+        format!(
+            r#"{{"name": "lint_stale_links", "args": {{"root": "{root}", "path": "_index.md", "content": null, "strict": false}}}}"#
+        ),
+        format!(
+            r#"{{"name": "lint_stale_links", "args": {{"root": "{root}", "path": "page.md", "content": "[[gone]] [[../broken/area]]", "strict": false}}}}"#
+        ),
+        format!(
+            r#"{{"name": "lint_stale_links", "args": {{"root": "{bad}", "path": "page.md", "content": "[[x]]", "strict": false}}}}"#
+        ),
+        r#"{"name": "WIKILINK", "args": {"text": "[[a|b]] [[c\\|d]] [[e]] [[open\nline"}}"#
+            .to_owned(),
+    ];
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "relative_link"], ["path", "page.md"], ["target", "./guides/setup"], ["canonical", "guides/setup"], ["text", "page.md: Link [[./guides/setup]] points inside the wiki through './' or '../' (use [[guides/setup]])"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "outside_link"], ["path", "page.md"], ["target", "../elsewhere/x"], ["folder", "../elsewhere"], ["text", "page.md: Link [[../elsewhere/x]] points outside every links.external folder (add '../elsewhere' to links.external in .wiki/settings.json to allow it)"]]}], [{"~": "map", "items": [["severity", "note"], ["kind", "link_stale"], ["path", "page.md"], ["target", "nothing|N"], ["text", "page.md: Stale link [[nothing|N]]"]]}]]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "link_stale"], ["path", "page.md"], ["target", "nothing"], ["text", "page.md: Stale link [[nothing]]"]]}], []]}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "directory_link"], ["path", "guides/setup.md"], ["target", "../guest/area"], ["canonical", "../guest/area/_index"], ["text", "guides/setup.md: Link [[../guest/area]] targets a folder, not a page (use [[../guest/area/_index]])"]]}], [{"~": "map", "items": [["severity", "note"], ["kind", "link_stale"], ["path", "guides/setup.md"], ["target", "gone"], ["text", "guides/setup.md: Stale link [[gone]]"]]}]]}
+    {"returned":[[], [{"~": "map", "items": [["severity", "note"], ["kind", "link_stale"], ["path", "_index.md"], ["target", "nothing"], ["text", "_index.md: Stale link [[nothing]]"]]}]]}
+    {"raised":"ValueError","text":"links.external wiki '../broken': Invalid exclude.patterns pattern '': empty or whitespace-only pattern in .wiki/settings.json."}
+    {"raised":"ValueError","text":"links.external must be a list of folder paths, got 7 in .wiki/settings.json."}
+    {"returned":{"finditer":[[[[0,5],[2,3],[4,5]],[]],[[[8,14],[10,12],[13,14]],[]],[[[17,20],[19,20],null],[]],[[[23,34],[25,34],null],[]]]}}
+    "##);
+    Ok(())
+}
