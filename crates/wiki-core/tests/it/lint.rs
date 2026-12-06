@@ -139,13 +139,7 @@ fn a_desc_draws_the_long_note_past_500_code_points(
     let path = RelativePath::new("a.md")?;
     let (block, _) = wiki_format::parse_page(&text);
     let file = checked(&path, &text, block.as_ref());
-    let timestamp = TimestampPolicy {
-        format: Format::new(FORMAT)?,
-        format_text: FORMAT.to_owned(),
-        zone: TzInfo::UTC,
-        zone_key: None,
-    };
-    let run = lint::lint_block(&file, false, &timestamp);
+    let run = lint::lint_block(&file, false, &default_policy()?);
     assert_eq!(run.result?, []);
     let expected: Vec<Notice> = noted
         .map(|length| Notice::DescLong {
@@ -155,6 +149,42 @@ fn a_desc_draws_the_long_note_past_500_code_points(
         .into_iter()
         .collect();
     assert_eq!(run.notices, expected);
+    Ok(())
+}
+
+/// Checks that a block a strict reader rejects draws v1's `invalid_yaml`
+/// issue, with the remedy for its cause: a block that is no mapping, a key
+/// that is no scalar and a repeated key.
+#[test_case(
+    "---\n- a\n- b\n---\n",
+    "a.md: Invalid YAML frontmatter (line 1): frontmatter is not a mapping; no strict reader \
+     finds key: value pairs in it";
+    "no mapping"
+)]
+#[test_case(
+    "---\nname: a\ndesc: A.\n[x]: 1\n---\n",
+    "a.md: Invalid YAML frontmatter (line 4): a key is not a scalar; the wiki reads the block \
+     by its line grammar alone";
+    "no scalar key"
+)]
+#[test_case(
+    "---\nname: a\ndesc: A.\nname: b\n---\n",
+    "a.md: Invalid YAML frontmatter (line 4): duplicate key 'name' (first at line 2); a strict \
+     reader rejects the block or keeps the last copy, the wiki reads the first";
+    "repeated key"
+)]
+fn a_rejected_block_draws_the_remedy_for_its_cause(text: &str, expected: &str) -> TestResult {
+    let path = RelativePath::new("a.md")?;
+    let (block, _) = wiki_format::parse_page(text);
+    let file = checked(&path, text, block.as_ref());
+    let run = lint::lint_block(&file, false, &default_policy()?);
+    let texts: Vec<String> = run
+        .result?
+        .iter()
+        .filter(|issue| issue.kind() == IssueKind::InvalidYaml)
+        .map(|issue| issue.text().to_owned())
+        .collect();
+    assert_eq!(texts, [expected]);
     Ok(())
 }
 
@@ -180,6 +210,16 @@ fn a_directive_on_the_last_line_is_read(
         .collect();
     assert_eq!(texts, expected);
     Ok(())
+}
+
+/// Returns v1's default timestamp policy.
+fn default_policy() -> TestResult<TimestampPolicy> {
+    Ok(TimestampPolicy {
+        format: Format::new(FORMAT)?,
+        format_text: FORMAT.to_owned(),
+        zone: TzInfo::UTC,
+        zone_key: None,
+    })
 }
 
 /// Returns the page `path` whose text is `text` and whose block is
