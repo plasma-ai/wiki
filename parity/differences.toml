@@ -113,7 +113,6 @@ tests = [
     "wiki-core::it walk::not_utf8::a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does",
     "wiki-core::it name::not_utf8::a_name_a_link_leads_to_that_is_not_utf8",
     "wiki-cli::it read::a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss",
-    "wiki-cli::it read::a_name_a_link_leads_to_a_name_that_is_not_utf8_is_refused",
 ]
 
 [D5]

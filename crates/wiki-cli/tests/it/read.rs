@@ -4,9 +4,10 @@
 //! each slice form and unit, the short options, and the order of the checks.
 //! The rest are tests v1's do not hold: a slice with neither bound, a `~`
 //! under an empty `HOME`, a long page whose reader stops reading or is
-//! interrupted, a notice of the walk,
-//! and the refusals that differ from v1 (D6, and D4 on Linux). Every test of
-//! v1's also runs against the binary through the parity harness.
+//! interrupted, a notice of the walk, the refusals that differ from v1 (D6,
+//! and D4 on Linux), and a link to a file whose name is not UTF-8 (Linux).
+//! Every test of v1's also runs against the binary through the parity
+//! harness.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -422,29 +423,43 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     Ok(())
 }
 
-/// Checks that a name that resolves, through a link, to a file whose name
-/// is not UTF-8 is refused with exit 2 and a message that names the file
-/// (D4), where v1 reads the file.
+/// Checks that a name that leads, through a link, to a file whose name is
+/// not UTF-8 reads that file as v1 does, in the root or in a dot folder,
+/// and that a file there whose bytes are not UTF-8 is named as v1 names it,
+/// with the surrogate escape of each byte of its name that does not decode.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds, which nothing reads yet"
 )]
-fn a_name_a_link_leads_to_a_name_that_is_not_utf8_is_refused() -> TestResult {
+fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
 
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[])?;
-    let target = root.join(OsStr::from_bytes(b"caf\xe9.txt"));
-    fs::write(&target, "text\n")?;
-    symlink(&target, root.join("alias.md"))?;
     let path = root.display().to_string();
-    assert_snapshot!(sandbox.run(&["read", "alias", "--path", &path])?, @r"
+    fs::create_dir(root.join(".attic"))?;
+    for (folder, link) in [("", "alias"), (".attic/", "hidden")] {
+        let target = root.join(OsStr::from_bytes(
+            &[folder.as_bytes(), b"caf\xe9.txt"].concat(),
+        ));
+        fs::write(&target, "text\n")?;
+        symlink(&target, root.join(format!("{link}.md")))?;
+        assert_eq!(
+            sandbox.run(&["read", link, "--path", &path])?.to_string(),
+            "text\n"
+        );
+    }
+    fs::write(
+        root.join(OsStr::from_bytes(b".attic/caf\xe9.txt")),
+        b"text\xe9\n",
+    )?;
+    assert_snapshot!(sandbox.run(&["read", "hidden", "--path", &path])?, @r"
     ------- stderr -------
-    Error: caf\udce9.txt: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it
+    Error: .attic/caf\udce9.txt: not valid UTF-8 at byte 4; re-save the file as UTF-8
     [exit status: 2]
     ");
     Ok(())
