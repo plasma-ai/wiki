@@ -52,6 +52,7 @@ use crate::settings::MapPolicy;
 use crate::settings::Settings;
 use crate::timing::Stage;
 use crate::walk::Folder;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
@@ -61,9 +62,6 @@ pub static CATEGORY_LABEL: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"^\[([^\]]+)\] (.+)$", Flags::default())
         .expect("the gateway should compile the label of a category")
 });
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The label of the row that links a folder's parent.
 const PARENT: &str = "..";

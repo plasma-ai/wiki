@@ -28,6 +28,7 @@ use wiki_core::notice::Notice;
 use wiki_core::read;
 use wiki_core::settings::Settings;
 use wiki_core::settings::TimestampPolicy;
+use wiki_core::walk::INDEX;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
@@ -48,9 +49,6 @@ use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 use crate::app::probe::settings;
-
-/// The name of a folder's index.
-const INDEX: &str = "_index.md";
 
 /// The label of a row that links a folder's parent, whose description
 /// `lint` does not judge.

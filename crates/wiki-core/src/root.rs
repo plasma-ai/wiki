@@ -30,12 +30,8 @@ use crate::notice::Notice;
 use crate::path_error::os_error_text;
 use crate::run::Run;
 use crate::settings::SETTINGS;
-
-/// The control folder that declares a wiki's root.
-const WIKI_DIR: &str = ".wiki";
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
+use crate::settings::WIKI_DIR;
+use crate::walk::INDEX;
 
 /// The folder a project's wiki is looked for in, below the working folder.
 const DEFAULT_WIKI_NAME: &str = "wiki";

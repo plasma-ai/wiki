@@ -50,8 +50,8 @@ use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 
-/// The index of every folder of a wiki.
-const INDEX: &[u8] = b"_index.md";
+/// The index of every folder of a wiki, as v1's `WIKI_INDEX` names it.
+pub const INDEX: &str = "_index.md";
 
 /// The folders and files a walk reaches, as v1's `_walk` gives them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,14 +72,13 @@ impl Tree {
     ///
     /// Each path is relative to the wiki's root, as the walk spells it.
     pub fn search_files(&self, all_files: bool) -> Vec<RelativePath> {
-        let index = str::from_utf8(INDEX).expect("the index's name should be ASCII");
         let mut files = Vec::new();
         for folder in &self.folders {
             if folder.index {
                 files.push(RelativePath::walked(if folder.path.is_root() {
-                    index.to_owned()
+                    INDEX.to_owned()
                 } else {
-                    format!("{}/{index}", folder.path)
+                    format!("{}/{INDEX}", folder.path)
                 }));
             }
             files.extend(
@@ -448,7 +447,9 @@ impl<'a> Listing<'a> {
                 entries.clear();
             }
         }
-        let spelled = entries.iter().any(|entry| entry.name.as_bytes() == INDEX);
+        let spelled = entries
+            .iter()
+            .any(|entry| entry.name.as_bytes() == INDEX.as_bytes());
         let mut kept = Folder {
             path: folder,
             index: false,
@@ -472,7 +473,7 @@ impl<'a> Listing<'a> {
             if !(is_folder || is_file) {
                 continue;
             }
-            let index = is_file && (entry.name.as_bytes() == INDEX);
+            let index = is_file && (entry.name.as_bytes() == INDEX.as_bytes());
             kept.index |= index;
             let verdict = if index {
                 Verdict::Exclude(Cause::Index)
@@ -491,8 +492,10 @@ impl<'a> Listing<'a> {
         // NOTE: v1 asks the file system whether the index is a file, which
         // may find it under another spelling of the name.
         if !spelled {
-            kept.index = fs::metadata(self.absolute(&joined(kept.path.as_str().as_bytes(), INDEX)))
-                .is_ok_and(|metadata| metadata.is_file());
+            kept.index = fs::metadata(
+                self.absolute(&joined(kept.path.as_str().as_bytes(), INDEX.as_bytes())),
+            )
+            .is_ok_and(|metadata| metadata.is_file());
         }
         Ok(Some(kept))
     }

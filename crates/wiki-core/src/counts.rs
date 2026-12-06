@@ -44,6 +44,7 @@ use crate::run::Run;
 use crate::stamp;
 use crate::timing::Stage;
 use crate::walk;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
@@ -56,9 +57,6 @@ pub const COUNTS: &str = "word_counts.v2.json";
 /// The text of the cache folder's `.gitignore`, which keeps git off every
 /// file in it.
 const GITIGNORE: &str = "*\n";
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The word count of each Markdown file of a wiki, by its path below the
 /// root in NFC, as v1's `_load_counts` returns them.

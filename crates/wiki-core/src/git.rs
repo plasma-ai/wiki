@@ -25,6 +25,7 @@ use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::timing::Stage;
+use crate::walk::INDEX;
 
 /// The variables a caller sets to restrict git around the wiki, a discovery
 /// ceiling and a lock-free read, which pass the scrub of git's variables.
@@ -33,10 +34,6 @@ const RESTRICTING: [&str; 2] = ["GIT_CEILING_DIRECTORIES", "GIT_OPTIONAL_LOCKS"]
 /// The search path Python's `subprocess` reads where the child's
 /// environment has no `PATH` (`os.defpath`).
 const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
-
-/// The index of a wiki's root, which a fence probe asks about beside the
-/// root.
-const INDEX: &[u8] = b"_index.md";
 
 /// The arguments of the fence's probe: a lock-free read of the patterns
 /// alone, with the user's own excludes file left out, of NUL-separated
@@ -216,7 +213,9 @@ impl IgnoreProbe {
     /// take paths back.
     pub fn ignores_wiki(&self) -> bool {
         match self {
-            Self::Matched(matched) => matched.contains(b".".as_slice()) && matched.contains(INDEX),
+            Self::Matched(matched) => {
+                matched.contains(b".".as_slice()) && matched.contains(INDEX.as_bytes())
+            }
             Self::NoRepository | Self::Unavailable => false,
         }
     }
@@ -312,7 +311,7 @@ pub fn gitignore_matches<C: AsRef<[u8]>>(
 ) -> Result<IgnoreProbe, RunChildError> {
     let mut payload = Vec::new();
     push_candidate(&mut payload, b".");
-    push_candidate(&mut payload, INDEX);
+    push_candidate(&mut payload, INDEX.as_bytes());
     for path in listing {
         push_candidate(&mut payload, path.as_ref());
     }
@@ -341,8 +340,8 @@ pub fn probe_gitignore_fence(
 ) -> Result<FolderFence, RunChildError> {
     let mut index = relative.to_vec();
     index.push(b'/');
-    index.extend_from_slice(INDEX);
-    let probed: [&[u8]; 3] = [b".", INDEX, &index];
+    index.extend_from_slice(INDEX.as_bytes());
+    let probed: [&[u8]; 3] = [b".", INDEX.as_bytes(), &index];
     let probe = check_ignore(git, root, probed, context)?;
     Ok(FolderFence {
         fenced: probe.fences(&index),

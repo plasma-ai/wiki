@@ -36,12 +36,10 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::SETTINGS;
 use crate::walk;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::Tree;
 use crate::walk::WalkError;
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The line that ends an index's rows, v1's `index_delimiter`.
 const DELIMITER: &str = "***";

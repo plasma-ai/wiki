@@ -41,6 +41,9 @@ use wiki_pytext::time::ZoneInfoError;
 use crate::exclusion::Exclusions;
 use crate::notice::Notice;
 
+/// The control folder that declares a wiki's root.
+pub const WIKI_DIR: &str = ".wiki";
+
 /// The settings file, below a wiki's root.
 pub const SETTINGS: &str = ".wiki/settings.json";
 

@@ -23,13 +23,11 @@ use crate::git;
 use crate::git::Git;
 use crate::notice::Notice;
 use crate::settings::SETTINGS;
+use crate::walk::INDEX;
 use crate::walk::Tree;
 
 /// The settings file of a wiki of the legacy layout, which no run reads.
 const LEGACY_SETTINGS: &str = "_config/settings.json";
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The arguments of the first probe of the untrackable check: the patterns
 /// of every ignore file, the user's own excludes file among them, for each

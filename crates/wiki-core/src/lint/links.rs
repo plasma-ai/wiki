@@ -45,6 +45,7 @@ use crate::parallel;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::SETTINGS;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
 use crate::walk::WalkError;
@@ -56,9 +57,6 @@ pub static WIKILINK: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"\[\[([^\]|]+)(?:\|([^\]]*))?", Flags::default())
         .expect("the gateway should compile the pattern of a wikilink")
 });
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The index of a folder as a link names it, by its stem.
 const INDEX_STEM: &str = "_index";

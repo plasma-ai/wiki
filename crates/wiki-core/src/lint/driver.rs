@@ -63,13 +63,11 @@ use crate::settings::ValidateNameError;
 use crate::sweep;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
 use crate::walk::Tree;
 use crate::walk::WalkError;
-
-/// The index of every folder of a wiki.
-const INDEX: &str = "_index.md";
 
 /// The page the probe of the merge attributes asks about beside the root's
 /// index, v1's `_PAGE_PROBE`: a name in the root that a pattern for the
