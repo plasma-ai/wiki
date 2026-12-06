@@ -617,6 +617,7 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
 #[test_case(&["nowhere", "file"], Some("[Errno 20] Not a directory: 'git'"); "a file as the last entry")]
 #[test_case(&["nowhere", "locked", "file"], Some("[Errno 13] Permission denied: 'git'"); "a folder no one may search")]
 #[test_case(&["file", "nowhere"], None; "a file before a missing folder")]
+#[test_case(&["broken"], None; "a git whose interpreter is missing")]
 fn a_search_that_finds_no_git_fails_as_pythons_does(
     entries: &[&str],
     expected: Option<&str>,
@@ -625,6 +626,16 @@ fn a_search_that_finds_no_git_fails_as_pythons_does(
     fs::File::create(sandbox.path("file"))?;
     fs::create_dir(sandbox.path("locked"))?;
     fs::set_permissions(sandbox.path("locked"), fs::Permissions::from_mode(0o000))?;
+    fs::create_dir(sandbox.path("broken"))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fs::write(sandbox.path("broken/git"), "#!/nowhere/sh\n")?;
+    fs::set_permissions(
+        sandbox.path("broken/git"),
+        fs::Permissions::from_mode(0o755),
+    )?;
     let path = entries
         .iter()
         .map(|entry| sandbox.path(entry).into_os_string())

@@ -106,3 +106,19 @@ pub(crate) fn terminate(signal: c_int) -> ExitCode {
     let _ = low_level::emulate_default_handler(signal);
     ExitCode::from(2)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that the action of a signal reads as ignored only where it is,
+    /// as std's runtime leaves SIGPIPE, and that a number that names no
+    /// signal fails to read.
+    #[test]
+    fn an_action_reads_as_ignored_only_where_it_is() -> io::Result<()> {
+        assert!(ignored(libc::SIGPIPE)?);
+        assert!(!ignored(SIGTERM)?);
+        assert!(ignored(0).is_err());
+        Ok(())
+    }
+}

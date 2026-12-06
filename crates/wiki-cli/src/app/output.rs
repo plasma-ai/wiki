@@ -280,3 +280,71 @@ fn oserror_text(error: &io::Error) -> String {
         None => error.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use super::*;
+
+    /// A writer whose every write panics, as it flushes first.
+    struct Panicking;
+
+    impl Write for Panicking {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.flush()?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("the writer panics");
+        }
+    }
+
+    /// Checks that a write to a pipe whose reader has stalled is left once
+    /// the run has been asked to stop, that the stream refuses each write
+    /// after it until the left one ends, and that it writes again once it
+    /// has.
+    #[test]
+    fn a_write_the_run_has_left_holds_back_the_next() -> io::Result<()> {
+        let (mut reader, writer) = io::pipe()?;
+        let mut stream = Stream::new(Box::new(writer), Arc::new(AtomicBool::new(true)));
+        // More than any pipe holds, so the write waits for the reader.
+        let left = vec![b'x'; 1 << 20];
+
+        for bytes in [left.as_slice(), b"refused"] {
+            let error = stream
+                .write_all(bytes)
+                .expect_err("the write should be left");
+            assert_eq!(error.to_string(), "the run was asked to stop");
+        }
+        let drained = thread::spawn(move || {
+            let mut read = Vec::new();
+            reader.read_to_end(&mut read).map(|_| read)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.write_all(b"written").is_err() {
+            assert!(Instant::now() < deadline, "the left write should end");
+            thread::sleep(POLL);
+        }
+        // The pipe ends once the thread has dropped its end.
+        drop(stream);
+        let read = drained.join().expect("the reader should not panic")?;
+        assert_eq!(read, [left.as_slice(), b"written"].concat());
+        Ok(())
+    }
+
+    /// Checks that a stream whose writer has panicked fails the write that
+    /// panicked and each write after it.
+    #[test]
+    fn a_stream_whose_writer_panicked_fails_each_write() {
+        let mut stream = Stream::new(Box::new(Panicking), Arc::new(AtomicBool::new(false)));
+
+        for _ in 0..2 {
+            let error = stream
+                .write_all(b"text")
+                .expect_err("the write should fail");
+            assert_eq!(error.to_string(), "the writer of the stream has ended");
+        }
+    }
+}
