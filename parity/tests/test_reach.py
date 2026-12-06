@@ -230,12 +230,20 @@ def test_walk_that_names_nothing_of_the_harness_is_refused(
         ('import parity.b\ndef root():\n    pass\n', 'binds the package'),
         ('def root():\n    import parity.b\n', 'binds the package'),
         ("def root(thing: 'Thing'):\n    pass\n", 'holds a string'),
+        ('from .sub import helper\ndef root():\n    helper()\n', 'does not read'),
+        ('from .sub.helper import work\ndef root():\n    work()\n', 'does not read'),
+        ('from . import shared\ndef root():\n    shared()\n', 'does not read'),
+        ('def root():\n    from .sub import helper\n    helper()\n', 'does not read'),
     ],
     ids=[
         'star import',
         'unaliased import',
         'unaliased import in the function',
         'string annotation',
+        'import from a subpackage',
+        'import from a module of a subpackage',
+        'import of a name of the package',
+        'import from a subpackage in the function',
     ],
 )
 def test_form_the_walk_does_not_follow_is_refused(

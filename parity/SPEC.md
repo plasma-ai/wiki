@@ -1288,7 +1288,10 @@ result file.
   are not followed: a definition a pass reaches only that way joins `_ROOTS`.
   The walk refuses what it cannot read rather than skip it: an import of every
   name of a harness module (`from .x import *`), an import of the harness that
-  binds no module of it by its own name (`import parity.x` with no `as`), and a
+  binds no module of it by its own name (`import parity.x` with no `as`), an
+  import of a used name from a part of the harness the walk does not read (a
+  subpackage, `from .plugins import x` or `from .plugins.x import y`, or a name
+  of the package itself, `from . import NAME`, which reads as a module), and a
   string in an annotation outside `Literal[...]`. What a caller hands a root is
   not keyed: a change to the sides that `__main__._sides`, `__main__._merges` or
   `merges.run` pass on keeps every entry, so the commit that makes one says the

@@ -443,12 +443,24 @@ def _resolved(
     imports: Mapping[str, tuple[str, Optional[str]]],
     modules: Mapping[str, _Module],
 ) -> Optional[tuple[str, Optional[str]]]:
-    """Return the definition or the whole module ``name`` stands for in ``module``."""
+    """Return the definition or the whole module ``name`` stands for in ``module``.
+
+    Raises:
+        ValueError: If ``name`` is imported from the package as a module the
+            walk has not read: one of a subpackage, or a name of the
+            package itself, which a relative import reads as a module.
+
+    """
     if name in modules[module].defs:
         return (module, name)
-    if (name not in imports) or (imports[name][0] not in modules):
+    if name not in imports:
         return None
     other, member = imports[name]
+    if other not in modules:
+        raise ValueError(
+            f'The name {name!r} of {module} is imported from {other!r}, a part of'
+            ' the harness the walk does not read.'
+        )
     if member is None:
         return (other, None)
     return _member(other, member, modules)
