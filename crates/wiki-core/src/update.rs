@@ -66,15 +66,15 @@ pub enum UpdateError {
     #[error(transparent)]
     Nested(#[from] RefuseNestedWikiError),
     /// The wiki is of the legacy layout, or has lost a settings file git
-    /// still holds, or git cannot be asked which.
+    /// still holds, or git cannot be asked which; or the untrackable check
+    /// fails.
     #[error(transparent)]
     Sweep(SweepError),
     /// The walk of the scope fails.
     #[error(transparent)]
     Walk(WalkError),
-    /// git is found but cannot be run, or a pipe to it fails: in the
-    /// untrackable check, or in the read of the files that differ from
-    /// HEAD.
+    /// git is found but cannot be run, or a pipe to it fails, in the read
+    /// of the files that differ from HEAD.
     #[error(transparent)]
     Git(RunChildError),
     /// The plan fails.
@@ -295,7 +295,7 @@ fn walk(
     let root = listing.root();
     let git = listing.git();
     if git::in_repository(git, root) {
-        notices.extend(sweep::untrackable_rows(git, root, &tree, context)?);
+        sweep::untrackable_rows(git, root, &tree, context, notices)?;
     }
     name::refuse_enclosed_wiki(root, &tree)?;
     Ok(tree)

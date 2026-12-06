@@ -12,6 +12,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
+use std::str;
 
 use wiki_pytext::path;
 
@@ -68,6 +69,10 @@ pub enum SweepError {
     /// git is found but cannot be run, or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
+    /// git numbers the line of a pattern otherwise than in decimal, as
+    /// Python's `int` words it: the line as Python's `repr` writes it.
+    #[error("invalid literal for int() with base 10: {0}")]
+    PatternLine(String),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -185,8 +190,9 @@ pub fn settings_in_git(
     Ok(finished.is_some_and(|finished| finished.status.success() && !finished.stdout.is_empty()))
 }
 
-/// Returns a `path_untrackable` notice for each path the walk `tree` of the
-/// wiki at `root` indexes that this machine's git ignores, as v1's
+/// Adds to `notices` a `path_untrackable` notice for each path the walk
+/// `tree` of the wiki at `root` indexes that this machine's git ignores, as
+/// v1's
 /// `_warn_untrackable_rows` does: each folder's index, whether it exists or
 /// not, and every file the walk keeps.
 ///
@@ -201,14 +207,18 @@ pub fn settings_in_git(
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started, where
-/// a pipe fails, or where `context` asks the run to stop.
+/// Returns [`SweepError::Git`] where git is found but cannot be started or
+/// where a pipe fails, [`SweepError::PatternLine`] where git numbers a
+/// line otherwise than in decimal, after the notices of the hits before
+/// it, and [`SweepError::Interrupted`] where `context` asks the run to
+/// stop.
 pub fn untrackable_rows(
     git: &Git,
     root: &Path,
     tree: &Tree,
     context: Context<'_>,
-) -> Result<Vec<Notice>, RunChildError> {
+    notices: &mut Vec<Notice>,
+) -> Result<(), SweepError> {
     // Each path goes as `./<path>`, as the fence's do, so a name that opens
     // with `:` never reads as pathspec magic.
     let mut payload = Vec::new();
@@ -226,7 +236,7 @@ pub fn untrackable_rows(
         }
     }
     if payload.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     // The probe against the index reads the whole index once per path, so
     // the probe of the patterns alone narrows the paths first, and git
@@ -235,13 +245,13 @@ pub fn untrackable_rows(
         .run(root, &PATTERNS_PROBE, Some(payload), context)?
         .filter(|finished| finished.status.success())
     else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let Some(judged) = git
         .run(root, &INDEX_PROBE, Some(hits.stdout), context)?
         .filter(|finished| matches!(finished.status.code(), Some(0 | 1)))
     else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     // `-v -z` frames each hit as its source, its line, its pattern and its
     // path, and an empty field is dropped before the fields are counted off.
@@ -250,20 +260,23 @@ pub fn untrackable_rows(
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty())
         .collect();
-    let mut notices = Vec::new();
     for &[source, line, pattern, path] in fields.as_chunks::<4>().0 {
         if pattern.starts_with(b"!") {
             continue;
         }
         let path = path.strip_prefix(b"./").unwrap_or(path);
+        let line = str::from_utf8(line)
+            .ok()
+            .and_then(|line| line.parse().ok())
+            .ok_or_else(|| {
+                SweepError::PatternLine(path::py_repr(Path::new(OsStr::from_bytes(line))))
+            })?;
         notices.push(Notice::PathUntrackable {
             path: path::py_display(Path::new(OsStr::from_bytes(path))),
             source: path::py_display(Path::new(OsStr::from_bytes(source))),
-            line: String::from_utf8_lossy(line)
-                .parse()
-                .expect("git should number the line of a pattern in decimal"),
+            line,
             pattern: String::from_utf8_lossy(pattern).into_owned(),
         });
     }
-    Ok(notices)
+    Ok(())
 }

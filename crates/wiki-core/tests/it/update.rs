@@ -548,6 +548,55 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     Ok(())
 }
 
+/// Checks that a `git` whose answer is outside its format fails the check
+/// in v1's words, after the notice of the one untrackable hit before it: a
+/// hit of the untrackable check whose line is not a decimal number, and a
+/// read of HEAD's texts that ends before the line that answers a name.
+#[test_case(
+    "-v",
+    r"printf '%s\0' src 1 kept.md ./notes/kept.md src x secret.md ./notes/secret.md; exit 0",
+    "invalid literal for int() with base 10: 'x'" ;
+    "untrackable line"
+)]
+#[test_case("cat-file", "printf 'cut blob 5'; exit 0", "subsection not found" ; "head texts")]
+fn a_git_answer_outside_its_format_fails_in_v1s_words(
+    command: &str,
+    script: &str,
+    message: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
+    sandbox.commit()?;
+    edit(&sandbox.path("notes/edited.md"), 7_200)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
+    let excludes = sandbox.top.join("home/git/ignore");
+    fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the user's own excludes file"
+    )]
+    fs::write(&excludes, "secret.md\n")?;
+    let answering = sandbox.stand_in(command, script)?;
+    let Run { result, notices } = sandbox.check_with(&answering, Context::new(&RUNNING));
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some(message)
+    );
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.kind() == "path_untrackable")
+            .count(),
+        1,
+        "{:?}",
+        lines(&notices)
+    );
+    Ok(())
+}
+
 /// Checks that a run asked to stop while `git status`, or git's read of
 /// HEAD's texts, is still running stops it and ends with the interrupt, long
 /// before git would end.

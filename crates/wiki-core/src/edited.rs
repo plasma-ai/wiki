@@ -92,6 +92,10 @@ pub enum EditedError {
     /// git is found but cannot be run, or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
+    /// git's answer to `cat-file --batch` ends before the line that answers
+    /// a name it was asked about, as Python's `bytes.index` words it.
+    #[error("subsection not found")]
+    BatchCutShort,
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -288,14 +292,16 @@ fn baseline(plan: &Plan, position: Position) -> Option<&str> {
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started, where
-/// a pipe fails, or where `context` asks the run to stop.
+/// Returns [`EditedError::Git`] where git is found but cannot be started or
+/// where a pipe fails, [`EditedError::BatchCutShort`] where git's answer
+/// ends before the line that answers a name, and
+/// [`EditedError::Interrupted`] where `context` asks the run to stop.
 fn head_texts<'n>(
     git: &Git,
     root: &Path,
     names: &[&'n str],
     context: Context<'_>,
-) -> Result<HashMap<&'n str, String>, RunChildError> {
+) -> Result<HashMap<&'n str, String>, EditedError> {
     let payload: Vec<u8> = names
         .iter()
         .flat_map(|name| format!("HEAD:./{name}\n").into_bytes())
@@ -312,20 +318,20 @@ fn head_texts<'n>(
     for &name in names {
         // An object found is answered `<oid> <type> <size>`, then its bytes
         // and a line break; any other answer, `<name> missing`, holds none.
-        let Some(end) = output
+        let end = output
             .get(offset..)
             .and_then(|rest| rest.iter().position(|&byte| byte == b'\n'))
             .map(|at| offset + at)
-        else {
-            break;
-        };
+            .ok_or(EditedError::BatchCutShort)?;
         let parts: Vec<&[u8]> = output[offset..end].split(|&byte| byte == b' ').collect();
         offset = end + 1;
+        // A size past what memory can index runs past the answer's end, as
+        // it does in v1, so it is held at the largest index.
         let size = match parts.as_slice() {
             [_, _, size] if !size.is_empty() && size.iter().all(u8::is_ascii_digit) => {
                 str::from_utf8(size)
                     .ok()
-                    .and_then(|size| size.parse::<usize>().ok())
+                    .map(|size| size.parse::<usize>().unwrap_or(usize::MAX))
             }
             _ => None,
         };
@@ -337,7 +343,7 @@ fn head_texts<'n>(
             let data = &data[..size.min(data.len())];
             texts.insert(name, String::from_utf8_lossy(data).into_owned());
         }
-        offset += size + 1;
+        offset = offset.saturating_add(size).saturating_add(1);
     }
     Ok(texts)
 }
