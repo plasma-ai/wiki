@@ -41,6 +41,7 @@ use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::run::Run;
+use crate::stamp;
 use crate::timing::Stage;
 use crate::walk;
 use crate::walk::Listing;
@@ -473,14 +474,14 @@ fn surveyed(root: &Path, path: &RelativePath, index: bool) -> Option<Surveyed> {
     })
 }
 
-/// Returns the mtime of `metadata` as Python's `st_mtime` holds it: the
-/// seconds as a double, plus the nanoseconds as a double times 1e-9.
+/// Returns the mtime of `metadata` as Python's `st_mtime` holds it
+/// ([`stamp::st_mtime`]).
 #[expect(
     clippy::cast_precision_loss,
     reason = "Python makes the double of the seconds and of the nanoseconds the same way"
 )]
 fn st_mtime(metadata: &Metadata) -> f64 {
-    (metadata.mtime() as f64) + (metadata.mtime_nsec() as f64) * 1e-9
+    stamp::st_mtime(metadata.mtime() as f64, metadata.mtime_nsec() as f64)
 }
 
 /// Returns the entry the cache holds for `file` once its body counts
