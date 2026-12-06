@@ -13,6 +13,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs as unix_fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -369,9 +370,12 @@ fn each_check_reports_in_v1s_order() -> TestResult {
     let one = fs::read_to_string(sandbox.path("rows/one.md"))?
         .replace("desc: The one page.", "desc: No period");
     sandbox.write("rows/one.md", one)?;
-    // Pages: a bare one, one whose block never closes, one with conflict
-    // markers, one with CRLF line ends and an escaped wikilink, and a file
-    // whose name the policy refuses.
+    // Pages: one with a control character in its content, a bare one, one
+    // whose block never closes, one with conflict markers, one with CRLF line
+    // ends and an escaped wikilink, and a file whose name the policy refuses.
+    let alpha = fs::read_to_string(sandbox.path("notes/alpha.md"))?
+        .replace("Content for alpha.", "Content \u{7}for alpha.");
+    sandbox.write("notes/alpha.md", alpha)?;
     sandbox.write("notes/bare.md", "# Bare\n\nText.\n")?;
     sandbox.write("notes/open.md", "---\nname: open\n\n# open\n")?;
     sandbox.write("notes/torn.md", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n")?;
@@ -409,7 +413,10 @@ fn each_check_reports_in_v1s_order() -> TestResult {
             ("missing_period", "rows/one.md"),
         ]
     );
-    assert_eq!(kinds(&run.notices), ["crlf_notice", "link_stale"]);
+    assert_eq!(
+        kinds(&run.notices),
+        ["content_control_character", "crlf_notice", "link_stale"]
+    );
     Ok(())
 }
 
@@ -669,14 +676,12 @@ fn the_run_refuses_before_its_checks() -> TestResult {
 }
 
 /// Checks that a guest wiki whose settings fail ends the run at the first
-/// file whose links reach it, with the notes of the files before it, and
-/// that a run asked to stop ends before its checks, whole or scoped.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
-fn a_failing_check_ends_the_run_with_the_notes_before_it() -> TestResult {
+/// file whose links reach it, a page or a folder's index, with the notes of
+/// the files before it, and that a run asked to stop ends before its
+/// checks, whole or scoped.
+#[test_case("notes/alpha.md", "notes/beta.md" ; "at a page")]
+#[test_case("_index.md", "notes/_index.md" ; "at an index")]
+fn a_failing_check_ends_the_run_with_the_notes_before_it(stale: &str, failing: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
     write_outside(
         &sandbox.top.join("guest/.wiki/settings.json"),
@@ -686,12 +691,16 @@ fn a_failing_check_ends_the_run_with_the_notes_before_it() -> TestResult {
         ".wiki/settings.json",
         "{\"links\": {\"external\": [\"../guest\"]}}\n",
     )?;
-    let alpha = fs::read_to_string(sandbox.path("notes/alpha.md"))?
-        .replace("Content for alpha.", "See [[nowhere]].");
-    sandbox.write("notes/alpha.md", alpha)?;
-    let beta = fs::read_to_string(sandbox.path("notes/beta.md"))?
-        .replace("Content for beta.", "See [[../guest/page]].");
-    sandbox.write("notes/beta.md", beta)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test edits the files of the tree it builds"
+    )]
+    let texts = (
+        fs::read_to_string(sandbox.path(stale))?,
+        fs::read_to_string(sandbox.path(failing))?,
+    );
+    sandbox.write(stale, texts.0 + "\nSee [[nowhere]].\n")?;
+    sandbox.write(failing, texts.1 + "\nSee [[../guest/page]].\n")?;
     let run = sandbox.lint();
     assert!(
         matches!(run.result, Err(LintError::Links(_))),
@@ -707,6 +716,57 @@ fn a_failing_check_ends_the_run_with_the_notes_before_it() -> TestResult {
             stopped.result
         );
     }
+    Ok(())
+}
+
+/// Checks that a folder the walk cannot list ends the run with the walk's
+/// error, in its words.
+#[test]
+fn a_folder_the_walk_cannot_list_ends_the_run() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let notes = sandbox.path("notes");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o000))?;
+    let run = sandbox.lint();
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o755))?;
+    let Err(LintError::Walk(error)) = run.result else {
+        anyhow::bail!("the walk should fail, not answer {:?}", run.result);
+    };
+    assert!(
+        error
+            .to_string()
+            .starts_with("[Errno 13] Permission denied"),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Checks that a fence git cannot draw is noted once a run where the plan
+/// asks it first, at a row it prunes, though the check of that row asks
+/// it again.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test edits the files of the tree it builds"
+)]
+fn a_fence_the_plan_asked_is_noted_once() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.write(".hidden.md", "# Hidden\n")?;
+    let text = fs::read_to_string(sandbox.path("_index.md"))?;
+    sandbox.write(
+        "_index.md",
+        text.replace("\n***\n", "\n[[.hidden|.hidden]]: Hidden.\n\n***\n"),
+    )?;
+    let missing = Git::new(vars(&sandbox.home, OsString::from("/nonexistent")));
+    let run = sandbox.lint_with("", &missing, Context::new(&RUNNING));
+    assert_eq!(
+        found(&run.result?),
+        [
+            ("requires_update", "_index.md"),
+            ("broken_link", "_index.md")
+        ]
+    );
+    assert_eq!(kinds(&run.notices), ["git_fence_unavailable"]);
     Ok(())
 }
 
