@@ -76,6 +76,19 @@ _USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.
 _OPTIONS = b'\nOptions:\n'
 _FLAG_LINE = re.compile(rb'^  (?P<names>-\S*(?:(?:, | / )-\S*)*)(?:  |$)', re.MULTILINE)
 _FLAG_NAMES = re.compile(rb', | / ')
+# a section heading of a help page as v1 prints it, an entry under one (its
+# names, then a gap of two spaces or more before its text), an option's name
+# among an entry's names, and the marker v1 puts after an argument's text
+# that clap's layout says another way
+_SECTION = re.compile(rb'\A[A-Z][a-z]+:\Z')
+_ENTRY = re.compile(rb'\A  (?P<names>\S+(?: \S+)*)(?: {2,}(?P<text>.*))?\Z')
+_NAME = re.compile(rb'(?<![\w-])--?\w[\w-]*')
+_REQUIRED = b'[required]'
+# the section of v1's root page that lists commands a second engine may not
+# have, and typer's two completion options, which a second engine does not
+# have
+_COMMANDS = b'Commands:'
+_COMPLETION = (b'--install-completion', b'--show-completion')
 # a refusal: one error line
 _REFUSAL = re.compile(rb'\AError: [^\n]+\n\Z')
 # the options of `match` that take a value
@@ -197,7 +210,8 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
     if command.aspects == {'stdout'}:
         asked = any(_asks(arg) for arg in command.args)
         shown = asked and (first.code == second.code == 0)
-        return shown and first.stdout.startswith(b'Usage: ') and bool(second.stdout)
+        page = first.stdout
+        return shown and page.startswith(b'Usage: ') and _keeps(page, second.stdout)
     if (command.aspects != {'stderr'}) or not (first.code == second.code == 2):
         return False
     if first.stdout or second.stdout:
@@ -210,7 +224,7 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
     # a run with no command prints the help page as its usage error
     if error is None:
         bare = command.args in ((), (_END,))
-        return bare and shown.startswith(b'Usage: ') and bool(said)
+        return bare and shown.startswith(b'Usage: ') and _keeps(shown, said)
     # leave the parser's own message to the second side's parser
     if not error['message'].startswith(_PARAMETER):
         return bool(said)
@@ -220,6 +234,57 @@ def usage(command: Command, judge: Optional[Judge]) -> bool:
         if line.strip() and not line.startswith(_FRAMING)
     ]
     return b''.join(lines) == _ERROR + error['message'] + b'\n'
+
+
+def _keeps(page: bytes, other: bytes) -> bool:
+    """Return whether the help page ``other`` keeps what v1's ``page`` says.
+
+    The layout is the parser's, but the page keeps v1's description, the
+    name of each option, and the text of each argument and option with its
+    ``[default: ...]`` marker: a page that leaves out an option, its text
+    or its default says less than v1's. Texts are compared without their
+    whitespace, since v1 wraps a hyphenated word at its hyphen. The
+    commands of the root page and typer's completion options are left out,
+    and so is the ``[required]`` marker, which clap's layout states by its
+    brackets.
+    """
+    if not other:
+        return False
+    # the description's paragraphs and each entry's text, each a list of
+    # lines, and the names of the options
+    texts: list[list[bytes]] = [[]]
+    names: list[bytes] = []
+    section, skipped = None, False
+    for line in page.splitlines()[1:]:
+        if _SECTION.match(line) is not None:
+            section, skipped = line, line == _COMMANDS
+            texts.append([])
+            continue
+        if not line.strip():
+            if section is None:
+                texts.append([])
+            continue
+        entry = _ENTRY.match(line) if section is not None else None
+        if entry is not None:
+            given = _NAME.findall(entry['names'])
+            skipped = (section == _COMMANDS) or any(
+                name in _COMPLETION for name in given
+            )
+            if skipped:
+                continue
+            names.extend(given)
+            texts.append([])
+            line = entry['text'] or b''
+        if not skipped:
+            texts[-1].append(line.replace(_REQUIRED, b''))
+    said = b''.join(other.split())
+    pieces = [b''.join(b''.join(text).split()) for text in texts]
+    if not all(piece in said for piece in pieces):
+        return False
+    return all(
+        re.search(rb'(?<![\w-])' + re.escape(name) + rb'(?![\w-])', other) is not None
+        for name in names
+    )
 
 
 def _reordered(command: Command) -> bool:

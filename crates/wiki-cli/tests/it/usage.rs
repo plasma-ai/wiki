@@ -66,7 +66,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
               Maximum tree depth (0 means top-level only).
 
           --desc
-              Show descriptions from parent index.
+              Show descriptions from parent index.  [default: desc]
 
           --no-desc
               Show descriptions from parent index.
@@ -84,7 +84,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
               Show only markdown or non-markdown entries (folders always shown).
 
           --words
-              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.
+              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.  [default: words]
 
           --no-words
               Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.

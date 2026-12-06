@@ -95,6 +95,28 @@ _CLUSTERED = (
 )
 _BARE = b"Usage: wiki _merge [OPTIONS] BASE\n\nError: Missing argument 'BASE'.\n"
 _UNEXPECTED = b"error: unexpected argument 'extra' found\n"
+# a help page of `map` as v1 prints it, with a default, and one in the other
+# parser's layout; and the root page with a completion option and the commands
+_DEFAULTED = (
+    b'Usage: wiki map [OPTIONS] [name]\n\n  Print a tree.\n\nArguments:\n'
+    b'  name <str>  Restrict scope.  [required]\n\nOptions:\n'
+    b'  --desc / --no-desc  Show descriptions from parent index.  [default:\n'
+    b'                      desc]\n  -h, --help          Show help.\n'
+)
+_LAID_OUT = (
+    b'Print a tree.\n\nUsage: wiki map [OPTIONS] <NAME>\n\nArguments:\n'
+    b'  <NAME>\n          Restrict scope.\n\nOptions:\n      --desc\n'
+    b'          Show descriptions from parent index.  [default: desc]\n\n'
+    b'      --no-desc\n          Show descriptions from parent index.\n\n'
+    b'  -h, --help\n          Show help.\n'
+)
+_COMPLETED = (
+    b'Usage: wiki [OPTIONS] COMMAND [ARGS]...\n\n  Wiki.\n\nOptions:\n'
+    b'  --version             Show the version.\n'
+    b'  --install-completion  Install completion for\n'
+    b'                        the shell.\n'
+    b'  -h, --help            Show help.\n\nCommands:\n  map  Print a tree.\n'
+)
 # a settings file whose `timestamp.timezone` is outside the supported set
 _ZONE = b'{"timestamp": {"timezone": "Parity/Other"}}'
 # a pattern `re` rejects past a name it holds, and v1's hint and error for
@@ -681,6 +703,43 @@ def _record(
         ),
         (('lint', '--help'), None, (b'Usage: a\n', b'', 0), (b'', b'', 0), (), None),
         (('lint', '-h'), None, (b'Usage: a\n', b'', 0), (b'b\n', b'', 0), (), 'D2'),
+        (('map', '--help'), None, (_DEFAULTED, b'', 0), (_LAID_OUT, b'', 0), (), 'D2'),
+        (
+            ('map', '--help'),
+            None,
+            (_DEFAULTED, b'', 0),
+            (_LAID_OUT.replace(b'  [default: desc]', b''), b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('map', '--help'),
+            None,
+            (_DEFAULTED, b'', 0),
+            (_LAID_OUT.replace(b'--no-desc', b'--none'), b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('map', '--help'),
+            None,
+            (_DEFAULTED, b'', 0),
+            (_LAID_OUT.replace(b'Restrict scope.', b'Scope.'), b'', 0),
+            (),
+            None,
+        ),
+        (
+            ('--help',),
+            None,
+            (_COMPLETED, b'', 0),
+            (
+                b'Wiki.\n\nOptions:\n  --version\n    Show the version.\n  -h, --help\n    Show help.\n',
+                b'',
+                0,
+            ),
+            (),
+            'D2',
+        ),
         # D2: the help page as the usage error of a run with no command
         ((), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), 'D2'),
         (('--',), None, (b'', _ROOT_PAGE, 2), (b'', b'Wiki.\n', 2), (), 'D2'),
@@ -966,6 +1025,11 @@ def _record(
         'page that is no help',
         'help with no page',
         'short help page',
+        'help page with its default',
+        'help page without its default',
+        'help page without an option',
+        'help page without an argument text',
+        'root page without its completion options and commands',
         'empty command line',
         'lone separator',
         'help page as the error of a command',

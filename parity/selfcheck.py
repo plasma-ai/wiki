@@ -92,6 +92,10 @@ _NAMING_TEXT = (
 _QUERY_TEXT = r"""(?m)^(Error: Invalid FTS5 query '"': ).*$"""
 _FRAME = r"Usage: .*\nTry '.*' for help\.\n\n(Error: .*\n)"
 _REFRAMED = "\n\nUsage: wiki [OPTIONS]\n\nFor more information, try '--help'.\n"
+# a help page with its usage line moved to the end, as another layout, and the
+# text of one of `lint`'s options, which a page that says less leaves out
+_USAGE_LAST = r'(?s)\A(Usage: [^\n]*\n)(.*)\Z'
+_SENTENCE = r'Print only the closing issue/note summary\.'
 # a refusal: nothing on stdout, one error line behind the notice, exit code 2
 _NOTICE = re.escape(NOTICE.decode('ascii'))
 _KEPT = rf'(?s)\A({_NOTICE})?.*\Z'
@@ -275,9 +279,19 @@ FIXTURES = (
         entry='D2',
         tree='snapshot',
         args=('lint', '--help'),
-        edit={'stdout': [_WHOLE, f'Check wiki health.{_REFRAMED}']},
+        edit={'stdout': [_USAGE_LAST, r'\2\n\1']},
         codes=frozenset({0}),
         notice=False,
+    ),
+    Fixture(
+        name='help page without a sentence',
+        entry='D2',
+        tree='snapshot',
+        args=('lint', '-h'),
+        edit={'stdout': [_SENTENCE, '']},
+        codes=frozenset({0}),
+        notice=False,
+        shows=(('stdout', ''),),
     ),
     # D2: where the parsers read one command line in another order, a help
     # page, the version or a refusal, and beside each a shape that keeps the

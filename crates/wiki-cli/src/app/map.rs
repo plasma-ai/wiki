@@ -66,10 +66,12 @@ pub(crate) struct MapArgs {
     depth_number: Option<i64>,
     // Each pair of flags is two options, each with the help of v1's one
     // option for the pair; the last given wins, as in v1.
+    // clap prints no default for a flag, so the default of each pair is
+    // part of its first flag's help, as v1 prints it.
     #[arg(
         long,
         overrides_with = "no_desc",
-        help = "Show descriptions from parent index."
+        help = "Show descriptions from parent index.  [default: desc]"
     )]
     desc: bool,
     #[arg(
@@ -111,7 +113,7 @@ pub(crate) struct MapArgs {
         overrides_with = "no_words",
         help = "Show word counts -- \"(page)\" for a page, \"(page/tree)\" for a \
             folder (its index and its whole subtree), k/m-abbreviated past a \
-            thousand; cached under .wiki/cache/."
+            thousand; cached under .wiki/cache/.  [default: words]"
     )]
     words: bool,
     #[arg(

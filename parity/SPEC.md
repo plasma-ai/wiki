@@ -1485,11 +1485,11 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                         |
-| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                      |
-| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help`, `-h` or a short cluster with `h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's is not empty. The exit code: one of the three shapes of the parser's order, below. |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field.   |
+| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                                              |
+| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help`, `-h` or a short cluster with `h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's keeps what v1's page says (D2, help). The exit code: one of the three shapes of the parser's order, below. |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field.                           |
 
 - **D1, prefixes.** A text may follow four prefixes.
   `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
@@ -1524,7 +1524,7 @@ harness did not choose: D1, D2 and D3.
   each side.
 - **D2, a run with no command.** v1 prints its help page on stderr, as the usage
   error of an empty command line and of a lone `--`, and exits 2. The other
-  side's stderr only has to hold something.
+  side's stderr keeps what that page says (D2, help).
 - **D2, the parser's order.** v1's parser reads a whole command line before it
   acts on `--help`, `-h` or `--version`, and checks for arguments a command does
   not take after that. A second engine's parser acts on each argument as it
@@ -1556,8 +1556,15 @@ harness did not choose: D1, D2 and D3.
   stderr: it prints a help page that a help option behind the `--` asks for, or
   the version, one line, where `--version` is the next argument. The other side
   exits 2 with an empty stdout and something on stderr.
-- **D2, help.** The classifier excuses the layout of a help page. That its
-  commands, options, defaults and sentences are v1's is a test's to check.
+- **D2, help.** The classifier excuses the layout of a help page, and holds the
+  other side's page to what v1's says: the paragraphs of its description, the
+  name of each option, and the text of each argument and option with its
+  `[default: ...]` marker, each found in the other page with whitespace left out
+  of both (v1 wraps a hyphenated word at its hyphen). It leaves out the commands
+  of the root page, typer's two completion options and the `[required]` marker,
+  which the other layout states by its brackets. The same holds for the page a
+  run with no command prints as its usage error. That the commands a page lists
+  are v1's is a test's to check.
 - **D3, inputs.** The settings file's `naming.pattern` and `timestamp.timezone`,
   and the pattern of a `match` command.
 - **D3, the refusal's line.** v1 checks both settings fields as each command
@@ -1728,7 +1735,8 @@ arguments, so one corpus proves them.
 | `parser message`                           | D2    | `snapshot`  | `lint` with an unknown option                   | prints the usage error in another layout | registered                               |
 | `parameter message`                        | D2    | `snapshot`  | `search --limit 0`                              | keeps the message line in another layout | registered                               |
 | `changed parameter message`                | D2    | `snapshot`  | `map --depth -1`                                | changes the message line                 | `stderr`                                 |
-| `help page`                                | D2    | `snapshot`  | `lint --help`                                   | prints another page                      | registered                               |
+| `help page`                                | D2    | `snapshot`  | `lint --help`                                   | prints the page in another layout        | registered                               |
+| `help page without a sentence`             | D2    | `snapshot`  | `lint -h`                                       | leaves out the text of an option         | `stdout`                                 |
 | `help before an unknown option`            | D2    | `snapshot`  | `--help --parity`, from the root                | prints a help page                       | registered                               |
 | `version before an unknown option`         | D2    | `snapshot`  | `--version --parity`, from the root             | prints a version                         | registered                               |
 | `command help before an unknown option`    | D2    | `snapshot`  | `install --help --parity`, from the root        | prints a help page                       | registered                               |
