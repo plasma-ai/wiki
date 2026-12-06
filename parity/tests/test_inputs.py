@@ -168,6 +168,10 @@ _parser: Any = importlib.import_module('re._parser')
         inputs.PAGE,
         inputs.FILE_LINES,
         inputs.MARKDOWN,
+        inputs.LINTED_FILE,
+        inputs.LINTED_PATH,
+        inputs.REFUSAL,
+        inputs.LINT_FORMAT,
     ],
     ids=lambda kind: kind.name,
 )
@@ -2030,6 +2034,47 @@ def test_unmasked_text_keeps_the_lines_of_its_masked_one() -> None:
     for value in drawn:
         for raw, line in zip(value.split('\n'), lines, strict=False):
             assert raw.endswith(line) or not line.strip(), (raw, line)
+
+
+def test_linted_files_meet_what_the_checks_of_one_file_tell_apart() -> None:
+    """Drawn files, with the planned text and the format drawn beside each, meet what lint's checks of one file tell apart.
+
+    A file of carriage returns is planned as its text read with newlines,
+    so it differs in its line endings alone; a stamp reads in a format of
+    dates alone and another does not; a long desc is 500 code points long
+    and 501; and each whole block of another shape is drawn.
+    """
+    generator = random.Random('0/f')
+    drawn = []
+    for _ in range(_DRAWS * 5):
+        text = inputs.linted_file(generator, ())
+        planned = inputs.planned_text(generator, (), text)
+        format = inputs.lint_format(generator, ())
+        drawn.append((text, planned, format))
+    endings = [
+        planned == text.replace('\r\n', '\n')
+        for text, planned, _ in drawn
+        if '\r\n' in text
+    ]
+    assert any(endings)
+    read: set[bool] = set()
+    for text, _, format in drawn:
+        if format != inputs._DATE_FORMAT:
+            continue
+        for value in re.findall(r'^(?:created|updated): (\d[^\s#]*)$', text, re.M):
+            try:
+                dt.datetime.strptime(value, format)
+            except ValueError:
+                read.add(False)
+            else:
+                read.add(True)
+    assert read == {True, False}
+    texts = [text for text, _, _ in drawn]
+    for length in (500, 501):
+        long = rf'^desc: [^\n]{{{length - 1}}}\.$'
+        assert any(re.search(long, text, re.M) for text in texts), length
+    for block in inputs._LINT_BLOCKS:
+        assert any(block in text for text in texts), block
 
 
 def test_notices_are_of_every_kind_with_the_fields_of_their_kind() -> None:
