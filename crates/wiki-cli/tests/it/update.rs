@@ -163,11 +163,20 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
 
     fs::write(root.join("notes/other bad.md"), "x\n")?;
     fs::write(root.join("notes/beta.md"), "<<<<<<< HEAD\n")?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        "{\"naming\": {\"validate\": [\"identifier\"]}, \"bogus\": 1}\n",
+    )?;
     assert_snapshot!(check()?, @"
     ------- stderr -------
+    .wiki/settings.json: unknown key 'bogus' (ignored)
     Error: Merge conflict markers in: notes/beta.md; resolve them and rerun.
     [exit status: 2]
     ");
+    fs::write(
+        root.join(".wiki/settings.json"),
+        "{\"naming\": {\"validate\": [\"identifier\"]}}\n",
+    )?;
     fs::write(root.join("notes/beta.md"), "x\n")?;
     let counted = check()?;
     assert!(

@@ -3,11 +3,11 @@
 //! stamp.
 //!
 //! What a check reports on a tree is held to v1's by the CLI suite, the
-//! replay and the matrix. These tests pin what those cannot show: v1's tests
-//! that change the tree in the middle of a run, under v1's names less
-//! `test_`, each at the seam between two steps of a check and each ending in
-//! a check; a `git` that answers `status` late, wrongly or not at all; and
-//! the order in which the run's failures and notices come.
+//! replay and the matrix. These tests pin what those cannot show: a tree
+//! changed in the middle of a run, at the seam between two steps of a check,
+//! each test ending in a check, and v1's own test of that under its name
+//! less `test_`; a `git` that answers late, wrongly or not at all; and the
+//! order in which the run's failures and notices come.
 
 use std::env;
 use std::ffi::OsString;
@@ -355,11 +355,12 @@ fn update_survives_folder_deleted_mid_walk() -> TestResult {
     Ok(())
 }
 
-/// Checks that a folder deleted after the plan staged its fresh index is
-/// listed with its index, as v1 lists a file it finds absent once the plan
-/// is made. Nothing was written, so the next check finds nothing to change.
+/// Checks that a plan lists the fresh index of a folder deleted after the
+/// plan is made, as v1 lists a file it finds absent once the plan is made,
+/// and that the next check, of the tree without the folder, finds nothing to
+/// change.
 #[test]
-fn update_survives_folder_deleted_mid_write() -> TestResult {
+fn a_plan_lists_the_fresh_index_of_a_folder_deleted_after_it() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     fs::create_dir(sandbox.path("doomed"))?;
     let plan = sandbox.plan(sandbox.walk()?)?;
