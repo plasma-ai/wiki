@@ -587,9 +587,11 @@ Every tree a side runs on is a clone of that snapshot, placed at one path:
 - **Links out of a clone.** A clone keeps the target of a symlink as it is
   written, so a write through a link that points out of the clone changes
   another tree: the live checkout, where the target is absolute. The harness
-  writes two things into a clone, the settings file of a stage that sets one and
-  the files of a perturbation. Each path is resolved first, and a path that
-  leads out of the clone is refused with an error.
+  writes four things into a clone: the settings file of a stage that sets one,
+  the files of a perturbation, the copies of the caches a side is seeded with,
+  and the caches it renames around a command of another side (Caches). Each path
+  is resolved first, and a path that leads out of the clone is refused with an
+  error; a side with no cache to copy or rename is refused nothing.
 
 ## Comparison
 

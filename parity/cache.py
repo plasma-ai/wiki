@@ -186,6 +186,11 @@ def seed(wiki: pathlib.Path, names: Names, declared: Iterable[Names]) -> bool:
     Returns:
         Whether a file was copied.
 
+    Raises:
+        ValueError: If there is a file to copy and the cache folder leads
+            out of the tree at ``wiki`` (see
+            :func:`parity.snapshot.confine`).
+
     """
     folder = wiki / CACHE
     mine = _by_label(names)
@@ -205,6 +210,7 @@ def seed(wiki: pathlib.Path, names: Names, declared: Iterable[Names]) -> bool:
             copies[mine[label]] = source
     if not copies:
         return False
+    snapshot.confine(folder, wiki)
     with _writable(folder):
         for target, source in copies.items():
             if os.path.lexists(folder / target):
@@ -229,11 +235,18 @@ def lent(wiki: pathlib.Path, names: Names, to: Names) -> Iterator[None]:
         names: The names the clone keeps its caches under.
         to: The names of the side that runs the command.
 
+    Raises:
+        ValueError: If there is a file to move and the cache folder leads
+            out of the tree at ``wiki`` (see
+            :func:`parity.snapshot.confine`).
+
     """
     folder = wiki / CACHE
     mine = _by_label(names)
     theirs = _by_label(to)
     renamed = [label for label in mine if mine[label] != theirs[label]]
+    if renamed:
+        snapshot.confine(folder, wiki)
     aside = [(theirs[label], f'{theirs[label]}{_ASIDE}') for label in renamed]
     handed = [(mine[label], theirs[label]) for label in renamed]
     _move(folder, [*aside, *handed])
