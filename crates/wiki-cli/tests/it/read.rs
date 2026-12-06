@@ -2,8 +2,9 @@
 //!
 //! The first are v1's tests of the slice options, named as v1 names them:
 //! each slice form and unit, the short options, and the order of the checks.
-//! The rest are tests v1's do not hold: a slice with neither bound, a long
-//! page whose reader stops reading or is interrupted, a notice of the walk,
+//! The rest are tests v1's do not hold: a slice with neither bound, a `~`
+//! under an empty `HOME`, a long page whose reader stops reading or is
+//! interrupted, a notice of the walk,
 //! and the refusals that differ from v1 (D6, and D4 on Linux). Every test of
 //! v1's also runs against the binary through the parity harness.
 
@@ -261,6 +262,22 @@ fn a_slice_with_neither_bound_prints_the_file_as_it_is() -> TestResult {
         argv.extend(args);
         assert_eq!(sandbox.run(&argv)?.to_string(), DESIGN, "{args:?}");
     }
+    Ok(())
+}
+
+/// Checks that an empty `HOME` expands a leading `~` to `/`, as Python's
+/// `expanduser` reads a `HOME` that is set, rather than to the user's entry
+/// in the user database.
+#[test]
+fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["read", "page", "--path", "~"]);
+    command.env("HOME", "");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    Error: No wiki at: / (missing .wiki/settings.json and _index.md).
+    [exit status: 2]
+    ");
     Ok(())
 }
 
