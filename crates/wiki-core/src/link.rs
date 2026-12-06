@@ -233,6 +233,16 @@ impl<'a> Links<'a> {
         }
     }
 
+    /// Returns the wiki's root, resolved.
+    pub(crate) fn root(&self) -> &'a Path {
+        self.root
+    }
+
+    /// Returns how the run runs git.
+    pub(crate) fn git(&self) -> &'a Git {
+        self.git
+    }
+
     /// Returns the folder that holds `path`, a normalized absolute path, as
     /// v1's `_external_folder` does (see [`external_folder`]).
     pub fn external_folder(&self, path: &Path) -> Option<&'a LinkFolder> {

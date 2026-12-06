@@ -24,6 +24,7 @@ use wiki_pytext::json::Value;
 use crate::relative::RelativePath;
 
 mod file;
+mod links;
 
 pub use crate::lint::file::CheckFileError;
 pub use crate::lint::file::diff;
@@ -33,6 +34,10 @@ pub use crate::lint::file::lint_link_desc;
 pub use crate::lint::file::lint_regions;
 pub use crate::lint::file::lint_unrepairable;
 pub use crate::lint::file::lint_wrap_mangles;
+pub use crate::lint::links::CheckedLinks;
+pub use crate::lint::links::LinkCheck;
+pub use crate::lint::links::WIKILINK;
+pub use crate::lint::links::lint_links;
 
 /// One issue of `lint`: the line v1 prints for it, with its kind and the
 /// fields a reader of `lint --json` branches on.
