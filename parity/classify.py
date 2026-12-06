@@ -69,7 +69,7 @@ _REFUSED_OPTION = re.compile(
 )
 # the message of a usage error that names an option given no value
 _LACKING = re.compile(
-    rb"\AOption '(?P<option>[^'\n]+)' requires (?:an argument|[0-9]+ arguments)\.\Z"
+    rb"\AOption '(?P<option>[^'\n]+)' requires (?:an argument|[0-9]+ arguments)\.\Z",
 )
 # the first line of a command's help page as v1 prints it: the command, and
 # the metavar of each argument it takes
@@ -89,8 +89,7 @@ _ENTRY = re.compile(rb'\A  (?P<names>\S+(?: \S+)*)(?: {2,}(?P<text>.*))?\Z')
 _NAME = re.compile(rb'(?<![\w-])--?\w[\w-]*')
 _REQUIRED = b'[required]'
 # the section of v1's root page that lists commands a second engine may not
-# have, and typer's two completion options, which a second engine does not
-# have
+# have, and typer's two completion options, which no second engine has
 _COMMANDS = b'Commands:'
 _COMPLETION = (b'--install-completion', b'--show-completion')
 # a refusal: one error line
@@ -271,9 +270,8 @@ def _keeps(page: bytes, other: bytes) -> bool:
         entry = _ENTRY.match(line) if section is not None else None
         if entry is not None:
             given = _NAME.findall(entry['names'])
-            skipped = (section == _COMMANDS) or any(
-                name in _COMPLETION for name in given
-            )
+            completion = any(name in _COMPLETION for name in given)
+            skipped = (section == _COMMANDS) or completion
             if skipped:
                 continue
             names.extend(given)
@@ -649,17 +647,8 @@ def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
     if refused is None:
         return False
     option = (refused['unknown'] or refused['flag']).decode('utf-8', 'surrogateescape')
-    # the argument that spells the refused option: alone, with its value, as
-    # the first letter of a short argument v1 names alone (`-2:` for `-2`),
-    # or as a letter of a short cluster behind the `h` that asks for help
-    spelled = [
-        index
-        for index, arg in enumerate(head)
-        if (arg == option)
-        or arg.startswith(f'{option}=')
-        or _first_letter(arg, option)
-        or _clustered(arg, option)
-    ]
+    # the argument that spells the refused option (`-2:` spells `-2`)
+    spelled = [index for index, arg in enumerate(head) if _spells(arg, option)]
     # the version is the root's option: no command stands before it
     asked = [
         index
@@ -796,6 +785,18 @@ def _asks(arg: str) -> bool:
         return True
     short = arg.startswith('-') and not arg.startswith(_END)
     return short and ('h' in arg)
+
+
+def _spells(arg: str, option: str) -> bool:
+    """Return whether ``arg`` spells the option ``option`` v1 refuses.
+
+    It does alone, with its value, as the first letter of a short argument
+    v1 names alone, or as a letter of a short cluster behind the ``h`` that
+    asks for help.
+    """
+    if (arg == option) or arg.startswith(f'{option}='):
+        return True
+    return _first_letter(arg, option) or _clustered(arg, option)
 
 
 def _first_letter(arg: str, option: str) -> bool:

@@ -110,7 +110,9 @@ fn a_second_signal_ends_the_run_at_once() -> TestResult {
 fn a_signal_inherited_as_ignored_is_ignored() -> TestResult {
     for name in ["INT", "TERM"] {
         let sandbox = Sandbox::new()?;
-        let mut probe = Probe::spawn(ignoring(&sandbox, name))?;
+        // A shell starts a background job with SIGINT ignored the same way.
+        let ignoring = sandbox.shell(&format!("trap '' {name}; exec \"$0\" _probe"));
+        let mut probe = Probe::spawn(ignoring)?;
         signal::send(&probe.child, name)?;
         probe.assert_running()?;
         probe.stdin.write_all(REQUEST.as_bytes())?;
@@ -122,29 +124,6 @@ fn a_signal_inherited_as_ignored_is_ignored() -> TestResult {
         assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""), "{name}");
     }
     Ok(())
-}
-
-/// Builds the command that runs the probe from a shell that ignores the
-/// signal `name`, as a shell starts a background job with SIGINT ignored.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the shell execs the probe, so its wait is the probe's"
-)]
-fn ignoring(sandbox: &Sandbox, name: &str) -> Command {
-    let probe = sandbox.command(&["_probe"]);
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg(format!("trap '' {name}; exec \"$0\" _probe"))
-        .arg(probe.get_program())
-        .current_dir(sandbox.work())
-        .env_clear();
-    for (variable, value) in probe.get_envs() {
-        if let Some(value) = value {
-            command.env(variable, value);
-        }
-    }
-    command
 }
 
 /// A probe that has answered one request and waits for the next, so it

@@ -1278,11 +1278,8 @@ def test_argv_command_runs_the_table_on_v1_and_on_an_engine(
     if second is not None:
         names = ['oracle', second, f'{second} on one thread']
     assert document['runs'] == names
-    assert [row['args'] for row in document['cases']] == [
-        ['--version'],
-        ['--bogus'],
-        ['--install-completion'],
-    ]
+    given = [row['args'] for row in document['cases']]
+    assert given == [['--version'], ['--bogus'], ['--install-completion']]
     assert ('control' in document) == (second is None)
     if expected == 0:
         assert 'argv: 3 command lines: 0 differences' in lines

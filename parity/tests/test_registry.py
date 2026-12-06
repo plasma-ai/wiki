@@ -184,7 +184,7 @@ def test_reference_without_a_judge_excuses_no_judged_difference(
     unjudged = dataclasses.replace(engine, judge=())
     check = selfcheck.fixtures(plan, unjudged, 'snapshot', now=NOW)
     excused = {item.case: item.entry for item in check.excused}
-    assert excused == {
+    expected = {
         'query text': 'D1',
         'parser message': 'D2',
         'parameter message': 'D2',
@@ -203,6 +203,7 @@ def test_reference_without_a_judge_excuses_no_judged_difference(
         'help before an option that lacks its value': 'D20',
         'extra argument beside a valued option before help': 'D20',
     }
+    assert excused == expected
     reported = {difference.case for difference in check.found}
     assert {'pattern text', 'regex construct', 'supported construct'} <= reported
 
