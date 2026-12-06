@@ -687,6 +687,27 @@ fn a_slow_git_stops_at_the_interrupt(command: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that a walk that fails, here at a wiki of its own below the scope,
+/// gives up `git status`, which v1 never starts on that path: the run ends
+/// with the refusal long before git would end.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_failed_walk_gives_up_git_status() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::create_dir_all(sandbox.path("notes/inner/.wiki"))?;
+    fs::write(sandbox.path("notes/inner/.wiki/settings.json"), "{}\n")?;
+    sandbox.commit()?;
+    let slow = sandbox.stand_in("status", "exec sleep 60")?;
+    let started = Instant::now();
+    let result = sandbox.check_with(&slow, Context::new(&RUNNING)).result;
+    assert!(matches!(result, Err(UpdateError::Nested(_))), "{result:?}");
+    assert!(started.elapsed() < DEADLINE, "{:?}", started.elapsed());
+    Ok(())
+}
+
 /// Checks that a file the user's own excludes file ignores is noted where a
 /// check walks it, and that a tracked file the same pattern ignores is not,
 /// as git would commit it.

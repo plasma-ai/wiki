@@ -149,6 +149,9 @@ pub(crate) fn run<A: AsRef<OsStr>>(
                 if let Err(interrupted) = context.check_interrupt() {
                     return Err(stop(&mut child, interrupted));
                 }
+                if context.abandoned() {
+                    return Err(abandon(&mut child));
+                }
             }
         }
     }
@@ -206,6 +209,9 @@ fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildE
         if let Err(interrupted) = context.check_interrupt() {
             return Err(stop(child, interrupted));
         }
+        if context.abandoned() {
+            return Err(abandon(child));
+        }
         thread::sleep(pause);
         pause = (pause * 2).min(POLL);
     }
@@ -232,6 +238,18 @@ fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
     };
     match stopped {
         Ok(()) => RunChildError::Interrupted(interrupted),
+        Err(error) => RunChildError::Io(error),
+    }
+}
+
+/// Kills `child`, whose answer the caller no longer wants, and reaps it, and
+/// returns the error the run then reads, as an interrupt's.
+///
+/// No signal reached the child, so it has no grace: it would not end by
+/// itself.
+fn abandon(child: &mut Child) -> RunChildError {
+    match child.kill().and_then(|()| child.wait()) {
+        Ok(_) => RunChildError::Interrupted(Interrupted),
         Err(error) => RunChildError::Io(error),
     }
 }

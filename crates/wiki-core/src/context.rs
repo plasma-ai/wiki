@@ -19,6 +19,9 @@ pub struct Context<'a> {
     interrupted: &'a AtomicBool,
     /// Where each stage's wall time is recorded, when the run records them.
     timings: Option<&'a Timings>,
+    /// Set once the caller no longer wants the operation's answer, where it
+    /// may give it up.
+    abandoned: Option<&'a AtomicBool>,
 }
 
 impl<'a> Context<'a> {
@@ -28,6 +31,7 @@ impl<'a> Context<'a> {
         Self {
             interrupted,
             timings: None,
+            abandoned: None,
         }
     }
 
@@ -39,6 +43,23 @@ impl<'a> Context<'a> {
             timings: Some(timings),
             ..self
         }
+    }
+
+    /// Returns this context, which `abandoned` marks as no longer wanted
+    /// once it is set: a child the operation waits for is then stopped at
+    /// once.
+    #[must_use]
+    pub fn with_abandon(self, abandoned: &'a AtomicBool) -> Self {
+        Self {
+            abandoned: Some(abandoned),
+            ..self
+        }
+    }
+
+    /// Returns whether the caller no longer wants the operation's answer.
+    pub fn abandoned(&self) -> bool {
+        self.abandoned
+            .is_some_and(|abandoned| abandoned.load(Ordering::Acquire))
     }
 
     /// Runs `work` as the stage `stage` names, and records its wall time
