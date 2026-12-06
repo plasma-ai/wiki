@@ -287,6 +287,7 @@ tests = [
     "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[padded-and-underscored]",
     "tests/test_cli/test_wiki_commands.py::test_number_options_take_plain_digits_only[past-64-bits]",
     "tests/test_cli/test_wiki_commands.py::test_usage_error_points_at_the_long_help_flag",
+    "tests/test_cli/test_wiki_commands.py::test_wiki_freeze_time_is_read_when_a_command_runs",
 ]
 to = "dropped"
 cite = "D2"
