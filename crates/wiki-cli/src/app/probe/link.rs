@@ -6,12 +6,14 @@
 //! `lint` joins it. A spelling in an answer is v1's, from the root.
 
 use std::any;
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::json;
 use wiki_core::link;
 use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
+use wiki_core::link::Noticed;
 use wiki_core::link::SkipCause;
 use wiki_core::name;
 use wiki_core::notice::Notice;
@@ -107,14 +109,14 @@ fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
     let entry = (folder.is_none() && !name::inside_root(&root, &joined))
         .then(|| link::outside_entry(&root, &joined))
         .flatten();
-    let mut notices = Vec::new();
-    let spelling = match links.external_spelling(&joined, context, &mut notices) {
+    let mut noticed = Noticed::default();
+    let spelling = match links.external_spelling(&joined, context, &mut noticed) {
         Ok(spelling) => spelling,
         Err(error) => return Ok(failed(&error)),
     };
     let index = match folder {
         Some(folder) if folder.joined.is_dir() => {
-            match links.external_index_target(&joined, context, &mut notices) {
+            match links.external_index_target(&joined, context, &mut noticed) {
                 Ok(index) => index,
                 Err(error) => return Ok(failed(&error)),
             }
@@ -122,6 +124,7 @@ fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
         _ => None,
     };
     let held = folder.map(|folder| spelled(&folder.joined, &root));
+    let notices = noticed.place(&mut HashSet::new());
     Ok(ProbeOutcome::Returned(json!([
         held,
         entry,
@@ -201,7 +204,7 @@ fn spelled(path: &Path, start: &Path) -> String {
 /// Returns the answer of a question that needs a guest wiki and fails: v1's
 /// `ValueError` for a guest's settings, Python's error of a fence that
 /// cannot be drawn, and otherwise the engine's own message, as a refusal.
-fn failed(error: &LinkWikiError) -> ProbeOutcome {
+pub(in crate::app::probe) fn failed(error: &LinkWikiError) -> ProbeOutcome {
     match error {
         LinkWikiError::Settings { .. } => ProbeOutcome::Raised {
             exception: PythonException::ValueError,

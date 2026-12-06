@@ -1448,6 +1448,58 @@ def lint_file(
         shutil.rmtree(root)
 
 
+def lint_stale_links(
+    root: str,
+    path: str,
+    content: Optional[str],
+    *,
+    strict: bool,
+) -> list[Any]:
+    """Return the issues and the notes of v1's checks of the wikilinks of the file ``path`` below the wiki at ``root``, as the rows ``lint --json`` writes.
+
+    ``content`` is the prose ``_lint_stale_links`` scans, or ``None`` for
+    the file's own, as ``lint`` reads it: the body of a page, or the text
+    below an index's delimiter. ``strict`` is given to the wiki as its
+    ``lint.strict`` would give it. The wiki's exclude and links blocks are
+    read first, as ``lint``'s check of the settings reads them. The value
+    lists the issues and then the notes, each as ``_lint_document`` writes
+    its row.
+
+    Raises:
+        ValueError: If a block of the settings fails its check, or a wiki
+            a link's verdict needs has settings that fail, with v1's text.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    pages = importlib.import_module('wiki.core.format')
+    commands = importlib.import_module('wiki.cli.cmd.wiki')
+    wiki = engine.Wiki(root)
+    wiki._exclude_policy  # noqa: B018
+    wiki._links_policy  # noqa: B018
+    # NOTE: the policy is a cached property, so the wiki reads this value
+    #   where it would read its settings
+    wiki.__dict__['_lint_strict'] = strict
+    events: list[Any] = []
+
+    def noticed(event: Any, **fields: Any) -> Any:
+        events.append(event)
+        return event
+
+    wiki.on_notice = noticed
+    file = wiki._root / path
+    if content is None:
+        text = wiki._read_text(file)
+        if file.name == engine.WIKI_INDEX:
+            _, _, content = pages.parse_index(text=text, delimiter=wiki.index_delimiter)
+        else:
+            _, content = pages.parse_page(text)
+    issues = wiki._lint_stale_links(file, content)
+    document = commands._lint_document(issues, events)
+    return [document['issues'], document['notes']]
+
+
 #: Python's own behavior, under the names a second engine's probe answers
 OWN: Mapping[str, Callable[..., Any]] = {
     'nfc': nfc,
@@ -1524,6 +1576,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'settle_stamps': settle_stamps,
     'last_write_stamped': last_write_stamped,
     'lint_file': lint_file,
+    'lint_stale_links': lint_stale_links,
 }
 
 

@@ -10,11 +10,13 @@
 //! page's in the stage that plans the page and an index's in the stage
 //! that builds its rows, so `lint` reads no file a second time, and it
 //! reads the block the planner read, so it composes no text again.
-//! A guest wiki of `links.external` is judged once a run, and v1 emits its
-//! notices and raises its settings failure at the first file that reaches
-//! it, so a check returns the guests it reached beside its run, and the
-//! pass places each guest's notices and failure at the first file in v1's
-//! order that reached it.
+//! A wiki's fence, the host's or a guest's, is drawn once a run, and v1
+//! notices one git cannot draw at the first file that asks it, so the check
+//! of a file's links returns what it noticed for the pass to place in v1's
+//! order of files ([`CheckedLinks::place`]), keyed by the wiki whose fence it
+//! is, as v1 holds one wiki for the host and one for each guest folder; a
+//! guest whose settings fail fails each file that needs it, so the first in
+//! v1's order ends the run.
 //! The command line renders the issues: an engine operation prints nothing.
 
 use wiki_format::Frontmatter;
@@ -24,6 +26,7 @@ use wiki_pytext::json::Value;
 use crate::relative::RelativePath;
 
 mod file;
+mod links;
 
 pub use crate::lint::file::CheckFileError;
 pub use crate::lint::file::diff;
@@ -33,6 +36,10 @@ pub use crate::lint::file::lint_link_desc;
 pub use crate::lint::file::lint_regions;
 pub use crate::lint::file::lint_unrepairable;
 pub use crate::lint::file::lint_wrap_mangles;
+pub use crate::lint::links::CheckedLinks;
+pub use crate::lint::links::LinkCheck;
+pub use crate::lint::links::WIKILINK;
+pub use crate::lint::links::lint_links;
 
 /// One issue of `lint`: the line v1 prints for it, with its kind and the
 /// fields a reader of `lint --json` branches on.

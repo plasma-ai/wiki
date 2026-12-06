@@ -201,6 +201,8 @@ pub struct Listing<'a> {
     /// The paths the fence holds, once git is asked, which another listing
     /// of the same wiki may share.
     fence: Option<Arc<HashSet<Vec<u8>>>>,
+    /// Whether a question of this listing has asked the fence, drawn or not.
+    fence_asked: bool,
 }
 
 /// Where a listing reads a wiki's exclude patterns from.
@@ -266,6 +268,7 @@ impl<'a> Listing<'a> {
             git,
             folders: HashMap::new(),
             fence: None,
+            fence_asked: false,
         }
     }
 
@@ -285,6 +288,12 @@ impl<'a> Listing<'a> {
     /// listing of the same wiki to share.
     pub(crate) fn drawn_fence(&self) -> Option<Arc<HashSet<Vec<u8>>>> {
         self.fence.clone()
+    }
+
+    /// Returns whether a question of this listing has asked the fence,
+    /// whether it drew it or a listing it shares it with did.
+    pub(crate) fn fence_asked(&self) -> bool {
+        self.fence_asked
     }
 
     /// Walks the tree from the folder `scope`, as v1's `_walk` does: each
@@ -618,6 +627,7 @@ impl<'a> Listing<'a> {
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<&HashSet<Vec<u8>>, WalkError> {
+        self.fence_asked = true;
         if self.fence.is_none() {
             let candidates = self.candidates(context)?;
             let probe = git::gitignore_matches(self.git, &self.root, &candidates, context)?;

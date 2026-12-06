@@ -1127,6 +1127,72 @@ def test_link_texts_reach_the_folders_the_settings_name(
     assert not any('guest' in target for target in targets)
 
 
+def test_linked_prose_reaches_each_class_the_link_checks_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The prose of the link checks reaches each class of link and of place a link sits in.
+
+    Its file is a markdown file of the tree whose text reads as UTF-8, or
+    the root's index where the tree holds none. Its prose is the file's
+    own, or lines whose links take an anchor, a display text, a table's
+    escaped pipe, white space at either end and an embed's ``!``, with junk
+    and a repeated target among them, each in prose, a code span, a
+    comment, indented code, a fence or a ``no-lint`` region. One seed draws
+    one sequence.
+    """
+    root = tmp_path / 'w'
+    (root / '.wiki').mkdir(parents=True)
+    settings = {'links': {'external': ['../guest']}}
+    (root / '.wiki' / 'settings.json').write_text(json.dumps(settings))
+    (root / 'sub').mkdir()
+    for name in ('_index.md', 'page.md', 'sub/_index.md', 'notes.txt'):
+        (root / name).write_bytes(b'')
+    (root / 'latin.md').write_bytes(b'\xff')
+    (tmp_path / 'guest' / 'area').mkdir(parents=True)
+    (tmp_path / 'guest' / 'area' / 'note.md').write_bytes(b'')
+    kinds = inputs.PARAMETERS['lint_stale_links']
+    known = {'root': [], 'path': [], 'content': [], 'strict': []}
+
+    def drawn(seed: str) -> list[dict[str, Any]]:
+        generator = random.Random(seed)
+        given = {'root': f'{root}'}
+        return [probe._drawn(generator, kinds, known, given) for _ in range(_DRAWS)]
+
+    cases = drawn('0/linked')
+    assert cases == drawn('0/linked')
+    assert {case['path'] for case in cases} == {'_index.md', 'page.md', 'sub/_index.md'}
+    contents = [case['content'] for case in cases]
+    texts = [content for content in contents if content is not None]
+
+    def repeats(text: str) -> bool:
+        targets = re.findall(r'\[\[([^\]|]+)', text)
+        return len(targets) > len(set(targets))
+
+    reaches = {
+        'anchor': lambda text: re.search(r'\[\[[^\]|#\s][^\]|]*#', text),
+        'display': lambda text: re.search(r'[^\\]\|shown\]\]', text),
+        'escaped pipe': lambda text: '\\|shown]]' in text,
+        'padding': lambda text: re.search(r'\[\[[ \t]+[^\s\]]', text),
+        'embed': lambda text: '![[' in text,
+        'junk': lambda text: any(junk in text for junk in inputs._LINK_JUNK),
+        'repeat': repeats,
+        'code span': lambda text: re.search(r'`!?\[\[', text),
+        'comment': lambda text: re.search(r'<!-- !?\[\[', text),
+        'indented code': lambda text: re.search(r'\n    !?\[\[', text),
+        'fence': lambda text: re.search(r'```\n!?\[\[', text),
+        'no-lint': lambda text: '<!-- start: no-lint -->\n' in text,
+    }
+    assert None in contents
+    for reach, holds in reaches.items():
+        assert any(holds(text) for text in texts), reach
+    empty = tmp_path / 'empty'
+    (empty / '.wiki').mkdir(parents=True)
+    generator = random.Random('0/linked')
+    given = {'root': f'{empty}'}
+    paths = {probe._drawn(generator, kinds, known, given)['path'] for _ in range(10)}
+    assert paths == {'_index.md'}
+
+
 def test_trees_meet_loops_missing_names_and_another_case(
     tmp_path: pathlib.Path,
 ) -> None:

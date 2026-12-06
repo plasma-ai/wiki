@@ -1293,8 +1293,8 @@ full-text table, so a binary whose C code does not work leaves none.
   block of its own, one that names the host back among them, is never read; its
   hook is never loaded or refused, since it is never resolved as a command's
   wiki; its walk reaches a folder by its own patterns and its own fence, which
-  git is asked for once a run (`Listing::with_fence`), and the fence's notices
-  are the host's; and a failure of its settings is the host's error behind
+  git is asked for once a run (`link::SharedFence`), and the fence's notices are
+  the host's; and a failure of its settings is the host's error behind
   `links.external wiki '<folder>': `, which `external_spelling` alone passes
   over. The run-level steps of `lint` and `init` are
   `link::refuse_aliased_link_folders` and `link::missing_link_folders`, and
@@ -1431,12 +1431,23 @@ full-text table, so a binary whose C code does not work leaves none.
   (`_diff` is `diff`): each reads what the plan hands on, the six checks of a
   block run as one, `lint_block`, and the pass places the checks between them
   that read more than the file. A check that asks the file system about a link's
-  target reads no other file's text, so it runs there too. A guest wiki of
-  `links.external` is judged once a run: v1 emits its notices and raises its
-  settings failure at the first file that reaches it. Workers reach guests in
-  any order, so a check returns the guests it reached beside its `Run`, and the
-  pass places each guest's notices and failure at the first file in v1's order
-  that reached it.
+  target reads no other file's text, so it runs there too: `LinkCheck` is v1's
+  `_lint_stale_links`, which asks the file system v1's questions as each link is
+  read, so its verdicts follow the volume's rules of case and normal form, and
+  the probe's `lint_stale_links` holds it to v1's on the fixture families and on
+  files of each corpus, on each host. A fence, the wiki's or a guest's, is drawn
+  once a run, and v1 notices one git cannot draw where a question first asks it,
+  while workers ask in any order: a `link::SharedFence` is drawn by the first
+  question that needs it, under its lock, and a check returns what it noticed as
+  a `link::Noticed`, which keeps every question that asked such a fence; the
+  pass calls `CheckedLinks::place` in v1's order of files, with one set of
+  placed fences for the run, which puts `git_fence_unavailable` at the first. A
+  fence is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or
+  a guest by the folder it was judged at, so two folders that lead to one root
+  notice twice. A guest whose settings fail is judged again by each question
+  that needs it, since v1 keeps no failed verdict, so every file that needs it
+  fails, and the pass ends the run at the first failed file in the list's order.
+  `lint::lint_links` is that pass for the link checks of a list of files.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,

@@ -3791,6 +3791,26 @@ turns on something its arguments do not hold shows as a difference.
   drawn `format` is v1's default most often, else the default with an offset, a
   format of dates alone, in which some drawn stamps read, or a policy's format.
 
+- **Link checks.** v1's checks of the wikilinks of a file's prose stand behind
+  `lint_stale_links`, which takes `root`, a wiki's root on disk from the pool
+  `roots`; `path`, a markdown file of its tree as a walk spells it; `content`,
+  the prose, or null for the file's own as `lint` reads it, the body of a page
+  or the text below an index's delimiter; and `strict`, which each side gives
+  the wiki as `lint.strict` would. Each side reads the exclude and links blocks
+  first, as `lint`'s check of the settings does, and runs `_lint_stale_links` on
+  a wiki whose fence no walk has drawn. It returns the issues and then the
+  notes, each as `_lint_document` writes its row, or v1's `ValueError` where a
+  block of the settings or a guest a link's verdict needs fails. A drawn `path`
+  is a file of the tree whose text reads as UTF-8; a drawn `content` is null
+  most often, else the lines of a page as the masks read one with links put
+  among them: each names a target as `external_target`'s are drawn, now and then
+  an earlier one again, with an anchor, display text, a table's escaped pipe,
+  white space at either end or an embed's `!`, or is junk no target is read
+  from, and sits in prose, a code span, a comment, indented code, a fenced block
+  or a `no-lint` region. It draws at most `DRAWN_ON_DISK` cases. The verdicts
+  follow the file system's rules of case and normal form, so a run on each host
+  holds the engine to v1 there.
+
 - **A pattern of the loader.** At the start of each run the reference side lists
   every pattern of the loader v1 reads a block with, as the installed package
   holds it: where it holds it, its text and its flags. Each must have the row of

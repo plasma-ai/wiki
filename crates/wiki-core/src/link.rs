@@ -17,6 +17,14 @@
 //! the engine judges it without resolving it as a command's wiki. Its fence's
 //! notices are the host's, and a failure of its settings is the host's too,
 //! behind a prefix that names it.
+//!
+//! The questions of a run may run on several threads, so a wiki's fence is a
+//! [`SharedFence`], drawn once by the first question that needs it, and what
+//! the questions notice is a [`Noticed`], which keeps each question that
+//! asked a fence git could not draw: v1 notices such a fence once a run, at
+//! the first question in its order that asks it. A fence is the host's or a
+//! guest's, by the folder the guest was judged at ([`FenceOwner`]), so two
+//! folders that lead to one root notice two fences, as v1's two wikis do.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -158,8 +166,63 @@ struct Guest {
     root: PathBuf,
     /// Its settings, whose exclude block is checked when it is judged.
     settings: Settings,
-    /// Its fence, once git is asked.
-    fence: Mutex<Option<Arc<HashSet<Vec<u8>>>>>,
+    /// Its fence, drawn by the first question that needs it.
+    fence: SharedFence,
+}
+
+/// A wiki's fence for a run whose questions run on several threads: the
+/// first question that needs it draws it, under the lock, so git is asked
+/// once a run, and every later question reads it.
+#[derive(Debug, Default)]
+pub struct SharedFence {
+    /// The wiki whose fence it is.
+    owner: FenceOwner,
+    /// The fence, once drawn.
+    drawn: Mutex<Option<Drawn>>,
+}
+
+/// The wiki whose fence a question asks, as v1 holds one wiki for each: the
+/// host, or the guest judged at a folder, spelled as the links reach it, so
+/// two folders that lead to one root are two guests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum FenceOwner {
+    /// The wiki the run is of.
+    #[default]
+    Host,
+    /// The guest judged at this folder, never resolved.
+    Guest(PathBuf),
+}
+
+/// A fence drawn for a run.
+#[derive(Debug, Clone)]
+struct Drawn {
+    /// The paths it holds.
+    paths: Arc<HashSet<Vec<u8>>>,
+    /// Whether a question drew it where git could not, so that its notice
+    /// is owed where a question first asks it in the run's order.
+    owed: bool,
+}
+
+/// What questions about links noticed, in the order they noticed it: their
+/// notices, and each question that asked a fence git could not draw.
+///
+/// v1 notices such a fence once a run, where a question first asks it, and
+/// the questions of a run may run on several threads in any order, so every
+/// such question is kept, and [`Noticed::place`] keeps the first in the
+/// run's order.
+#[derive(Debug, Default)]
+pub struct Noticed {
+    /// What was noticed, in order.
+    entries: Vec<Noted>,
+}
+
+/// One thing a question noticed.
+#[derive(Debug)]
+enum Noted {
+    /// A notice.
+    Notice(Notice),
+    /// A question asked the fence of this wiki, which git could not draw.
+    Unavailable(FenceOwner),
 }
 
 impl<'a> Links<'a> {
@@ -185,6 +248,16 @@ impl<'a> Links<'a> {
         }
     }
 
+    /// Returns the wiki's root, resolved.
+    pub(crate) fn root(&self) -> &'a Path {
+        self.root
+    }
+
+    /// Returns how the run runs git.
+    pub(crate) fn git(&self) -> &'a Git {
+        self.git
+    }
+
     /// Returns the folder that holds `path`, a normalized absolute path, as
     /// v1's `_external_folder` does (see [`external_folder`]).
     pub fn external_folder(&self, path: &Path) -> Option<&'a LinkFolder> {
@@ -199,7 +272,7 @@ impl<'a> Links<'a> {
     ///
     /// `joined` is an external target joined onto the root, normalized and
     /// never resolved. The guest's fence is drawn where a folder on the path
-    /// needs it, and its notices are pushed onto `notices`.
+    /// needs it, and what it notices is kept on `noticed`.
     ///
     /// # Errors
     ///
@@ -210,7 +283,7 @@ impl<'a> Links<'a> {
         &self,
         joined: &Path,
         context: Context<'_>,
-        notices: &mut Vec<Notice>,
+        noticed: &mut Noticed,
     ) -> Result<Option<String>, LinkWikiError> {
         let Some((guest_root, guest)) = self.link_wiki(joined, context)? else {
             return Ok(None);
@@ -224,7 +297,7 @@ impl<'a> Links<'a> {
         // the link wrote. Its names are bytes: a guest above the root reads
         // names of the root's own path.
         let inner = name::relpath(&guest_root, joined).as_bytes();
-        if !guest.is_indexed_dir(inner, self.git, context, notices)? {
+        if !guest.is_indexed_dir(inner, self.git, context, noticed)? {
             return Ok(None);
         }
         let spelled = relpath(&index, self.root);
@@ -255,7 +328,7 @@ impl<'a> Links<'a> {
         &self,
         reading: &Path,
         context: Context<'_>,
-        notices: &mut Vec<Notice>,
+        noticed: &mut Noticed,
     ) -> Result<Option<String>, LinkWikiError> {
         if name::inside_root(self.root, reading) {
             return Ok(None);
@@ -272,7 +345,7 @@ impl<'a> Links<'a> {
         if exists(&suffixed(reading)) {
             return Ok(Some(spelling));
         }
-        match self.external_index_target(reading, context, notices) {
+        match self.external_index_target(reading, context, noticed) {
             Ok(Some(index_target)) => return Ok(Some(index_target)),
             Ok(None) => {}
             Err(LinkWikiError::Settings { .. }) => return Ok(None),
@@ -356,7 +429,10 @@ impl<'a> Links<'a> {
         Ok(Some(Arc::new(Guest {
             root,
             settings,
-            fence: Mutex::new(None),
+            fence: SharedFence {
+                owner: FenceOwner::Guest(folder.to_path_buf()),
+                drawn: Mutex::default(),
+            },
         })))
     }
 
@@ -417,21 +493,105 @@ impl Guest {
         relative: &[u8],
         git: &Git,
         context: Context<'_>,
-        notices: &mut Vec<Notice>,
+        noticed: &mut Noticed,
     ) -> Result<bool, WalkError> {
-        let mut fence = self
-            .fence
+        let patterns = PatternSource::Settings(&self.settings);
+        self.fence
+            .ask(&self.root, patterns, git, noticed, |listing, notices| {
+                listing.is_indexed_dir(relative, context, notices)
+            })
+    }
+}
+
+impl SharedFence {
+    /// Returns the host's fence, of the wiki `listing` is of, drawn where its
+    /// walk drew it, whose notice the walk emitted, or for a question to
+    /// draw.
+    pub fn of(listing: &Listing<'_>) -> Self {
+        let drawn = listing
+            .drawn_fence()
+            .map(|paths| Drawn { paths, owed: false });
+        Self {
+            owner: FenceOwner::Host,
+            drawn: Mutex::new(drawn),
+        }
+    }
+
+    /// Returns the answer of `question`, asked of a listing of the wiki at
+    /// `root` under the exclude patterns `patterns` that shares this fence,
+    /// and keeps on `noticed` that it asked the fence where git could not
+    /// draw it.
+    ///
+    /// The lock is held while no fence is drawn, so the question that draws
+    /// it is the only one that runs git; once it is drawn, questions run on
+    /// their own. A question never waits on the engine's pool while it holds
+    /// the lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `question`.
+    pub(crate) fn ask<T>(
+        &self,
+        root: &Path,
+        patterns: PatternSource<'_>,
+        git: &Git,
+        noticed: &mut Noticed,
+        question: impl FnOnce(&mut Listing<'_>, &mut Vec<Notice>) -> Result<T, WalkError>,
+    ) -> Result<T, WalkError> {
+        // NOTE: A question that waited on the pool while the fence is undrawn
+        // could have its thread run another file's check, which would lock
+        // the fence again and never return.
+        let guard = self
+            .drawn
             .lock()
             .expect("fence lock should not be poisoned");
-        let mut listing = Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&self.settings),
-            git,
-        )
-        .with_fence(fence.clone());
-        let indexed = listing.is_indexed_dir(relative, context, notices);
-        *fence = listing.drawn_fence();
-        indexed
+        let seeded = guard.clone();
+        let mut held = seeded.is_none().then_some(guard);
+        let mut listing = Listing::new(root.to_path_buf(), patterns, git)
+            .with_fence(seeded.as_ref().map(|drawn| drawn.paths.clone()));
+        // NOTE: The question pushes no notice but its fence's, which is
+        // placed where the run first asks the fence.
+        let mut notices = Vec::new();
+        let answer = question(&mut listing, &mut notices);
+        let owed = match seeded {
+            Some(drawn) => drawn.owed,
+            None => {
+                let owed = !notices.is_empty();
+                if let (Some(guard), Some(paths)) = (held.as_mut(), listing.drawn_fence()) {
+                    **guard = Some(Drawn { paths, owed });
+                }
+                owed
+            }
+        };
+        if owed && listing.fence_asked() {
+            noticed.entries.push(Noted::Unavailable(self.owner.clone()));
+        }
+        answer
+    }
+}
+
+impl Noticed {
+    /// Adds `notice` after what is noticed so far.
+    pub fn push(&mut self, notice: Notice) {
+        self.entries.push(Noted::Notice(notice));
+    }
+
+    /// Returns the notices in order, with `git_fence_unavailable` where a
+    /// question first asked each fence git could not draw that `placed`
+    /// does not hold, and adds those fences to `placed`.
+    ///
+    /// The caller places what the questions of each file noticed in the
+    /// run's order of files, with one `placed` for the run.
+    pub fn place(self, placed: &mut HashSet<FenceOwner>) -> Vec<Notice> {
+        self.entries
+            .into_iter()
+            .filter_map(|noted| match noted {
+                Noted::Notice(notice) => Some(notice),
+                Noted::Unavailable(owner) => {
+                    placed.insert(owner).then_some(Notice::GitFenceUnavailable)
+                }
+            })
+            .collect()
     }
 }
 

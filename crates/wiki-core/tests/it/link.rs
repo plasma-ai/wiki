@@ -11,6 +11,7 @@
 //! the home directory the questions are given, so no test reads the user's
 //! home.
 
+use std::collections::HashSet;
 use std::env;
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -30,6 +31,7 @@ use wiki_core::git::Git;
 use wiki_core::link;
 use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
+use wiki_core::link::Noticed;
 use wiki_core::notice::Notice;
 use wiki_core::root::Places;
 use wiki_core::settings::Settings;
@@ -120,20 +122,21 @@ impl Sandbox {
             .is_none()
             .then(|| link::outside_entry(&root, &joined))
             .flatten();
-        let mut notices = Vec::new();
-        let spelling = match links.external_spelling(&joined, context, &mut notices) {
+        let mut noticed = Noticed::default();
+        let spelling = match links.external_spelling(&joined, context, &mut noticed) {
             Ok(spelling) => spelling,
             Err(error) => return Ok(Err(error.to_string())),
         };
         let index = match folder {
             Some(folder) if folder.joined.is_dir() => {
-                match links.external_index_target(&joined, context, &mut notices) {
+                match links.external_index_target(&joined, context, &mut noticed) {
                     Ok(index) => index,
                     Err(error) => return Ok(Err(error.to_string())),
                 }
             }
             _ => None,
         };
+        let notices = noticed.place(&mut HashSet::new());
         Ok(Ok(Answer {
             folder: folder.map(|folder| folder.folder.clone()),
             entry,
@@ -241,12 +244,12 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
     let links = Links::new(&root, settings.links()?, places, &[], &git);
     let joined = link::joined(&root, "../manual/guides");
     let context = Context::new(&RUNNING);
-    let mut notices = Vec::new();
+    let mut noticed = Noticed::default();
     if let Some(locked) = &locked {
         fs::set_permissions(locked, fs::Permissions::from_mode(0o000))?;
     }
-    let spelling = links.external_spelling(&joined, context, &mut notices);
-    let again = links.external_index_target(&joined, context, &mut notices);
+    let spelling = links.external_spelling(&joined, context, &mut noticed);
+    let again = links.external_index_target(&joined, context, &mut noticed);
     if let Some(locked) = &locked {
         fs::set_permissions(locked, fs::Permissions::from_mode(0o700))?;
     }
@@ -429,9 +432,9 @@ fn a_question_that_needs_a_guest_fails_where_the_run_cannot_go_on(fault: &str) -
         &RUNNING
     });
     let joined = link::joined(&root, "../manual/guides");
-    let mut notices = Vec::new();
+    let mut noticed = Noticed::default();
     let error = links
-        .external_spelling(&joined, context, &mut notices)
+        .external_spelling(&joined, context, &mut noticed)
         .err()
         .map(|error| match error {
             LinkWikiError::Home(_) => "home",

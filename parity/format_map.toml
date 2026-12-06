@@ -1120,7 +1120,7 @@ operations = ["match"]
 [[pattern]]
 literal = '\[\[([^\]|]+)(?:\|([^\]]*))?'
 sites = ["wiki.core.wiki.Wiki._lint_stale_links"]
-rust = "wiki_core"
+rust = "wiki_core::lint::WIKILINK"
 probe = "WIKILINK"
 operations = ["finditer"]
 
