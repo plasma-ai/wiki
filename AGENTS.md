@@ -856,8 +856,11 @@ full-text table, so a binary whose C code does not work leaves none.
   write that has not ended within a grace of 250 ms (`app/output.rs`). A signal
   thus ends a run whose reader has stalled, as it ends v1's, and the last flush
   after a signal still writes what a pipe with room takes. Nothing is stripped
-  from either stream: v1 writes with color on. A command that narrates each
-  thing it does as it does it hands the engine a callback that writes the line
+  from either stream: v1 writes with color on. Test data may hold raw escape
+  bytes where the test is about them, as the stream tests' `SEQUENCES` and
+  `wiki-format`'s fuzz alphabet do: the org's rule against escape sequences in
+  source is about what the binary writes. A command that narrates each thing it
+  does as it does it hands the engine a callback that writes the line
   (`skill::install`). A failure prints `Error: <message>`, with v1's message and
   the message of each cause after it, and exits 2; a closed stdout or stderr in
   a command ends the run with exit 0, and help, the version or the line of a
