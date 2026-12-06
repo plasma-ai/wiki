@@ -6,6 +6,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
@@ -30,6 +31,10 @@ const POLL: Duration = Duration::from_millis(20);
 
 /// The number of SIGTERM.
 const SIGTERM: i32 = 15;
+
+/// The stale links of the page whose notes make a JSON document longer than
+/// the 8 KiB buffer of stdout and shorter than a fresh pipe on macOS.
+const STALE_LINKS: usize = 60;
 
 /// The stamps of every file of the test's wiki, which `update` leaves as
 /// they are.
@@ -225,6 +230,51 @@ fn a_wiki_with_no_issue_exits_0() -> TestResult {
     1 issue found.
     [exit status: 1]
     ");
+    Ok(())
+}
+
+/// Checks that a `--json` report with issues exits 1 when its reader closes
+/// stdout after the first byte, as v1's does: v1 writes the document and its
+/// newline in one write, so a document too long for the buffer, which a
+/// fresh pipe still holds, goes out whole before the reader closes.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_report_the_reader_closes_on_still_exits_1() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    let links: Vec<String> = (0..STALE_LINKS)
+        .map(|index| format!("[[nowhere{index}]]"))
+        .collect();
+    fs::write(
+        root.join("notes/alpha.md"),
+        format!(
+            "---\nname: notes/alpha\ndesc: ...\n{STAMPS}\n---\n\n# notes/alpha\n\nSee {}.\n",
+            links.join(" ")
+        ),
+    )?;
+    let whole = sandbox.run(&["lint", "--path", &path, "--json"])?;
+    assert_eq!(whole.status.code(), Some(1));
+    anyhow::ensure!(
+        (8_192..16_000).contains(&whole.stdout.len()),
+        "a document of {} bytes",
+        whole.stdout.len()
+    );
+    let mut command = sandbox.command(&["lint", "--path", &path, "--json"]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let mut first = [0; 1];
+    stdout.read_exact(&mut first)?;
+    drop(stdout);
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(1));
     Ok(())
 }
 

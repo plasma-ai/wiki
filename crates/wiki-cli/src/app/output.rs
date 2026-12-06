@@ -143,9 +143,17 @@ impl Output {
     }
 
     /// Writes `text` and then `end` to stdout, and flushes it on a terminal.
+    ///
+    /// The two go in one write, as v1 writes them: a text too long for the
+    /// buffer is written at once, and its end with it, so a reader that
+    /// closes after it does not fail a later flush of the end alone.
     fn write_stdout(&mut self, text: &str, end: &str) -> Result<(), WriteError> {
-        self.stdout.write_all(text.as_bytes()).map_err(WriteError)?;
-        self.stdout.write_all(end.as_bytes()).map_err(WriteError)?;
+        let written = if end.is_empty() {
+            self.stdout.write_all(text.as_bytes())
+        } else {
+            self.stdout.write_all([text, end].concat().as_bytes())
+        };
+        written.map_err(WriteError)?;
         if self.interactive {
             self.flush()?;
         }
