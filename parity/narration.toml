@@ -89,6 +89,44 @@ text = "f'Updated {file_count} file{s}.'"
 command = "update"
 route = "narration"
 
+# lint: the JSON document, each issue, the closing summary, alone under
+# --count or after a blank line, and the line that says no issue was found
+[[site]]
+function = "wiki.cli.cmd.wiki.lint._lint"
+text = "output"
+command = "lint"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.lint._lint"
+text = "issue"
+command = "lint"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.lint._lint"
+text = "summary"
+command = "lint"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.lint._lint"
+text = "f'\\n{summary}'"
+command = "lint"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.lint._lint"
+text = "f'No issues found ({note_count} note{note_s}).'"
+command = "lint"
+route = "product"
+
+[[site]]
+function = "wiki.cli.cmd.wiki.lint._lint"
+text = "'No issues found.'"
+command = "lint"
+route = "product"
+
 # map: the tree, or its size summary, and the line that says why it is empty
 [[site]]
 function = "wiki.cli.cmd.wiki.map._map"
