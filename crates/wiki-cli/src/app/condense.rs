@@ -259,6 +259,105 @@ mod tests {
         );
     }
 
+    /// Checks the count line of each kind with a row, of two notices, in a
+    /// check and in a write: a kind that changes no file has one line for
+    /// both.
+    #[test]
+    fn each_kind_counts_into_its_own_line() {
+        let path = || "a.md".to_owned();
+        let row = || ("_index.md".to_owned(), "a".to_owned(), "a".to_owned());
+        let cases = [
+            (
+                Notice::IndexCreate { path: path() },
+                "Would create 2 new indexes",
+                "Created 2 new indexes (fill in their descs)",
+            ),
+            (
+                Notice::PageAdopt {
+                    path: path(),
+                    title: None,
+                },
+                "Would adopt 2 bare pages",
+                "Adopted 2 bare pages (frontmatter added)",
+            ),
+            (
+                Notice::Restamp { path: path() },
+                "Would restamp 2 files edited since their stamps",
+                "Restamped 2 files edited since their stamps",
+            ),
+            (
+                {
+                    let (path, target, label) = row();
+                    Notice::LinkAdd {
+                        path,
+                        target,
+                        label,
+                    }
+                },
+                "Would add 2 new links",
+                "Added 2 new links",
+            ),
+            (
+                prune("a"),
+                "Would prune 2 broken links",
+                "Pruned 2 broken links",
+            ),
+            (
+                {
+                    let (path, target, label) = row();
+                    Notice::DescOverwrite {
+                        path,
+                        target,
+                        label,
+                        page: Some("a.md".to_owned()),
+                    }
+                },
+                "Would overwrite 2 link descs (page frontmatter descs win)",
+                "Overwrote 2 link descs (page frontmatter descs win)",
+            ),
+            (
+                Notice::PathUntrackable {
+                    path: path(),
+                    source: ".gitignore".to_owned(),
+                    line: 1,
+                    pattern: "a.md".to_owned(),
+                },
+                "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
+                "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
+            ),
+            (
+                skip("a b.md"),
+                "Skipped 2 invalid names",
+                "Skipped 2 invalid names",
+            ),
+            (
+                Notice::WriteSkip { path: path() },
+                "Skipped 2 concurrently-edited files (re-run `wiki update`)",
+                "Skipped 2 concurrently-edited files (re-run `wiki update`)",
+            ),
+            (
+                Notice::FrontmatterMalformed {
+                    path: path(),
+                    reason: "no closing ---".to_owned(),
+                },
+                "2 files with malformed frontmatter",
+                "2 files with malformed frontmatter",
+            ),
+            (
+                Notice::IndexTruncated { path: path() },
+                "2 empty or truncated indexes (restore from git or delete to rebuild)",
+                "2 empty or truncated indexes (restore from git or delete to rebuild)",
+            ),
+        ];
+        for (notice, checked, written) in cases {
+            let notices = [notice.clone(), notice];
+            for (check, line) in [(true, checked), (false, written)] {
+                let lines = condense(&notices, POINTER, check);
+                assert_eq!(lines.first().map(String::as_str), Some(line));
+            }
+        }
+    }
+
     /// Checks the words of each change as a check prints it, and that any
     /// other notice keeps its description.
     #[test]
@@ -307,6 +406,15 @@ mod tests {
                     page: None,
                 },
                 "Would overwrite desc: [[a|a]] in _index.md (the page frontmatter desc wins; edit it in a.md)",
+            ),
+            (
+                Notice::DescOverwrite {
+                    path: "_index.md".to_owned(),
+                    target: "a".to_owned(),
+                    label: "a".to_owned(),
+                    page: Some("b/a.md".to_owned()),
+                },
+                "Would overwrite desc: [[a|a]] in _index.md (the page frontmatter desc wins; edit it in b/a.md)",
             ),
             (skip("a b.md"), "Skipping a b.md: invalid name (spaces)"),
         ];

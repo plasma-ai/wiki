@@ -24,6 +24,7 @@ use std::time::Instant;
 use std::time::UNIX_EPOCH;
 
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
@@ -46,6 +47,9 @@ use crate::support::TestResult;
 
 /// The flag of a run that is never asked to stop.
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The flag of a run asked to stop before it begins.
+static STOPPED: AtomicBool = AtomicBool::new(true);
 
 /// The stamp every file of a test's wiki is written with.
 const NOW: &str = "2026-01-02T03:04:05Z";
@@ -172,9 +176,20 @@ impl Sandbox {
     /// Checks the wiki whole at [`LATER`], running git as `git` does, under
     /// `context`.
     fn check_with(&self, git: &Git, context: Context<'_>) -> Run<Vec<RelativePath>, UpdateError> {
+        self.check_scope("", git, context)
+    }
+
+    /// Checks the scope `name` of the wiki at [`LATER`], running git as `git`
+    /// does, under `context`.
+    fn check_scope(
+        &self,
+        name: &str,
+        git: &Git,
+        context: Context<'_>,
+    ) -> Run<Vec<RelativePath>, UpdateError> {
         let settings = self.settings();
         let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), git);
-        update::check(&mut listing, &settings, "", Some(LATER), context)
+        update::check(&mut listing, &settings, name, Some(LATER), context)
     }
 
     /// Plans the wiki and writes each file the plan changes, until a plan
@@ -441,6 +456,65 @@ fn a_file_edited_after_its_stamp_is_restamped() -> TestResult {
             "notes/fresh.md",
             "notes/_index.md"
         ]
+    );
+    Ok(())
+}
+
+/// Checks that a listed file that is no edit of the plan's is not stamped
+/// again, and that one git spells otherwise than the walk is: a file of no
+/// plan, a staged file HEAD does not hold, and an edited one with no stamp
+/// are passed by; an edited page whose name holds a decomposed letter,
+/// which git may spell composed, is stamped again.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_listed_file_is_restamped_only_where_it_is_an_edit() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let plain = sandbox.path("notes/plain.md");
+    fs::write(
+        &plain,
+        "---\nname: notes/plain\ndesc: D.\n---\n\n# plain\n\nContent for plain.\n",
+    )?;
+    let decomposed = sandbox.path("notes/cafe\u{301}.md");
+    fs::write(&decomposed, page_text("cafe\u{301}"))?;
+    sandbox.commit()?;
+    fs::write(sandbox.path(".wiki/settings.json"), "{ }\n")?;
+    fs::write(sandbox.path("notes/fresh.md"), page_text("fresh"))?;
+    sandbox.git(&["add", "wiki/notes/fresh.md"])?;
+    edit(&plain, 7_200)?;
+    edit(&decomposed, 7_200)?;
+
+    let Run { result, notices } = sandbox.check();
+    result?;
+    let restamps: Vec<String> = lines(&notices)
+        .into_iter()
+        .filter(|line| line.starts_with("Restamped"))
+        .collect();
+    assert_eq!(
+        restamps,
+        ["Restamped notes/cafe\u{301}.md: edited since its updated: stamp"]
+    );
+    Ok(())
+}
+
+/// Checks that a run asked to stop ends with the interrupt at each step
+/// that checks for it first: the resolution of a scope, the ask of git
+/// whether it holds a missing settings file, and the walk.
+#[test_case("notes", false ; "scope")]
+#[test_case("", true ; "lost settings")]
+#[test_case("", false ; "walk")]
+fn a_stopped_run_ends_with_the_interrupt(name: &str, lost: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    if lost {
+        sandbox.commit()?;
+        fs::remove_file(sandbox.path(".wiki/settings.json"))?;
+    }
+    let Run { result, .. } = sandbox.check_scope(name, &sandbox.git, Context::new(&STOPPED));
+    assert!(
+        matches!(result, Err(UpdateError::Interrupted(_))),
+        "{result:?}"
     );
     Ok(())
 }
