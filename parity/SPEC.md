@@ -2059,11 +2059,12 @@ entry = "D2"
   command whole, as in a stage of the matrix, with v1's judge, and an excused
   command is listed. Between two builds of v1 no classifier runs: every
   difference stays one.
-- **A row with an entry.** Against a second engine the row holds the engine to
-  the entry's refusal, not to v1: exit code 2, nothing on stdout, something on
-  stderr, and the tree as it was. A side that answers otherwise is a `refusal`
-  difference, which names the entry. Between two builds of v1 the row is
-  compared as any other.
+- **A row with an entry.** Against an engine that is no build of v1 the row
+  holds the engine to the entry's refusal, not to v1: exit code 2, nothing on
+  stdout, something on stderr, and the tree as it was. A side that answers
+  otherwise is a `refusal` difference, which names the entry. Between two builds
+  of v1, an `--engine` that names a v1 side among them, the row is compared as
+  any other.
 - **Control.** A run with no second engine ends with a control: the table runs
   again against v1 behind a wrapper that runs the first case that states an exit
   code as the first case that ends with another. The table must report that

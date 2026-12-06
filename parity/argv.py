@@ -172,6 +172,7 @@ def run(
     work: pathlib.Path,
     versions: Mapping[str, str],
     second: bool = False,
+    refuses: bool = False,
 ) -> Result:
     """Run every case on every side, and compare each later side with the first.
 
@@ -187,10 +188,13 @@ def run(
         versions: The version each side states, by its name. A stdout
             that is the side's version line, and nothing else, is compared
             as any version.
-        second: Whether the later sides are a second engine: a case that
-            names a registry entry then holds them to the entry's refusal,
-            and the registry may excuse a command. Between two builds of
-            v1 every difference stays one.
+        second: Whether the later sides are a second engine, whose
+            commands the registry may excuse. Between two builds of v1
+            every difference stays one.
+        refuses: Whether the later sides are an engine that is no build of
+            v1: a case that names a registry entry then holds them to the
+            entry's refusal. A build of v1 is compared with v1 on that
+            case as on any other.
 
     Returns:
         The differences, the excused commands and the report.
@@ -214,7 +218,7 @@ def run(
     slot = work / _SLOT
     for number, case in enumerate(cases, start=1):
         passes = _play(case, sides, pristine=pristine, slot=slot, versions=versions)
-        found = _compare(case, passes, second=second)
+        found = _compare(case, passes, refuses=refuses)
         # between two builds of v1 every difference stays one
         kept, explained = list(found), []
         if second:
@@ -401,17 +405,17 @@ def _play(
     return passes
 
 
-def _compare(case: Case, passes: Sequence[_Pass], *, second: bool) -> list[Difference]:
+def _compare(case: Case, passes: Sequence[_Pass], *, refuses: bool) -> list[Difference]:
     """Return how each later side differs from the first, and each side's own faults.
 
-    A case that pins a clause of a registry entry holds a second engine to
-    the entry's refusal, not to v1: exit code 2, nothing on stdout,
-    something on stderr, and the tree as it was.
+    Where ``refuses``, a case that pins a clause of a registry entry holds
+    the later sides to the entry's refusal, not to v1: exit code 2,
+    nothing on stdout, something on stderr, and the tree as it was.
     """
     found: list[tuple[str, str, str]] = []
     first, *later = passes
     for done in later:
-        if second and case.entry:
+        if refuses and case.entry:
             if not _refused(done):
                 found.append((done.name, 'refusal', case.entry))
             continue
