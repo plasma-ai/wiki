@@ -1,7 +1,8 @@
 //! Tests for the `map` command that v1's tests do not hold: the order of
-//! its checks, the line that says why a tree is empty, the notice of an
-//! index with no delimiter, the size summary, and the cache it writes in a
-//! file of its own. Every test of v1's also runs against the binary through
+//! its checks, a repeated number option, the line that says why a tree is
+//! empty, the notice of an index with no delimiter, the size summary, the
+//! cache it writes in a file of its own, and a scope's index that fails to
+//! read before git is asked. Every test of v1's also runs against the binary through
 //! the parity harness.
 
 use std::fs;
@@ -187,6 +188,38 @@ fn the_counts_are_cached_in_a_file_of_their_own() -> TestResult {
             "  \"core/design.md\": {"
         ]
     );
+    Ok(())
+}
+
+/// Checks that a root index that fails to read ends the run before git is
+/// asked for the fence, with or without categories, as v1 reads the scope's
+/// index before it lists the scope: a repository with no git on the `PATH`
+/// prints the error alone.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn a_scope_index_that_fails_to_read_asks_git_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    let root = wiki(&sandbox, "", &[("page.md", "text\n")])?;
+    fs::write(
+        root.join("_index.md"),
+        b"---\nname: w\n---\n\n# caf\xe9\n\n***\n",
+    )?;
+    let path = root.display().to_string();
+    for options in [&["--no-words"][..], &["--no-words", "--category", "x"]] {
+        let mut command = sandbox.command(&["map", "--path", &path]);
+        command.args(options).env("PATH", "/nonexistent");
+        assert_eq!(
+            sandbox.observe(command)?.to_string(),
+            "------- stderr -------\n\
+             Error: _index.md: not valid UTF-8 at byte 22; re-save the file as UTF-8\n\
+             [exit status: 2]\n",
+            "{options:?}"
+        );
+    }
     Ok(())
 }
 
