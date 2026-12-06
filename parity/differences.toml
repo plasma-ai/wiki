@@ -321,3 +321,22 @@ check = "test"
 tests = [
     "wiki-cli::it lint::a_pattern_that_is_not_utf8_is_escaped_in_the_document",
 ]
+
+[D18]
+scope = """
+A relative folder of `PYTHONTZPATH` is left out of the search for zone \
+files, as in v1, but silently: v1's interpreter writes an \
+`InvalidTZPathWarning` on stderr as each run starts, help and `--version` \
+included, which names the folders it leaves out and the file and line of v1's \
+own source that imports `zoneinfo`.\
+"""
+reason = """
+The warning is the interpreter's, not wiki's, and its first line names where \
+v1 is installed, so no engine can print it. Both sides search the same \
+folders, so every zone reads the same.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-cli::it usage::a_relative_zone_folder_is_left_out_without_a_warning",
+]

@@ -230,6 +230,19 @@ fn version_prints_the_bare_workspace_version() -> TestResult {
     Ok(())
 }
 
+/// Checks that a relative folder of `PYTHONTZPATH` is left out without a
+/// line on stderr, where v1's interpreter warns of it as every run starts
+/// (D18).
+#[test]
+fn a_relative_zone_folder_is_left_out_without_a_warning() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["--version"]);
+    command.env("PYTHONTZPATH", "zones:/usr/share/zoneinfo");
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
+    Ok(())
+}
+
 /// Checks that a command line the parser does not take exits 2 with its
 /// message on stderr and nothing on stdout: an unknown command or option,
 /// typer's two completion options and the short version option, which the
