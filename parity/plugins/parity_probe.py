@@ -1183,6 +1183,14 @@ def conflict_marker_lines(text: str) -> list[int]:
     return engine._conflict_marker_lines(text)
 
 
+def merge_hint_lines(text: str) -> list[int]:
+    """Return the lines of ``text`` v1's ``_merge_hint_lines`` finds the merge driver's hint on."""
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    return engine._merge_hint_lines(text)
+
+
 def conflicted(text: str) -> bool:
     """Return whether v1's ``_refuse_conflicted`` refuses a plan whose one page holds ``text``.
 
@@ -1421,6 +1429,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'plan_page': plan_page,
     'plan': plan,
     'conflict_marker_lines': conflict_marker_lines,
+    'merge_hint_lines': merge_hint_lines,
     'conflicted': conflicted,
     'updated_stamp': updated_stamp,
     'stamp_instant': stamp_instant,

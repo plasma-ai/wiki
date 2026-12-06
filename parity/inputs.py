@@ -515,11 +515,14 @@ _PAGE_PATH_NAMES = (
 _PAGE_SUFFIXES = ('.md', '.md', '.md', '.md', '.md', '.md.md', '.txt', '.MD', '')
 _PAGE_FOLDERS = 2
 # the lines of a merge conflict, git's markers in their sizes, and lines
-# only shaped like one
+# only shaped like one; and the merge driver's hint line, whole, ending a line
+# and cut short of its end
 _CONFLICT_LINES = (
     '<<<<<<< HEAD', '<<<<<<< HEAD', '=======', '>>>>>>> branch', '>>>>>>> branch',
     '<<<<<<<', '>>>>>>>', '<<<<<<<<<< HEAD', '<<<<<<<\t', '<<<<<<', ' <<<<<<< HEAD',
     '<<<<<<<x', '>>>>>>>> b', '<<<<<<< \r', '`<<<<<<< HEAD`',
+    '<!-- redo the merge, and delete this line when resolving -->',
+    'name: c <!-- delete this line when resolving -->', 'delete this line when resolving',
 )  # fmt: skip
 _ENTRY_CHANGES = 2
 # the link texts that name no entry of a tree: blank ones, the root by a dot
@@ -3492,7 +3495,7 @@ def pinned_instant(
 
 
 def conflicted_page(generator: random.Random, known: Sequence[Any]) -> str:
-    """Draw the text of a page as the scan for merge conflict markers reads it: one drawn as a page's lines are, with the lines of a conflict or lines only shaped like one put among them.
+    """Draw the text of a page as the scans for merge conflict markers and the merge driver's hint read it: one drawn as a page's lines are, with the lines of a conflict, the hint, or lines only shaped like one put among them.
 
     The lines go anywhere, and so inside a fenced block and a ``no-lint``
     region now and then.
@@ -3859,8 +3862,9 @@ PLAN_ZONE = Kind(
     fixed='UTC',
     zone_file=tzif.read,
 )
-#: the text of a page the scan for merge conflict markers reads, an index of
-#: a corpus each, or a page where the run reads them
+#: the text of a page the scans for merge conflict markers and the merge
+#: driver's hint read, an index of a corpus each, or a page where the run reads
+#: them
 CONFLICTED_PAGE = Kind(
     name='conflicted page',
     draw=conflicted_page,
@@ -4206,6 +4210,7 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
     },
     'plan': {'root': PLAN_ROOT, 'scope': SCOPE, 'instant': RUN_INSTANT},
     'conflict_marker_lines': {'text': CONFLICTED_PAGE},
+    'merge_hint_lines': {'text': CONFLICTED_PAGE},
     'conflicted': {'text': CONFLICTED_PAGE},
     'updated_stamp': {'text': PLANNED_PAGE},
     'stamp_instant': {'stamp': STAMP, 'format': POLICY_FORMAT, 'zone': ZONE},

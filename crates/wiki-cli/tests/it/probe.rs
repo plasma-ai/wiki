@@ -212,6 +212,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"plan_page","rust":"wiki_core::plan::page::plan_page"}
     {"name":"plan","rust":"wiki_core::plan::index::plan"}
     {"name":"conflict_marker_lines","rust":"wiki_core::conflict::conflict_marker_lines"}
+    {"name":"merge_hint_lines","rust":"wiki_core::conflict::merge_hint_lines"}
     {"name":"conflicted","rust":"wiki_core::conflict::is_conflicted"}
     {"name":"updated_stamp","rust":"wiki_core::stamp::updated_stamp"}
     {"name":"stamp_instant","rust":"wiki_core::stamp::stamp_instant"}
@@ -2615,6 +2616,7 @@ fn a_conflict_scan_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let requests = [
         r##"{"name": "conflict_marker_lines", "args": {"text": "# C\n\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch\n<<<<<<\n```\n<<<<<<<\n```\n"}}"##,
+        r##"{"name": "merge_hint_lines", "args": {"text": "---\n<!-- redo the merge, and delete this line when resolving -->\nname: c\n---\ndelete this line when resolving --\n"}}"##,
         r##"{"name": "conflicted", "args": {"text": "# C\n\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch\n"}}"##,
         r##"{"name": "conflicted", "args": {"text": "# T\n\n<!-- start: no-lint -->\n<<<<<<< HEAD\n<!-- end: no-lint -->\n"}}"##,
         r##"{"name": "conflicted", "args": {"text": "# T\n\n```\n<<<<<<< HEAD\n```\n"}}"##,
@@ -2623,6 +2625,7 @@ fn a_conflict_scan_answers_as_v1_does() -> TestResult {
     ];
     assert_snapshot!(probe(&sandbox, &requests)?, @r##"
     {"returned":[3,7,10]}
+    {"returned":[2]}
     {"returned":true}
     {"returned":false}
     {"returned":true}

@@ -72,6 +72,15 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         },
     },
     ProbeEntry {
+        name: "merge_hint_lines",
+        home: || any::type_name_of_val(&conflict::merge_hint_lines),
+        answer: |arguments| {
+            let text = arguments.text("text")?;
+            let lines = conflict::merge_hint_lines(text);
+            Ok(ProbeOutcome::Returned(json!(lines)))
+        },
+    },
+    ProbeEntry {
         name: "conflicted",
         home: || any::type_name_of_val(&conflict::is_conflicted),
         answer: |arguments| {
