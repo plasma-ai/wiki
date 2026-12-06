@@ -661,6 +661,36 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
     Ok(())
 }
 
+/// Checks that a pattern of the user's own excludes file that is not UTF-8
+/// is noted with U+FFFD for each byte that does not decode, where v1 notes a
+/// surrogate escape (D17).
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_pattern_that_is_not_utf8_is_noted_with_replacement_characters() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
+    sandbox.commit()?;
+    fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
+    let excludes = sandbox.top.join("home/git/ignore");
+    fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
+    fs::write(&excludes, b"secret[.\xff]md\n")?;
+
+    let Run { result, notices } = sandbox.check();
+    result?;
+    assert_eq!(
+        notices.first(),
+        Some(&Notice::PathUntrackable {
+            path: "notes/secret.md".to_owned(),
+            source: excludes.display().to_string(),
+            line: 1,
+            pattern: "secret[.\u{fffd}]md".to_owned(),
+        })
+    );
+    Ok(())
+}
+
 /// Checks the refusals of a sweep: a wiki of the legacy layout, and a
 /// settings file that is missing while git holds it, in HEAD or in the index
 /// of a repository with no commit; a missing file git does not hold is no
