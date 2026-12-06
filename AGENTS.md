@@ -954,9 +954,9 @@ full-text table, so a binary whose C code does not work leaves none.
   runs the replay and the fixture families with `--engine rust` (every family on
   Linux alone, since macOS cannot hold names that are not UTF-8), and the
   `replay` job builds the binary and replays every mode with it. The
-  perturbation loop takes `--engine rust` in CI once the binary holds `lint`:
-  before that no case it runs shows the kinds only `lint` emits, and the loop
-  fails on each of them.
+  `perturbation` job and the `nightly` job run the perturbation loop with
+  `--engine rust`: the binary holds `lint`, whose cases show every kind the loop
+  perturbs a tree to make.
 - **The Miri job names the components of its toolchain.** Every other
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
