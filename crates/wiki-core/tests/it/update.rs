@@ -280,6 +280,11 @@ fn texts(paths: &[RelativePath]) -> Vec<&str> {
     paths.iter().map(RelativePath::as_str).collect()
 }
 
+/// Returns the files `plan` would change, as a check reports them.
+fn changed(plan: &Plan) -> Vec<&str> {
+    plan.changes().map(|(path, _)| path.as_str()).collect()
+}
+
 /// Returns the lines of `notices`.
 fn lines(notices: &[Notice]) -> Vec<String> {
     notices.iter().map(Notice::description).collect()
@@ -318,8 +323,7 @@ fn update_survives_folder_deleted_mid_walk() -> TestResult {
     let tree = sandbox.walk()?;
     fs::remove_dir_all(sandbox.path("doomed"))?;
     let plan = sandbox.plan(tree)?;
-    let pending = update::pending(&sandbox.root, &plan, Context::new(&RUNNING))?;
-    assert_eq!(texts(&pending), ["_index.md"]);
+    assert_eq!(changed(&plan), ["_index.md"]);
     assert!(
         lines(plan.notices())
             .iter()
@@ -335,46 +339,34 @@ fn update_survives_folder_deleted_mid_walk() -> TestResult {
     Ok(())
 }
 
-/// Checks that a folder deleted after the plan staged its fresh index, before
-/// the files that would change are read again, is listed: its index reads
-/// as absent, so it would change. Nothing was written, so the next check
-/// finds nothing to change.
+/// Checks that a folder deleted after the plan staged its fresh index is
+/// listed with its index, as v1 lists a file it finds absent once the plan
+/// is made. Nothing was written, so the next check finds nothing to change.
 #[test]
 fn update_survives_folder_deleted_mid_write() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     fs::create_dir(sandbox.path("doomed"))?;
     let plan = sandbox.plan(sandbox.walk()?)?;
     fs::remove_dir_all(sandbox.path("doomed"))?;
-    let pending = update::pending(&sandbox.root, &plan, Context::new(&RUNNING))?;
-    assert_eq!(texts(&pending), ["doomed/_index.md", "_index.md"]);
+    assert_eq!(changed(&plan), ["doomed/_index.md", "_index.md"]);
 
     assert!(sandbox.check().result?.is_empty());
     Ok(())
 }
 
 /// Checks that a file whose bytes hold carriage returns would change though
-/// it reads as its plan, and that one changed back to its plan's text since
-/// the plan would not.
+/// it reads as its plan.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds"
 )]
-fn a_crlf_file_would_change_and_one_fixed_since_the_plan_would_not() -> TestResult {
+fn a_crlf_file_would_change_though_it_reads_as_planned() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
     let alpha = sandbox.path("notes/alpha.md");
     let text = fs::read_to_string(&alpha)?;
     fs::write(&alpha, text.replace('\n', "\r\n"))?;
-    fs::write(sandbox.path("notes/beta.md"), "Bare.\n")?;
-    let plan = sandbox.plan(sandbox.walk()?)?;
-    let beta = RelativePath::new("notes/beta.md")?;
-    let (_, kept) = plan
-        .changes()
-        .find(|(path, _)| **path == beta)
-        .ok_or_else(|| anyhow::anyhow!("the plan should adopt the bare page"))?;
-    fs::write(sandbox.path("notes/beta.md"), kept.text())?;
-    let pending = update::pending(&sandbox.root, &plan, Context::new(&RUNNING))?;
-    assert_eq!(texts(&pending), ["notes/alpha.md"]);
+    assert_eq!(texts(&sandbox.check().result?), ["notes/alpha.md"]);
     Ok(())
 }
 

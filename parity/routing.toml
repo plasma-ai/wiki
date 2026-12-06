@@ -26,7 +26,7 @@ reason = "The test deletes a folder as the walk lists it, through a function it 
 tests = ["tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_write"]
 to = "rust"
 target = "crates/wiki-core/tests/it/update.rs::update_survives_folder_deleted_mid_write"
-reason = "The test deletes a folder after the plan staged its fresh index, through a function it patches, and ends in a check. The engine's test plans the tree, deletes the folder, and lists what a write would change, the fresh index among it, as v1 reads it absent; a check then finds nothing to change."
+reason = "The test deletes a folder after the plan staged its fresh index, through a function it patches, and ends in a check. The engine's test plans the tree, deletes the folder, and lists what a write would change, the fresh index among it, as v1 lists it; a check then finds nothing to change."
 
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_fails_on_folder_unreadable_before_plan"]

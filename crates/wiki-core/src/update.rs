@@ -10,6 +10,12 @@
 //! stamp stamped again; then the plan's notices are said and the files that
 //! would change are listed.
 //!
+//! A file would change where the plan's text of it is not the text it read,
+//! or where its bytes hold a carriage return. v1 reads each file again to
+//! tell; the engine reads none again and reports what the plan's one read
+//! found, so what it says of a file another process changes after the plan
+//! is an outcome under a concurrent edit (D8).
+//!
 //! `git status`, which the plan reads, is the slowest child of a run on a
 //! large wiki, so it starts beside the walk on a thread of its own. Its
 //! answer, or its failure, is held until the check of a file edited since
@@ -17,7 +23,6 @@
 //! v1's.
 
 use std::panic;
-use std::path::Path;
 use std::thread;
 
 use crate::child::RunChildError;
@@ -34,12 +39,8 @@ use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
 use crate::notice::Notice;
-use crate::parallel;
 use crate::plan;
-use crate::plan::Plan;
 use crate::plan::PlanError;
-use crate::read;
-use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
@@ -88,10 +89,6 @@ pub enum UpdateError {
     /// The stamp of a file edited since its stamp cannot be written again.
     #[error(transparent)]
     Stamp(#[from] StampError),
-    /// A file that would change cannot be read again, to compare it with
-    /// its plan.
-    #[error(transparent)]
-    Read(#[from] ReadError),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -169,10 +166,9 @@ impl From<EditedError> for UpdateError {
 /// whole wiki. `pinned` is the instant `WIKI_FREEZE_TIME` pins, in seconds
 /// since the epoch, where it pins one.
 ///
-/// A file would change where the text the plan gives it differs from the
-/// file as it now stands, a file gone since the plan among them, or where
-/// its bytes hold a carriage return. The run is described at the [module
-/// level](self).
+/// A file would change where the plan's text of it is not the text it
+/// read, or where its bytes hold a carriage return. The run is described at
+/// the [module level](self).
 ///
 /// # Errors
 ///
@@ -278,7 +274,7 @@ fn checked(
         });
     }
     notices.extend(plan.notices().iter().cloned());
-    context.time(|| Stage::Read, || pending(&root, &plan, context))
+    Ok(plan.changes().map(|(path, _)| path.clone()).collect())
 }
 
 /// Walks the scope as `update` does, and pushes each notice onto `notices`
@@ -303,32 +299,4 @@ fn walk(
     }
     name::refuse_enclosed_wiki(root, &tree)?;
     Ok(tree)
-}
-
-/// Returns the files of `plan` whose text differs from the file below the
-/// wiki's root `root` as it now stands, or whose bytes hold a carriage
-/// return, in the plan's order, as v1's `update` lists them in check mode.
-///
-/// Only a file the plan would change is read again. v1 reads every file of
-/// the plan again, and another differs from its plan only where another
-/// process changed it after the plan read it, an outcome D8 covers. A file
-/// gone since the plan reads as absent, so it would change.
-///
-/// # Errors
-///
-/// Returns [`UpdateError::Read`] for a file that cannot be read, or whose
-/// bytes are not UTF-8, and [`UpdateError::Interrupted`] where `context`
-/// asks the run to stop.
-pub fn pending(
-    root: &Path,
-    plan: &Plan,
-    context: Context<'_>,
-) -> Result<Vec<RelativePath>, UpdateError> {
-    let changes: Vec<_> = plan.changes().collect();
-    let pending = parallel::map(&changes, context, |&(path, kept)| {
-        let differs = read::current_text(root, path, None)?.as_deref() != Some(kept.text())
-            || read::has_crlf(root, path)?;
-        Ok::<_, UpdateError>(differs.then(|| path.clone()))
-    })?;
-    Ok(pending.into_iter().flatten().collect())
 }
