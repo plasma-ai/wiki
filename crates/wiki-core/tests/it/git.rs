@@ -610,6 +610,38 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
     Ok(())
 }
 
+/// Checks that a search of the `PATH` that finds no git fails as Python's
+/// does: with the first failure that is neither a missing file nor a part
+/// of the path that is no folder, or else with the last entry's failure,
+/// where only a missing file is a missing git.
+#[test_case(&["nowhere", "file"], Some("[Errno 20] Not a directory: 'git'"); "a file as the last entry")]
+#[test_case(&["nowhere", "locked", "file"], Some("[Errno 13] Permission denied: 'git'"); "a folder no one may search")]
+#[test_case(&["file", "nowhere"], None; "a file before a missing folder")]
+fn a_search_that_finds_no_git_fails_as_pythons_does(
+    entries: &[&str],
+    expected: Option<&str>,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::File::create(sandbox.path("file"))?;
+    fs::create_dir(sandbox.path("locked"))?;
+    fs::set_permissions(sandbox.path("locked"), fs::Permissions::from_mode(0o000))?;
+    let path = entries
+        .iter()
+        .map(|entry| sandbox.path(entry).into_os_string())
+        .collect::<Vec<_>>()
+        .join(OsStr::new(":"));
+    let git = Git::new(sandbox.vars(path, &[]));
+
+    let ran = git.run(&sandbox.top, &["status"], None, running());
+    fs::set_permissions(sandbox.path("locked"), fs::Permissions::from_mode(0o755))?;
+    match (ran, expected) {
+        (Ok(None), None) => {}
+        (Err(error), Some(expected)) => assert_eq!(error.to_string(), expected),
+        (ran, _) => anyhow::bail!("{ran:?}"),
+    }
+    Ok(())
+}
+
 /// Checks that a failed pipe or wait, which no test can cause in a real
 /// child, reads as the `OSError` Python raises for it, which names no file,
 /// with no cause beside it.
