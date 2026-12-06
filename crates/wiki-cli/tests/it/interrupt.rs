@@ -1,7 +1,6 @@
 //! Tests for SIGINT and SIGTERM, sent to a probe that waits for its next
 //! request.
 
-use std::io;
 use std::io::BufRead as _;
 use std::io::BufReader;
 use std::io::Read as _;
@@ -63,37 +62,6 @@ fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
     let (status, stdout, stderr) = probe.finish()?;
     assert_eq!(status.signal(), Some(SIGTERM), "{stderr}");
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
-    Ok(())
-}
-
-/// Checks that SIGINT still prints `Interrupted.` and exits 130, as v1 does,
-/// when the reader closes stdout while an answer waits to be written to it.
-#[test]
-fn sigint_exits_130_after_stdout_closes_on_a_held_answer() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let Probe {
-        mut child,
-        mut stdin,
-        stdout,
-    } = Probe::start(&sandbox)?;
-    // Nothing reads the answers, so they fill the pipe, and the probe then
-    // waits on the write of one; the requests fail once the run has ended.
-    let writer = thread::spawn(move || -> io::Result<()> {
-        for _ in 0..100_000 {
-            stdin.write_all(REQUEST.as_bytes())?;
-        }
-        Ok(())
-    });
-    thread::sleep(PATIENCE);
-    signal::send(&child, "INT")?;
-    thread::sleep(PATIENCE);
-    anyhow::ensure!(child.try_wait()?.is_none(), "the run ended");
-    drop(stdout);
-    let output = child.wait_with_output()?;
-    assert!(writer.join().is_ok_and(|written| written.is_err()));
-    let stderr = String::from_utf8(output.stderr)?;
-    assert_eq!(output.status.code(), Some(130), "{stderr}");
-    assert_eq!(stderr, "Interrupted.\n");
     Ok(())
 }
 

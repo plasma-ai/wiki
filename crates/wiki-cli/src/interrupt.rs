@@ -62,6 +62,11 @@ impl Interrupt {
         Ok(())
     }
 
+    /// Returns the flag a signal sets, for the writer of the run's output.
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.received)
+    }
+
     /// Returns the context that carries this record's check into the engine.
     pub(crate) fn context(&self) -> Context<'_> {
         Context::new(&self.received)

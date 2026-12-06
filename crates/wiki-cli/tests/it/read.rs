@@ -10,11 +10,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use insta::assert_snapshot;
 
@@ -28,6 +30,9 @@ const LONG_SIZE: usize = 4_000_000;
 
 /// How long a signal is given to arrive.
 const PATIENCE: Duration = Duration::from_millis(300);
+
+/// The number of SIGTERM.
+const SIGTERM: i32 = 15;
 
 /// The text of the page the slice tests read, as `update` leaves it: the
 /// frontmatter, then a body of a heading and two lines of prose.
@@ -282,39 +287,50 @@ fn a_reader_that_closes_stdout_in_a_long_page_ends_the_run_silently() -> TestRes
     Ok(())
 }
 
-/// Checks that SIGINT in the middle of a long page prints `Interrupted.` and
-/// exits 130, as v1 does, once the write the signal met has ended, and that
-/// what reached stdout is the start of the page, cut short.
+/// Checks that a signal ends a run whose write of a long page waits on a
+/// reader that never reads, as it ends v1's: SIGINT prints `Interrupted.` and
+/// exits 130, SIGTERM ends the run by the signal, and what reached stdout is
+/// the start of the page, cut short.
 #[test]
-fn sigint_in_a_long_page_exits_130() -> TestResult {
+fn a_signal_ends_a_long_page_that_nothing_reads() -> TestResult {
     let sandbox = Sandbox::new()?;
     let page = long_page();
     let root = wiki(&sandbox, &[("long.md", &page)])?;
-    let mut command = sandbox.command(&["read", "long", "--path", &root.display().to_string()]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-    // Nothing reads the rest yet, so the page fills the pipe and the run
-    // waits on its write.
-    let mut head = [0; 3];
-    stdout.read_exact(&mut head)?;
-    thread::sleep(PATIENCE);
-    signal::send(&child, "INT")?;
-    thread::sleep(PATIENCE);
-    let mut rest = Vec::new();
-    stdout.read_to_end(&mut rest)?;
-    let output = child.wait_with_output()?;
-    let shown = [&head[..], &rest].concat();
-    assert_eq!(output.status.code(), Some(130));
-    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
-    assert!(
-        page.as_bytes().starts_with(&shown),
-        "not the start of the page"
-    );
-    assert!(shown.len() < page.len(), "the whole page");
+    for (name, code, signal, stderr) in [
+        ("INT", Some(130), None, "Interrupted.\n"),
+        ("TERM", None, Some(SIGTERM), ""),
+    ] {
+        let mut command = sandbox.command(&["read", "long", "--path", &root.display().to_string()]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+        // Nothing reads the rest until the run has ended, so the page fills
+        // the pipe and the run waits on its write.
+        let mut head = [0; 3];
+        stdout.read_exact(&mut head)?;
+        thread::sleep(PATIENCE);
+        signal::send(&child, name)?;
+        let deadline = Instant::now() + 10 * PATIENCE;
+        while child.try_wait()?.is_none() {
+            anyhow::ensure!(Instant::now() < deadline, "{name}: the run did not end");
+            thread::sleep(PATIENCE / 10);
+        }
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest)?;
+        let output = child.wait_with_output()?;
+        let shown = [&head[..], &rest].concat();
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), signal, "{name}");
+        assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
+        assert!(
+            page.as_bytes().starts_with(&shown),
+            "{name}: not the start of the page"
+        );
+        assert!(shown.len() < page.len(), "{name}: the whole page");
+    }
     Ok(())
 }
 

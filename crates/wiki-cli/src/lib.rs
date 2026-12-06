@@ -47,7 +47,7 @@ pub fn main() -> ExitCode {
         trace::append(path);
     }
     let interrupt = Interrupt::new();
-    let mut output = Output::new();
+    let mut output = Output::new(interrupt.flag());
     let timings = config.timings.as_ref().map(|_| Timings::default());
     let result = app::run(&mut output, &config, &interrupt, timings.as_ref());
     // The one flush after the command: a failed write keeps its bytes in the
