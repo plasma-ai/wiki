@@ -3,7 +3,8 @@
 //! The first are v1's tests of the slice options, named as v1 names them:
 //! each slice form and unit, the short options, and the order of the checks.
 //! The rest are tests v1's do not hold: a slice with neither bound, a `~`
-//! under an empty `HOME`, a long page whose reader stops reading or is
+//! under an empty `HOME`, a page under a locale that is not UTF-8, a long
+//! page whose reader stops reading or is
 //! interrupted, a notice of the walk, the refusals that differ from v1 (D6,
 //! and D4 on Linux), and a link to a file whose name is not UTF-8 (Linux).
 //! Every test of v1's also runs against the binary through the parity
@@ -279,6 +280,22 @@ fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
     Error: No wiki at: / (missing .wiki/settings.json and _index.md).
     [exit status: 2]
     ");
+    Ok(())
+}
+
+/// Checks that a page is printed as its UTF-8 bytes whatever encoding the
+/// locale names, where v1 encodes it in the locale's (D19).
+#[test]
+fn a_page_prints_as_utf8_under_any_locale() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let page = "---\nname: price\ndesc: A price.\n---\n\n# price\n\n10 \u{20ac}\n";
+    let root = wiki(&sandbox, &[("price.md", page)])?;
+    let mut command = sandbox.command(&["read", "price", "--path", &root.display().to_string()]);
+    command
+        .env("LC_ALL", "en_US.ISO8859-1")
+        .env("PYTHONIOENCODING", "latin-1");
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.to_string(), page);
     Ok(())
 }
 

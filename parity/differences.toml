@@ -339,3 +339,25 @@ check = "test"
 tests = [
     "wiki-cli::it usage::a_relative_zone_folder_is_left_out_without_a_warning",
 ]
+
+[D19]
+scope = """
+Under a locale whose `LC_CTYPE` is not UTF-8, v1 encodes stdout and stderr \
+in the locale's encoding, and exits 2 on a character it lacks; on Linux it \
+also decodes file names and arguments with it, so a non-ASCII name is \
+written into indexes and `name:` in a doubled encoding. \
+`PYTHONIOENCODING` changes the two streams alone. The engine reads and \
+writes UTF-8 whatever the locale says. Under `C`, `POSIX` or an empty locale \
+the two agree, since Python then uses UTF-8.\
+"""
+reason = """
+A wiki's files are UTF-8, so text in another encoding on a stream no longer \
+matches the file it came from, and a name decoded in another encoding is \
+written back into the wiki changed. The write half reaches `update` in \
+Phase 4.\
+"""
+status = "proposed"
+check = "test"
+tests = [
+    "wiki-cli::it read::a_page_prints_as_utf8_under_any_locale",
+]
