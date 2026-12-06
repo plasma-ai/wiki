@@ -144,10 +144,10 @@ route = "product"
 function = "wiki.cli.cmd.wiki.map._map"
 text = "'No entries match.'"
 command = "map"
-route = "narration"
+route = "product"
 
 [[site]]
 function = "wiki.cli.cmd.wiki.map._map"
 text = "'Wiki is empty.'"
 command = "map"
-route = "narration"
+route = "product"

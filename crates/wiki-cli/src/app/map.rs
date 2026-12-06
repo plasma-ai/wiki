@@ -230,9 +230,9 @@ pub(crate) fn run(
     // nothing.
     if !map.markerless {
         if !name.is_empty() || args.category.is_some() || markdown.is_some() {
-            output.status("No entries match.")?;
+            output.data("No entries match.")?;
         } else {
-            output.status("Wiki is empty.")?;
+            output.data("Wiki is empty.")?;
         }
     }
     Ok(CommandOutcome::Success)
