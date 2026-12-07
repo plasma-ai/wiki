@@ -1709,7 +1709,8 @@ def _twice_row(tree: _Tree, generator: random.Random) -> None:
     """
     folder = tree.folder(generator)
     name = f'{tree.name()}.txt'
-    tree.write(posixpath.join(folder, name), f'{_body("file")}\n', generator=generator)
+    body = _body('file')
+    tree.write(posixpath.join(folder, name), f'{body}\n', generator=generator)
     index = posixpath.join(folder, _INDEX)
     for desc in ('The first desc of a file.', 'The second desc of the same file.'):
         _add_row(tree, generator, index=index, name=name, desc=desc)
