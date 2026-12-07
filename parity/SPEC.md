@@ -63,11 +63,19 @@ python -m parity merges [--engine NAME] [--sides SIDES] --corpora CORPORA \
 python -m parity gate {full,daily} [--engine NAME] [--sides SIDES] --corpora CORPORA \
     [--loop LABEL] --cache DIR [--jobs N] --work DIR --out DIR
 
+# run the daily gate job, or a stored day again on the build of another commit
+python -m parity daily {--corpora CORPORA | --rerun RESULT --commit COMMIT} \
+    [--engine NAME] --repo DIR --cache DIR [--jobs N] --work ROOT --out RESULT
+
 # run a command in the Linux container
 python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 
 # hold a built wheel and sdist to what the package keeps for whoever installs it
 python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
+
+# hold update and the repository's Markdown formatter to a fixed point on each wiki
+python -m parity mdformat [--engine NAME] [--sides SIDES] --corpora CORPORA \
+    [--corpus LABEL] --work DIR --out DIR
 
 # write a converged wiki of a given size, for timing an engine
 python -m parity scale --files N [--seed N] --work DIR
@@ -344,6 +352,23 @@ What each command of an installer printed is saved under
 `<out>/contracts/<check>/`. A check of the command line that waits is printed
 with what it waits on, a line then names every check that waits, and a check
 that waits is no finding.
+
+`mdformat` holds `update` and the repository's Markdown formatter to a fixed
+point on each corpus of the file (Formatter Fixed Point, below). `--engine`,
+`--sides`, `--corpus` and `--now` are those of `perturb`. It exits 0 when no
+corpus shows a difference or a finding and the control shows what it must, and 1
+otherwise. It exits 2 with a message, before it snapshots anything: on what
+`perturb corpus` refuses of an engine, a corpora file, a corpus and a work
+folder, on an engine that leaves `update` or `update --full` to v1, and on a
+`PATH` that holds no uv. It makes `<work>/mdformat`, which must not exist
+beforehand, and removes it when the run passed; a corpus that failed keeps its
+snapshot and its trees under `<work>/mdformat/runs/<label>/`, because its
+checkout may move on. A corpus gets a result file `<out>/<label>.json`: the host
+and the sides as `matrix` records them, the formatter's version, each stage in
+the form `matrix` writes, the differences, and for each run of a formatted tree
+what the formatter did and the findings. The streams of a case that differs are
+saved under `<out>/<label>/<stage>/`. `<out>/mdformat.json` records the run: the
+corpora, the control, how many corpora failed, and the seconds.
 
 The sections below are the rules of the harness, one part each: the oracle,
 sides, snapshots, comparison, caches, the matrix, the partial engine, the
@@ -1202,6 +1227,102 @@ its kind compares less than the table says.
   quotes, or one that runs over several lines, is not read: `dirty-edit` then
   leaves both pages far from their stamps.
 
+## Formatter Fixed Point
+
+A wiki in a repository whose hooks run a Markdown formatter has two writers:
+`update` and the formatter. They settle when `update` reads back what the
+formatter made of a file and writes it again only to stamp it.
+`python -m parity mdformat` holds each side to that on each corpus. The
+formatter does not run again after `update`: a restamp changes only `updated`
+lines of the frontmatter, and the formatter keeps a frontmatter block as it
+stands. The formatter is this repository's own hook (`.pre-commit-config.yaml`):
+`mdformat` with `mdformat-gfm`, `mdformat-gfm-alerts` and `mdformat-wiki`, run
+with `--wrap 80 --number`.
+
+- **Formatter.** It runs from a venv of its own, below
+  `<work>/mdformat/formatter`, which the run makes with uv from the interpreter
+  of the oracle side and fills with exactly the packages
+  `parity/constraints/mdformat.txt` pins. It never runs from the harness's
+  environment, and never in a checkout: only on a clone, isolated from the
+  variables of the caller, from a folder outside the tree. A driver
+  (`parity/formatter.py`) formats every file it is handed in one process, each
+  as the hook's command line formats it, and answers for each by itself. The
+  formatter refuses a file whose output renders otherwise than its input, or
+  that is no UTF-8, and leaves it as it was; the result lists such a file, which
+  fails nothing. A `.mdformat.toml` in the tree applies, as it does under the
+  hook.
+- **Files.** The formatter takes every regular `.md` file below the wiki root,
+  outside dot folders. A symlink is left out, as the hook leaves it out.
+- **Answers kept.** The formatter's answer for a file depends on the file's path
+  and its bytes alone: it reads its settings from the folders above the file. A
+  run keeps each answer by the path and the digest, so a tree of the same corpus
+  that holds the same file again, at the path every side runs at, takes the same
+  answer without running the formatter.
+- **Trees.** Each corpus gives two trees: the snapshot, and the snapshot with
+  every index deleted, as the perturbation's stage `unindexed` starts
+  (Perturbation). On the first `update` writes almost nothing; on the second it
+  writes every index.
+- **Stages.** On each tree every side runs `update` (stage `update`, or
+  `unindexed`). The formatter then runs over the tree each side left, and every
+  side runs on each formatted tree, as in `cross`: `update --check --full`,
+  `update --full` and `update --check` (stage `fixed`, or `unindexed fixed`).
+  Every stage is compared by the comparison rule and the cache rule. A formatted
+  stage starts cold: the formatter's writes leave the counts of each file it
+  changed stale, at the moment the side that wrote the tree recorded them, which
+  the cache rule would read as a difference between the trees.
+- **What update wrote, what the formatter changed.** On a run of a formatted
+  tree, the files `update` wrote are the paths below the wiki root and outside
+  its cache folder that the first `update` touched or whose manifest it changed,
+  on the side whose tree it is; the files the formatter changed are those whose
+  bytes it changed there. A write of `update --full` is read the same way.
+- **Stamps.** Inside a repository `update` stamps again a tracked page whose
+  text differs from the committed one and whose time lies far from its stamp
+  (Perturbation, Times), and the formatter's write is such an edit. A write of
+  `update --full` to a file the formatter changed, in which the lines that
+  differ are `updated` lines of the frontmatter and nothing else, is
+  `restamped`: the result lists it apart, and it fails nothing.
+
+The findings, each on one run of a formatted tree:
+
+| Finding       | Rule                                                                                                                                                                                           |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `undone`      | `update --full` writes a file that `update` wrote and the formatter changed, other than to restamp it: it undoes the formatter, and the hook and `update` would rewrite the file on every run. |
+| `unchecked`   | the formatter changed no file but those `update` wrote, and `update --check --full` does not exit 0: the generated bytes did not survive the formatter as `update` reads them.                 |
+| `unformatted` | `update --full` writes a file the formatter left alone, or deletes one: the formatted tree is no fixed point of `update`.                                                                      |
+| `overwritten` | `update --full` writes a file the formatter changed and `update` did not write, other than to restamp it: `update` takes back what the formatter made of the author's file.                    |
+| `unsettled`   | the last `update --check` does not exit 0: `update --full` left work for another run.                                                                                                          |
+
+The first two are the survival of what `update` generates; the other three the
+fixed point of the formatter's output under `update`. The formatter may change a
+file that `update` wrote: it wraps an index row longer than 80 columns, and
+`update` reads the wrapped row back as the row it wrote. Such a file is counted
+as `reformatted` and fails nothing by itself; the rules hold `update` to reading
+it back. A finding on a run of v1 alone is v1's or the formatter plugin's, not a
+second engine's: it goes to the lead as an item of its own, reduced to a
+synthetic fixture with no corpus text.
+
+- **Sides.** With no `--engine` both sides are v1, under `PYTHONHASHSEED=1` and
+  `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
+  one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`; the
+  engine takes the cases of the ported commands (Partial Engine), and what the
+  registry excuses passes. The engine must take both `update` and
+  `update --full`: where v1 runs either, v1 writes every tree the rules read,
+  and the run would hold none of the engine's writes, so it is refused.
+- **Control.** With no `--engine` the run ends with a control, on the example
+  wiki with one more page, whose `desc` makes its row in the root index longer
+  than 80 columns. v1 runs against a doctored copy of itself
+  (`parity/unwrap.py`), whose `update --full` joins each row of the root index
+  that the formatter wrapped back onto one line, in place with the index's old
+  times put back. The control must report, on both trees, an `undone` finding at
+  `_index.md` on each run of the doctored side, and the difference `tree` at
+  that index on its `update --full`, and nothing else. A control that reports
+  anything else fails the run. The Self-Check table holds it as the check
+  `formatter`.
+- **Result.** For each run of a formatted tree the result file records how many
+  files the formatter took and changed, the files `update` wrote among them
+  (`reformatted`), the files it refused with the reason, the `restamped` files,
+  and the findings.
+
 ## Merge History
 
 A wiki is merged by git, and the engine is part of the merge: git hands each
@@ -1751,6 +1872,7 @@ corpus. It runs one engine on both sides.
 | `notice`     | drops the first line of stderr                                         | `full`  | `notice`                                    |
 | `identity`   | changes the build id in the identity record                            | `full`  | `identity`                                  |
 | `foreign`    | keeps its caches under other names, and writes v1's `word_counts.json` | `query` | `cache` (a file of another side)            |
+| `formatter`  | joins each row the formatter wrapped, in place, old times put back     | `fixed` | `undone`, `tree`                            |
 
 The first six are one stdout byte, one stderr byte, one exit code, one file
 byte, one mode and one extra written file. The others prove the rules those six
@@ -1772,6 +1894,12 @@ touched rule, a deleted path, a symlink's target, an unreadable file, the
 `(baseline)` and `(end)` cases, the runs after the second, and an identity
 record left twice or not at all have no doctored check; the unit tests in
 `parity/tests` pin them.
+
+The `formatter` check is no part of `selfcheck`: `mdformat` runs it as its
+control, on the example wiki, and its side doctors `update --full` in each of
+the two formatted stages (Formatter Fixed Point, Control). It proves the rule
+`undone`; a unit test in `parity/tests/test_mdformat.py` pins each of the other
+findings of that section.
 
 ### Registry Check
 
@@ -2638,6 +2766,90 @@ of a gate that replays merges is therefore handed one folder, `--at <work>/at`,
 so the engine's layer reads what the layer of v1 alone stored, and the daily
 gate's `--new` names only the merges no gate has stored. Every gate of a host
 takes the same `--work`, or its merges run at other paths and it finds no entry.
+
+### Daily Job
+
+`python -m parity daily` runs the daily gate unattended and writes one result
+file; `parity/daily.py` is the job. A scheduler outside the repository starts it
+once a working day and names every path: the repository, the corpora file, the
+cache, the work root and the result file.
+
+- **Commit.** The job fetches the remote in the repository `--repo` and takes
+  the newest commit of `v2` on which the build, docs, lint and tests workflows
+  all passed: the newest run of each that a push started there is completed and
+  succeeded (`gh run list`). A workflow that is queued or running has no
+  conclusion, so its commit is not passing yet. A day with no newer passing
+  commit takes the last one again, on fresh clones.
+- **Trees.** The job's code runs from the checkout that holds it. Every step
+  that reads the commit runs in the job's own worktree, `ROOT/daily/tree`,
+  checked out detached at the commit: `cargo build --release --locked`, a probe
+  of the binary's build id, `uv sync --only-group parity`, `oracle ensure` and
+  `gate daily --engine rust`. So the harness that compares is the one the binary
+  was built with, and its list of ported commands is the binary's. In the
+  repository the job only reads, but for the fetch, which moves the
+  remote-tracking references, and the registration of its worktree, which it
+  makes from the repository the first time; no build or gate runs there.
+- **Day.** Each day has a folder, `ROOT/daily/days/<name>`, named by the result
+  file's name without its suffix. It keeps a copy-on-write clone of each corpus
+  checkout, one for the corpora that share it, and a corpora file beside them
+  that names the clones alone. The gate runs on that file, writes its results to
+  the day's `gate/` and works in `ROOT/gate`, the work folder every gate of the
+  host shares (Gates). The day also keeps each step's log.
+- **Instant.** The cache keys an entry on the instant its merge ran at (History
+  Cache), so every day runs at the harness's default instant, the one the gates
+  that fill the cache run at, and the result names it.
+- **Result.** The result file holds the commit, the binary's build id, the
+  oracle commit, the instant, the clones and their corpora file, the seed the
+  gate's perturbation drew for each corpus, the merges the gate replayed on the
+  engine, where the gate's results are (v1's among them) and the cache. It holds
+  each step with its command, its folder, its start, its end, its seconds, its
+  exit code and its log; each layer of the gate with its exit code, its seconds
+  and its steps; the count of differences, which is the length of every list of
+  differences in the result files of the day; and the disk the day takes. It is
+  written after each step, so a job that is cut short leaves the steps it ran.
+- **Status.** `passed` when every command of the day exits 0, `differences` when
+  one exits 1 and none ends any other way, `error` when a step of the job or of
+  the gate ends in an error (a command a signal ended among them), and `skipped`
+  when no commit passed or `ROOT/gate` exists: another gate holds it. The job
+  looks for `ROOT/gate` before the checkout and again just before the gate; the
+  next check that finds it held after a skipped day ends that day in `error`,
+  since a gate that was cut short leaves it for good. The job exits 0, 1, 2 and
+  0 for the four. Only `differences` opens triage.
+- **Gate work.** A gate that failed leaves its trees in `ROOT/gate`, which the
+  job moves into the day's `gate-work`, so the next gate can start; merges a
+  rerun replays leave theirs, moved into `merges-work`. The job moves the folder
+  only when the step made its results folder in the day (`gate/` or `merges/`),
+  which the harness makes only once it has found no work folder in its way; a
+  folder another gate made stays where it is. A rerun's merges do not run while
+  another gate holds `ROOT/gate`, and their step ends in an error. The gates of
+  a host share no lock, so a gate that starts in the seconds between the job's
+  check and its gate's own still meets it there.
+- **Rerun.** `--rerun RESULT --commit COMMIT` runs a stored day again on the
+  build of another commit: the gate on the day's clones at the day's instant,
+  then `perturb corpus` at each stored seed and `merges --commit` on the day's
+  merges, with the engine against the cache, at `ROOT/gate/at`. The gate itself
+  draws fresh seeds and replays only merges the cache does not hold, so it would
+  hold the build to neither. A rerun is a day of its own, with a result file
+  that names the stored one, and its stored day must be a day of the same work
+  root.
+- **Guards.** The job exits 2 with a message before a step runs: on a work root
+  that is a link, no folder or open to other users, on a work root, a cache or a
+  result file that lies in the repository or in a corpus checkout, on a result
+  file or a day that exists, on a stored day of another work root or whose
+  corpora are not clones it kept, and while another job holds the lock
+  `ROOT/daily/lock`. A worktree that holds a change, or a build that leaves a
+  path it reads differing from the commit, ends the day as an error before the
+  gate. The job reads only the stdout of a command whose output it parses, so a
+  warning on stderr never joins it. The job and every process it starts run at
+  least 10 nice.
+- **Disk.** The day folders are kept. The result holds the size `du` gives the
+  clones, the day and every stored day, which counts each block a clone shares
+  with its checkout again, and two estimates of what the volume gave: the fall
+  in its free space while the clones were made (`taken`) and over the whole day
+  (`taken_day`). A clone shares its blocks until one side changes them, so a day
+  costs little until its checkout or its gate changes blocks; every other
+  process that writes to the volume meanwhile counts in both estimates, so they
+  are measured on a quiet host. A figure `du` could not take is `null`.
 
 ## Container
 

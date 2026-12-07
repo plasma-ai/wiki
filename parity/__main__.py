@@ -12,7 +12,9 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity interpreters --corpora FILE --work DIR --out DIR
        python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] --work DIR --out DIR
        python -m parity gate {full,daily} [--engine NAME] [--sides FILE] --corpora FILE --cache DIR --work DIR --out DIR
+       python -m parity daily {--corpora FILE | --rerun FILE --commit COMMIT} [--engine NAME] --repo DIR --cache DIR --work DIR --out FILE
        python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
+       python -m parity mdformat [--engine NAME] [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity oracle ensure [--side NAME]
        python -m parity oracle check [--skip NAME]
        python -m parity formatmap
@@ -136,6 +138,24 @@ exits 0 when every step did, 1 when a step exited 1 and none ended any other
 way, and 2 otherwise. It exits 2, before a step runs, when the engine is the
 Rust side and a path its build reads differs from the commit.
 
+``daily`` is the daily gate job. In the repository ``--repo`` it fetches the
+branch and takes its newest commit on which every workflow of CI passed; it
+only reads there, but for the fetch and the registration of its worktree. It
+checks that commit out in that worktree of its own below the work root, builds
+the binary and the harness's venv there, and builds the oracle. It clones each
+corpus checkout into a folder of the day below the work root, which it keeps,
+and runs ``gate daily`` with the Rust side on the clones, with the harness of
+that commit. ``--rerun`` and ``--commit`` run a stored day again on the build
+of another commit, from its clones, at its instant and with its seeds. Each
+step and the gate's layers go in the result file ``--out``, with a status:
+``passed`` exits 0, ``differences`` 1, ``error`` 2, and ``skipped``, when no
+commit passed or another gate holds the gate's work folder, 0; a second check
+in a row that finds that folder held ends in ``error``. It exits 2, before a
+step runs, on a work root that is no private folder, on a work root, a cache
+or a result file that lies in a checkout, on a result file or a day that
+exists, on a stored day of another work root or whose corpora are not its
+clones, and while another daily job runs.
+
 ``contracts`` holds a built wheel and sdist to what the package keeps for
 whoever installs it: the distribution name, the bare version, a ``wiki``
 that is the wheel's binary and works where an installer puts it, an upgrade
@@ -153,6 +173,19 @@ two phrases of stderr, the flags and ``WIKI_CONFIG_DIR``. A check whose
 commands the list of ported commands does not all take waits: it prints as
 waiting and is no finding. A list of ported commands that cannot be read
 exits 2, before anything is installed.
+
+``mdformat`` holds ``update`` and the repository's Markdown formatter to a
+fixed point on each corpus: on the snapshot and on the snapshot with every
+index deleted, each side runs ``update``, the formatter runs over what it
+left, and each side runs ``update`` again on each side's formatted tree.
+``update`` may write a file the formatter changed only to restamp it, and
+nothing else. With no ``--engine`` both sides are v1, under two hash seeds,
+and a control then runs v1 against a copy of itself that undoes the
+formatter, which the run must report. It exits 0 when no corpus shows a
+difference or a finding and the control is reported, and 1 otherwise. It
+exits 2, before it snapshots anything, as ``perturb corpus`` does, on an
+engine that leaves ``update`` or ``update --full`` to v1, and on a ``PATH``
+with no uv, which makes the formatter's venv.
 
 The registry lists what a second engine may do differently from v1, and two
 builds of v1 have nothing registered between them. ``matrix`` therefore
@@ -262,6 +295,7 @@ from . import (
     config,
     container,
     contracts,
+    daily,
     dispatch,
     fixtures,
     formatmap,
@@ -269,6 +303,7 @@ from . import (
     homes,
     interpreters,
     kinds,
+    mdformat,
     merges,
     narration,
     oracle,
@@ -350,6 +385,8 @@ _REPOSITORIES = 'repositories'
 _AT = 'at'
 # the command that runs a gate, and its result file
 _GATE = 'gate'
+# the command that runs the daily gate job
+_DAILY = 'daily'
 # the command that holds the format map to v1
 _FORMATMAP = 'formatmap'
 # the command that holds the narration table to v1
@@ -370,6 +407,11 @@ _CONTAINER = 'container'
 # the command that checks the contracts of the built files, and its folder
 # below the work folder
 _CONTRACTS = 'contracts'
+# the command that holds update and the Markdown formatter to a fixed point,
+# and the folders of its run: the formatter's and the control's
+_MDFORMAT = 'mdformat'
+_FORMATTER = 'formatter'
+_CONTROL = 'control'
 # the command that writes a scale fixture
 _SCALE = 'scale'
 # the command that counts the system calls of the Rust side, and its folder
@@ -747,6 +789,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # fixed instant option
     now_help = f'RFC 3339 instant every side runs at (default: {_NOW}).'
     command.add_argument('--now', type=_instant, help=now_help)
+    summary = 'Run the daily gate job, or a stored day again on another build.'
+    command = commands.add_parser(_DAILY, help=summary, description=summary)
+    # repository option
+    repo_help = (
+        'Repository the job fetches, reads CI in and registers its worktree in;'
+        ' no build or gate runs in it.'
+    )
+    command.add_argument('--repo', type=pathlib.Path, required=True, help=repo_help)
+    # corpora file option
+    corpora_help = 'TOML file with one table per corpus, whose checkouts a day clones.'
+    command.add_argument('--corpora', type=pathlib.Path, help=corpora_help)
+    # stored day option
+    rerun_help = 'Result file of a stored day to run again from its clones.'
+    command.add_argument('--rerun', type=pathlib.Path, help=rerun_help)
+    # commit option
+    commit_help = 'Commit whose build runs the stored day again.'
+    command.add_argument('--commit', help=commit_help)
+    # engine name option
+    engine_help = 'Name of the side compared against v1: the Rust side (default).'
+    command.add_argument(
+        '--engine',
+        choices=(binary.NAME,),
+        default=binary.NAME,
+        help=engine_help,
+    )
+    # cache folder option
+    cache_help = 'Folder that keeps what v1 did on each merge.'
+    command.add_argument('--cache', type=pathlib.Path, required=True, help=cache_help)
+    # jobs option
+    jobs_help = (
+        'How many steps of a layer run at once, and how many trees or merges'
+        " a step runs at once (default: every step, and each command's own)."
+    )
+    command.add_argument('--jobs', type=int, help=jobs_help)
+    # work root option
+    work_help = (
+        "Private folder that holds the job's worktree, each day's clones and"
+        " results, and the gate's work folder."
+    )
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
+    # result file option
+    out_help = 'Result file of the day; its name without the suffix names the day.'
+    command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
     summary = 'Build the oracle checkout, or hold oracle.toml level with v1.'
     command = commands.add_parser('oracle', help=summary, description=summary)
     actions = command.add_subparsers(dest='action', required=True)
@@ -861,6 +946,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # output folder option
     out_help = "Folder for the result file and the installers' output."
     command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
+    summary = "Hold update and the repository's Markdown formatter to a fixed point."
+    command = commands.add_parser(_MDFORMAT, help=summary, description=summary)
+    # engine name option
+    engine_help = 'Name of the side compared against v1 (default: v1 against itself).'
+    command.add_argument('--engine', help=engine_help)
+    # sides file option
+    sides_help = 'TOML file with one table per side, beside the v1 sides.'
+    command.add_argument('--sides', type=pathlib.Path, help=sides_help)
+    # corpora file option
+    corpora_help = 'TOML file with one table per corpus.'
+    command.add_argument(
+        '--corpora',
+        type=pathlib.Path,
+        required=True,
+        help=corpora_help,
+    )
+    # corpus label option
+    corpus_help = 'Label of a corpus to run on (repeatable; default: every corpus).'
+    command.add_argument('--corpus', action='append', help=corpus_help)
+    # work folder option
+    work_help = 'Folder the harness makes one new folder in.'
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
+    # output folder option
+    out_help = 'Folder for the result files and the saved streams.'
+    command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
+    # fixed instant option
+    now_help = f'RFC 3339 instant every side runs at (default: {_NOW}).'
+    command.add_argument('--now', type=_instant, default=_NOW, help=now_help)
     summary = 'Write a converged wiki of a given size, for timing an engine.'
     command = commands.add_parser(_SCALE, help=summary, description=summary)
     # file count option
@@ -963,6 +1076,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _merges(parser, options)
     if options.command == _GATE:
         return _gate(parser, options)
+    if options.command == _DAILY:
+        return _daily(parser, options)
     if options.command == _FORMATMAP:
         return _formatmap(parser)
     if options.command == _NARRATION:
@@ -975,6 +1090,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _container(parser, options)
     if options.command == _CONTRACTS:
         return _contracts(parser, options)
+    if options.command == _MDFORMAT:
+        return _mdformat(parser, options)
     if options.command == _SCALE:
         return _scale(parser, options)
     if options.command == _SYSCALLS:
@@ -2295,6 +2412,56 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     return code
 
 
+def _daily(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Run one day of the daily gate job and return the exit code."""
+    # a fresh day clones the corpora; a stored day runs on the clones it kept
+    if (options.rerun is None) != (options.commit is None):
+        parser.error('--rerun names a stored day and --commit its build: give both.')
+    if (options.rerun is None) == (options.corpora is None):
+        parser.error('daily takes --corpora, or --rerun and --commit in its place.')
+    if (options.jobs is not None) and (options.jobs < 1):
+        parser.error(f'--jobs must be at least 1, got {options.jobs}.')
+    # NOTE: the cache keys an entry on the instant its merge ran at, so every
+    #   day runs at the instant of the gates that fill it, or it finds none
+    try:
+        document = daily.run(
+            repo=options.repo,
+            cache=options.cache,
+            work=options.work,
+            out=options.out,
+            engine=options.engine,
+            now=_NOW,
+            corpora=options.corpora,
+            rerun=options.rerun,
+            commit=options.commit,
+            jobs=options.jobs,
+        )
+    except ValueError as e:
+        parser.error(f'{e}')
+    # print the day, and the disk the stored days hold
+    status = document['status']
+    commit = (document['commit'] or 'no commit')[:12]
+    reason = document['reason']
+    because = f': {reason}' if reason else ''
+    print(f'{_DAILY}: {status} on {commit}{because}')
+    count = document['differences']
+    print(f'{_DAILY}: {count} differences; result {options.out}')
+    # a figure du could not take is None; a fall in free space is an estimate,
+    # and may be negative when another process freed disk meanwhile
+    disk = document['disk']
+    mebibytes = {name: size / 2**20 for name, size in disk.items() if size is not None}
+    if 'clones' in mebibytes:
+        shown, taken = mebibytes['clones'], mebibytes['taken']
+        print(
+            f'{_DAILY}: the clones show {shown:,.0f} MiB; the free space of the'
+            f' volume changed by {-taken:+z,.0f} MiB while they were made'
+        )
+    if 'days' in mebibytes:
+        days = mebibytes['days']
+        print(f'{_DAILY}: the stored days hold {days:,.0f} MiB')
+    return daily.CODES[status]
+
+
 def _formatmap(parser: argparse.ArgumentParser) -> int:
     """Hold the format map to v1 and return the exit code."""
     named = oracle.load()
@@ -2696,6 +2863,174 @@ def _contracts(parser: argparse.ArgumentParser, options: argparse.Namespace) -> 
         return 1
     shutil.rmtree(work)
     return 0
+
+
+def _mdformat(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Hold update and the formatter to a fixed point and return the exit code."""
+    # read the registry, the sides and the corpora
+    try:
+        entries = registry.load()
+        declared = {}
+        if options.sides is not None:
+            declared = config.load_sides(options.sides)
+        corpora = config.load_corpora(options.corpora)
+    except ValueError as e:
+        parser.error(f'{e}')
+    # resolve the corpora to run on
+    labels = options.corpus or list(corpora)
+    unknown = [label for label in labels if label not in corpora]
+    if unknown:
+        parser.error(f'{options.corpora} declares no corpus named {unknown!r}.')
+    twice = sorted({label for label in labels if labels.count(label) > 1})
+    if twice:
+        parser.error(f'--corpus names a corpus twice: {twice!r}.')
+    if not labels:
+        parser.error(f'{options.corpora} declares no corpus.')
+    # resolve the sides: v1, and the engine if the run names one
+    names = [suite.REFERENCE]
+    if options.engine is not None:
+        if options.engine == suite.REFERENCE:
+            parser.error(f'--engine names {options.engine!r}, the side v1 runs as.')
+        names.append(options.engine)
+    try:
+        chosen = _sides(names, declared, path=options.sides)
+        commands = _ported(options.engine, named=('update',))
+    except ValueError as e:
+        parser.error(f'{e}')
+    # an engine that leaves a write of update to v1 would hold none of its own
+    # writes: v1 would write every tree the rules read
+    unported = [
+        ' '.join(args)
+        for args in (['update'], ['update', '--full'])
+        if (commands is not None) and (ported.takes(commands, args) is None)
+    ]
+    if unported:
+        parser.error(
+            f'{ported.PATH.name} leaves {unported!r} to v1, so the run would hold'
+            f' none of the writes of {options.engine!r}.'
+        )
+    if shutil.which('uv') is None:
+        parser.error(f'{_MDFORMAT} needs uv on PATH, for the venv of the formatter.')
+    # refuse the work folder and the corpora, and probe every side, before a
+    # tree is written
+    work = options.work.resolve() / _MDFORMAT
+    try:
+        fixtures.validate(work)
+        for label in labels:
+            runner.validate(corpora[label], work=work / _RUNS / label)
+        header = _header(chosen, now=options.now)
+    except ValueError as e:
+        parser.error(f'{e}')
+    header['registry'] = {id: entry.status for id, entry in entries.items()}
+    # make the formatter's venv
+    work.mkdir(parents=True)
+    formatter = mdformat.build(work / _FORMATTER)
+    header['formatter'] = mdformat.version(formatter)
+    # v1 against itself under two hash seeds, or v1 against the engine, which
+    # also runs on one thread
+    reference, *engines = chosen
+    sides = selfcheck._seeded(reference)
+    if engines:
+        sides = [reference, engines[0], replay.threaded(engines[0])]
+    # run each corpus and write its result file
+    options.out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    failed = []
+    for label in labels:
+        # run the corpus and write its result file
+        trial = mdformat.run(
+            corpus=corpora[label],
+            sides=sides,
+            formatter=formatter,
+            work=work / _RUNS,
+            now=options.now,
+            second=bool(engines),
+            commands=commands,
+        )
+        _formatted(trial)
+        differences = [dataclasses.asdict(item) for item in trial.result.differences]
+        document = {
+            **header,
+            **trial.result.report,
+            'runs': trial.runs,
+            'findings': [dataclasses.asdict(item) for item in trial.findings],
+            'differences': differences,
+            'excused': [dataclasses.asdict(item) for item in trial.result.excused],
+            'seconds': trial.seconds,
+        }
+        text = json.dumps(document, indent=2)
+        (options.out / f'{label}.json').write_text(text + '\n', encoding='utf-8')
+        _save(trial.result.streams, options.out / label)
+        # a corpus that failed keeps its trees: its checkout may move on
+        if trial.failed:
+            failed.append(label)
+        else:
+            runner.discard(trial.plan)
+    # the control: v1 against a copy of itself whose update undoes the formatter
+    control = None
+    if not engines:
+        passed, trial = mdformat.control(
+            base=reference,
+            formatter=formatter,
+            work=work / _CONTROL,
+            now=options.now,
+        )
+        verdict = 'reported' if passed else 'FAILED'
+        print(f'{_MDFORMAT}: control: {verdict}')
+        if not passed:
+            _formatted(trial)
+            _save(trial.result.streams, options.out / _CONTROL)
+        differences = [dataclasses.asdict(item) for item in trial.result.differences]
+        control = {
+            'passed': passed,
+            'findings': [dataclasses.asdict(item) for item in trial.findings],
+            'differences': differences,
+        }
+    # write the result file of the run, and print how much ran
+    seconds = round(time.monotonic() - started, 1)
+    document = {
+        **header,
+        'corpora': labels,
+        'control': control,
+        'failed': failed,
+        'seconds': seconds,
+    }
+    path = options.out / f'{_MDFORMAT}.json'
+    path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    on = 'corpora' if len(labels) != 1 else 'corpus'
+    print(f'{_MDFORMAT}: {len(failed)} of {len(labels)} {on} failed, {seconds:.0f} s')
+    if failed or ((control is not None) and not control['passed']):
+        return 1
+    shutil.rmtree(work)
+    return 0
+
+
+def _formatted(trial: mdformat.Trial) -> None:
+    """Print what the formatter did on each run of a corpus, and what the run found."""
+    label = trial.label
+    for stage, rows in trial.runs.items():
+        for name, row in rows.items():
+            print(
+                f'{label} {stage} {name}: the formatter changed {row["formatted"]}'
+                f' of {row["files"]} files, {len(row["reformatted"])} that update'
+                f' wrote; {len(row["restamped"])} restamped,'
+                f' {len(row["refused"])} refused'
+            )
+    count = len(trial.result.differences)
+    s = 's' if count != 1 else ''
+    found = len(trial.findings)
+    ss = 's' if found != 1 else ''
+    print(f'{label}: {count} difference{s}, {found} finding{ss}')
+    for difference in trial.result.differences:
+        line = _line(difference)
+        print(f'  {line}')
+    for excused in trial.result.excused:
+        line = _line(excused)
+        print(f'  registered: {line}')
+    for finding in trial.findings:
+        fields = dataclasses.astuple(finding)
+        line = ': '.join(field for field in fields if field)
+        print(f'  {line}')
 
 
 def _sides(
