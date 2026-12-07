@@ -218,6 +218,73 @@ impl Block<'_> {
             None
         }
     }
+
+    /// Returns the table `zoneinfo` finds the offset of a local time in by
+    /// the block's transitions.
+    pub(in crate::time) fn walls(&self) -> Walls {
+        let mut walls = Vec::with_capacity(self.times.len());
+        let mut previous = 0;
+        for (&time, &index) in self.times.iter().zip(self.indices) {
+            let index = usize::from(index);
+            let larger = self.offsets[previous].max(self.offsets[index]);
+            walls.push(time + i64::from(larger));
+            previous = index;
+        }
+        let standard = self.daylight.iter().position(|&flag| flag == 0);
+        Walls {
+            walls,
+            offsets: self
+                .indices
+                .iter()
+                .map(|&index| self.offsets[usize::from(index)])
+                .collect(),
+            before: self.offsets[standard.unwrap_or(0)],
+        }
+    }
+}
+
+/// The table `zoneinfo`'s C module finds the offset of a local time in by
+/// the transitions, as `find_ttinfo` reads it for a local time whose `fold`
+/// is 0: the wall-clock time of each transition at the larger of the
+/// offsets before and after it, the offset before the first being type 0's.
+///
+/// A clock set forward and then back within the offsets of the two changes
+/// makes a local time both skipped and repeated, and the table gives such a
+/// time an offset no reading of RFC 8536's instants alone gives it.
+#[derive(Debug, Clone)]
+pub(in crate::time) struct Walls {
+    /// The wall-clock time of each transition, in seconds since the epoch.
+    walls: Vec<i64>,
+    /// The offset each transition goes to, in seconds east of UTC.
+    offsets: Vec<i32>,
+    /// The offset before the first wall-clock time: that of the first type
+    /// that is not daylight time, or of type 0 where every type is.
+    before: i32,
+}
+
+impl Walls {
+    /// The table of a zone with no transition.
+    pub(in crate::time) const NONE: Self = Self {
+        walls: Vec::new(),
+        offsets: Vec::new(),
+        before: 0,
+    };
+
+    /// Returns the offset `zoneinfo` gives the local time `local`, in
+    /// seconds since the epoch, or `None` past the last wall-clock time,
+    /// where it reads the footer rule.
+    pub(in crate::time) fn offset(&self, local: i64) -> Option<i32> {
+        let &last = self.walls.last()?;
+        if local > last {
+            return None;
+        }
+        let found = self.walls.partition_point(|&wall| wall <= local);
+        Some(
+            found
+                .checked_sub(1)
+                .map_or(self.before, |at| self.offsets[at]),
+        )
+    }
 }
 
 /// A footer rule: standard time, and daylight time between two dates.
