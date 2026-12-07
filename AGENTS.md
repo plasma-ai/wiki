@@ -1350,7 +1350,7 @@ full-text table, so a binary whose C code does not work leaves none.
   reads, and the caller emits them in v1's order. `wiki-core` builds no pool:
   the binary builds rayon's global pool once, as a command starts
   (`app::threads`), of the size `WIKI_THREADS` names, a positive integer up to
-  256 in ASCII digits, or 4 by default; any other value is the command's error:
+  256 in ASCII digits, or 8 by default; any other value is the command's error:
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
