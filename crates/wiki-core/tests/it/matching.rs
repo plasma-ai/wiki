@@ -7,9 +7,11 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -40,6 +42,9 @@ const LONG_LINE: usize = 1 << 20;
 
 /// The lines of the page an interrupt stops in the middle of.
 const MANY_LINES: usize = 4_000;
+
+/// The hit of the page a race test leaves as it is.
+const KEPT: (&str, &str) = ("core/keep.md", "Content for keep.");
 
 /// A wiki in a temporary folder, with what a run of `match` takes.
 struct Sandbox {
@@ -164,23 +169,49 @@ fn match_survives_page_deleted_mid_scan() -> TestResult {
     Ok(())
 }
 
+/// A change to a page made between the walk that lists it and its read, of a
+/// kind v1's routed test does not make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// The page becomes a folder of its name with a page inside.
+    PageToFolder,
+    /// The page becomes a symlink to another page of the wiki.
+    PageToInnerLink,
+    /// The page becomes a symlink to a file outside the wiki.
+    PageToOuterLink,
+    /// The page becomes a symlink to nothing.
+    PageToDanglingLink,
+    /// The page loses its permissions.
+    PageUnreadable,
+    /// The page is cut to no bytes.
+    PageEmptied,
+    /// The page is written again with bytes that are no UTF-8.
+    PageNotUtf8,
+    /// The page is written again with CR LF line ends.
+    PageCrlf,
+    /// The page becomes a FIFO.
+    PageToFifo,
+}
+
 /// Checks that a page changed between the walk that lists it and its
-/// read, in each way v1's routed test does not change one, on one and on
-/// four threads, ends the run without a panic or a hang: the run gives the
-/// other page's line and the changed page's lines as its read finds them,
-/// or fails naming the page as v1 names an `OSError` (D8). A FIFO in the
-/// page's place holds the read until a writer comes, as it holds v1's: the
-/// test writes to it after 10 seconds, and the run must then end.
-#[test_case("folder" ; "a page that becomes a folder of its name")]
-#[test_case("inner link" ; "a page that becomes a link inside")]
-#[test_case("outer link" ; "a page that becomes a link outside")]
-#[test_case("dangling link" ; "a page that becomes a dangling link")]
-#[test_case("unreadable" ; "a page that becomes unreadable")]
-#[test_case("empty" ; "a page cut to no bytes")]
-#[test_case("not utf-8" ; "a page given bytes that are no UTF-8")]
-#[test_case("crlf" ; "a page given CR LF line ends")]
-#[test_case("fifo" ; "a page that becomes a FIFO")]
-fn match_survives_a_page_changed_after_the_walk(change: &str) -> TestResult {
+/// read, on one and on four threads, gives v1's outcome (D8): the hits as
+/// the read finds the page, or the failure in v1's `OSError` words, with
+/// the wiki's root written `<root>`. A FIFO in the page's place holds the
+/// read until a writer comes, as it holds v1's: the test opens one at
+/// once, whose open waits for the read's, and closes it.
+#[test_case(Change::PageToFolder, Err("[Errno 21] Is a directory: '<root>/core/changed.md'") ; "a page that becomes a folder of its name")]
+#[test_case(Change::PageToInnerLink, Ok(&[("core/changed.md", "Content for keep."), KEPT]) ; "a page that becomes a link inside")]
+#[test_case(Change::PageToOuterLink, Ok(&[("core/changed.md", "Content for outside."), KEPT]) ; "a page that becomes a link outside")]
+#[test_case(Change::PageToDanglingLink, Ok(&[KEPT]) ; "a page that becomes a dangling link")]
+#[test_case(Change::PageUnreadable, Err("[Errno 13] Permission denied: '<root>/core/changed.md'") ; "a page that becomes unreadable")]
+#[test_case(Change::PageEmptied, Ok(&[KEPT]) ; "a page cut to no bytes")]
+#[test_case(Change::PageNotUtf8, Ok(&[KEPT]) ; "a page given bytes that are no UTF-8")]
+#[test_case(Change::PageCrlf, Ok(&[("core/changed.md", "Content for crlf."), KEPT]) ; "a page given CR LF line ends")]
+#[test_case(Change::PageToFifo, Ok(&[KEPT]) ; "a page that becomes a FIFO")]
+fn match_survives_a_page_changed_after_the_walk(
+    change: Change,
+    expected: Result<&[(&str, &str)], &str>,
+) -> TestResult {
     for threads in [1, 4] {
         let sandbox = Sandbox::folders(&[("core", &["keep", "changed"])])?;
         let outside = sandbox.root.with_file_name("outside.md");
@@ -202,77 +233,71 @@ fn match_survives_a_page_changed_after_the_walk(change: &str) -> TestResult {
             .num_threads(threads)
             .build()?;
         let found = thread::scope(|scope| {
-            let (sent, received) = std::sync::mpsc::channel();
-            let (pool, sandbox, files, search) = (&pool, &sandbox, &files, &search);
-            let run = scope.spawn(move || {
-                let found = pool.install(|| {
-                    matching::find_lines(&sandbox.root, files, search, None, context).result
-                });
-                // the receiver waits for as long as the test runs
-                let _ = sent.send(());
-                found
-            });
-            if received.recv_timeout(Duration::from_secs(10)).is_err() {
-                // the read waits on a writer: give it one, empty
-                drop(fs::OpenOptions::new().write(true).open(&page));
+            if change == Change::PageToFifo {
+                // the open waits for the read's, and the read then ends at
+                // the close
+                scope.spawn(|| drop(fs::OpenOptions::new().write(true).open(&page)));
             }
-            run.join()
+            pool.install(|| {
+                matching::find_lines(&sandbox.root, &files, &search, None, context).result
+            })
         });
-        let found = found.map_err(|_panic| anyhow::anyhow!("the run panicked"))?;
-        let lines: Result<Vec<(String, String)>, String> = found
+        let root = sandbox.root.display().to_string();
+        let found: Result<Vec<(String, String)>, String> = found
             .map(|hits| {
                 hits.iter()
                     .map(|hit| (hit.path.as_str().to_owned(), hit.line.clone()))
                     .collect()
             })
-            .map_err(|error| error.to_string());
-        match &lines {
-            Ok(lines) => assert!(
-                lines.contains(&("core/keep.md".to_owned(), "Content for keep.".to_owned())),
-                "{change}: {lines:?}"
-            ),
-            Err(error) => assert!(error.contains("changed.md"), "{change}: {error}"),
-        }
+            .map_err(|error| error.to_string().replace(&root, "<root>"));
+        let expected: Result<Vec<(String, String)>, String> = expected
+            .map(|hits| {
+                hits.iter()
+                    .map(|&(path, line)| (path.to_owned(), line.to_owned()))
+                    .collect()
+            })
+            .map_err(str::to_owned);
+        assert_eq!(found, expected, "{change:?} on {threads}");
     }
     Ok(())
 }
 
-/// Changes the page `page` as `change` names, for
+/// Makes `change` to the page `page`, for
 /// [`match_survives_a_page_changed_after_the_walk`]; `outside` is a page
 /// outside the wiki.
 #[expect(
     clippy::disallowed_methods,
     reason = "the test changes the files of the tree it builds"
 )]
-fn change_page(page: &Path, outside: &Path, change: &str) -> TestResult {
+fn change_page(page: &Path, outside: &Path, change: Change) -> TestResult {
     fs::write(outside, "---\nname: outside\n---\n\nContent for outside.\n")?;
     match change {
-        "folder" => {
+        Change::PageToFolder => {
             fs::remove_file(page)?;
             fs::create_dir(page)?;
             fs::write(page.join("inner.md"), "Content for inner.\n")?;
         }
-        "inner link" => {
+        Change::PageToInnerLink => {
             fs::remove_file(page)?;
-            std::os::unix::fs::symlink("keep.md", page)?;
+            unix_fs::symlink("keep.md", page)?;
         }
-        "outer link" => {
+        Change::PageToOuterLink => {
             fs::remove_file(page)?;
-            std::os::unix::fs::symlink(outside, page)?;
+            unix_fs::symlink(outside, page)?;
         }
-        "dangling link" => {
+        Change::PageToDanglingLink => {
             fs::remove_file(page)?;
-            std::os::unix::fs::symlink("missing.md", page)?;
+            unix_fs::symlink("missing.md", page)?;
         }
-        "unreadable" => fs::set_permissions(page, fs::Permissions::from_mode(0o000))?,
-        "empty" => fs::write(page, "")?,
-        "not utf-8" => fs::write(page, b"---\nname: x\n---\n\nContent for \xff.\n")?,
-        "crlf" => fs::write(page, "---\r\nname: x\r\n---\r\n\r\nContent for crlf.\r\n")?,
-        _ => {
+        Change::PageUnreadable => fs::set_permissions(page, fs::Permissions::from_mode(0o000))?,
+        Change::PageEmptied => fs::write(page, "")?,
+        Change::PageNotUtf8 => fs::write(page, b"---\nname: x\n---\n\nContent for \xff.\n")?,
+        Change::PageCrlf => fs::write(page, "---\r\nname: x\r\n---\r\n\r\nContent for crlf.\r\n")?,
+        Change::PageToFifo => {
             fs::remove_file(page)?;
             // NOTE: the standard library makes no FIFO, and the tests take
             // no crate that does
-            let made = std::process::Command::new("mkfifo").arg(page).status()?;
+            let made = Command::new("mkfifo").arg(page).status()?;
             anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
         }
     }
