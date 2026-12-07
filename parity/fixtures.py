@@ -282,8 +282,9 @@ def lacking(folder: pathlib.Path) -> frozenset[str]:
     """Return what the file system at ``folder`` lacks, of :data:`NEEDS`.
 
     A file system that folds case holds one file for two names that differ
-    in case only, and one that stores names as text refuses a name that is
-    no valid UTF-8.
+    in case only, one that stores names as text refuses a name that is no
+    valid UTF-8, and one with no time before the epoch refuses or moves a
+    write time 1 ns before it.
     """
     result = set()
     with tempfile.TemporaryDirectory(dir=folder) as probe:
