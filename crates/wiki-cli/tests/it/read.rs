@@ -452,8 +452,8 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
 )]
 fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult {
     use std::ffi::OsStr;
+    use std::os::unix;
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::symlink;
 
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[])?;
@@ -464,7 +464,7 @@ fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult
             &[folder.as_bytes(), b"caf\xe9.txt"].concat(),
         ));
         fs::write(&target, "text\n")?;
-        symlink(&target, root.join(format!("{link}.md")))?;
+        unix::fs::symlink(&target, root.join(format!("{link}.md")))?;
         assert_eq!(
             sandbox.run(&["read", link, "--path", &path])?.to_string(),
             "text\n"

@@ -12,8 +12,6 @@ use std::io;
 use std::path::Path;
 
 use wiki_format::LineKey;
-use wiki_format::field_value;
-use wiki_format::parse_page;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
@@ -347,7 +345,7 @@ fn search_file(
     // A file that is no page is searched whole, so its leading `---` pair
     // is body text.
     let frontmatter = if is_page(path) {
-        parse_page(&text).0
+        wiki_format::parse_page(&text).0
     } else {
         None
     };
@@ -374,7 +372,7 @@ fn search_file(
                     None if keys.is_empty() => LineKey::Grammar,
                     None => LineKey::Unkeyed,
                 };
-                let value = field_value(line, key);
+                let value = wiki_format::field_value(line, key);
                 if found(&value)? {
                     hits.push((line_number, line.to_owned()));
                 }

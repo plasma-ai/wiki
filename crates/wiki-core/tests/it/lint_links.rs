@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -531,7 +531,7 @@ fn each_wiki_a_link_reaches_notices_its_fence(
     tree.extend([("w/.wiki/settings.json", settings), ("w/_index.md", "")]);
     let sandbox = Sandbox::new(&tree)?;
     let (alias, target) = alias;
-    symlink(target, sandbox.top.join(alias))?;
+    unix::fs::symlink(target, sandbox.top.join(alias))?;
     let made = git(None).run(&sandbox.top, &["init", "-q"], None, Context::new(&RUNNING))?;
     assert!(made.is_some_and(|made| made.status.success()));
     let root = sandbox.top.join("w");

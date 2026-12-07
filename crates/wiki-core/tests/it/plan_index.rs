@@ -13,10 +13,10 @@ use std::env;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -268,7 +268,7 @@ fn update_survives_folder_replaced_after_walk(
         )]
         fs::write(&doomed, "raw\n")?;
     } else {
-        symlink(sandbox.path("notes"), &doomed)?;
+        unix::fs::symlink(sandbox.path("notes"), &doomed)?;
     }
     let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
     assert!(
@@ -416,7 +416,7 @@ fn update_survives_page_replaced_after_walk(replacement: &str) -> TestResult {
     let page = sandbox.path("notes/alpha.md");
     fs::remove_file(&page)?;
     if replacement == "symlink" {
-        symlink(&secret, &page)?;
+        unix::fs::symlink(&secret, &page)?;
     } else {
         fs::create_dir(&page)?;
         #[expect(
@@ -455,7 +455,7 @@ fn update_survives_root_replaced_after_walk(replacement: &str) -> TestResult {
         )]
         fs::write(&sandbox.root, "raw\n")?;
     } else {
-        symlink(&other.root, &sandbox.root)?;
+        unix::fs::symlink(&other.root, &sandbox.root)?;
     }
     let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
     assert!(planned(&plan).is_empty());
@@ -674,7 +674,7 @@ fn a_row_whose_index_leads_out_of_the_root_keeps_its_desc() -> TestResult {
     )?;
     let index = sandbox.path("ext/_index.md");
     fs::remove_file(&index)?;
-    symlink(&outside, &index)?;
+    unix::fs::symlink(&outside, &index)?;
     let plan = sandbox.plan_whole()?;
     let root = plan
         .changes()
@@ -713,7 +713,7 @@ fn a_plan_below_a_link_out_of_the_root_keeps_its_rows_descs() -> TestResult {
         outside.join("area/_index.md"),
         "---\nname: area\n---\n\n# area\n\n[[out/area/page|page]]: Kept.\n\n***\n",
     )?;
-    symlink(&outside, sandbox.path("out"))?;
+    unix::fs::symlink(&outside, sandbox.path("out"))?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
     let mut listing = sandbox.listing(&settings);
     let context = Context::new(&RUNNING);

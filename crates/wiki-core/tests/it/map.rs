@@ -11,8 +11,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::fs::File;
 use std::fs::FileTimes;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -761,7 +761,7 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     fs::remove_dir_all(sandbox.path("doomed"))?;
     let elsewhere = sandbox.root.with_file_name("elsewhere");
     fs::rename(sandbox.path("linked"), &elsewhere)?;
-    symlink(&elsewhere, sandbox.path("linked"))?;
+    unix::fs::symlink(&elsewhere, sandbox.path("linked"))?;
 
     let survey = counts::survey(&mut listing, context).result?;
     let keys: Vec<&str> = survey.files.iter().map(|file| file.key.as_str()).collect();
@@ -772,7 +772,7 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     assert_eq!(counted.counts().get("core/design.md"), Some(&0));
 
     let link = sandbox.root.with_file_name("link");
-    symlink(&sandbox.root, &link)?;
+    unix::fs::symlink(&sandbox.root, &link)?;
     let mut linked = Listing::new(link, PatternSource::Settings(&settings), &sandbox.git);
     assert!(counts::load_counts(&mut linked, context).result?.is_empty());
     assert!(!sandbox.path(counts::CACHE).exists());

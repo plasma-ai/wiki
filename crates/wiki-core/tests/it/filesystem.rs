@@ -5,8 +5,8 @@
 
 use std::fs;
 use std::fs::File;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -71,7 +71,7 @@ fn a_write_to_a_link_replaces_the_link_with_a_plain_file() -> TestResult {
     let context = Context::new(&RUNNING);
     filesystem::write_atomic(&led, b"led\n", context)?;
     fs::set_permissions(&led, fs::Permissions::from_mode(0o640))?;
-    symlink("led.md", &target)?;
+    unix::fs::symlink("led.md", &target)?;
 
     filesystem::write_atomic(&target, b"updated\n", context)?;
     assert!(fs::symlink_metadata(&target)?.is_file());
@@ -96,7 +96,7 @@ fn a_write_that_fails_leaves_no_temp_file(fault: Fault) -> TestResult {
             fs::create_dir(&target)?;
             File::create(target.join("kept"))?;
         }
-        Fault::Loop => symlink("page.md", &target)?,
+        Fault::Loop => unix::fs::symlink("page.md", &target)?,
     }
     let before = names(folder.path())?;
 

@@ -8,8 +8,6 @@
 
 use std::path::Path;
 
-use wiki_format::parse_page;
-
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::exclusion::Exclusions;
@@ -99,7 +97,7 @@ pub fn floor(
             || {
                 parallel::map(&files, context, |relative| {
                     Ok::<_, FloorError>(match read::read_text(root, relative) {
-                        Ok(text) if parse_page(&text).0.is_some() => Read::Block,
+                        Ok(text) if wiki_format::parse_page(&text).0.is_some() => Read::Block,
                         Ok(_) => Read::Bare,
                         Err(_) => Read::Unread,
                     })
