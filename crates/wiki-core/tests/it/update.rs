@@ -273,14 +273,14 @@ impl Sandbox {
 }
 
 /// Returns the environment of a run whose `PATH` is `path` and whose home,
-/// git's own config folder among it, is the sandbox's at `top`.
+/// git's own config folder among it, is the sandbox's at `top`: `PATH`,
+/// `HOME` and `XDG_CONFIG_HOME`.
 fn vars(top: &Path, path: OsString) -> Vec<(OsString, OsString)> {
     let home = top.join("home").into_os_string();
     vec![
         (OsString::from("PATH"), path),
         (OsString::from("HOME"), home.clone()),
         (OsString::from("XDG_CONFIG_HOME"), home),
-        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
     ]
 }
 
