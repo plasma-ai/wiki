@@ -147,6 +147,12 @@ on a file that is none, on a check named twice, on a work folder the harness
 refuses, on a ``PATH`` with no uv or no git, and on a system folder that
 holds a ``cargo``.
 
+Its checks of the command line hold the ``wiki`` of the wheel and the
+``wiki`` of v1's wheel to the exit codes, the document of ``lint --json``,
+two phrases of stderr, the flags and ``WIKI_CONFIG_DIR``. A check whose
+commands the list of ported commands does not all take waits: it prints as
+waiting and is no finding.
+
 The registry lists what a second engine may do differently from v1, and two
 builds of v1 have nothing registered between them. ``matrix`` therefore
 counts a command the registry excuses as a result that is not the expected
@@ -2668,8 +2674,16 @@ def _contracts(parser: argparse.ArgumentParser, options: argparse.Namespace) -> 
     # print each check, then what does not hold
     failed = {finding.check for finding in result.findings}
     for row in result.report['checks']:
+        if row['waits']:
+            waits = ', '.join(row['waits'])
+            print(f'{_CONTRACTS}: {row["name"]}: waiting on {waits}')
+            continue
         verdict = 'FAILED' if row['name'] in failed else 'passed'
         print(f'{_CONTRACTS}: {row["name"]}: {verdict}, {row["seconds"]} s')
+    waiting = [row['name'] for row in result.report['checks'] if row['waits']]
+    if waiting:
+        names = ', '.join(waiting)
+        print(f'{_CONTRACTS}: waiting on a command that is not ported: {names}')
     count = len(result.report['checks'])
     s = 's' if count != 1 else ''
     print(f'{_CONTRACTS}: {count} check{s}: {len(failed)} failed')
