@@ -184,6 +184,9 @@ uvx maturin@1.16.0 sdist --out <dist>
 uvx maturin@1.16.0 build --release --locked --out <dist>
 uv run --no-sync python -m parity contracts --wheel <wheel> --sdist <sdist> --work <dir> --out <dir>
 
+# hold update and the repository's mdformat hook to a fixed point on each corpus
+uv run --no-sync python -m parity mdformat --corpora <file> --work <dir> --out <dir>
+
 # run pre-commit
 uv run --no-sync pre-commit run [--all-files]
 
@@ -1999,6 +2002,16 @@ it runs to v1, and prints as waiting. The five that wait on `init` and `config`
 are not built: once its commands are ported, each is a finding until it is.
 Their tests run them on stand-ins of both wheels that run v1's command line, one
 of them doctored in one contract.
+
+`python -m parity mdformat` holds `update` and the repository's mdformat hook to
+a fixed point on each corpus (`parity/mdformat.py`, and Formatter Fixed Point in
+the spec): `update` may write a file the formatter changed only to restamp it.
+The formatter runs from a venv the run makes below its work folder, through
+`parity/formatter.py`, which imports nothing from `parity`.
+`parity/constraints/mdformat.txt` pins every package of that venv, and
+`parity/tests/test_mdformat.py` holds the pins and the arguments to the hook in
+`.pre-commit-config.yaml`; a change to the hook changes the pins in the same
+commit.
 
 `python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
 Fixtures in the spec): a converged wiki of a given count of managed files, drawn
