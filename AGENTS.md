@@ -910,8 +910,8 @@ full-text table, so a binary whose C code does not work leaves none.
   user's own home is read as Python reads it, `HOME` or, where it is not set,
   the user database through `std::env::home_dir`; no other user is looked up, so
   a path that opens with another user's `~name` fails with the words of
-  `pathlib`'s own failure to find a home (registry entry D12, proposed). Each
-  walk below a folder checks the run's `Context` before it lists a folder.
+  `pathlib`'s own failure to find a home (registry entry D12). Each walk below a
+  folder checks the run's `Context` before it lists a folder.
 - **Every child process runs through `wiki_core::child`.** `child::run` is the
   one function that starts a process, and `clippy.toml` disallows
   `std::process::Command::new` everywhere else; a test helper that runs a
