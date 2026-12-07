@@ -215,8 +215,9 @@ checkout is written and 2 on a work folder the harness refuses.
 ``syscalls`` counts the system calls and child processes of the Rust side's
 ``lint`` and ``update --check`` under ``strace -c -f``, on the scale fixture
 ``parity/syscalls.toml`` names, written below ``--work``. It exits 0 when
-no count rises above its record, 1 when one does, and 2 when the side is not
-built or strace cannot run. With ``--write`` it records what it counted.
+every count holds to its record, 1 when one moves from it, and 2 when the
+side is not built, strace or git is not on the PATH, or a command does not
+exit 0. With ``--write`` it records what it counted.
 
 An error of the harness itself prints its traceback and exits 2 as well, so
 exit 1 always means that a result is not the expected one.
@@ -2342,7 +2343,7 @@ def _scale(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
 def _syscalls(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     """Count the system calls of the Rust side, or record them, and return the exit code."""
     try:
-        recorded = syscalls.load()
+        recorded = syscalls.load(syscalls.PATH)
         engine = binary.side(oracle.load().repo)
         checkout = options.work.resolve() / _SYSCALLS / f'{_SCALE}-{recorded.files}'
         corpus = scale.generate(checkout, files=recorded.files, seed=recorded.seed)
@@ -2352,7 +2353,7 @@ def _syscalls(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
     for line in syscalls.lines(recorded, measured):
         print(f'{_SYSCALLS}: {line}')
     if options.write:
-        syscalls.write(dataclasses.replace(recorded, counts=measured))
+        syscalls.write(dataclasses.replace(recorded, counts=measured), syscalls.PATH)
         print(f'{_SYSCALLS}: wrote {syscalls.PATH.name}')
         return 0
     findings = syscalls.judge(recorded, measured)

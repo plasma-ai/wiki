@@ -16,14 +16,15 @@ polls of a child, and the memory the allocator maps and returns.
 from __future__ import annotations
 
 import dataclasses
-import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
 from collections.abc import Mapping, Sequence
 
+from . import side
 from .side import Side
 
 __all__ = []
@@ -57,9 +58,10 @@ EXEC = 'execve'
 
 # a row of strace's table: the share of time, seconds, microseconds a call,
 # calls, errors where there were any, and the call's name
-_ROW = re.compile(r'^\s*[\d.]+\s+[\d.]+\s+\d+\s+(\d+)\s+(?:\d+\s+)?(\w+)\s*$')
-# the folders of the runner's own PATH that a count runs with, after git's
-_SYSTEM_PATH = ('/usr/bin', '/bin')
+_ROW = re.compile(r'^\s*[\d.]+\s+[\d.]+\s+\d+\s+(\d+)\s+(?:(\d+)\s+)?(\w+)\s*$')
+# the variable that fixes a side's clock: a count runs with the clock's own
+# time, so the run prints no notice a user's run would not
+_CLOCK = 'WIKI_FREEZE_TIME'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,8 +86,8 @@ class Recorded:
     Attributes:
         files: How many managed files the scale fixture holds.
         seed: The seed the fixture is drawn from.
-        allowance: How many calls a file a count may rise above its record
-            before the check fails.
+        allowance: How many calls a file a count may move from its record,
+            either way, before the check fails.
         counts: Each command's count, by its name in :data:`COMMANDS`.
 
     """
@@ -135,7 +137,7 @@ def write(recorded: Recorded, path: pathlib.Path = PATH) -> None:
         '# the scale fixture the commands run on',
         f'files = {recorded.files}',
         f'seed = {recorded.seed}',
-        '# how many calls a file a count may rise above its record',
+        '# how many calls a file a count may move from its record, either way',
         f'allowance = {recorded.allowance}',
     ]
     for name, count in recorded.counts.items():
@@ -151,33 +153,36 @@ def write(recorded: Recorded, path: pathlib.Path = PATH) -> None:
 def measure(engine: Side, root: pathlib.Path) -> dict[str, Count]:
     """Count each command of :data:`COMMANDS` run by ``engine`` on the wiki at ``root``.
 
-    Each command runs once under ``strace -c -f``, from a scratch home and
-    with git on its PATH, as a run on a converged wiki that exits 0.
+    Each command runs once under ``strace -c -f``, in the environment every
+    side of the harness runs in (:func:`side.environment`) with the clock
+    its own, as a run on a converged wiki that exits 0.
 
     Raises:
-        RuntimeError: If strace cannot run, or a command does not exit 0.
+        RuntimeError: If strace or git is not on the PATH, or a command does
+            not exit 0.
 
     """
-    git = subprocess.run(['which', 'git'], capture_output=True, text=True)
-    folders = [os.path.dirname(git.stdout.strip()), *_SYSTEM_PATH]
+    strace = shutil.which('strace')
+    if strace is None:
+        raise RuntimeError('strace cannot run: it is not on the PATH.')
+    if shutil.which('git') is None:
+        raise RuntimeError('git is not on the PATH, and the commands run it.')
     result = {}
     with tempfile.TemporaryDirectory(prefix='syscalls-') as scratch:
         home = pathlib.Path(scratch)
-        env = {'HOME': f'{home}', 'PATH': os.pathsep.join(folders), 'LANG': 'C.UTF-8'}
+        env = side.environment(engine, home, now='')
+        del env[_CLOCK]
         for name, args in COMMANDS.items():
             table = home / 'strace.txt'
-            cmd = ['strace', '-c', '-f', '-o', f'{table}', '--']
+            cmd = [strace, '-c', '-f', '-o', f'{table}', '--']
             cmd += [*engine.argv, *args, '--path', f'{root}']
-            try:
-                done = subprocess.run(
-                    args=cmd,
-                    env=env,
-                    cwd=home,
-                    capture_output=True,
-                    text=True,
-                )
-            except FileNotFoundError as e:
-                raise RuntimeError(f'strace cannot run: {e}') from e
+            done = subprocess.run(
+                args=cmd,
+                env=env,
+                cwd=home,
+                capture_output=True,
+                text=True,
+            )
             if done.returncode != 0:
                 error = done.stderr.strip()
                 raise RuntimeError(
@@ -190,21 +195,27 @@ def measure(engine: Side, root: pathlib.Path) -> dict[str, Count]:
 def count(table: str) -> Count:
     """Return the count of a run from ``table``, the summary ``strace -c`` writes."""
     calls = {}
+    errors = {}
     for line in table.splitlines():
         row = _ROW.match(line)
-        if row is not None and row.group(2) != 'total':
-            calls[row.group(2)] = int(row.group(1))
+        if row is not None and row.group(3) != 'total':
+            calls[row.group(3)] = int(row.group(1))
+            errors[row.group(3)] = int(row.group(2) or 0)
     steady = sum(n for name, n in calls.items() if name not in UNSTEADY)
-    # the run's own exec is the first, and each child's is one more
-    return Count(calls=steady, children=calls.get(EXEC, 0) - 1)
+    # the run's own exec is the first, and each child's that succeeds is one
+    # more: an exec that fails is a folder of PATH searched in vain
+    children = calls.get(EXEC, 0) - errors.get(EXEC, 0) - 1
+    return Count(calls=steady, children=children)
 
 
 def judge(recorded: Recorded, measured: Mapping[str, Count]) -> list[str]:
-    """Return a line for each count of ``measured`` that rose above its record.
+    """Return a line for each count of ``measured`` that moved from its record.
 
-    A count of calls fails once it holds more than ``allowance`` calls a
-    file above the record; a count of children fails at one child more; a
-    command the record holds no count of fails.
+    A count of calls fails once it lies more than ``allowance`` calls a file
+    above or below the record; a count of children fails at one child more
+    or fewer; a command the record holds no count of fails. A count below
+    its record fails too, since the record would otherwise leave the next
+    rise that much room: its line says to record the count again.
     """
     findings = []
     for name, count in measured.items():
@@ -212,15 +223,26 @@ def judge(recorded: Recorded, measured: Mapping[str, Count]) -> list[str]:
         if held is None:
             findings.append(f'{name}: no recorded count; --write records one')
             continue
-        risen = (count.calls - held.calls) / recorded.files
-        if risen > recorded.allowance:
+        moved = (count.calls - held.calls) / recorded.files
+        if moved > recorded.allowance:
             findings.append(
-                f'{name}: {count.calls} calls, {risen:.2f} a file above the'
+                f'{name}: {count.calls} calls, {moved:.2f} a file above the'
                 f' recorded {held.calls} (allowance {recorded.allowance})'
+            )
+        if moved < -recorded.allowance:
+            findings.append(
+                f'{name}: {count.calls} calls, {-moved:.2f} a file below the'
+                f' recorded {held.calls} (allowance {recorded.allowance});'
+                ' --write records the new count'
             )
         if count.children > held.children:
             findings.append(
                 f'{name}: {count.children} children, above the recorded {held.children}',
+            )
+        if count.children < held.children:
+            findings.append(
+                f'{name}: {count.children} children, below the recorded'
+                f' {held.children}; --write records the new count'
             )
     return findings
 

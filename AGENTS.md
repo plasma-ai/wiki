@@ -1994,10 +1994,22 @@ the job's real runs hold those.
 `python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
 Fixtures in the spec): a converged wiki of a given count of managed files, drawn
 from a seed with invented text and committed, for timing the Rust engine at
-sizes no corpus reaches. No comparison runs on one, and CI never writes one; a
-timing run writes each size once under the work root and keeps it. The probe's
-`floor`, the walk and the reads of every file a search reads, is the bare cost
-the engine's own work on such a tree is measured against.
+sizes no corpus reaches. No comparison runs on one. A timing run writes each
+size once under the work root and keeps it; the one fixture CI writes is the
+small one of the system-call count. The probe's `floor`, the walk and the reads
+of every file a search reads, is the bare cost the engine's own work on such a
+tree is measured against.
+
+`python -m parity syscalls` counts the system calls and child processes of the
+binary's `lint` and `update --check` on a 2,000-file scale fixture under
+`strace -c -f` (`parity/syscalls.py`, and System-Call Count in the spec), but
+for the calls whose number turns on timing, and holds each count to its record
+in `parity/syscalls.toml`, either way, within an allowance a file. A count needs
+no quiet machine: a stat, open or child added for each file or folder shows on
+any host. It runs on Linux alone, where strace is, so the `syscalls` job of
+`tests.yaml` runs it; `--write` records what it counted, on the runner's
+platform, and the job prints each count for a record copied by hand. A command
+counted for the first time needs its record, or the count fails.
 
 `python -m parity container` runs one command in the Linux container
 (`parity/container.py`, `parity/Dockerfile`): the Ubuntu release of the CI

@@ -1,19 +1,22 @@
 # The system-call count (SPEC.md, System-Call Count): what the Rust side's
 # `lint` and `update --check` cost on a scale fixture under `strace -c -f` on
 # Linux, but for the calls whose number turns on timing. CI's `syscalls` job
-# fails when a count rises above its record; `python -m parity syscalls
-# --write` records what it counts, keeping this comment.
+# fails when a count moves from its record by more than the allowance, either
+# way. The counts are CI's runner's, copied from what the job prints, or
+# written by `python -m parity syscalls --write` on the runner's platform,
+# which keeps this comment; a new git on the runner moves them, and is
+# recorded again, not fixed.
 
 # the scale fixture the commands run on
 files = 2000
 seed = 0
-# how many calls a file a count may rise above its record
-allowance = 0.5
+# how many calls a file a count may move from its record, either way
+allowance = 0.05
 
 [commands.lint]
-calls = 35780
+calls = 35781
 children = 3
 
 [commands."update --check"]
-calls = 33421
+calls = 33427
 children = 3

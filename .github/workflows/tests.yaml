@@ -182,6 +182,8 @@ jobs:
         run: uv sync --only-group parity
       - name: Build the binary
         run: cargo build --release --locked
+      - name: Show the git and strace of the count
+        run: git --version && strace -V | head -n 1
       - name: Count the system calls of lint and update --check
         run: uv run --no-sync python -m parity syscalls --work "$RUNNER_TEMP/syscalls-work"
   suite:

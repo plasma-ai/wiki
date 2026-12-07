@@ -952,29 +952,34 @@ with strace.
 - **Fixture.** The scale fixture the record names by size and seed (Scale
   Fixtures), written below the work folder: the same bytes and the same commit
   on every host. Both commands exit 0 there, as on any converged wiki.
-- **Run.** The binary of a release build of the checkout (Sides), from a scratch
-  home, with git's folder first on `PATH`, at the default thread count.
-  `strace -f` follows the threads and the git children, so a count holds the
-  calls of git too.
+- **Run.** The binary of a release build of the checkout (Sides), in the
+  environment every side runs in (a scratch home, git's folder first on `PATH`,
+  no system git config) with the clock its own, at the default thread count.
+  strace and git are found on the harness's `PATH`. `strace -f` follows the
+  threads and the git children, so a count holds the calls of git too.
 - **Count.** The calls of every row of strace's table, but for the calls whose
   number turns on timing rather than on the work (`UNSTEADY`): a thread's wait
   and yield (`futex`, `sched_yield`), the polls of a child and the pauses
   between them (`wait4`, `waitid`, `nanosleep`, `clock_nanosleep`), and the
   memory the allocator maps (`mmap`, `munmap`, `mprotect`, `madvise`, `mremap`,
-  `brk`). The children are the `execve` calls less the run's own.
-- **Judge.** A command fails when its calls rise above the record by more than
-  the record's allowance a file (half a call: a call more for each file fails,
-  and the spread of reads from a pipe does not), or when it starts one child
-  more than the record, or when the record holds no count of it. A count below
-  the record passes; `--write` records what it counted, which is how a change
-  that lowers a count, or a new git on the runner, moves the record. Exit 0 when
-  every count holds, 1 when one rises or has no record, 2 when the side is not
-  built or strace cannot run.
-- **Record.** The counts were taken on Linux on arm64 (Ubuntu 26.04 in a
-  container, git 2.53.0, strace 6.19) and stood to within one call over three
-  runs. The runner is x86-64, where a few calls differ by architecture; the
-  allowance is meant to absorb them, and the job prints each count, so a runner
-  whose count differs by more is recorded again from what it printed.
+  `brk`). The children are the `execve` calls that succeed, less the run's own:
+  a failed one is a folder of `PATH` searched in vain.
+- **Judge.** A command fails when its calls lie more than the record's allowance
+  a file above or below the record, when it starts a child more or fewer than
+  the record, or when the record holds no count of it. The allowance is 0.05
+  calls a file: a call more for each file fails, and so does one for each
+  folder, about one in nine files of the fixture. A count below the record fails
+  too, with a line that says to record it again, since a record above the count
+  leaves the next rise that much room. `--write` records what it counted. Exit 0
+  when every count holds, 1 when one moves or has no record, 2 when the side is
+  not built, a command does not exit 0, or strace or git is not on `PATH`.
+- **Record.** The counts are those of CI's runner (x86-64, `ubuntu-latest`),
+  copied from what the job prints; the job prints its git's and strace's
+  versions first. A count holds git's calls, so a new git on the runner's image
+  can move one either way: that is a new record, not a defect. The allowance is
+  set from the spread of several runs of the job on the runner, and stays below
+  a call a folder: a call whose number moves from run to run joins `UNSTEADY`
+  instead of widening the allowance.
 
 ## Perturbation
 
