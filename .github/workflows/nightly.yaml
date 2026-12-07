@@ -1,0 +1,22 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "59 23 * * *"
+      timezone: "America/New_York"
+  workflow_dispatch:
+
+jobs:
+  nightly:
+    name: nightly
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the tests workflow on v2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # a schedule fires only from the default branch, so v2's own schedule never runs
+          gh workflow run tests.yaml --ref v2
