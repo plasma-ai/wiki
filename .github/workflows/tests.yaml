@@ -396,14 +396,19 @@ jobs:
         run: >-
           uv run --no-sync python -m parity probe --engine rust --fresh --cases 250000
           --work "$RUNNER_TEMP/probe-work" --out "$RUNNER_TEMP/probe-out"
+      - name: Pack the cases of a failed run into one file the upload can walk
+        if: failure()
+        run: |
+          if [[ -d "$RUNNER_TEMP/probe-work/probe/cases" ]]; then
+            mkdir -p "$RUNNER_TEMP/probe-out"
+            tar -czf "$RUNNER_TEMP/probe-out/cases.tar.gz" -C "$RUNNER_TEMP/probe-work/probe" cases
+          fi
       - name: Keep the output of a failed run of the harness
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: differential-out-${{ matrix.shard }}
-          path: |
-            ${{ runner.temp }}/probe-out
-            ${{ runner.temp }}/probe-work/probe/cases
+          path: ${{ runner.temp }}/probe-out
           if-no-files-found: ignore
   fuzz:
     name: fuzz
