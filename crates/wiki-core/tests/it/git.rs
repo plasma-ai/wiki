@@ -8,7 +8,6 @@
 
 use std::collections::BTreeSet;
 use std::collections::HashSet;
-use std::env;
 use std::error::Error as _;
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -40,10 +39,8 @@ use wiki_core::git::FolderFence;
 use wiki_core::git::Git;
 use wiki_core::git::IgnoreProbe;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The longest a test waits on a child, far above the time it needs.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -92,13 +89,8 @@ impl Sandbox {
 
     /// Returns the helper of a run that finds git on the tests' own `PATH`
     /// and whose environment also holds `vars`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test finds git on its own `PATH`"
-    )]
     fn git(&self, vars: &[(&str, &str)]) -> Git {
-        let path = env::var_os("PATH").unwrap_or_default();
-        Git::new(self.vars(path, vars))
+        Git::new(self.vars(support::path(), vars))
     }
 
     /// Writes a stand-in `git` that runs the shell `script`, and returns the
@@ -128,16 +120,11 @@ impl Sandbox {
     }
 }
 
-/// Returns the context of a run that is never asked to stop.
-fn running() -> Context<'static> {
-    Context::new(&RUNNING)
-}
-
 /// Runs git with `args` in `cwd` through `git`, and fails unless it ends
 /// with status 0.
 fn succeed(git: &Git, cwd: &Path, args: &[&str]) -> TestResult<Finished> {
     let finished = git
-        .run(cwd, args, None, running())?
+        .run(cwd, args, None, support::running())?
         .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
     anyhow::ensure!(
         finished.status.success(),
@@ -161,9 +148,7 @@ fn paths<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> HashSet<Vec<u8>> {
 fn kill(signal: &str, pid: &str) -> TestResult<bool> {
     let mut command = Command::new("kill");
     command.args([signal, pid]).env_clear();
-    if let Some(path) = env::var_os("PATH") {
-        command.env("PATH", path);
-    }
+    command.env("PATH", support::path());
     Ok(command.output()?.status.success())
 }
 
@@ -234,7 +219,12 @@ fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestRes
     let root = sandbox.path("wiki");
     fs::create_dir(&root)?;
 
-    let probe = git::gitignore_matches(&git, &root, [b"a.md".as_slice(), b"b/c.md"], running())?;
+    let probe = git::gitignore_matches(
+        &git,
+        &root,
+        [b"a.md".as_slice(), b"b/c.md"],
+        support::running(),
+    )?;
 
     assert_eq!(probe, IgnoreProbe::Matched(HashSet::new()));
     let argv = fs::read(record.join("argv"))?;
@@ -307,7 +297,7 @@ fn a_probe_larger_than_a_pipe_neither_blocks_nor_drops_a_match() -> TestResult {
     let git = sandbox.git(&[]);
     let (sender, received) = mpsc::channel();
     thread::spawn(move || {
-        let probe = git::check_ignore(&git, &repository, &candidates, running());
+        let probe = git::check_ignore(&git, &repository, &candidates, support::running());
         // The test fails on the deadline below if this never arrives.
         let _ = sender.send(probe);
     });
@@ -334,7 +324,7 @@ fn a_name_that_is_no_utf8_reaches_git_and_returns_undecoded() -> TestResult {
         &sandbox.git(&[]),
         &repository,
         [name, b"page.md", b":caf.md"],
-        running(),
+        support::running(),
     )?;
 
     assert_eq!(probe, IgnoreProbe::Matched(paths([name])));
@@ -354,7 +344,7 @@ fn a_child_that_closes_its_stdin_is_judged_by_its_status(
     let git = sandbox.stand_in(&format!("{output}exit {status}\n"), &[])?;
     let candidates = (0..50_000).map(|number| format!("page-{number}.md"));
 
-    let probe = git::check_ignore(&git, &sandbox.top, candidates, running())?;
+    let probe = git::check_ignore(&git, &sandbox.top, candidates, support::running())?;
 
     assert_eq!(probe, IgnoreProbe::Matched(paths(matched.iter().copied())));
     Ok(())
@@ -403,7 +393,7 @@ fn a_probe_without_an_answer_applies_no_fence(
         Failure::Broken => sandbox.git(&[]),
     };
 
-    let probe = git::gitignore_matches(&git, &root, [b"page.md"], running())?;
+    let probe = git::gitignore_matches(&git, &root, [b"page.md"], support::running())?;
 
     assert_eq!(probe, expected);
     assert!(expected.into_fence().is_empty());
@@ -417,7 +407,7 @@ fn outside_a_repository_no_fence_applies() -> TestResult {
     let top = sandbox.top.to_string_lossy();
     let git = sandbox.git(&[("GIT_CEILING_DIRECTORIES", &top)]);
 
-    let probe = git::gitignore_matches(&git, &sandbox.top, [b"page.md"], running())?;
+    let probe = git::gitignore_matches(&git, &sandbox.top, [b"page.md"], support::running())?;
 
     assert_eq!(probe, IgnoreProbe::NoRepository);
     Ok(())
@@ -448,7 +438,7 @@ fn the_fence_holds_what_the_rules_match_below_a_wiki_they_do_not_ignore(
         b"page.md",
     ];
 
-    let probe = git::gitignore_matches(&sandbox.git(&[]), &root, listing, running())?;
+    let probe = git::gitignore_matches(&sandbox.git(&[]), &root, listing, support::running())?;
 
     assert_eq!(probe.ignores_wiki(), ignores_wiki);
     assert_eq!(probe.into_fence(), paths(fence.iter().copied()));
@@ -474,7 +464,12 @@ fn a_direct_probe_fences_a_folder_through_its_index(
     )]
     fs::write(root.join(".gitignore"), rules)?;
 
-    let probe = git::probe_gitignore_fence(&sandbox.git(&[]), &root, folder.as_bytes(), running())?;
+    let probe = git::probe_gitignore_fence(
+        &sandbox.git(&[]),
+        &root,
+        folder.as_bytes(),
+        support::running(),
+    )?;
 
     assert_eq!(
         probe,
@@ -497,7 +492,7 @@ fn a_direct_probe_without_an_answer_fences_nothing(repository: bool) -> TestResu
     }
     let git = sandbox.stand_in("exit 128\n", &[])?;
 
-    let probe = git::probe_gitignore_fence(&git, &sandbox.top, b"scratch", running())?;
+    let probe = git::probe_gitignore_fence(&git, &sandbox.top, b"scratch", support::running())?;
 
     assert_eq!(
         probe,
@@ -568,7 +563,7 @@ fn a_read_answers_the_stripped_output_of_a_success(
     let read = git.read(
         &sandbox.top,
         &["config", "--get", "merge.wiki.driver"],
-        running(),
+        support::running(),
     )?;
 
     assert_eq!(read.as_deref(), answer);
@@ -582,9 +577,12 @@ fn a_missing_git_answers_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
     let git = Git::new(sandbox.vars(sandbox.path("home").into_os_string(), &[]));
 
-    assert!(git.read(&sandbox.top, &["status"], running())?.is_none());
     assert!(
-        git.run(&sandbox.top, &["status"], None, running())?
+        git.read(&sandbox.top, &["status"], support::running())?
+            .is_none()
+    );
+    assert!(
+        git.run(&sandbox.top, &["status"], None, support::running())?
             .is_none()
     );
     Ok(())
@@ -600,7 +598,7 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
     fs::set_permissions(sandbox.path("bin/git"), fs::Permissions::from_mode(0o644))?;
     let git = Git::new(sandbox.vars(sandbox.path("bin").into_os_string(), &[]));
 
-    let Err(error) = git.run(&sandbox.top, &["status"], None, running()) else {
+    let Err(error) = git.run(&sandbox.top, &["status"], None, support::running()) else {
         anyhow::bail!("git should fail to start");
     };
 
@@ -618,6 +616,7 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
 #[test_case(&["nowhere", "locked", "file"], Some("[Errno 13] Permission denied: 'git'"); "a folder no one may search")]
 #[test_case(&["file", "nowhere"], None; "a file before a missing folder")]
 #[test_case(&["broken"], None; "a git whose interpreter is missing")]
+#[test_case(&["file", "broken"], None; "a file before a git whose interpreter is missing")]
 fn a_search_that_finds_no_git_fails_as_pythons_does(
     entries: &[&str],
     expected: Option<&str>,
@@ -643,7 +642,7 @@ fn a_search_that_finds_no_git_fails_as_pythons_does(
         .join(OsStr::new(":"));
     let git = Git::new(sandbox.vars(path, &[]));
 
-    let ran = git.run(&sandbox.top, &["status"], None, running());
+    let ran = git.run(&sandbox.top, &["status"], None, support::running());
     fs::set_permissions(sandbox.path("locked"), fs::Permissions::from_mode(0o755))?;
     match (ran, expected) {
         (Ok(None), None) => {}

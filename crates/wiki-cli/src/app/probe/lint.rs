@@ -43,8 +43,8 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::format::patterns;
 use crate::app::probe::format::patterns::Operation;
 use crate::app::probe::link;
-use crate::app::probe::name::root;
-use crate::app::probe::pytext::json::answered;
+use crate::app::probe::name;
+use crate::app::probe::pytext;
 use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
@@ -152,7 +152,7 @@ fn lint_file(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
 /// the settings reads them. A guest wiki whose settings fail raises v1's
 /// `ValueError`.
 fn lint_stale_links(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = root(arguments)?;
+    let root = name::root(arguments)?;
     let path = arguments.relative_path("path")?;
     let content = arguments.optional_text("content")?;
     let strict = arguments.boolean("strict")?;
@@ -232,10 +232,13 @@ fn checked_file(
 /// Returns the answer of `issues` and `notices`: the rows `lint --json`
 /// writes for each.
 fn rows(issues: &[Issue], notices: &[Notice]) -> ProbeOutcome {
-    let issue_rows = issues.iter().map(|issue| answered(issue.row())).collect();
+    let issue_rows = issues
+        .iter()
+        .map(|issue| pytext::json::answered(issue.row()))
+        .collect();
     let note_rows = notices
         .iter()
-        .map(|notice| answered(notice.row()))
+        .map(|notice| pytext::json::answered(notice.row()))
         .collect();
     let answer = json::Value::List(vec![
         json::Value::List(issue_rows),

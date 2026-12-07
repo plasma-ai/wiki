@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
 from . import ported, side
+from .ported import _END, _PART
 from .side import TRACE, Side
 
 __all__ = []
@@ -117,7 +118,7 @@ def build(
         lines.append('case "${1-}" in')
         for entry in commands:
             note = {_ROUTE: engine.name, _COMMAND: entry}
-            name, _, flag = entry.partition(ported._PART)
+            name, _, flag = entry.partition(_PART)
             lines.append(f'{shlex.quote(name)})')
             lines.extend(f'    {line}' for line in _flagged(engine, note, flag))
             lines.append('    ;;')
@@ -218,7 +219,7 @@ def _flagged(runner: Side, note: Mapping[str, str], flag: str) -> list[str]:
     if not flag:
         return _send(runner, note)
     lines = ['for argument in "$@"; do', '    case "$argument" in']
-    lines.extend([f'    {ported._END})', '        break', '        ;;'])
+    lines.extend([f'    {_END})', '        break', '        ;;'])
     lines.append(f'    {shlex.quote(flag)})')
     lines.extend(f'        {line}' for line in _send(runner, note))
     lines.extend(['        ;;', '    esac', 'done'])

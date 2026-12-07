@@ -8,8 +8,6 @@
 
 use std::path::Path;
 
-use wiki_format::parse_page;
-
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::exclusion::Exclusions;
@@ -71,7 +69,7 @@ enum Read {
 /// Walks the wiki at `root`, a resolved path, under `exclusions` from the
 /// folder `scope`, as [`Listing::walk`] does, and reads and splits each file
 /// a search reads there ([`Tree::search_files`](crate::walk::Tree::search_files)) with
-/// [`parse_page`], on the ambient pool.
+/// [`wiki_format::parse_page`], on the ambient pool.
 ///
 /// A file that is gone or does not decode counts as unread, and its text is
 /// dropped once it is split, so the floor holds no file's text past its
@@ -99,7 +97,7 @@ pub fn floor(
             || {
                 parallel::map(&files, context, |relative| {
                     Ok::<_, FloorError>(match read::read_text(root, relative) {
-                        Ok(text) if parse_page(&text).0.is_some() => Read::Block,
+                        Ok(text) if wiki_format::parse_page(&text).0.is_some() => Read::Block,
                         Ok(_) => Read::Bare,
                         Err(_) => Read::Unread,
                     })

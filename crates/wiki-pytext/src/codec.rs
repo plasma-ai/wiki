@@ -157,6 +157,16 @@ pub fn strerror(errno: i32) -> String {
     }
 }
 
+/// Returns the text Python gives the `OSError` of `error`, without a file:
+/// `[Errno 13] Permission denied`, or the error's own text where it has no
+/// number.
+pub fn os_error_text(error: &io::Error) -> String {
+    error.raw_os_error().map_or_else(
+        || error.to_string(),
+        |errno| format!("[Errno {errno}] {}", strerror(errno)),
+    )
+}
+
 /// Returns where the codec's message places the bytes from `start` to `end`:
 /// the one byte, `byte`, with its offset, or the offsets of the first and
 /// the last.

@@ -397,7 +397,7 @@ pub fn store(
 /// Returns the words below each folder of a wiki, as v1's `_folder_words`
 /// sums them: each file's count added to every folder above it, the root's
 /// under the empty key.
-pub fn folder_words(counts: &Counts) -> HashMap<String, u64> {
+pub(crate) fn folder_words(counts: &Counts) -> HashMap<String, u64> {
     let mut sums: HashMap<String, u64> = HashMap::new();
     for (path, words) in counts {
         let mut folder = path.as_str();
@@ -474,10 +474,6 @@ fn surveyed(root: &Path, path: &RelativePath, index: bool) -> Option<Surveyed> {
 
 /// Returns the mtime of `metadata` as Python's `st_mtime` holds it
 /// ([`stamp::st_mtime`]).
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Python makes the double of the seconds and of the nanoseconds the same way"
-)]
 fn st_mtime(metadata: &Metadata) -> f64 {
     stamp::st_mtime(metadata.mtime() as f64, metadata.mtime_nsec() as f64)
 }

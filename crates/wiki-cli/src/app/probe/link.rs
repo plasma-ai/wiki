@@ -25,8 +25,6 @@ use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
-use crate::app::probe::name::kinds;
-use crate::app::probe::name::root;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 use crate::app::probe::settings;
@@ -61,7 +59,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 /// notes as absent from this machine, as written; or the error of the
 /// settings' links block, as v1 raises it.
 fn link_folders(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = root(arguments)?;
+    let root = probe::name::root(arguments)?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
     let folders = match settings.links() {
         Ok(folders) => folders,
@@ -72,9 +70,12 @@ fn link_folders(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
         .map(|error| error.to_string());
     let missing: Vec<String> = link::missing_link_folders(folders)
         .into_iter()
-        .filter_map(|notice| match notice {
-            Notice::LinkFolderMissing { folder } => Some(folder),
-            _ => None,
+        .filter_map(|notice| {
+            if let Notice::LinkFolderMissing { folder } = notice {
+                Some(folder)
+            } else {
+                None
+            }
         })
         .collect();
     Ok(ProbeOutcome::Returned(json!([refusal, missing])))
@@ -89,7 +90,7 @@ fn link_folders(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
 /// none; and the kind of each notice, in the order emitted. A guest whose
 /// settings fail raises v1's `ValueError`.
 fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = root(arguments)?;
+    let root = probe::name::root(arguments)?;
     let target = arguments.text("target")?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
     let folders = match settings.links() {
@@ -130,7 +131,7 @@ fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
         entry,
         spelling,
         index,
-        kinds(&notices)
+        probe::name::kinds(&notices)
     ])))
 }
 
@@ -139,7 +140,7 @@ fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
 /// pattern, `gitignore`, or `None`, as v1 asks in turn, and the kind of each
 /// notice, in the order emitted.
 fn skip_cause(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = root(arguments)?;
+    let root = probe::name::root(arguments)?;
     let target = arguments.text("target")?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
     let mut listing = Listing::new(root, PatternSource::Settings(&settings), arguments.git());
@@ -157,7 +158,7 @@ fn skip_cause(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     Ok(ProbeOutcome::Returned(json!([
         cause,
         pattern,
-        kinds(&notices)
+        probe::name::kinds(&notices)
     ])))
 }
 
@@ -168,7 +169,7 @@ fn skip_cause(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
 fn canonical_link_target(
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = root(arguments)?;
+    let root = probe::name::root(arguments)?;
     let page = arguments.relative_path("path")?;
     let target = arguments.text("target")?;
     let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
@@ -190,7 +191,9 @@ fn canonical_link_target(
             .map(|canonical| (form, canonical))
     });
     Ok(match canonical {
-        Ok((form, canonical)) => ProbeOutcome::Returned(json!([form, canonical, kinds(&notices)])),
+        Ok((form, canonical)) => {
+            ProbeOutcome::Returned(json!([form, canonical, probe::name::kinds(&notices)]))
+        }
         Err(error) => walk::failed(&error),
     })
 }

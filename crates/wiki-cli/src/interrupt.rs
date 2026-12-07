@@ -55,7 +55,7 @@ impl Interrupt {
             flag::register_usize(
                 signal,
                 Arc::clone(&self.signal),
-                signal.cast_unsigned() as usize,
+                usize::try_from(signal).map_err(io::Error::other)?,
             )?;
             flag::register(signal, Arc::clone(&self.received))?;
         }

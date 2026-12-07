@@ -11,11 +11,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use tempfile::Builder;
+use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::context::Context;
 use crate::context::Interrupted;
-use crate::path_error::os_error_text;
 
 /// The mode a new file is made with, less the process's umask, as Python
 /// makes one.
@@ -30,7 +30,7 @@ const RANDOM_CHARACTERS: usize = 8;
 pub enum WriteAtomicError {
     /// The temporary file cannot be made or written, or cannot take the
     /// place of the file, as Python's `OSError` words it, with the file.
-    #[error("{}: {}", os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     Os {
         /// The file.
         path: PathBuf,

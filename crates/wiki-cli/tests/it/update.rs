@@ -5,32 +5,19 @@
 //! Every test of v1's also runs against the binary through the parity
 //! harness.
 
-use std::env;
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
-use std::time::Duration;
 use std::time::Instant;
 
 use insta::assert_snapshot;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::git;
 use crate::support::signal;
-
-/// The longest a test waits for a run to reach a step, or to end once it is
-/// asked to stop, far above the time it needs.
-const DEADLINE: Duration = Duration::from_secs(10);
-
-/// How often a test looks whether a run has reached a step.
-const POLL: Duration = Duration::from_millis(20);
-
-/// The number of SIGTERM.
-const SIGTERM: i32 = 15;
 
 /// The index of a folder with a row to a page that is gone and with none to
 /// the pages it holds.
@@ -198,16 +185,10 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test writes a stand-in `git`, finds the real one on its own `PATH`, and waits for a file the stand-in writes"
+    reason = "the test waits for a file the stand-in `git` writes"
 )]
 fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1() -> TestResult {
-    let real = env::var_os("PATH")
-        .and_then(|path| {
-            env::split_paths(&path)
-                .map(|folder| folder.join("git"))
-                .find(|program| program.is_file())
-        })
-        .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+    let real = git::real_git()?;
     for (name, code, signal, stderr) in [
         (
             "INT",
@@ -215,7 +196,7 @@ fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1() -> TestResult {
             None,
             ".wiki/settings.json: unknown key 'bogus' (ignored)\nInterrupted.\n",
         ),
-        ("TERM", None, Some(SIGTERM), ""),
+        ("TERM", None, Some(signal::SIGTERM), ""),
     ] {
         let sandbox = Sandbox::new()?;
         let root = wiki(&sandbox)?;
@@ -223,7 +204,7 @@ fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1() -> TestResult {
         sandbox.git(&root, &["init", "-q"])?;
         let bin = sandbox.work().join("bin");
         let started = sandbox.work().join("started");
-        stand_in(&bin, &real, &started)?;
+        git::stand_in(&bin, &real, &started, "status")?;
         let path = root.display().to_string();
         let mut command = sandbox.command(&["update", "--check", "--path", &path]);
         let mut search = bin.into_os_string();
@@ -235,39 +216,20 @@ fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1() -> TestResult {
         let begun = Instant::now();
         let child = command.spawn()?;
         while !started.exists() {
-            anyhow::ensure!(begun.elapsed() < DEADLINE, "git status should start");
-            thread::sleep(POLL);
+            anyhow::ensure!(
+                begun.elapsed() < signal::DEADLINE,
+                "git status should start"
+            );
+            thread::sleep(signal::POLL);
         }
         signal::send(&child, name)?;
         let output = child.wait_with_output()?;
-        assert!(begun.elapsed() < DEADLINE, "{:?}", begun.elapsed());
+        assert!(begun.elapsed() < signal::DEADLINE, "{:?}", begun.elapsed());
         assert_eq!(output.status.code(), code, "{name}");
         assert_eq!(output.status.signal(), signal, "{name}");
         assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
         assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
     }
-    Ok(())
-}
-
-/// Writes to `bin` a stand-in `git` that, for a `status`, makes the file
-/// `started` and then sleeps far past the test, and hands every other call
-/// to the real git at `real`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the stand-in it runs"
-)]
-fn stand_in(bin: &Path, real: &Path, started: &Path) -> TestResult {
-    fs::create_dir_all(bin)?;
-    let program = bin.join("git");
-    fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nfor arg; do if [ \"$arg\" = status ]; then : > '{}'; exec sleep 60; fi; done\nexec '{}' \"$@\"\n",
-            started.display(),
-            real.display()
-        ),
-    )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 

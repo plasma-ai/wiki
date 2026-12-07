@@ -1,7 +1,10 @@
 //! The hermetic runner of git, for the tests that need a repository.
 
 use std::env;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 
@@ -45,4 +48,41 @@ impl Sandbox {
         let stdout = String::from_utf8(output.stdout)?;
         Ok(stdout.strip_suffix('\n').unwrap_or(&stdout).to_owned())
     }
+}
+
+/// Returns the real git, the first on the tests' own `PATH`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the harness finds git on its own `PATH`"
+)]
+pub(crate) fn real_git() -> TestResult<PathBuf> {
+    env::var_os("PATH")
+        .and_then(|path| {
+            env::split_paths(&path)
+                .map(|folder| folder.join("git"))
+                .find(|program| program.is_file())
+        })
+        .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))
+}
+
+/// Writes to `bin` a stand-in `git` that, for a call of `subcommand`, makes
+/// the file `started` and then sleeps far past the test, and hands every
+/// other call to the real git at `real`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the stand-in it runs"
+)]
+pub(crate) fn stand_in(bin: &Path, real: &Path, started: &Path, subcommand: &str) -> TestResult {
+    fs::create_dir_all(bin)?;
+    let program = bin.join("git");
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nfor arg; do if [ \"$arg\" = {subcommand} ]; then : > '{}'; exec sleep 60; fi; done\nexec '{}' \"$@\"\n",
+            started.display(),
+            real.display()
+        ),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    Ok(())
 }

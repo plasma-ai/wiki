@@ -278,7 +278,7 @@ pub fn refuse_enclosed_wiki(root: &Path, tree: &Tree) -> Result<(), RefuseNested
 ///
 /// # Errors
 ///
-/// Returns the errors of [`root_name`] for the root.
+/// Returns the errors of `root_name` for the root.
 pub fn path_to_name(root: &Path, path: &RelativePath) -> Result<String, ReadRootNameError> {
     if path.is_root() {
         return root_name(root);
@@ -295,7 +295,7 @@ pub fn path_to_name(root: &Path, path: &RelativePath) -> Result<String, ReadRoot
 /// [`ReadRootNameError::Field`] where its `name` cannot be read, and
 /// [`ReadRootNameError::NotUtf8`] for a folder whose name is not UTF-8 where it
 /// is the name.
-pub fn root_name(root: &Path) -> Result<String, ReadRootNameError> {
+fn root_name(root: &Path) -> Result<String, ReadRootNameError> {
     if root.join(INDEX).exists() {
         let index =
             RelativePath::new(INDEX).expect("an index's name should be a path below a root");

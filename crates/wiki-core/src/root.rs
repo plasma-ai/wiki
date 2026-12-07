@@ -27,7 +27,6 @@ use wiki_pytext::path::RealpathError;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::notice::Notice;
-use crate::path_error::os_error_text;
 use crate::run::Run;
 use crate::settings::SETTINGS;
 use crate::settings::WIKI_DIR;
@@ -409,7 +408,7 @@ impl Places<'_> {
     /// Returns the working folder.
     fn cwd(&self) -> Result<&Path, ResolveRootError> {
         self.cwd.map_err(|error| ResolveRootError::Cwd {
-            text: os_error_text(error),
+            text: codec::os_error_text(error),
         })
     }
 
@@ -598,7 +597,11 @@ fn island_wiki_root(
     while let Some((folder, attached)) = stack.pop() {
         context.check_interrupt()?;
         let mut names = list(&folder).map_err(|error| ResolveWikiError::ListFolder {
-            text: format!("{}: {}", os_error_text(&error), path::py_repr(&folder)),
+            text: format!(
+                "{}: {}",
+                codec::os_error_text(&error),
+                path::py_repr(&folder)
+            ),
         })?;
         // NOTE: Python sorts the names by their code points, a byte that
         // does not decode as its surrogate, so the name's code points are the

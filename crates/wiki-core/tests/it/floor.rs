@@ -6,8 +6,6 @@
 //! turn on the size of the pool, which stages a timed run records, and the
 //! interrupt.
 
-use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -21,14 +19,11 @@ use wiki_core::exclusion::Exclusions;
 use wiki_core::floor;
 use wiki_core::floor::Floor;
 use wiki_core::floor::FloorError;
-use wiki_core::git::Git;
 use wiki_core::timing::Stage;
 use wiki_core::timing::Timings;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// How many folders the test's tree holds below its root, each with an
 /// index and [`PAGES`] pages.
@@ -36,18 +31,6 @@ const FOLDERS: usize = 40;
 
 /// How many pages each folder of the test's tree holds.
 const PAGES: usize = 12;
-
-/// Returns the helper of a run that finds git on the tests' own `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test finds git on its own `PATH`"
-)]
-fn git() -> Git {
-    Git::new([(
-        OsString::from("PATH"),
-        env::var_os("PATH").unwrap_or_default(),
-    )])
-}
 
 /// Writes a wiki in a repository of its own, and returns the folder that
 /// holds both and the wiki's root, resolved.
@@ -81,8 +64,8 @@ fn tree() -> TestResult<(TempDir, PathBuf)> {
     }
     fs::create_dir_all(root.join("ignored"))?;
     fs::write(root.join("ignored/page.md"), "")?;
-    let finished = git()
-        .run(guard.path(), &["init", "-q"], None, Context::new(&RUNNING))?
+    let finished = support::git()
+        .run(guard.path(), &["init", "-q"], None, support::running())?
         .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
     anyhow::ensure!(finished.status.success(), "git init should succeed");
     Ok((guard, root))
@@ -96,7 +79,7 @@ fn floor_on(
     context: Context<'_>,
 ) -> TestResult<Run<Floor, FloorError>> {
     let exclusions = Exclusions::new(Vec::new());
-    let git = git();
+    let git = support::git();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()?;
@@ -115,7 +98,7 @@ fn the_floor_does_not_turn_on_the_size_of_the_pool() -> TestResult {
         unread: FOLDERS * 2,
     };
     for threads in [1, 4] {
-        let Run { result, notices } = floor_on(threads, &root, Context::new(&RUNNING))?;
+        let Run { result, notices } = floor_on(threads, &root, support::running())?;
         assert_eq!(result?, expected, "on {threads} threads");
         assert!(notices.is_empty(), "{notices:?}");
     }
@@ -128,7 +111,7 @@ fn the_floor_does_not_turn_on_the_size_of_the_pool() -> TestResult {
 fn a_timed_floor_records_each_stage() -> TestResult {
     let (_guard, root) = tree()?;
     let timings = Timings::default();
-    let Run { result, .. } = floor_on(4, &root, Context::new(&RUNNING).with_timings(&timings))?;
+    let Run { result, .. } = floor_on(4, &root, support::running().with_timings(&timings))?;
     result?;
     let stages: Vec<Stage> = timings
         .into_timings()

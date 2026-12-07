@@ -37,12 +37,21 @@ enum Row {
     Note(&'static str),
 }
 
+/// One kind's notices as they are counted: where its first stood, that
+/// first notice, its kind's row, and how many there are.
+struct Counted<'a, R> {
+    position: usize,
+    first: &'a Notice,
+    row: R,
+    count: usize,
+}
+
 /// Returns the lines `notices`, each in the order it was emitted, print as
 /// once condensed, as v1's `_condense` gives them with `pointer` as the
 /// closing line, in a check where `check` is set.
 pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<String> {
     // Count each kind and remember where its first notice stood.
-    let mut counted: Vec<(usize, &Notice, Row, usize)> = Vec::new();
+    let mut counted: Vec<Counted<'_, Row>> = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
     for (position, notice) in notices.iter().enumerate() {
         let Some(row) = row(notice) else {
@@ -51,16 +60,27 @@ pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<St
         };
         match counted
             .iter_mut()
-            .find(|(_, first, _, _)| first.kind() == notice.kind())
+            .find(|counted| counted.first.kind() == notice.kind())
         {
-            Some((_, _, _, count)) => *count += 1,
-            None => counted.push((position, notice, row, 1)),
+            Some(counted) => counted.count += 1,
+            None => counted.push(Counted {
+                position,
+                first: notice,
+                row,
+                count: 1,
+            }),
         }
     }
     // A kind that changes a file is always a count line; a lone notice of
     // any other keeps its own.
     let mut pointed = false;
-    for (position, first, row, count) in counted {
+    for Counted {
+        position,
+        first,
+        row,
+        count,
+    } in counted
+    {
         let line = match row {
             Row::Change {
                 one,
@@ -102,7 +122,7 @@ pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<St
 /// counted, a closing line says how to list each note.
 pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<String> {
     // Count each kind and remember where its first note stood.
-    let mut counted: Vec<(usize, &Notice, &str, usize)> = Vec::new();
+    let mut counted: Vec<Counted<'_, &str>> = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
     for (position, note) in notes.iter().enumerate() {
         let Some(many) = note_row(note) else {
@@ -111,14 +131,25 @@ pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<String> {
         };
         match counted
             .iter_mut()
-            .find(|(_, first, _, _)| first.kind() == note.kind())
+            .find(|counted| counted.first.kind() == note.kind())
         {
-            Some((_, _, _, count)) => *count += 1,
-            None => counted.push((position, note, many, 1)),
+            Some(counted) => counted.count += 1,
+            None => counted.push(Counted {
+                position,
+                first: note,
+                row: many,
+                count: 1,
+            }),
         }
     }
     let mut pointed = false;
-    for (position, first, many, count) in counted {
+    for Counted {
+        position,
+        first,
+        row: many,
+        count,
+    } in counted
+    {
         let line = if count == 1 {
             first.description()
         } else {
@@ -151,7 +182,28 @@ fn note_row(note: &Notice) -> Option<&'static str> {
         Notice::PathUntrackable { .. } => {
             "{n} indexed paths this machine's git ignores; their rows ship where the files cannot"
         }
-        _ => return None,
+        Notice::IndexCreate { .. }
+        | Notice::PageAdopt { .. }
+        | Notice::Restamp { .. }
+        | Notice::LinkAdd { .. }
+        | Notice::LinkPrune { .. }
+        | Notice::DescOverwrite { .. }
+        | Notice::NameSkip { .. }
+        | Notice::SymlinkSkip { .. }
+        | Notice::ExcludeSkip { .. }
+        | Notice::GitignoreSkip { .. }
+        | Notice::GitFenceUnavailable
+        | Notice::MergeDriverUnconfigured
+        | Notice::PageMergeUnmapped
+        | Notice::WriteSkip { .. }
+        | Notice::ReadSkip { .. }
+        | Notice::FrontmatterMalformed { .. }
+        | Notice::IndexTruncated { .. }
+        | Notice::IndexMarkerless { .. }
+        | Notice::SettingsRestore { .. }
+        | Notice::SettingsWarning { .. }
+        | Notice::CacheRestore { .. }
+        | Notice::ResolverNotice { .. } => return None,
     };
     Some(many)
 }
@@ -254,7 +306,25 @@ fn row(notice: &Notice) -> Option<Row> {
         Notice::IndexTruncated { .. } => {
             Row::Note("{n} empty or truncated indexes (restore from git or delete to rebuild)")
         }
-        _ => return None,
+        Notice::SymlinkSkip { .. }
+        | Notice::ExcludeSkip { .. }
+        | Notice::GitignoreSkip { .. }
+        | Notice::GitFenceUnavailable
+        | Notice::MergeDriverUnconfigured
+        | Notice::PageMergeUnmapped
+        | Notice::ReadSkip { .. }
+        | Notice::IndexMarkerless { .. }
+        | Notice::SettingsRestore { .. }
+        | Notice::SettingsWarning { .. }
+        | Notice::CacheRestore { .. }
+        | Notice::DescMissing { .. }
+        | Notice::DescLong { .. }
+        | Notice::ContentEmpty { .. }
+        | Notice::CrlfNotice { .. }
+        | Notice::ContentControlCharacter { .. }
+        | Notice::LinkStale { .. }
+        | Notice::LinkFolderMissing { .. }
+        | Notice::ResolverNotice { .. } => return None,
     };
     Some(row)
 }
@@ -389,7 +459,7 @@ mod tests {
                     path: path(),
                     source: ".gitignore".to_owned(),
                     line: 1,
-                    pattern: "a.md".to_owned(),
+                    pattern: b"a.md".to_vec(),
                 },
                 "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
                 "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
@@ -480,7 +550,7 @@ mod tests {
                     path: path(),
                     source: ".gitignore".to_owned(),
                     line: 1,
-                    pattern: "a.md".to_owned(),
+                    pattern: b"a.md".to_vec(),
                 },
                 "2 indexed paths this machine's git ignores; their rows ship where the files \
                  cannot",

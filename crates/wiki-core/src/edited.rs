@@ -8,7 +8,7 @@
 //! which the plan asks about before it drops a text, so [`status`] runs as
 //! the run starts, beside the walk, and its answer is held until v1 reads
 //! it. `git cat-file` reads HEAD's text of each such file the plan holds,
-//! once the plan is made ([`edited_since_stamp`]).
+//! once the plan is made (`edited_since_stamp`).
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -78,7 +78,7 @@ impl Status {
     }
 }
 
-/// The failure of [`status`] and [`edited_since_stamp`], where v1 raises.
+/// The failure of [`status`] and `edited_since_stamp`, where v1 raises.
 #[derive(Debug, thiserror::Error)]
 pub enum EditedError {
     /// The `updated` stamp of HEAD's text cannot be read.
@@ -194,7 +194,7 @@ pub fn status(
 /// [`EditedError::OutOfRange`] where a time falls outside the years Python
 /// holds, and [`EditedError::Git`] and [`EditedError::Interrupted`] where
 /// git's read of HEAD's texts fails or the run is asked to stop.
-pub fn edited_since_stamp(
+pub(crate) fn edited_since_stamp(
     git: &Git,
     root: &Path,
     plan: &Plan,

@@ -35,17 +35,16 @@ from . import (
     ported,
     side,
     snapshot,
-    suite,
 )
 from .cache import CACHE, Names, View
-from .classify import Excused, Judge
+from .classify import _INVALID, _PATTERN, _UNFRAMED, _USAGE, Excused, Judge
 from .compare import Difference, Record, Run
 from .manifest import Entry
 from .matrix import Case, Stage
 from .record import Call, Copy, Recording
 from .runner import WIKI_SETTINGS
 from .side import NOTICE, Outcome, Side
-from .suite import Source
+from .suite import _PLUGINS, Source
 
 __all__ = []
 
@@ -106,7 +105,7 @@ _PENDING = (
 _GIT = '.git'
 # the script that makes the recorded format calls again, and the module of
 # the format functions
-_VALUES = suite._PLUGINS / 'parity_values.py'
+_VALUES = _PLUGINS / 'parity_values.py'
 _FORMAT = 'wiki.core.format'
 # the hash seeds the format calls are made again under
 _SEEDS = ('1', '2')
@@ -692,7 +691,7 @@ def _moded(
     for mode, calls in grouped.items():
         replayed = _play(
             calls,
-            sides,
+            sides=sides,
             work=work,
             jobs=jobs,
             versions=versions,
@@ -742,7 +741,7 @@ def _play(
         return [
             _play_one(
                 call,
-                sides,
+                sides=sides,
                 work=work,
                 judge=judge,
                 lock=lock,
@@ -1354,7 +1353,7 @@ def _is_about(entry: str, item: _Played) -> bool:
         argv = list(item.call.argv)
         head = argv[: argv.index(_END)] if _END in argv else argv
         stderr = first.outcome.stderr
-        usage = classify._USAGE.match(stderr) or classify._UNFRAMED.match(stderr)
+        usage = _USAGE.match(stderr) or _UNFRAMED.match(stderr)
         refused = (first.outcome.code == 2) and (usage is not None)
         return refused or any(classify._asks(arg) for arg in head)
     if entry == 'D1':
@@ -1373,9 +1372,9 @@ def _is_about(entry: str, item: _Played) -> bool:
         # the judge calls it outside the set whatever `re` makes of it
         stderr = first.outcome.stderr
         last = stderr[stderr.rfind(b'\n', 0, len(stderr) - 1) + 1 :]
-        rejected = classify._INVALID.match(last) is not None
+        rejected = _INVALID.match(last) is not None
         invalid = (first.outcome.code == 2) and rejected
-        judged = any(reason.startswith(classify._PATTERN) for reason in item.outside)
+        judged = any(reason.startswith(_PATTERN) for reason in item.outside)
         return _ran_outside(item) or (invalid and judged)
     if entry == 'D6':
         paths = {*first.before, *first.after}

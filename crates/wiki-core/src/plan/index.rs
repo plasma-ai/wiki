@@ -374,7 +374,7 @@ pub fn stage_index_rows(
     clippy::too_many_arguments,
     reason = "each is an input of the stage: the walk, stage A's answers, the stamp, the naming policy, the files git lists, the check and the run"
 )]
-pub fn stage_checked_index_rows<T: Send>(
+pub(crate) fn stage_checked_index_rows<T: Send>(
     root: &Path,
     tree: &Tree,
     pages: &[Option<PageStage>],
@@ -414,7 +414,7 @@ pub fn stage_checked_index_rows<T: Send>(
                 .iter()
                 .map(|file| name::links_by_stem(root, file))
                 .collect();
-            let (head, pruned, rest) = index_rows(
+            let Built { head, pruned, rest } = index_rows(
                 root, folder, draft, &files, &stems, &children, now, settings,
             )?;
             let checked = rest.as_ref().ok().map(|(planned, _)| {
@@ -440,7 +440,7 @@ pub fn stage_checked_index_rows<T: Send>(
             let listed = listed.holds(&draft.path);
             let rest = rest
                 .map(|(planned, tail)| (Kept::admit(draft.source.clone(), planned, listed), tail));
-            Ok::<_, PlanError>(((head, pruned, rest), checked))
+            Ok::<_, PlanError>((Built { head, pruned, rest }, checked))
         }))
     })?;
     Ok(drafts
@@ -449,8 +449,9 @@ pub fn stage_checked_index_rows<T: Send>(
         .map(|(draft, built)| {
             let mut checked = None;
             let outcome = draft.and_then(|draft| {
-                let built = built.expect("stage B builds the rows of every index stage A drafted");
-                let ((head, pruned, rest), found) = built?;
+                let built =
+                    built.expect("stage B should build the rows of every index stage A drafted");
+                let (Built { head, pruned, rest }, found) = built?;
                 checked = found;
                 Ok(Box::new(Rows {
                     position: draft.position,
@@ -794,13 +795,18 @@ fn read_index(root: &Path, path: &RelativePath) -> Result<Source, ReadError> {
     })
 }
 
-/// What stage B makes of one index: the notices before the pruned rows,
-/// the pruned rows, and the planned text with the notices after them.
-type Built = (
-    Vec<Notice>,
-    Vec<Link>,
-    Result<(String, Vec<Notice>), PlanError>,
-);
+/// What stage B makes of one index, as [`Rows`] holds it, with `T` in the
+/// place of the texts a later step reads: the planned text, as it is built,
+/// and then what is kept of it.
+struct Built<T> {
+    /// The notices v1 emits before it prunes a row.
+    head: Vec<Notice>,
+    /// Each row the index holds whose target the folder does not list.
+    pruned: Vec<Link>,
+    /// `T` and the notices v1 emits after the pruned rows', or the failure
+    /// v1 raises after it prunes the rows.
+    rest: Result<(T, Vec<Notice>), PlanError>,
+}
 
 /// Builds the rows of the index of `folder` below `root` from `draft`, and
 /// renders it, as the steps of v1's `_plan_index` from its listing on do.
@@ -824,11 +830,15 @@ fn index_rows(
     children: &Children,
     now: &str,
     settings: &Settings,
-) -> Result<Built, PlanError> {
+) -> Result<Built<String>, PlanError> {
     let drafted = match &draft.body {
         Body::Kept(notice) => {
             let text = draft.source.text.clone().unwrap_or_default();
-            return Ok((vec![notice.clone()], Vec::new(), Ok((text, Vec::new()))));
+            return Ok(Built {
+                head: vec![notice.clone()],
+                pruned: Vec::new(),
+                rest: Ok((text, Vec::new())),
+            });
         }
         Body::Planned(drafted) => drafted,
     };
@@ -867,10 +877,14 @@ fn index_rows(
         .filter(|(target, _)| !invalid.contains(target))
         .collect();
     let labels = child_labels(root, folder, files, stems, children, draft.position, now)?;
-    let (links, pruned, new) = merge_links(&drafted.links, &expected, &labels);
-    let links = sort_links(links);
+    let Merged {
+        rows,
+        pruned,
+        added,
+    } = merge_links(&drafted.links, &expected, &labels);
+    let links = sort_links(rows);
     let rest = (|| {
-        let mut tail: Vec<Notice> = new
+        let mut tail: Vec<Notice> = added
             .into_iter()
             .map(|Link { target, label, .. }| Notice::LinkAdd {
                 path: index.to_owned(),
@@ -889,7 +903,7 @@ fn index_rows(
         );
         Ok((planned, tail))
     })();
-    Ok((head, pruned, rest))
+    Ok(Built { head, pruned, rest })
 }
 
 /// Returns the rows a folder's listing gives, each as its target and its
@@ -1104,7 +1118,7 @@ pub(crate) fn row_page(target: &str, child: &Path) -> RelativePath {
         format!("{target}{PAGE_SUFFIX}")
     };
     RelativePath::new(page)
-        .expect("a row's target is a path the walk spells, in one normal form or another")
+        .expect("a row's target should be a path the walk spells, in one normal form or another")
 }
 
 /// Returns the failure of the read of another file's field, where v1
@@ -1115,6 +1129,16 @@ fn child_error(error: ReadChildError) -> PlanError {
         | ReadChildError::Field(ReadFieldError::NoKeyLine(key)) => key,
     };
     PlanError::Index(PlanPageError::NoKeyLine { key })
+}
+
+/// The rows of an index once [`merge_links`] has merged them.
+struct Merged {
+    /// The rows, in the order of the rows expected.
+    rows: Vec<Link>,
+    /// The rows to prune, in the index's order.
+    pruned: Vec<Link>,
+    /// The rows added, in the order of the rows expected.
+    added: Vec<Link>,
 }
 
 /// Returns `links` merged with the rows `expected` gives, each a target and
@@ -1132,7 +1156,7 @@ fn merge_links(
     links: &[Link],
     expected: &[(String, String)],
     labels: &HashMap<String, String>,
-) -> (Vec<Link>, Vec<Link>, Vec<Link>) {
+) -> Merged {
     let mut held: HashMap<String, &Link> = HashMap::new();
     for link in links {
         held.insert(unicode::nfc(&link.target).into_owned(), link);
@@ -1148,12 +1172,12 @@ fn merge_links(
         })
         .cloned()
         .collect();
-    let mut merged = Vec::with_capacity(expected.len());
+    let mut rows = Vec::with_capacity(expected.len());
     let mut added = Vec::new();
     for (target, base) in expected {
         let label = labels.get(target).unwrap_or(base).clone();
         if let Some(link) = held.get(unicode::nfc(target).as_ref()) {
-            merged.push(Link {
+            rows.push(Link {
                 target: link.target.clone(),
                 label,
                 desc: link.desc.clone(),
@@ -1169,9 +1193,13 @@ fn merge_links(
         if base != PARENT {
             added.push(link.clone());
         }
-        merged.push(link);
+        rows.push(link);
     }
-    (merged, pruned, added)
+    Merged {
+        rows,
+        pruned,
+        added,
+    }
 }
 
 /// Returns `links` in v1's order of rows (`_sort_links`): the parent's row,
@@ -1180,25 +1208,25 @@ fn merge_links(
 /// points.
 fn sort_links(links: Vec<Link>) -> Vec<Link> {
     let mut parents = Vec::new();
-    let mut categorized: Vec<(String, String, Link)> = Vec::new();
+    let mut categorized = Vec::new();
     let mut uncategorized = Vec::new();
     for link in links {
         if link.label == PARENT {
             parents.push(link);
-            continue;
-        }
-        let (category, name) = map::parse_category(&link.label);
-        if category.is_empty() {
+        } else if map::parse_category(&link.label).0.is_empty() {
             uncategorized.push(link);
         } else {
-            categorized.push((category.to_owned(), name.to_owned(), link));
+            categorized.push(link);
         }
     }
-    categorized.sort_by(|(a, a_name, _), (b, b_name, _)| (a, a_name).cmp(&(b, b_name)));
+    categorized.sort_by_cached_key(|link| {
+        let (category, name) = map::parse_category(&link.label);
+        (category.to_owned(), name.to_owned())
+    });
     uncategorized.sort_by(|a, b| a.label.cmp(&b.label));
     parents
         .into_iter()
-        .chain(categorized.into_iter().map(|(_, _, link)| link))
+        .chain(categorized)
         .chain(uncategorized)
         .collect()
 }
@@ -1247,7 +1275,7 @@ fn folder_target(folder: &RelativePath) -> String {
 /// `stem` says so, and else its whole name.
 fn file_target(file: &RelativePath, stem: bool) -> String {
     if stem {
-        name::link_target(file).expect("a file is below the root")
+        name::link_target(file).expect("a file should be below the root")
     } else {
         file.as_str().to_owned()
     }

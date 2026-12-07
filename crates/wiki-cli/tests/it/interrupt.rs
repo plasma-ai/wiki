@@ -23,9 +23,6 @@ use crate::support::signal;
 /// The number of SIGINT.
 const SIGINT: i32 = 2;
 
-/// The number of SIGTERM.
-const SIGTERM: i32 = 15;
-
 /// One request of the probe.
 const REQUEST: &str = "{\"name\": \"py_repr\", \"args\": {\"text\": \"x\"}}\n";
 
@@ -60,7 +57,7 @@ fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
     signal::send(&probe.child, "TERM")?;
     probe.assert_running()?;
     let (status, stdout, stderr) = probe.finish()?;
-    assert_eq!(status.signal(), Some(SIGTERM), "{stderr}");
+    assert_eq!(status.signal(), Some(signal::SIGTERM), "{stderr}");
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
     Ok(())
 }
@@ -91,13 +88,13 @@ fn a_second_signal_ends_the_run_at_once() -> TestResult {
     signal::send(&probe.child, "INT")?;
     probe.assert_running()?;
     signal::send(&probe.child, "INT")?;
-    let deadline = Instant::now() + 10 * PATIENCE;
+    let deadline = Instant::now() + signal::DEADLINE;
     let status = loop {
         if let Some(status) = probe.child.try_wait()? {
             break status;
         }
         anyhow::ensure!(Instant::now() < deadline, "the run did not end");
-        thread::sleep(PATIENCE / 10);
+        thread::sleep(signal::POLL);
     };
     assert_eq!(status.signal(), Some(SIGINT));
     Ok(())

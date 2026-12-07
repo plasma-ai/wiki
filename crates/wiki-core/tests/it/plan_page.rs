@@ -28,10 +28,8 @@ use wiki_core::read::ReadError;
 use wiki_core::walk::Folder;
 use wiki_core::walk::Tree;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The flag of a run that has been asked to stop.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -179,8 +177,8 @@ fn the_stage_does_not_turn_on_the_size_of_the_pool() -> TestResult {
     let sandbox = Sandbox::new()?;
     let tree = wide_tree(&sandbox.root)?;
     let listed = Listed::new(["f3/kept.md"]);
-    let one = stage_on(1, &sandbox.root, &tree, &listed, Context::new(&RUNNING))??;
-    let four = stage_on(4, &sandbox.root, &tree, &listed, Context::new(&RUNNING))??;
+    let one = stage_on(1, &sandbox.root, &tree, &listed, support::running())??;
+    let four = stage_on(4, &sandbox.root, &tree, &listed, support::running())??;
     assert_eq!(one, four);
     assert_eq!(one.len(), FOLDERS * PAGES.len());
     for (number, stage) in one.iter().enumerate() {
@@ -211,7 +209,7 @@ fn the_stage_keeps_a_text_only_for_a_later_step() -> TestResult {
     let sandbox = Sandbox::new()?;
     let tree = wide_tree(&sandbox.root)?;
     let listed = Listed::new(["f3/kept.md"]);
-    let staged = stage_on(4, &sandbox.root, &tree, &listed, Context::new(&RUNNING))??;
+    let staged = stage_on(4, &sandbox.root, &tree, &listed, support::running())??;
     for stage in staged.into_iter().flatten() {
         let path = stage.staged.path.as_str();
         let kept = stage.staged.kept.as_ref();
@@ -252,7 +250,7 @@ fn a_page_gone_since_the_walk_plans_as_absent() -> TestResult {
         &sandbox.root,
         &tree,
         &Listed::default(),
-        Context::new(&RUNNING),
+        support::running(),
     )??;
     let planned: Vec<Option<Position>> = staged
         .iter()
@@ -292,7 +290,7 @@ fn the_stage_reports_the_first_failure_in_the_walks_order() -> TestResult {
             &sandbox.root,
             &tree,
             &Listed::default(),
-            Context::new(&RUNNING),
+            support::running(),
         )?;
         match failed {
             Err(PlanError::Page(error @ PlanPageError::NoKeyLine { .. })) => {
@@ -307,7 +305,7 @@ fn the_stage_reports_the_first_failure_in_the_walks_order() -> TestResult {
         &sandbox.root,
         &tree,
         &Listed::default(),
-        Context::new(&RUNNING),
+        support::running(),
     )?;
     match failed {
         Err(PlanError::Read(error @ ReadError::Decode { .. })) => {
@@ -334,7 +332,7 @@ fn a_page_that_cannot_be_read_fails_the_stage() -> TestResult {
         &sandbox.root,
         &tree,
         &Listed::default(),
-        Context::new(&RUNNING),
+        support::running(),
     );
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o644))?;
     match failed? {

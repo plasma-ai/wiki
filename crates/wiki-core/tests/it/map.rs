@@ -6,13 +6,12 @@
 //! fresh, as Python compares their numbers; what a survey passes by; and
 //! rows that lead back above themselves.
 
-use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::fs::File;
 use std::fs::FileTimes;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -39,10 +38,8 @@ use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The flag of a run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -87,7 +84,7 @@ impl Sandbox {
     /// folder: v1's `_make_wiki` of `tests/test_core/test_map.py`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
+        reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -114,10 +111,7 @@ impl Sandbox {
             )?;
         }
         fs::write(root.join("_index.md"), index("w", &rows))?;
-        let git = Git::new([(
-            OsString::from("PATH"),
-            env::var_os("PATH").unwrap_or_default(),
-        )]);
+        let git = support::git();
         Ok(Self {
             _guard: guard,
             root,
@@ -200,7 +194,7 @@ impl Sandbox {
             options,
             policy,
             counts,
-            Context::new(&RUNNING),
+            support::running(),
         ))
     }
 
@@ -213,7 +207,7 @@ impl Sandbox {
             &self.git,
         );
         indexes
-            .gather(&mut listing, "", Some(0), Context::new(&RUNNING))
+            .gather(&mut listing, "", Some(0), support::running())
             .result?;
         Ok(())
     }
@@ -266,7 +260,7 @@ fn stale(path: &Path) -> TestResult {
 #[test]
 fn map_survives_page_deleted_mid_count() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design", "doomed"])])?;
-    sandbox.map(&plain(), Context::new(&RUNNING)).result?;
+    sandbox.map(&plain(), support::running()).result?;
     stale(&sandbox.path("core/doomed.md"))?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
     let mut listing = Listing::new(
@@ -274,7 +268,7 @@ fn map_survives_page_deleted_mid_count() -> TestResult {
         PatternSource::Settings(&settings),
         &sandbox.git,
     );
-    let context = Context::new(&RUNNING);
+    let context = support::running();
 
     let cache = counts::read_cache(&sandbox.root)?;
     let survey = counts::survey(&mut listing, context).result?;
@@ -325,7 +319,7 @@ fn map_survives_folder_deleted_mid_probe() -> TestResult {
     sandbox.gather_root(&mut indexes)?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
     let mut listing = sandbox.listing(&settings);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let doomed = ["doomed".to_owned()];
     let probed = Indexes::probe(&listing, &doomed, context)?;
     assert_eq!(probed, [true]);
@@ -362,13 +356,13 @@ fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult
     fs::create_dir_all(&blocked)?;
     fs::write(blocked.join("kept"), "")?;
 
-    let mapped = sandbox.map(&plain(), Context::new(&RUNNING)).result?;
+    let mapped = sandbox.map(&plain(), support::running()).result?;
     assert!(mapped.text.contains("design (6)"), "{}", mapped.text);
     assert_eq!(sandbox.cached()?, [".gitignore", counts::COUNTS]);
     assert!(blocked.join("kept").exists());
     fs::remove_dir_all(sandbox.path(counts::CACHE))?;
     fs::write(sandbox.path(counts::CACHE), "kept\n")?;
-    let mapped = sandbox.map(&plain(), Context::new(&RUNNING)).result?;
+    let mapped = sandbox.map(&plain(), support::running()).result?;
     assert!(mapped.text.contains("design (6)"), "{}", mapped.text);
     assert_eq!(fs::read(sandbox.path(counts::CACHE))?, b"kept\n");
 
@@ -379,7 +373,7 @@ fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult
         PatternSource::Settings(&settings),
         &sandbox.git,
     );
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let cache = counts::read_cache(&sandbox.root)?;
     let survey = counts::survey(&mut listing, context).result?;
     let counted = counts::count(&sandbox.root, survey, &cache, context)?;
@@ -463,8 +457,7 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
     fs::write(sandbox.path(counts::CACHE).join(counts::COUNTS), bytes)?;
 
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
-    let counts =
-        counts::load_counts(&mut sandbox.listing(&settings), Context::new(&RUNNING)).result?;
+    let counts = counts::load_counts(&mut sandbox.listing(&settings), support::running()).result?;
     assert_eq!(
         counts.get("core/design.md").copied(),
         Some(filled(words).parse()?)
@@ -509,8 +502,8 @@ fn rows_that_lead_back_above_themselves_stop_at_the_recursion_limit() -> TestRes
             .stack_size(DEEP_STACK)
             .spawn_scoped(scope, || {
                 (
-                    sandbox.map(&options, Context::new(&RUNNING)).result,
-                    sandbox.map(&filtered, Context::new(&RUNNING)).result,
+                    sandbox.map(&options, support::running()).result,
+                    sandbox.map(&filtered, support::running()).result,
                 )
             })
             .map(|deep| deep.join())
@@ -528,7 +521,7 @@ fn rows_that_lead_back_above_themselves_stop_at_the_recursion_limit() -> TestRes
         ..options
     };
     assert_eq!(
-        sandbox.map(&short, Context::new(&RUNNING)).result?.text,
+        sandbox.map(&short, support::running()).result?.text,
         "core/ (6/12): The core section.\n  design (6)\n  up/ (7/0)"
     );
     Ok(())
@@ -554,7 +547,7 @@ fn an_index_with_no_delimiter_is_reported_where_it_holds_entries() -> TestResult
         ..plain()
     };
 
-    let Run { result, notices } = sandbox.map(&options, Context::new(&RUNNING));
+    let Run { result, notices } = sandbox.map(&options, support::running());
     assert!(result?.markerless);
     let paths: Vec<String> = notices
         .iter()
@@ -573,13 +566,13 @@ fn an_index_with_no_delimiter_is_reported_where_it_holds_entries() -> TestResult
 #[test]
 fn a_cache_folder_that_cannot_be_written_still_shows_the_counts() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
-    sandbox.map(&plain(), Context::new(&RUNNING)).result?;
+    sandbox.map(&plain(), support::running()).result?;
     stale(&sandbox.path("core/design.md"))?;
     let folder = sandbox.path(counts::CACHE);
     let before = fs::read(folder.join(counts::COUNTS))?;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555))?;
 
-    let mapped = sandbox.map(&plain(), Context::new(&RUNNING));
+    let mapped = sandbox.map(&plain(), support::running());
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
     assert!(mapped.result?.text.contains("design (11)"));
     assert_eq!(fs::read(folder.join(counts::COUNTS))?, before);
@@ -614,7 +607,7 @@ fn a_filter_keeps_the_lines_v1_keeps(
         ..plain()
     };
 
-    let Run { result, notices } = sandbox.map(&options, Context::new(&RUNNING));
+    let Run { result, notices } = sandbox.map(&options, support::running());
     assert_eq!(result?.text, expected);
     assert!(notices.is_empty(), "{notices:?}");
     Ok(())
@@ -626,7 +619,7 @@ fn a_filter_keeps_the_lines_v1_keeps(
 fn a_scope_with_no_index_is_one_line_that_says_so() -> TestResult {
     let sandbox = filtered_wiki()?;
 
-    let mapped = sandbox.map_scope("loose", &plain(), Context::new(&RUNNING));
+    let mapped = sandbox.map_scope("loose", &plain(), support::running());
     assert_eq!(mapped.result?.text, "loose/ (unindexed)");
     Ok(())
 }
@@ -661,7 +654,7 @@ fn a_description_is_cut_as_v1_cuts_it(desc_limit: Option<DescLimit>, expected: &
     };
 
     assert_eq!(
-        sandbox.map(&options, Context::new(&RUNNING)).result?.text,
+        sandbox.map(&options, support::running()).result?.text,
         expected
     );
     Ok(())
@@ -721,7 +714,7 @@ fn a_run_fails_where_v1_fails(
         ..plain()
     };
 
-    let mapped = sandbox.map_scope(scope, &options, Context::new(&RUNNING));
+    let mapped = sandbox.map_scope(scope, &options, support::running());
     mode("core", 0o755)?;
     assert!(
         mapped
@@ -754,14 +747,14 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     fs::write(sandbox.path("core/design.md"), b"\xff\xfe\n")?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
     let mut listing = sandbox.listing(&settings);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     listing
         .find_entries(&RelativePath::root(), context)
         .result?;
     fs::remove_dir_all(sandbox.path("doomed"))?;
     let elsewhere = sandbox.root.with_file_name("elsewhere");
     fs::rename(sandbox.path("linked"), &elsewhere)?;
-    symlink(&elsewhere, sandbox.path("linked"))?;
+    unix::fs::symlink(&elsewhere, sandbox.path("linked"))?;
 
     let survey = counts::survey(&mut listing, context).result?;
     let keys: Vec<&str> = survey.files.iter().map(|file| file.key.as_str()).collect();
@@ -772,7 +765,7 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     assert_eq!(counted.counts().get("core/design.md"), Some(&0));
 
     let link = sandbox.root.with_file_name("link");
-    symlink(&sandbox.root, &link)?;
+    unix::fs::symlink(&sandbox.root, &link)?;
     let mut linked = Listing::new(link, PatternSource::Settings(&settings), &sandbox.git);
     assert!(counts::load_counts(&mut linked, context).result?.is_empty());
     assert!(!sandbox.path(counts::CACHE).exists());

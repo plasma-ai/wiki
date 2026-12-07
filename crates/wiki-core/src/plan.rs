@@ -62,17 +62,17 @@ pub use crate::plan::index::finish;
 pub use crate::plan::index::judge;
 pub use crate::plan::index::plan;
 pub(crate) use crate::plan::index::row_page;
-pub use crate::plan::index::stage_checked_index_rows;
+pub(crate) use crate::plan::index::stage_checked_index_rows;
 pub use crate::plan::index::stage_index_blocks;
 pub use crate::plan::index::stage_index_rows;
-pub use crate::plan::page::NONMAPPING;
+pub(crate) use crate::plan::page::NONMAPPING;
 pub use crate::plan::page::PagePlan;
 pub use crate::plan::page::PageStage;
 pub use crate::plan::page::PlanPageError;
-pub use crate::plan::page::UNADDRESSABLE;
-pub use crate::plan::page::UNREPAIRABLE;
+pub(crate) use crate::plan::page::UNADDRESSABLE;
+pub(crate) use crate::plan::page::UNREPAIRABLE;
 pub use crate::plan::page::plan_page;
-pub use crate::plan::page::stage_checked_pages;
+pub(crate) use crate::plan::page::stage_checked_pages;
 pub use crate::plan::page::stage_pages;
 
 /// What a run would write: the files it planned, in v1's order, the texts

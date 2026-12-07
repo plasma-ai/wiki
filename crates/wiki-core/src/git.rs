@@ -132,7 +132,9 @@ impl Git {
     /// failure of the last entry. libc reports a missing file for both, so
     /// a last entry that leads through a file would read as a missing git
     /// where v1 fails the command. Since libc found no git it can run, the
-    /// failure of each entry is the one its file's metadata gives.
+    /// failure of each entry is the one its file's metadata gives, and an
+    /// entry whose file is there failed to start as a missing file, as a
+    /// script whose interpreter is gone does.
     fn search_error(&self) -> Option<io::Error> {
         let entries = self
             .env
@@ -142,6 +144,7 @@ impl Git {
         let mut last = None;
         for entry in entries.split(|&byte| byte == b':') {
             let Err(error) = Path::new(OsStr::from_bytes(entry)).join("git").metadata() else {
+                last = None;
                 continue;
             };
             if !matches!(

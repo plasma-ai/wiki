@@ -74,6 +74,9 @@ _LACKING = re.compile(
 # the first line of a command's help page as v1 prints it: the command, and
 # the metavar of each argument it takes
 _USAGE_LINE = re.compile(rb'\AUsage: \S+ (?P<command>\S+) \[OPTIONS\](?P<taken>.*)')
+# the usage line of a help page in either layout, at the start of any line of
+# it: the program, then what follows it
+_SHOWN_USAGE = re.compile(rb'^Usage: \S+(?P<rest>[^\n]*)$', re.MULTILINE)
 # the heading of a help page's options, an option line under it that names a
 # flag (its names, with no metavar before the gap to its help text), and what
 # parts the names of one option
@@ -300,8 +303,8 @@ def _reordered(command: Command) -> bool:
 
     - a help or the version option before an option v1 refuses, unknown
       or a flag given a value, at one level of the command line: v1 exits
-      2 with the usage error, and the other side prints the page or the
-      version;
+      2 with the usage error, and the other side prints the help page of
+      the command the option stands in, or the version;
     - an argument more than a command takes before its help option: v1
       prints the help page, and the other side refuses the argument;
     - ``--`` first, where v1 prints a help page or the version: v1 reads
@@ -336,7 +339,7 @@ def valued_order(command: Command, judge: Optional[Judge]) -> bool:
     - a help option before an option that takes a value and lacks it, as
       the last argument, at one level of the command line: v1 exits 2 with
       ``Option '<option>' requires an argument.``, and the other side
-      prints the page;
+      prints the help page of the command the help option stands in;
     - an argument more than a command takes, before its help option, among
       flags and valued options with their values, one at least: v1 prints
       the help page, and the other side refuses the argument.
@@ -349,7 +352,7 @@ def valued_order(command: Command, judge: Optional[Judge]) -> bool:
     if (first.code, second.code) == (2, 0):
         if first.stdout or second.stderr or not second.stdout:
             return False
-        return _lacking(head, first.stderr)
+        return _lacking(head, first.stderr, second.stdout)
     if (first.code, second.code) != (0, 2):
         return False
     if first.stderr or second.stdout or not second.stderr:
@@ -634,6 +637,9 @@ def _tails(first: bytes, second: bytes, prefix: bytes) -> Optional[tuple[bytes, 
 def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
     """Return whether a help or the version option comes before the option v1 refuses.
 
+    The other side printed the version, one line, or the help page of the
+    command the help option stands in.
+
     Args:
         head: The arguments before any ``--``.
         error: v1's stderr, a usage error.
@@ -661,7 +667,7 @@ def _answered(head: Sequence[str], error: bytes, shown: bytes) -> bool:
         return False
     if head[asked[0]] == _VERSION:
         return _one_line(shown)
-    return True
+    return _paged(head[: asked[0]], shown)
 
 
 def _extra(head: Sequence[str], page: bytes) -> bool:
@@ -691,12 +697,13 @@ def _extra(head: Sequence[str], page: bytes) -> bool:
     return len(given) > len(taken)
 
 
-def _lacking(head: Sequence[str], error: bytes) -> bool:
+def _lacking(head: Sequence[str], error: bytes, shown: bytes) -> bool:
     """Return whether a help option comes before the last argument, an option v1 gives no value.
 
     Args:
         head: The arguments before any ``--``.
         error: v1's stderr, a usage error.
+        shown: What the other side printed on stdout.
 
     """
     usage = _USAGE.match(error) or _UNFRAMED.match(error)
@@ -706,7 +713,32 @@ def _lacking(head: Sequence[str], error: bytes) -> bool:
     if head[-1] != lacking['option'].decode('utf-8', 'surrogateescape'):
         return False
     asked = [index for index, arg in enumerate(head[:-1]) if _asks(arg)]
-    return bool(asked) and (_commanded(head[: asked[0]]) == _commanded(head[:-1]))
+    if (not asked) or (_commanded(head[: asked[0]]) != _commanded(head[:-1])):
+        return False
+    return _paged(head[: asked[0]], shown)
+
+
+def _paged(before: Sequence[str], shown: bytes) -> bool:
+    """Return whether ``shown`` is the help page of the command ``before`` names.
+
+    The page holds a usage line at the start of one of its lines, in either
+    layout, whose first word after the program is the first argument of
+    ``before`` that is no option; where ``before`` holds none, the page is
+    the root's, whose usage line names no command.
+
+    Args:
+        before: The arguments before the help option.
+        shown: What the other side printed on stdout.
+
+    """
+    usage = _SHOWN_USAGE.search(shown)
+    if usage is None:
+        return False
+    words = usage['rest'].split()
+    command = next((arg for arg in before if not arg.startswith('-')), None)
+    if command is None:
+        return (not words) or words[0].startswith((b'[', b'<'))
+    return words[:1] == [command.encode('utf-8', 'surrogateescape')]
 
 
 def _extra_valued(head: Sequence[str], page: bytes) -> bool:

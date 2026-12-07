@@ -111,10 +111,24 @@ _REFUSED_ZONE = {
     'exit': 2,
 }
 # what a parser that acts on each argument as it reaches it answers where v1's
-# reads the whole command line first: a help page, the version, or a refusal
-# of an argument, framed as its usage error, behind any notice
+# reads the whole command line first: the help page of the command the help
+# option stands in (the root's, `install`'s or `read`'s), the version, or a
+# refusal of an argument, framed as its usage error, behind any notice
+_ROOT_PAGE = {
+    'stdout': [_WHOLE, 'Wiki command-line interface.\n\nUsage: wiki <COMMAND>\n'],
+    'stderr': [_WHOLE, ''],
+    'exit': 0,
+}
 _PAGE = {
     'stdout': [_WHOLE, 'Install the wiki skill.\n\nUsage: wiki install [OPTIONS]\n'],
+    'stderr': [_WHOLE, ''],
+    'exit': 0,
+}
+_READ_PAGE = {
+    'stdout': [
+        _WHOLE,
+        'Return content for a named wiki entry.\n\nUsage: wiki read [OPTIONS] <NAME>\n',
+    ],
     'stderr': [_WHOLE, ''],
     'exit': 0,
 }
@@ -301,7 +315,7 @@ FIXTURES = (
         entry='D2',
         tree='snapshot',
         args=('--help', '--parity'),
-        edit=_PAGE,
+        edit=_ROOT_PAGE,
         codes=frozenset({2}),
         notice=False,
         inside='',
@@ -474,7 +488,7 @@ FIXTURES = (
         entry='D20',
         tree='snapshot',
         args=('read', '--help', '--lines'),
-        edit=_PAGE,
+        edit=_READ_PAGE,
         codes=frozenset({2}),
         notice=False,
         inside='',
@@ -498,7 +512,7 @@ FIXTURES = (
         entry='D20',
         tree='snapshot',
         args=('read', '--lines', '--help'),
-        edit=_PAGE,
+        edit=_READ_PAGE,
         codes=frozenset({2}),
         notice=False,
         inside='',

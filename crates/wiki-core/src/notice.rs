@@ -6,6 +6,11 @@
 //! stream. A notice's description is the line v1 prints for its event, and
 //! its row is the note `lint --json` writes for it.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+
+use wiki_pytext::codec;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
@@ -112,16 +117,18 @@ pub enum Notice {
     GitFenceUnavailable,
     /// The git of this machine ignores a path the wiki indexes.
     PathUntrackable {
-        /// The path.
+        /// The path, with each byte that is no UTF-8 written as the escape
+        /// `\udcXX` of its surrogate, as stderr writes it
+        /// (`wiki_pytext::path::py_display`).
         path: String,
-        /// The ignore file whose pattern matches it.
+        /// The ignore file whose pattern matches it, written as the path is.
         source: String,
         /// The line of that pattern in the file, counted from 1.
         line: usize,
-        /// The pattern. Each of the three texts holds a byte that is no
-        /// UTF-8 as the escape `\udcXX` of its surrogate, as stderr writes
-        /// it (`wiki_pytext::path::py_display`).
-        pattern: String,
+        /// The pattern, as git gives it: bytes that need not be UTF-8, which
+        /// the line writes as the `repr` of the text Python decodes them to,
+        /// and the row of `lint --json` as stderr writes that text.
+        pattern: Vec<u8>,
     },
     /// `.gitattributes` maps `merge=wiki`, and no merge driver is
     /// configured.
@@ -252,6 +259,9 @@ pub enum Level {
 enum Field<'a> {
     /// A text.
     Text(&'a str),
+    /// Bytes that need not be UTF-8, written as stderr writes the text
+    /// Python decodes them to.
+    Bytes(&'a [u8]),
     /// A number.
     Count(usize),
 }
@@ -405,7 +415,7 @@ impl Notice {
                 pattern,
             } => format!(
                 "{path}: indexed, but this machine's git ignores it ({source}:{line} {}); its generated row ships where the file cannot, so every other clone reds on a broken link",
-                repr::py_repr_code_points(path::py_display_points(pattern).into_iter())
+                repr::py_repr_code_points(codec::decode_surrogateescape(pattern))
             ),
             Self::MergeDriverUnconfigured => ".gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)".to_owned(),
             Self::PageMergeUnmapped => ".gitattributes maps _index.md files to merge=wiki but not the wiki's pages; run `wiki config` to map them (pages merge as plain text, and conflict on their updated: lines, until then)".to_owned(),
@@ -482,6 +492,9 @@ impl Notice {
         for (name, field) in self.fields() {
             let value = match field {
                 Field::Text(text) => Value::Str(text.to_owned()),
+                Field::Bytes(bytes) => {
+                    Value::Str(path::py_display(Path::new(OsStr::from_bytes(bytes))))
+                }
                 Field::Count(count) => Value::Int(Int::from(count)),
             };
             set(name, value);
@@ -575,7 +588,7 @@ impl Notice {
                 ("path", text(path)),
                 ("source", text(source)),
                 ("line", Field::Count(*line)),
-                ("pattern", text(pattern)),
+                ("pattern", Field::Bytes(pattern)),
             ],
             Self::SettingsWarning { path, key, reason } => vec![
                 ("path", text(path)),

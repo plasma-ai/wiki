@@ -10,7 +10,6 @@
 //! order in which the run's failures and notices come.
 
 use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::fs::FileTimes;
 use std::os::unix::fs::PermissionsExt as _;
@@ -43,10 +42,8 @@ use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 use wiki_core::walk::WalkError;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The flag of a run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -112,8 +109,8 @@ impl Sandbox {
                 )?;
             }
         }
-        let path = env::var_os("PATH").unwrap_or_default();
-        let git = Git::new(vars(&top, path));
+        let path = support::path();
+        let git = Git::new(support::vars(&top.join("home"), path));
         let sandbox = Self {
             _guard: guard,
             top,
@@ -148,7 +145,7 @@ impl Sandbox {
         let settings = self.settings();
         let mut listing = self.listing(&settings);
         Ok(listing
-            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .walk(&RelativePath::root(), support::running())
             .result?)
     }
 
@@ -163,14 +160,14 @@ impl Sandbox {
             NOW.to_owned(),
             false,
             &Listed::default(),
-            Context::new(&RUNNING),
+            support::running(),
         );
         Ok(planned.result?)
     }
 
     /// Checks the wiki whole at [`LATER`], as `update --check` does.
     fn check(&self) -> Run<Vec<RelativePath>, UpdateError> {
-        self.check_with(&self.git, Context::new(&RUNNING))
+        self.check_with(&self.git, support::running())
     }
 
     /// Checks the wiki whole at [`LATER`], running git as `git` does, under
@@ -222,7 +219,7 @@ impl Sandbox {
         all.extend(args);
         let finished = self
             .git
-            .run(&self.top, &all, None, Context::new(&RUNNING))?
+            .run(&self.top, &all, None, support::running())?
             .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
         anyhow::ensure!(
             finished.status.success(),
@@ -245,15 +242,12 @@ impl Sandbox {
     /// `PATH`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test writes a stand-in `git`, and finds the real one on its own `PATH`"
+        reason = "the test writes a stand-in `git`"
     )]
     fn stand_in(&self, command: &str, script: &str) -> TestResult<Git> {
-        let real = env::var_os("PATH")
-            .and_then(|path| {
-                env::split_paths(&path)
-                    .map(|folder| folder.join("git"))
-                    .find(|program| program.is_file())
-            })
+        let real = env::split_paths(&support::path())
+            .map(|folder| folder.join("git"))
+            .find(|program| program.is_file())
             .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
         let bin = self.top.join("bin");
         fs::create_dir_all(&bin)?;
@@ -268,20 +262,8 @@ impl Sandbox {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
         let mut path = bin.into_os_string();
         path.push(":/usr/bin:/bin");
-        Ok(Git::new(vars(&self.top, path)))
+        Ok(Git::new(support::vars(&self.top.join("home"), path)))
     }
-}
-
-/// Returns the environment of a run whose `PATH` is `path` and whose home,
-/// git's own config folder among it, is the sandbox's at `top`.
-fn vars(top: &Path, path: OsString) -> Vec<(OsString, OsString)> {
-    let home = top.join("home").into_os_string();
-    vec![
-        (OsString::from("PATH"), path),
-        (OsString::from("HOME"), home.clone()),
-        (OsString::from("XDG_CONFIG_HOME"), home),
-        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
-    ]
 }
 
 /// Returns the text of the page `page`, with a desc and stamped [`NOW`].
@@ -533,7 +515,7 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
 
     for command in ["status", "--show-prefix", "cat-file"] {
         let failing = sandbox.stand_in(command, "exit 128")?;
-        let Run { result, notices } = sandbox.check_with(&failing, Context::new(&RUNNING));
+        let Run { result, notices } = sandbox.check_with(&failing, support::running());
         assert!(result?.is_empty(), "{command}");
         assert!(notices.is_empty(), "{command}: {:?}", lines(&notices));
     }
@@ -541,8 +523,11 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     // The one `git` on the `PATH` is one no one may run.
     let bin = sandbox.top.join("bin");
     fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
-    let unstartable = Git::new(vars(&sandbox.top, bin.into_os_string()));
-    let Run { result, .. } = sandbox.check_with(&unstartable, Context::new(&RUNNING));
+    let unstartable = Git::new(support::vars(
+        &sandbox.top.join("home"),
+        bin.into_os_string(),
+    ));
+    let Run { result, .. } = sandbox.check_with(&unstartable, support::running());
     assert!(
         matches!(result, Err(UpdateError::Walk(WalkError::Git(_)))),
         "{result:?}"
@@ -582,7 +567,7 @@ fn a_git_answer_outside_its_format_fails_in_v1s_words(
     )]
     fs::write(&excludes, "secret.md\n")?;
     let answering = sandbox.stand_in(command, script)?;
-    let Run { result, notices } = sandbox.check_with(&answering, Context::new(&RUNNING));
+    let Run { result, notices } = sandbox.check_with(&answering, support::running());
     assert_eq!(
         result.err().map(|error| error.to_string()).as_deref(),
         Some(message)
@@ -626,7 +611,7 @@ fn a_file_is_restamped_as_git_answers_about_it(
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
     let answering = sandbox.stand_in(command, script)?;
-    let Run { result, notices } = sandbox.check_with(&answering, Context::new(&RUNNING));
+    let Run { result, notices } = sandbox.check_with(&answering, support::running());
     result?;
     let found: Vec<String> = lines(&notices)
         .into_iter()
@@ -646,7 +631,7 @@ fn a_file_is_restamped_as_git_answers_about_it(
 )]
 fn a_missing_scope_and_a_page_that_is_not_utf8_fail_the_check() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    let Run { result, .. } = sandbox.check_scope("missing", &sandbox.git, Context::new(&RUNNING));
+    let Run { result, .. } = sandbox.check_scope("missing", &sandbox.git, support::running());
     assert_eq!(
         result.map_err(|error| error.to_string()),
         Err("Wiki folder not found: 'missing'".to_owned())
@@ -702,7 +687,7 @@ fn a_failed_walk_gives_up_git_status() -> TestResult {
     sandbox.commit()?;
     let slow = sandbox.stand_in("status", "exec sleep 60")?;
     let started = Instant::now();
-    let result = sandbox.check_with(&slow, Context::new(&RUNNING)).result;
+    let result = sandbox.check_with(&slow, support::running()).result;
     assert!(matches!(result, Err(UpdateError::Nested(_))), "{result:?}");
     assert!(started.elapsed() < DEADLINE, "{:?}", started.elapsed());
     Ok(())
@@ -732,7 +717,7 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
             path: "notes/secret.md".to_owned(),
             source: excludes.display().to_string(),
             line: 2,
-            pattern: "secret.md".to_owned(),
+            pattern: b"secret.md".to_vec(),
         })
     );
     assert_eq!(
@@ -766,7 +751,7 @@ fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
         r"printf '%s\0' src 1 '!secret.md' ./notes/secret.md; exit 0",
     ] {
         let answering = sandbox.stand_in("-v", script)?;
-        let Run { result, notices } = sandbox.check_with(&answering, Context::new(&RUNNING));
+        let Run { result, notices } = sandbox.check_with(&answering, support::running());
         result?;
         assert!(
             !notices
@@ -777,7 +762,7 @@ fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
         );
     }
 
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let empty = Tree {
         folders: Vec::new(),
         excluded: Vec::new(),
@@ -788,7 +773,10 @@ fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
     // The one `git` on the `PATH` is one no one may run.
     let bin = sandbox.top.join("bin");
     fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
-    let unstartable = Git::new(vars(&sandbox.top, bin.into_os_string()));
+    let unstartable = Git::new(support::vars(
+        &sandbox.top.join("home"),
+        bin.into_os_string(),
+    ));
     let tree = sandbox.walk()?;
     let probed = sweep::untrackable_rows(&unstartable, &sandbox.root, &tree, context, &mut notices);
     assert!(matches!(probed, Err(SweepError::Git(_))), "{probed:?}");
@@ -817,7 +805,7 @@ fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
         path: "notes/secret.md".to_owned(),
         source: excludes.display().to_string(),
         line: 1,
-        pattern: r"secret[.\udcff]md".to_owned(),
+        pattern: b"secret[.\xff]md".to_vec(),
     };
     assert_eq!(notices.first(), Some(&notice));
     assert!(
@@ -842,7 +830,7 @@ fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
 )]
 fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let settings = sandbox.path(".wiki/settings.json");
     fs::create_dir(sandbox.path("_config"))?;
     fs::write(sandbox.path("_config/settings.json"), "{}\n")?;

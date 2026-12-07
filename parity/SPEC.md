@@ -1727,7 +1727,11 @@ harness did not choose: D1, D2 and D3.
   when the help option stands in an earlier argument, `-2:` for `-2`), and no
   command stands between the two; or, where v1 refuses one letter `-<c>` of a
   short cluster, an `h` stands before `<c>` in that cluster. The other side
-  exits 0 with an empty stderr and prints the page, or for `--version` one line.
+  exits 0 with an empty stderr and prints, for `--version`, one line, and for a
+  help option the help page of the command it stands in: a page with a usage
+  line at the start of one of its lines, `Usage: <program>` and then the command
+  the arguments before the help option name, or, where they name none, no
+  command (the root's page).
 - **D2, an argument too many first.** v1 exits 0 with an empty stderr and prints
   the help page of the command the first argument names. Between the command and
   its first help option stand only arguments that are no option and flags that
@@ -1745,13 +1749,14 @@ harness did not choose: D1, D2 and D3.
   both streams there, and nothing else. A help option, at one level of the
   command line, stands before the last argument, an option that takes a value
   and lacks it: v1 exits 2 with `Option '<option>' requires an argument.`, and
-  the other side exits 0 with an empty stderr and prints the page. Or v1 exits 0
-  with an empty stderr and prints the help page of the command the first
-  argument names, and between the command and its first help option stand only
-  arguments that are no option, flags that page lists under `Options:`, and the
-  other options it lists, each with its value in the next argument or after an
-  `=`, one such option at least; the arguments are more than the usage line
-  names. The other side exits 2 with an empty stdout and something on stderr.
+  the other side exits 0 with an empty stderr and prints the help page of the
+  command the help option stands in, as in D2's first shape. Or v1 exits 0 with
+  an empty stderr and prints the help page of the command the first argument
+  names, and between the command and its first help option stand only arguments
+  that are no option, flags that page lists under `Options:`, and the other
+  options it lists, each with its value in the next argument or after an `=`,
+  one such option at least; the arguments are more than the usage line names.
+  The other side exits 2 with an empty stdout and something on stderr.
 - **D2, help.** The classifier excuses the layout of a help page, and holds the
   other side's page to what v1's says: the paragraphs of its description, the
   name of each option, and the text of each argument and option with its

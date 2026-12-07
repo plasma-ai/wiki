@@ -867,7 +867,7 @@ impl Pass<'_, '_> {
 /// Returns `label` split into its category and its name, as v1's
 /// `_parse_category` does: `[store] db/` is `store` and `db/`, and a label
 /// with no category is the empty category and the label.
-pub fn parse_category(label: &str) -> (&str, &str) {
+pub(crate) fn parse_category(label: &str) -> (&str, &str) {
     match CATEGORY_LABEL.match_start(label) {
         Some(matched) => (
             matched

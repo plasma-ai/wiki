@@ -8,15 +8,14 @@
 //! the two stages where v1's change lands; that the plan does not turn on
 //! the size of the pool; which failure it reports; and the interrupt.
 
-use std::env;
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -38,10 +37,8 @@ use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The flag of a run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -90,7 +87,7 @@ impl Sandbox {
     /// nothing: v1's `_make_wiki` of `tests/test_core/_helpers.py`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
+        reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -118,10 +115,7 @@ impl Sandbox {
                 )?;
             }
         }
-        let git = Git::new([(
-            OsString::from("PATH"),
-            env::var_os("PATH").unwrap_or_default(),
-        )]);
+        let git = support::git();
         let sandbox = Self {
             _guard: guard,
             root,
@@ -141,7 +135,7 @@ impl Sandbox {
         let settings = Settings::new(self.root.clone(), Vec::new());
         let mut listing = self.listing(&settings);
         Ok(listing
-            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .walk(&RelativePath::root(), support::running())
             .result?)
     }
 
@@ -183,7 +177,7 @@ impl Sandbox {
     /// Plans the wiki whole, as it stands.
     fn plan_whole(&self) -> TestResult<Plan> {
         let tree = self.walk()?;
-        Ok(self.plan(tree, Context::new(&RUNNING)).result?)
+        Ok(self.plan(tree, support::running()).result?)
     }
 
     /// Makes the page `notes/late.md` and a row to it in the index of
@@ -268,9 +262,9 @@ fn update_survives_folder_replaced_after_walk(
         )]
         fs::write(&doomed, "raw\n")?;
     } else {
-        symlink(sandbox.path("notes"), &doomed)?;
+        unix::fs::symlink(sandbox.path("notes"), &doomed)?;
     }
-    let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
+    let plan = sandbox.plan(tree, support::running()).result?;
     assert!(
         lines(&plan)
             .iter()
@@ -292,7 +286,7 @@ fn update_survives_page_deleted_mid_page_pass() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "doomed"])])?;
     let tree = sandbox.walk()?;
     fs::remove_file(sandbox.path("notes/doomed.md"))?;
-    let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
+    let plan = sandbox.plan(tree, support::running()).result?;
     assert_eq!(
         lines(&plan),
         ["Pruned link: [[notes/doomed|doomed]] from notes/_index.md"]
@@ -308,7 +302,7 @@ fn update_survives_page_deleted_mid_page_pass() -> TestResult {
 fn update_survives_page_deleted_mid_plan() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["doomed", "readme"])])?;
     let tree = plan::judge(&sandbox.root, sandbox.walk()?);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let listed = Listed::default();
     let pages = plan::stage_pages(&sandbox.root, &tree, NOW, false, &listed, context)?;
     let drafts = plan::stage_index_blocks(&sandbox.root, &tree, NOW, false, context)?;
@@ -347,7 +341,7 @@ fn a_pruned_rows_cause_that_cannot_be_asked_fails_the_plan(stopped: bool) -> Tes
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let tree = plan::judge(&sandbox.root, sandbox.walk()?);
     sandbox.late_row()?;
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let listed = Listed::default();
     let pages = plan::stage_pages(&sandbox.root, &tree, NOW, false, &listed, context)?;
     let drafts = plan::stage_index_blocks(&sandbox.root, &tree, NOW, false, context)?;
@@ -416,7 +410,7 @@ fn update_survives_page_replaced_after_walk(replacement: &str) -> TestResult {
     let page = sandbox.path("notes/alpha.md");
     fs::remove_file(&page)?;
     if replacement == "symlink" {
-        symlink(&secret, &page)?;
+        unix::fs::symlink(&secret, &page)?;
     } else {
         fs::create_dir(&page)?;
         #[expect(
@@ -425,7 +419,7 @@ fn update_survives_page_replaced_after_walk(replacement: &str) -> TestResult {
         )]
         fs::write(page.join("late.md"), "# late\n\nLate.\n")?;
     }
-    let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
+    let plan = sandbox.plan(tree, support::running()).result?;
     let mut expected = Vec::new();
     if replacement == "symlink" {
         expected.push(
@@ -455,9 +449,9 @@ fn update_survives_root_replaced_after_walk(replacement: &str) -> TestResult {
         )]
         fs::write(&sandbox.root, "raw\n")?;
     } else {
-        symlink(&other.root, &sandbox.root)?;
+        unix::fs::symlink(&other.root, &sandbox.root)?;
     }
-    let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
+    let plan = sandbox.plan(tree, support::running()).result?;
     assert!(planned(&plan).is_empty());
     assert!(lines(&plan).is_empty());
     Ok(())
@@ -471,7 +465,7 @@ fn a_folder_deleted_before_the_plan_is_pruned_in_the_same_run() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
     let tree = sandbox.walk()?;
     fs::remove_dir_all(sandbox.path("doomed"))?;
-    let plan = sandbox.plan(tree, Context::new(&RUNNING)).result?;
+    let plan = sandbox.plan(tree, support::running()).result?;
     assert_eq!(
         lines(&plan),
         ["Pruned link: [[doomed/_index|doomed/]] from _index.md"]
@@ -489,7 +483,7 @@ fn a_folder_deleted_before_the_plan_is_pruned_in_the_same_run() -> TestResult {
 fn update_survives_folder_deleted_mid_index_read() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
     let tree = plan::judge(&sandbox.root, sandbox.walk()?);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let listed = Listed::default();
     let pages = plan::stage_pages(&sandbox.root, &tree, NOW, false, &listed, context)?;
     fs::remove_dir_all(sandbox.path("doomed"))?;
@@ -533,7 +527,7 @@ fn update_fails_on_folder_unreadable_before_plan(folders: &[(&str, &[&str])]) ->
     let tree = sandbox.walk()?;
     let sub = sandbox.path("core/sub");
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o000))?;
-    let failed = sandbox.plan(tree, Context::new(&RUNNING)).result;
+    let failed = sandbox.plan(tree, support::running()).result;
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o700))?;
     match failed {
         Err(PlanError::Read(error @ ReadError::Os { .. })) => {
@@ -630,7 +624,7 @@ fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
             .build()?;
         let failed = pool.install(|| {
             let tree = sandbox.walk()?;
-            Ok::<_, anyhow::Error>(sandbox.plan(tree, Context::new(&RUNNING)).result)
+            Ok::<_, anyhow::Error>(sandbox.plan(tree, support::running()).result)
         })?;
         match failed {
             Err(PlanError::Index(error @ PlanPageError::NoKeyLine { .. })) => {
@@ -640,7 +634,7 @@ fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
         }
     }
     fs::write(sandbox.path("notes/alpha.md"), b"\xff")?;
-    match sandbox.plan(sandbox.walk()?, Context::new(&RUNNING)).result {
+    match sandbox.plan(sandbox.walk()?, support::running()).result {
         Err(PlanError::Read(error @ ReadError::Decode { .. })) => {
             assert_eq!(
                 error.to_string(),
@@ -674,7 +668,7 @@ fn a_row_whose_index_leads_out_of_the_root_keeps_its_desc() -> TestResult {
     )?;
     let index = sandbox.path("ext/_index.md");
     fs::remove_file(&index)?;
-    symlink(&outside, &index)?;
+    unix::fs::symlink(&outside, &index)?;
     let plan = sandbox.plan_whole()?;
     let root = plan
         .changes()
@@ -713,10 +707,10 @@ fn a_plan_below_a_link_out_of_the_root_keeps_its_rows_descs() -> TestResult {
         outside.join("area/_index.md"),
         "---\nname: area\n---\n\n# area\n\n[[out/area/page|page]]: Kept.\n\n***\n",
     )?;
-    symlink(&outside, sandbox.path("out"))?;
+    unix::fs::symlink(&outside, sandbox.path("out"))?;
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
     let mut listing = sandbox.listing(&settings);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let scope = RelativePath::new("out/area")?;
     let tree = listing.walk(&scope, context).result?;
     let plan = plan::plan(
@@ -754,9 +748,7 @@ fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
         "---\nname: titled\ntitle: Mine\ndesc: The titled section.\ncreated: c\nupdated: u\n---\n\n# titled\n\n***\n",
     )?;
     let tree = sandbox.walk()?;
-    let plan = sandbox
-        .plan_titled(tree, true, Context::new(&RUNNING))
-        .result?;
+    let plan = sandbox.plan_titled(tree, true, support::running()).result?;
     let text = |name: &str| {
         plan.changes()
             .find(|(path, _)| path.as_str() == name)
@@ -774,6 +766,47 @@ fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
     Ok(())
 }
 
+/// Checks that an index lists the parent's row, then each row with a
+/// category, by its category and then its name, then the rest by their
+/// labels, as v1's `_sort_links` orders them on the same tree.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the categories of the pages it plans"
+)]
+fn an_index_lists_its_rows_by_category_and_then_name() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["a", "b", "c", "d"])])?;
+    for (page, category) in [("a", "zeta"), ("c", "alpha"), ("d", "alpha")] {
+        fs::write(
+            sandbox.path(&format!("notes/{page}.md")),
+            format!(
+                "---\nname: {page}\ndesc: The {page} page.\ncategory: {category}\n---\n\n# {page}\n\nContent for {page}.\n"
+            ),
+        )?;
+    }
+    let plan = sandbox.plan_whole()?;
+    let index = plan
+        .changes()
+        .find(|(path, _)| path.as_str() == "notes/_index.md")
+        .map(|(_, kept)| kept.text().to_owned())
+        .ok_or_else(|| anyhow::anyhow!("the index of notes changes"))?;
+    let rows: Vec<&str> = index
+        .lines()
+        .filter(|line| line.starts_with("[["))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "[[_index|..]]",
+            "[[notes/c|[alpha] c]]: The c page.",
+            "[[notes/d|[alpha] d]]: The d page.",
+            "[[notes/a|[zeta] a]]: The a page.",
+            "[[notes/b|b]]: The b page.",
+        ]
+    );
+    Ok(())
+}
+
 /// Checks that a root folder whose name is not UTF-8, and whose index gives
 /// no name, fails the plan at its index, where the wiki takes its name from
 /// the folder (D13): only a Linux file system holds such a name.
@@ -781,7 +814,7 @@ fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
+    reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
 )]
 fn a_root_whose_name_is_not_utf8_fails_the_plan() -> TestResult {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -792,13 +825,10 @@ fn a_root_whose_name_is_not_utf8_fails_the_plan() -> TestResult {
     fs::create_dir_all(root.join(".wiki"))?;
     fs::write(root.join(".wiki/settings.json"), "{}\n")?;
     fs::write(root.join("p.md"), "---\nname: p\n---\n")?;
-    let git = Git::new([(
-        OsString::from("PATH"),
-        env::var_os("PATH").unwrap_or_default(),
-    )]);
+    let git = support::git();
     let settings = Settings::new(root.clone(), Vec::new());
     let mut listing = Listing::new(root, PatternSource::Settings(&settings), &git);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let tree = listing.walk(&RelativePath::root(), context).result?;
     let failed = plan::plan(
         &mut listing,

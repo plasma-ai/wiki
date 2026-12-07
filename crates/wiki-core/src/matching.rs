@@ -12,8 +12,6 @@ use std::io;
 use std::path::Path;
 
 use wiki_format::LineKey;
-use wiki_format::field_value;
-use wiki_format::parse_page;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
@@ -172,7 +170,7 @@ pub fn compile(
 /// A page's frontmatter is left out of its body, and a file that is no page
 /// has no frontmatter. Where `fields` names frontmatter keys, the lines of
 /// those fields are searched in place of the body, each by its value
-/// ([`field_value`]), and a file with no frontmatter has none to search.
+/// ([`wiki_format::field_value`]), and a file with no frontmatter has none to search.
 ///
 /// A file that is gone before it is read is passed over. A page that is not
 /// UTF-8 is passed over with a notice, and any other such file in silence.
@@ -347,7 +345,7 @@ fn search_file(
     // A file that is no page is searched whole, so its leading `---` pair
     // is body text.
     let frontmatter = if is_page(path) {
-        parse_page(&text).0
+        wiki_format::parse_page(&text).0
     } else {
         None
     };
@@ -374,7 +372,7 @@ fn search_file(
                     None if keys.is_empty() => LineKey::Grammar,
                     None => LineKey::Unkeyed,
                 };
-                let value = field_value(line, key);
+                let value = wiki_format::field_value(line, key);
                 if found(&value)? {
                     hits.push((line_number, line.to_owned()));
                 }

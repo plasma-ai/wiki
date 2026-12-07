@@ -16,7 +16,7 @@ use crate::relative::RelativePath;
 /// The end of the line the merge driver plants above a conflict's first
 /// marker, v1's `_MERGE_HINT_TAIL`: the line asks to be deleted once the
 /// conflict is resolved.
-pub const MERGE_HINT_TAIL: &str = "delete this line when resolving -->";
+pub(crate) const MERGE_HINT_TAIL: &str = "delete this line when resolving -->";
 
 /// A line git's merge opens or closes a conflict with: seven `<` or `>` or
 /// more, which git's `conflict-marker-size` lengthens, then a space or the
@@ -92,7 +92,7 @@ pub struct ConflictedError {
 /// # Errors
 ///
 /// Returns [`ConflictedError`], which names every such file.
-pub fn refuse_conflicted<'p>(
+pub(crate) fn refuse_conflicted<'p>(
     conflicted: impl IntoIterator<Item = &'p RelativePath>,
 ) -> Result<(), ConflictedError> {
     let mut files: Vec<String> = conflicted

@@ -180,7 +180,7 @@ pub struct SharedFence {
 /// The wiki whose fence a question asks, as v1 holds one wiki for each: the
 /// host, or the guest judged at a folder, spelled as the links reach it, so
 /// two folders that lead to one root are two guests.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum FenceOwner {
     /// The wiki the run is of.
     #[default]

@@ -42,15 +42,15 @@ use crate::walk::Tree;
 
 /// The reason a planner keeps a block that is valid YAML but no mapping of
 /// keys to values as it is written, v1's `_NONMAPPING`.
-pub const NONMAPPING: &str = "not a key: value mapping";
+pub(crate) const NONMAPPING: &str = "not a key: value mapping";
 
 /// The reason a planner keeps a mapping whose keys no writer can reach as it
 /// is written, v1's `_UNADDRESSABLE`.
-pub const UNADDRESSABLE: &str = "keys are not column-0 key: value lines";
+pub(crate) const UNADDRESSABLE: &str = "keys are not column-0 key: value lines";
 
 /// The reason a planner keeps a block whose repair would break it as it is
 /// written, v1's `_UNREPAIRABLE`.
-pub const UNREPAIRABLE: &str = "its repair would break the YAML";
+pub(crate) const UNREPAIRABLE: &str = "its repair would break the YAML";
 
 /// The suffix of a page, the one file a plan reads of those the walk keeps.
 const PAGE_SUFFIX: &str = ".md";
@@ -233,7 +233,7 @@ pub fn stage_pages(
 /// # Errors
 ///
 /// Returns the errors of [`stage_pages`].
-pub fn stage_checked_pages<T: Send>(
+pub(crate) fn stage_checked_pages<T: Send>(
     root: &Path,
     tree: &Tree,
     now: &str,
@@ -289,9 +289,12 @@ fn stage_page<T>(
         fields,
         block,
     } = plan_page(path, &name, &text, now, titles_required)?;
-    let refusal = notices.iter().find_map(|notice| match notice {
-        Notice::FrontmatterMalformed { reason, .. } => Some(reason.as_str()),
-        _ => None,
+    let refusal = notices.iter().find_map(|notice| {
+        if let Notice::FrontmatterMalformed { reason, .. } = notice {
+            Some(reason.as_str())
+        } else {
+            None
+        }
     });
     let checked = check(&CheckedFile {
         kind: FileKind::Page,

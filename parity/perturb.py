@@ -37,7 +37,7 @@ from . import fixtures, matrix, replay, runner, snapshot
 from .compare import Run
 from .fixtures import Family
 from .kinds import FAMILIES, PERTURBATION
-from .matrix import _FAILS, Case, Stage, _case, _named
+from .matrix import _FAILS, _FIELD, Case, Stage, _case, _named
 from .replay import Finding
 from .runner import _SLOT, _TREE, WIKI_SETTINGS, Corpus, Plan
 from .side import Outcome, Side
@@ -1901,7 +1901,7 @@ def _split(text: str) -> tuple[list[list[str]], str]:
     end = lines.index(_FENCE, 1)
     fields: list[list[str]] = []
     for line in lines[1:end]:
-        if matrix._FIELD.match(line) or not fields:
+        if _FIELD.match(line) or not fields:
             fields.append([line])
         else:
             fields[-1].append(line)
@@ -1916,7 +1916,7 @@ def _join(fields: Sequence[Sequence[str]], rest: str) -> str:
 
 def _key(field: Sequence[str]) -> str:
     """Return the key of a field of a block, or nothing for lines that open with none."""
-    opened = matrix._FIELD.match(field[0])
+    opened = _FIELD.match(field[0])
     if opened is None:
         return ''
     return opened[1]
