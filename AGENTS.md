@@ -171,8 +171,13 @@ uv run --no-sync python -m parity gate full --corpora <file> --cache <dir> --wor
 # run a command in the Linux container, on a clone of HEAD (needs Docker)
 uv run --no-sync python -m parity container -- <command>
 
-# write a converged wiki of a given size, for timing the engine (never in CI)
+# write a converged wiki of a given size, for timing the engine
 uv run --no-sync python -m parity scale --files <n> [--seed <n>] --work <dir>
+
+# count the binary's system calls and children against parity/syscalls.toml
+# (Linux, needs strace; --write records them)
+cargo build --release --locked
+uv run --no-sync python -m parity syscalls [--write] --work <dir>
 
 # check what a wheel and an sdist built at HEAD keep for whoever installs them
 uvx maturin@1.16.0 sdist --out <dist>
@@ -538,10 +543,10 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `parity-replay`,
-`parity-fixtures`, `perturbation`, `suite`, `miri`, `nightly`, `replay`,
-`differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and the build-id
-step of the `wheels` job in `build.yaml`; one block of entries after the
-template's in `clippy.toml`; its hooks and the top-level `exclude` in
+`parity-fixtures`, `perturbation`, `syscalls`, `suite`, `miri`, `nightly`,
+`replay`, `differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and
+the build-id step of the `wheels` job in `build.yaml`; one block of entries
+after the template's in `clippy.toml`; its hooks and the top-level `exclude` in
 `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `needs` line of the `publish` job in `build.yaml`, which names

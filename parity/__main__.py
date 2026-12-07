@@ -21,6 +21,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity probe [--engine NAME] [--sides FILE] [--corpora FILE] [--cases N] [--seed N | --fresh] [--requests FILE] [--every] --work DIR --out DIR
        python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
        python -m parity scale --files N [--seed N] --work DIR
+       python -m parity syscalls [--write] --work DIR
 
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
 against itself, clean and doctored; ``registry`` runs one side against a
@@ -211,6 +212,12 @@ files drawn from ``--seed`` with invented text and committed, for timing an
 engine at sizes no corpus reaches. It compares nothing, and exits 0 once the
 checkout is written and 2 on a work folder the harness refuses.
 
+``syscalls`` counts the system calls and child processes of the Rust side's
+``lint`` and ``update --check`` under ``strace -c -f``, on the scale fixture
+``parity/syscalls.toml`` names, written below ``--work``. It exits 0 when
+no count rises above its record, 1 when one does, and 2 when the side is not
+built or strace cannot run. With ``--write`` it records what it counted.
+
 An error of the harness itself prints its traceback and exits 2 as well, so
 exit 1 always means that a result is not the expected one.
 """
@@ -271,6 +278,7 @@ from . import (
     side,
     snapshot,
     suite,
+    syscalls,
     tables,
     terminal,
 )
@@ -356,6 +364,9 @@ _CONTAINER = 'container'
 _CONTRACTS = 'contracts'
 # the command that writes a scale fixture
 _SCALE = 'scale'
+# the command that counts the system calls of the Rust side, and its folder
+# below the work folder
+_SYSCALLS = 'syscalls'
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -853,6 +864,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # work folder option
     work_help = 'Folder the harness makes one new folder in.'
     command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
+    summary = 'Count the system calls of the Rust side against their record.'
+    command = commands.add_parser(_SYSCALLS, help=summary, description=summary)
+    # write flag
+    write_help = f'Record the counts in {syscalls.PATH.name} instead.'
+    command.add_argument('--write', action='store_true', help=write_help)
+    # work folder option
+    work_help = 'Folder the harness makes one new folder in.'
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
     # parse arguments
     options = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -950,6 +969,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _contracts(parser, options)
     if options.command == _SCALE:
         return _scale(parser, options)
+    if options.command == _SYSCALLS:
+        return _syscalls(parser, options)
     # read the registry
     try:
         entries = registry.load()
@@ -2315,6 +2336,33 @@ def _scale(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     except ValueError as e:
         parser.error(f'{e}')
     print(f'{corpus.label}: wrote {corpus.checkout / corpus.root}')
+    return 0
+
+
+def _syscalls(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Count the system calls of the Rust side, or record them, and return the exit code."""
+    try:
+        recorded = syscalls.load()
+        engine = binary.side(oracle.load().repo)
+        checkout = options.work.resolve() / _SYSCALLS / f'{_SCALE}-{recorded.files}'
+        corpus = scale.generate(checkout, files=recorded.files, seed=recorded.seed)
+        measured = syscalls.measure(engine, corpus.checkout / corpus.root)
+    except (ValueError, RuntimeError) as e:
+        parser.error(f'{e}')
+    for line in syscalls.lines(recorded, measured):
+        print(f'{_SYSCALLS}: {line}')
+    if options.write:
+        syscalls.write(dataclasses.replace(recorded, counts=measured))
+        print(f'{_SYSCALLS}: wrote {syscalls.PATH.name}')
+        return 0
+    findings = syscalls.judge(recorded, measured)
+    for finding in findings:
+        print(f'{_SYSCALLS}: {finding}')
+    held = f'{len(measured)} counts on {recorded.files} files'
+    if findings:
+        print(f'{_SYSCALLS}: {len(findings)} findings on {held}')
+        return 1
+    print(f'{_SYSCALLS}: {syscalls.PATH.name} holds {held}')
     return 0
 
 

@@ -160,6 +160,30 @@ jobs:
           name: perturbation-out
           path: ${{ runner.temp }}/perturb-out
           if-no-files-found: ignore
+  syscalls:
+    name: syscalls
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install strace
+        run: sudo apt-get update && sudo apt-get install --yes strace
+      - name: Install harness test dependencies
+        run: uv sync --only-group parity
+      - name: Build the binary
+        run: cargo build --release --locked
+      - name: Count the system calls of lint and update --check
+        run: uv run --no-sync python -m parity syscalls --work "$RUNNER_TEMP/syscalls-work"
   suite:
     name: suite
     if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
