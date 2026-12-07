@@ -425,6 +425,43 @@ mod tests {
         Ok(())
     }
 
+    /// A writer whose first write is interrupted, whose second takes two
+    /// bytes, and whose every write after them takes none.
+    struct Stalling {
+        /// The count of writes so far.
+        calls: usize,
+    }
+
+    impl Write for Stalling {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            match self.calls {
+                1 => Err(io::ErrorKind::Interrupted.into()),
+                2 => Ok(bytes.len().min(2)),
+                _ => Ok(0),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Checks that a stream retries a write that was interrupted, reports
+    /// the bytes taken before a write that takes none, and fails the next
+    /// write as one that wrote nothing.
+    #[test]
+    fn a_write_that_takes_nothing_fails_once_nothing_more_is_taken() {
+        let mut stream = Stream::new(
+            Box::new(Stalling { calls: 0 }),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(stream.write(b"abcd").ok(), Some(2));
+        let error = stream.write(b"cd").expect_err("the write should fail");
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    }
+
     /// Checks that a stream whose writer has panicked fails the write that
     /// panicked and each write after it.
     #[test]
