@@ -902,30 +902,33 @@ full-text table, so a binary whose C code does not work leaves none.
   and checks the signal's flag as it waits, and once the flag is set it leaves a
   write that has not ended within a grace of 250 ms (`app/output.rs`). A signal
   thus ends a run whose reader has stalled, as it ends v1's, and the last flush
-  after a signal still writes what a pipe with room takes. Nothing is stripped
-  from either stream: v1 writes with color on. Test data may hold raw escape
-  bytes where the test is about them, as the stream tests' `SEQUENCES` and
-  `wiki-format`'s fuzz alphabet do: the org's rule against escape sequences in
-  source is about what the binary writes. A command that narrates each thing it
-  does as it does it hands the engine a callback that writes the line
-  (`skill::install`). A failure prints `Error: <message>`, with v1's message and
-  the message of each cause after it, and exits 2; a closed stdout or stderr in
-  a command ends the run with exit 0, and help, the version or the line of a
-  failure that meets a failed write exits 1, as in v1. A command watches for
-  SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but one the
-  process inherited as ignored, which stays ignored as in v1: the first sets a
-  flag that `wiki_core::Context` carries into the engine, which returns
-  `Interrupted` at its next check, and a second ends the process at once. The
-  error of an operation that checks the context has an
-  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
-  error that has one, its conversion from that error is written by hand and
-  lifts the interrupt to its own variant, and `CommandError`'s conversion from
-  it, written by hand too, sends the variant to `CommandError::Interrupted`
-  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
-  result: after SIGINT the run prints `Interrupted.` and exits 130, and after
-  SIGTERM it ends by the signal. A public command then judges `WIKI_FREEZE_TIME`
-  and opens stderr with v1's line while it is set; what the parser answers
-  itself and the probe read no clock.
+  after a signal still writes what a pipe with room takes. Each write returns
+  the count of bytes the thread's writer took, so the buffer sends no byte
+  twice, and a write the run has left refuses every later write to its stream,
+  since how much of it went out is not known. A write that would block fails in
+  the words of Python's buffered writer. Nothing is stripped from either stream:
+  v1 writes with color on. Test data may hold raw escape bytes where the test is
+  about them, as the stream tests' `SEQUENCES` and `wiki-format`'s fuzz alphabet
+  do: the org's rule against escape sequences in source is about what the binary
+  writes. A command that narrates each thing it does as it does it hands the
+  engine a callback that writes the line (`skill::install`). A failure prints
+  `Error: <message>`, with v1's message and the message of each cause after it,
+  and exits 2; a closed stdout or stderr in a command ends the run with exit 0,
+  and help, the version or the line of a failure that meets a failed write exits
+  1, as in v1. A command watches for SIGINT and SIGTERM from its start
+  (`src/interrupt.rs`), each but one the process inherited as ignored, which
+  stays ignored as in v1: the first sets a flag that `wiki_core::Context`
+  carries into the engine, which returns `Interrupted` at its next check, and a
+  second ends the process at once. The error of an operation that checks the
+  context has an `Interrupted(#[from] Interrupted)` variant of its own; where it
+  wraps a lower error that has one, its conversion from that error is written by
+  hand and lifts the interrupt to its own variant, and `CommandError`'s
+  conversion from it, written by hand too, sends the variant to
+  `CommandError::Interrupted` (`ResolveWikiError` is the first). `main` reads
+  the flag before it maps any result: after SIGINT the run prints `Interrupted.`
+  and exits 130, and after SIGTERM it ends by the signal. A public command then
+  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
+  what the parser answers itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
