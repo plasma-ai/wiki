@@ -69,7 +69,7 @@ enum Read {
 /// Walks the wiki at `root`, a resolved path, under `exclusions` from the
 /// folder `scope`, as [`Listing::walk`] does, and reads and splits each file
 /// a search reads there ([`Tree::search_files`](crate::walk::Tree::search_files)) with
-/// [`parse_page`], on the ambient pool.
+/// [`wiki_format::parse_page`], on the ambient pool.
 ///
 /// A file that is gone or does not decode counts as unread, and its text is
 /// dropped once it is split, so the floor holds no file's text past its
