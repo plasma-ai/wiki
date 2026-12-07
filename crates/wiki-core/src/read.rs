@@ -29,7 +29,6 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::name;
 use crate::name::ResolveNameError;
-use crate::path_error::os_error_text;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::walk::Listing;
@@ -118,7 +117,7 @@ pub enum ReadError {
     },
     /// The file cannot be read, as Python's `OSError` of the read words it,
     /// with the file.
-    #[error("{}: {}", os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     Os {
         /// The file.
         path: PathBuf,

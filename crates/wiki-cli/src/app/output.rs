@@ -262,22 +262,13 @@ impl Write for Stream {
 /// Its text is that of the `OSError` v1 reports in its place, such as
 /// `[Errno 28] No space left on device`.
 #[derive(Debug, thiserror::Error)]
-#[error("{}", oserror_text(.0))]
+#[error("{}", codec::os_error_text(.0))]
 pub(crate) struct WriteError(io::Error);
 
 impl WriteError {
     /// Returns whether the reader closed the pipe, which is not a failure.
     pub(crate) fn is_closed_pipe(&self) -> bool {
         self.0.kind() == io::ErrorKind::BrokenPipe
-    }
-}
-
-/// Returns the text Python gives an `OSError` of `error`'s number, or the
-/// error's own text where it has none.
-fn oserror_text(error: &io::Error) -> String {
-    match error.raw_os_error() {
-        Some(errno) => format!("[Errno {errno}] {}", codec::strerror(errno)),
-        None => error.to_string(),
     }
 }
 

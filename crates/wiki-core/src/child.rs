@@ -26,11 +26,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+use wiki_pytext::codec;
 use wiki_pytext::codec::OSError;
 
 use crate::context::Context;
 use crate::context::Interrupted;
-use crate::path_error::os_error_text;
 
 /// The longest the run waits on a child between two checks of its
 /// interrupt.
@@ -73,7 +73,7 @@ pub enum RunChildError {
         error: io::Error,
     },
     /// A pipe to or from the child, or the wait for it, failed.
-    #[error("{}", os_error_text(.0))]
+    #[error("{}", codec::os_error_text(.0))]
     Io(io::Error),
     /// The run was asked to stop while the child ran. The child is stopped
     /// and reaped.

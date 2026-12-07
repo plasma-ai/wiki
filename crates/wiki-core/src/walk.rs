@@ -44,7 +44,6 @@ use crate::git;
 use crate::git::Git;
 use crate::git::IgnoreProbe;
 use crate::notice::Notice;
-use crate::path_error::os_error_text;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
@@ -154,7 +153,7 @@ pub enum WalkError {
     },
     /// A folder the walk reaches cannot be listed, as Python's `OSError` of
     /// the listing words it, with the folder.
-    #[error("{}: {}", os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     ListFolder {
         /// The folder.
         path: PathBuf,
