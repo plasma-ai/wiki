@@ -5,7 +5,8 @@
 # way. The counts are CI's runner's, copied from what the job prints, or
 # written by `python -m parity syscalls --write` on the runner's platform,
 # which keeps this comment; a new git on the runner moves them, and is
-# recorded again, not fixed.
+# recorded again, not fixed. These are of x86-64 `ubuntu-latest` (Ubuntu
+# 26.04), git 2.56.1 and strace 6.19.
 
 # the scale fixture the commands run on
 files = 2000
@@ -14,9 +15,9 @@ seed = 0
 allowance = 0.05
 
 [commands.lint]
-calls = 35781
+calls = 37189
 children = 3
 
 [commands."update --check"]
-calls = 33427
+calls = 34842
 children = 3
