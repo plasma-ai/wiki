@@ -12,6 +12,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity interpreters --corpora FILE --work DIR --out DIR
        python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] --work DIR --out DIR
        python -m parity gate {full,daily} [--engine NAME] [--sides FILE] --corpora FILE --cache DIR --work DIR --out DIR
+       python -m parity daily {--corpora FILE | --rerun FILE --commit COMMIT} [--engine NAME] --repo DIR --cache DIR --work DIR --out FILE
        python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
        python -m parity mdformat [--engine NAME] [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity oracle ensure [--side NAME]
@@ -136,6 +137,24 @@ processor seconds of its commands and how many processors that comes to, and
 exits 0 when every step did, 1 when a step exited 1 and none ended any other
 way, and 2 otherwise. It exits 2, before a step runs, when the engine is the
 Rust side and a path its build reads differs from the commit.
+
+``daily`` is the daily gate job. In the repository ``--repo`` it fetches the
+branch and takes its newest commit on which every workflow of CI passed; it
+only reads there, but for the fetch and the registration of its worktree. It
+checks that commit out in that worktree of its own below the work root, builds
+the binary and the harness's venv there, and builds the oracle. It clones each
+corpus checkout into a folder of the day below the work root, which it keeps,
+and runs ``gate daily`` with the Rust side on the clones, with the harness of
+that commit. ``--rerun`` and ``--commit`` run a stored day again on the build
+of another commit, from its clones, at its instant and with its seeds. Each
+step and the gate's layers go in the result file ``--out``, with a status:
+``passed`` exits 0, ``differences`` 1, ``error`` 2, and ``skipped``, when no
+commit passed or another gate holds the gate's work folder, 0; a second check
+in a row that finds that folder held ends in ``error``. It exits 2, before a
+step runs, on a work root that is no private folder, on a work root, a cache
+or a result file that lies in a checkout, on a result file or a day that
+exists, on a stored day of another work root or whose corpora are not its
+clones, and while another daily job runs.
 
 ``contracts`` holds a built wheel and sdist to what the package keeps for
 whoever installs it: the distribution name, the bare version, a ``wiki``
@@ -276,6 +295,7 @@ from . import (
     config,
     container,
     contracts,
+    daily,
     dispatch,
     fixtures,
     formatmap,
@@ -365,6 +385,8 @@ _REPOSITORIES = 'repositories'
 _AT = 'at'
 # the command that runs a gate, and its result file
 _GATE = 'gate'
+# the command that runs the daily gate job
+_DAILY = 'daily'
 # the command that holds the format map to v1
 _FORMATMAP = 'formatmap'
 # the command that holds the narration table to v1
@@ -767,6 +789,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # fixed instant option
     now_help = f'RFC 3339 instant every side runs at (default: {_NOW}).'
     command.add_argument('--now', type=_instant, help=now_help)
+    summary = 'Run the daily gate job, or a stored day again on another build.'
+    command = commands.add_parser(_DAILY, help=summary, description=summary)
+    # repository option
+    repo_help = (
+        'Repository the job fetches, reads CI in and registers its worktree in;'
+        ' no build or gate runs in it.'
+    )
+    command.add_argument('--repo', type=pathlib.Path, required=True, help=repo_help)
+    # corpora file option
+    corpora_help = 'TOML file with one table per corpus, whose checkouts a day clones.'
+    command.add_argument('--corpora', type=pathlib.Path, help=corpora_help)
+    # stored day option
+    rerun_help = 'Result file of a stored day to run again from its clones.'
+    command.add_argument('--rerun', type=pathlib.Path, help=rerun_help)
+    # commit option
+    commit_help = 'Commit whose build runs the stored day again.'
+    command.add_argument('--commit', help=commit_help)
+    # engine name option
+    engine_help = 'Name of the side compared against v1: the Rust side (default).'
+    command.add_argument(
+        '--engine',
+        choices=(binary.NAME,),
+        default=binary.NAME,
+        help=engine_help,
+    )
+    # cache folder option
+    cache_help = 'Folder that keeps what v1 did on each merge.'
+    command.add_argument('--cache', type=pathlib.Path, required=True, help=cache_help)
+    # jobs option
+    jobs_help = (
+        'How many steps of a layer run at once, and how many trees or merges'
+        " a step runs at once (default: every step, and each command's own)."
+    )
+    command.add_argument('--jobs', type=int, help=jobs_help)
+    # work root option
+    work_help = (
+        "Private folder that holds the job's worktree, each day's clones and"
+        " results, and the gate's work folder."
+    )
+    command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
+    # result file option
+    out_help = 'Result file of the day; its name without the suffix names the day.'
+    command.add_argument('--out', type=pathlib.Path, required=True, help=out_help)
     summary = 'Build the oracle checkout, or hold oracle.toml level with v1.'
     command = commands.add_parser('oracle', help=summary, description=summary)
     actions = command.add_subparsers(dest='action', required=True)
@@ -1011,6 +1076,8 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         return _merges(parser, options)
     if options.command == _GATE:
         return _gate(parser, options)
+    if options.command == _DAILY:
+        return _daily(parser, options)
     if options.command == _FORMATMAP:
         return _formatmap(parser)
     if options.command == _NARRATION:
@@ -2343,6 +2410,56 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     if code == 0:
         shutil.rmtree(work, ignore_errors=True)
     return code
+
+
+def _daily(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
+    """Run one day of the daily gate job and return the exit code."""
+    # a fresh day clones the corpora; a stored day runs on the clones it kept
+    if (options.rerun is None) != (options.commit is None):
+        parser.error('--rerun names a stored day and --commit its build: give both.')
+    if (options.rerun is None) == (options.corpora is None):
+        parser.error('daily takes --corpora, or --rerun and --commit in its place.')
+    if (options.jobs is not None) and (options.jobs < 1):
+        parser.error(f'--jobs must be at least 1, got {options.jobs}.')
+    # NOTE: the cache keys an entry on the instant its merge ran at, so every
+    #   day runs at the instant of the gates that fill it, or it finds none
+    try:
+        document = daily.run(
+            repo=options.repo,
+            cache=options.cache,
+            work=options.work,
+            out=options.out,
+            engine=options.engine,
+            now=_NOW,
+            corpora=options.corpora,
+            rerun=options.rerun,
+            commit=options.commit,
+            jobs=options.jobs,
+        )
+    except ValueError as e:
+        parser.error(f'{e}')
+    # print the day, and the disk the stored days hold
+    status = document['status']
+    commit = (document['commit'] or 'no commit')[:12]
+    reason = document['reason']
+    because = f': {reason}' if reason else ''
+    print(f'{_DAILY}: {status} on {commit}{because}')
+    count = document['differences']
+    print(f'{_DAILY}: {count} differences; result {options.out}')
+    # a figure du could not take is None; a fall in free space is an estimate,
+    # and may be negative when another process freed disk meanwhile
+    disk = document['disk']
+    mebibytes = {name: size / 2**20 for name, size in disk.items() if size is not None}
+    if 'clones' in mebibytes:
+        shown, taken = mebibytes['clones'], mebibytes['taken']
+        print(
+            f'{_DAILY}: the clones show {shown:,.0f} MiB; the free space of the'
+            f' volume changed by {-taken:+z,.0f} MiB while they were made'
+        )
+    if 'days' in mebibytes:
+        days = mebibytes['days']
+        print(f'{_DAILY}: the stored days hold {days:,.0f} MiB')
+    return daily.CODES[status]
 
 
 def _formatmap(parser: argparse.ArgumentParser) -> int:
