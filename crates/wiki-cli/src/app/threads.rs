@@ -6,8 +6,13 @@ use std::num::NonZeroUsize;
 use crate::config::Config;
 
 /// The threads of the pool where `WIKI_THREADS` names no other count.
+///
+/// Reading a wiki is bound by the kernel. On the largest wiki at hand, a lone
+/// run is fastest from six threads up, and four or eight runs at once finish
+/// as many runs a second at any count from four up; four threads cost a lone
+/// run some 10% more.
 const DEFAULT_THREADS: NonZeroUsize =
-    NonZeroUsize::new(4).expect("the default count should be positive");
+    NonZeroUsize::new(8).expect("the default count should be positive");
 
 /// The most threads `WIKI_THREADS` may name.
 ///
@@ -99,7 +104,7 @@ mod tests {
         let cases = [
             Case {
                 value: None,
-                expected: Some(4),
+                expected: Some(8),
             },
             Case {
                 value: Some("1"),

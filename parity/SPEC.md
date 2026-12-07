@@ -72,6 +72,9 @@ python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR -
 # write a converged wiki of a given size, for timing an engine
 python -m parity scale --files N [--seed N] --work DIR
 
+# count the system calls of the Rust side against their record
+python -m parity syscalls [--write] --work DIR
+
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
 
@@ -330,14 +333,17 @@ a build of this checkout made (Contracts, below). It exits 0 when every check
 holds, and 1 otherwise. It exits 2 with a message, before it installs anything:
 on a wheel or an sdist that is no file, on a check named twice, on a work folder
 that exists or lies inside a repository, on a `PATH` that holds no uv or no git,
-and on a system folder that holds a `cargo`. `--check NAME` (repeatable) picks
-checks; the default is every check. It makes `<work>/contracts`, which must not
-exist beforehand, and removes it when the run passed. It writes
-`<out>/contracts.json`: the host with its git and its uv, the paths that differ
-from the commit among those a build reads (`dirty`), the two files, the version,
-the commit, the interpreter, v1's commit and version, and each check with its
-findings and its seconds. What each command of an installer printed is saved
-under `<out>/contracts/<check>/`.
+on a system folder that holds a `cargo`, and on a list of ported commands that
+cannot be read. `--check NAME` (repeatable) picks checks; the default is every
+check. It makes `<work>/contracts`, which must not exist beforehand, and removes
+it when the run passed. It writes `<out>/contracts.json`: the host with its git
+and its uv, the paths that differ from the commit among those a build reads
+(`dirty`), the two files, the version, the commit, the interpreter, v1's commit
+and version, and each check with its findings, what it waits on and its seconds.
+What each command of an installer printed is saved under
+`<out>/contracts/<check>/`. A check of the command line that waits is printed
+with what it waits on, a line then names every check that waits, and a check
+that waits is no finding.
 
 The sections below are the rules of the harness, one part each: the oracle,
 sides, snapshots, comparison, caches, the matrix, the partial engine, the
@@ -919,9 +925,10 @@ A scale fixture is a converged wiki of tens or hundreds of thousands of managed
 files, which times an engine at sizes no corpus reaches.
 `python -m parity scale --files N --seed S --work DIR` writes one as the
 checkout `DIR/scale-N-S`, whose wiki root is `wiki`; the generator is
-`parity/scale.py`. No run compares on a scale fixture, and CI never writes one:
-it is for timing the Rust engine on the dev machine, under the work root, where
-a fixture is written once and kept.
+`parity/scale.py`. No run compares on a scale fixture. It is for timing the Rust
+engine on the dev machine, under the work root, where a fixture is written once
+and kept; the one fixture CI writes is the small one of the system-call count
+(System-Call Count).
 
 - **Converged.** The wiki is as the Python engine leaves one: every folder has
   its index, every index the row of each folder and page in it, sorted by label,
@@ -938,6 +945,49 @@ a fixture is written once and kept.
 - **Same from one seed.** The same `N` and seed give the same bytes, the same
   modification time at every path and the same commit on every host, as a
   fixture family does (Fixture Families), and another seed another tree.
+
+## System-Call Count
+
+A time needs a quiet machine, and a stage that lost its threads or a subprocess
+run for each file can hide in a time's spread. A count of system calls needs
+neither: an extra stat, open or child for each managed file is one call more a
+file on any host. `python -m parity syscalls --work DIR` runs the Rust side's
+`lint` and `update --check` on a scale fixture under `strace -c -f` and holds
+each count to the record in `parity/syscalls.toml`; the module is
+`parity/syscalls.py`. CI's `syscalls` job runs it on Linux, the one platform
+with strace.
+
+- **Fixture.** The scale fixture the record names by size and seed (Scale
+  Fixtures), written below the work folder: the same bytes and the same commit
+  on every host. Both commands exit 0 there, as on any converged wiki.
+- **Run.** The binary of a release build of the checkout (Sides), in the
+  environment every side runs in (a scratch home, git's folder first on `PATH`,
+  no system git config) with the clock its own, at the default thread count.
+  strace and git are found on the harness's `PATH`. `strace -f` follows the
+  threads and the git children, so a count holds the calls of git too.
+- **Count.** The calls of every row of strace's table, but for the calls whose
+  number turns on timing rather than on the work (`UNSTEADY`): a thread's wait
+  and yield (`futex`, `sched_yield`), the polls of a child and the pauses
+  between them (`wait4`, `waitid`, `nanosleep`, `clock_nanosleep`), and the
+  memory the allocator maps (`mmap`, `munmap`, `mprotect`, `madvise`, `mremap`,
+  `brk`). The children are the `execve` calls that succeed, less the run's own:
+  a failed one is a folder of `PATH` searched in vain.
+- **Judge.** A command fails when its calls lie more than the record's allowance
+  a file above or below the record, when it starts a child more or fewer than
+  the record, or when the record holds no count of it. The allowance is 0.05
+  calls a file: a call more for each file fails, and so does one for each
+  folder, about one in nine files of the fixture. A count below the record fails
+  too, with a line that says to record it again, since a record above the count
+  leaves the next rise that much room. `--write` records what it counted. Exit 0
+  when every count holds, 1 when one moves or has no record, 2 when the side is
+  not built, a command does not exit 0, or strace or git is not on `PATH`.
+- **Record.** The counts are those of CI's runner (x86-64, `ubuntu-latest`),
+  copied from what the job prints; the job prints its git's and strace's
+  versions first. A count holds git's calls, so a new git on the runner's image
+  can move one either way: that is a new record, not a defect. The allowance is
+  set from the spread of several runs of the job on the runner, and stays below
+  a call a folder: a call whose number moves from run to run joins `UNSTEADY`
+  instead of widening the allowance.
 
 ## Perturbation
 
@@ -2674,6 +2724,25 @@ files must be.
   build of v1's wheel, ends the run with an error when it fails. What each
   command of an installer printed is written to `<work>/contracts/logs/` as the
   command ends, so a run that ends in an error leaves it there.
+- **Command line.** The command line is a contract too: exit codes, the document
+  `lint --json` prints, two phrases of stderr, flags and variables. A check of
+  the command line holds two `wiki`s to one of them: the `wiki` of a venv that
+  holds the wheel, and the `wiki` of a venv that holds v1's wheel. The checks of
+  the command line share one build of v1's wheel, made as the `upgrade` check
+  makes its own, below `<work>/contracts/shared`, and each such check installs
+  it under the constraints file of the `oracle` side. Each `wiki` runs on wikis
+  the check writes below its own folder, outside every repository: a small
+  converged wiki of a root index, a page, and a folder with its index and a
+  page, with what the contract needs over it. A contract v1 does not keep is a
+  finding as much as one the wheel does not keep, under the side that breaks it,
+  for the contract is v1's.
+- **Waiting.** A check of the command line names the command lines it runs.
+  While the list of ported commands (CLI Suite, Ported Commands) does not take
+  each of them, by the dispatcher's rule, the check waits: it runs nothing and
+  finds nothing. So a check of `update --check` runs whether the list ports the
+  flag or the whole command. Five checks run commands the list does not take yet
+  and are not built: once the list takes all their commands, each is a finding
+  until it is.
 
 | Check     | Holds                                                                                                                                                                                                                                                                                                                                                                                           |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2692,6 +2761,25 @@ files must be.
 | `sdist`   | An install of the sdist builds a working `wiki` whose build id is empty: the build runs outside every checkout.                                                                                                                                                                                                                                                                                 |
 | `upgrade` | Once with uv and once with the venv's own pip: v1's wheel is installed, then the wheel over it, then v1's wheel over that. After the first and the third install `wiki --version` prints v1's version and exits 0, and after the second the `wiki` is a working one. v1's wheel is built from the oracle commit as git holds it, and installed under the constraints file of the `oracle` side. |
 | `lock`    | A project names `plasma-wiki` as its one dependency, from the repository of the checkout at the commit. `uv lock` records that commit as the source, `uv sync --locked` builds it, and the `wiki` of the project's venv is a working one with the commit as its build id, run from that venv and through a symbolic link in another folder.                                                     |
+
+The checks of the command line, each of which holds the `wiki` of the wheel and
+the `wiki` of v1's wheel to its contract:
+
+| Check           | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lint-exit`     | `lint` exits 0 on a clean wiki and 1 on a wiki with an issue, a page that no index lists. A command error, a name that names no folder of the wiki, exits 2 and prints one line on stderr: `Error: ` and its message.                                                                                                                                                                                                                          |
+| `update-exit`   | `update --check` exits 0 on a wiki with nothing pending and 1 on a wiki with a change pending. A command error exits 2 and prints one line on stderr: `Error: ` and its message.                                                                                                                                                                                                                                                               |
+| `lint-json`     | `lint --json` prints one JSON document on stdout, an object of `issues`, `notes` and `summary`. Each entry of `issues` holds the severity `issue` and each of `notes` the severity `note`, and every entry holds a `kind` and a `text`. `summary` holds the count of each list. A link to a page the wiki does not hold has the kind `link_stale`: by default a note, and `lint --json` exits 0; under `lint.strict` an issue, and it exits 1. |
+| `excluded`      | `lint NAME`, with a name inside an excluded folder, exits 2 and prints one line on stderr that opens with `Error: Path is inside an excluded directory: ` and the name as Python's `repr` gives it. For a dot folder the line ends there; for a folder a pattern of the settings excludes, a space and what excludes it follow.                                                                                                                |
+| `encloses`      | `lint`, run in the folder that holds a wiki's root, where an index lies and no settings file, exits 2 and prints one line on stderr: `Error: Path encloses the wiki at: <root>; run the command from that declared root.`, where `<root>` is the resolved path of the wiki's root.                                                                                                                                                             |
+| `path`          | `lint` run at the root `DIR` of a wiki with a note exits 0, and `lint --path DIR` and `lint --path=DIR`, run from a folder outside the wiki that does not hold its root, print and exit as it does.                                                                                                                                                                                                                                            |
+| `subtree`       | The name of a folder of the wiki scopes `lint` and `update --check` to that folder: on a wiki whose root holds a pending page, each exits 1, and given the name of a folder with nothing pending, 0.                                                                                                                                                                                                                                           |
+| `config-dir`    | In a folder below one that holds `.wiki/settings.json`, `lint` takes that folder for the wiki's root. With `WIKI_CONFIG_DIR` naming that folder's `.wiki`, where the settings file of the trust store then lies, `lint` finds no wiki: it prints and exits as in a folder no wiki encloses.                                                                                                                                                    |
+| `init-settings` | `init NAME --quiet --settings JSON`. It waits on `init`, and is not built.                                                                                                                                                                                                                                                                                                                                                                     |
+| `config-path`   | `config --path DIR`. It waits on `config`, and is not built.                                                                                                                                                                                                                                                                                                                                                                                   |
+| `offline`       | `OFFLINE_MODE`, which `init` and `config` read. It waits on both, and is not built.                                                                                                                                                                                                                                                                                                                                                            |
+| `driver`        | The merge driver `init` and `config` register in git's config, as one line. It waits on both, and is not built.                                                                                                                                                                                                                                                                                                                                |
+| `attributes`    | The lines `init` and `config` write in `.gitattributes`. It waits on both, and is not built.                                                                                                                                                                                                                                                                                                                                                   |
 
 ## Format Map
 

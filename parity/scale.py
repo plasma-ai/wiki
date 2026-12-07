@@ -4,8 +4,8 @@ A scale fixture is a converged wiki of tens or hundreds of thousands of
 managed files, written from a seed with invented text, as the Python engine
 leaves one: every folder has its index, every index the row of each folder
 and page below it, and every page its name, desc and stamps. It times the
-Rust engine at sizes no corpus reaches, so no comparison runs on it and CI
-never writes one.
+Rust engine at sizes no corpus reaches, so no comparison runs on it; the one
+CI writes is the small fixture of the system-call count (``syscalls``).
 
 The seed fixes the tree: the same seed and size give the same bytes, the same
 modification times and the same commit on every host. A tree holds a folder

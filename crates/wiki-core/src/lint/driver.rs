@@ -529,7 +529,7 @@ fn walk(
     let Run {
         result,
         notices: walked,
-    } = listing.walk(scope, context);
+    } = context.time(|| Stage::Walk, || listing.walk(scope, context));
     notices.extend(walked);
     Ok(result?)
 }

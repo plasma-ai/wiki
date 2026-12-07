@@ -171,8 +171,13 @@ uv run --no-sync python -m parity gate full --corpora <file> --cache <dir> --wor
 # run a command in the Linux container, on a clone of HEAD (needs Docker)
 uv run --no-sync python -m parity container -- <command>
 
-# write a converged wiki of a given size, for timing the engine (never in CI)
+# write a converged wiki of a given size, for timing the engine
 uv run --no-sync python -m parity scale --files <n> [--seed <n>] --work <dir>
+
+# count the binary's system calls and children against parity/syscalls.toml
+# (Linux, needs strace; --write records them)
+cargo build --release --locked
+uv run --no-sync python -m parity syscalls [--write] --work <dir>
 
 # check what a wheel and an sdist built at HEAD keep for whoever installs them
 uvx maturin@1.16.0 sdist --out <dist>
@@ -538,10 +543,10 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `parity-replay`,
-`parity-fixtures`, `perturbation`, `suite`, `miri`, `nightly`, `replay`,
-`differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and the build-id
-step of the `wheels` job in `build.yaml`; one block of entries after the
-template's in `clippy.toml`; its hooks and the top-level `exclude` in
+`parity-fixtures`, `perturbation`, `syscalls`, `suite`, `miri`, `nightly`,
+`replay`, `differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and
+the build-id step of the `wheels` job in `build.yaml`; one block of entries
+after the template's in `clippy.toml`; its hooks and the top-level `exclude` in
 `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `needs` line of the `publish` job in `build.yaml`, which names
@@ -905,8 +910,8 @@ full-text table, so a binary whose C code does not work leaves none.
   user's own home is read as Python reads it, `HOME` or, where it is not set,
   the user database through `std::env::home_dir`; no other user is looked up, so
   a path that opens with another user's `~name` fails with the words of
-  `pathlib`'s own failure to find a home (registry entry D12, proposed). Each
-  walk below a folder checks the run's `Context` before it lists a folder.
+  `pathlib`'s own failure to find a home (registry entry D12). Each walk below a
+  folder checks the run's `Context` before it lists a folder.
 - **Every child process runs through `wiki_core::child`.** `child::run` is the
   one function that starts a process, and `clippy.toml` disallows
   `std::process::Command::new` everywhere else; a test helper that runs a
@@ -1350,7 +1355,7 @@ full-text table, so a binary whose C code does not work leaves none.
   reads, and the caller emits them in v1's order. `wiki-core` builds no pool:
   the binary builds rayon's global pool once, as a command starts
   (`app::threads`), of the size `WIKI_THREADS` names, a positive integer up to
-  256 in ASCII digits, or 4 by default; any other value is the command's error:
+  256 in ASCII digits, or 8 by default; any other value is the command's error:
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
@@ -1986,13 +1991,34 @@ a stand-in in the sdist's place. No test builds the sdist or runs `pipx`,
 `upgrade` or `lock`, which fetch pipx, v1's packages and a Rust toolchain: only
 the job's real runs hold those.
 
+The checks of the command line in `CHECKS`, from `lint-exit` on, hold the `wiki`
+of the wheel and the `wiki` of v1's wheel to the exit codes, `lint --json`, the
+two stderr phrases, `--path`, a folder's name and `WIKI_CONFIG_DIR`, each on a
+small wiki it writes. A check waits while `parity/ported.toml` leaves a command
+it runs to v1, and prints as waiting. The five that wait on `init` and `config`
+are not built: once its commands are ported, each is a finding until it is.
+Their tests run them on stand-ins of both wheels that run v1's command line, one
+of them doctored in one contract.
+
 `python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
 Fixtures in the spec): a converged wiki of a given count of managed files, drawn
 from a seed with invented text and committed, for timing the Rust engine at
-sizes no corpus reaches. No comparison runs on one, and CI never writes one; a
-timing run writes each size once under the work root and keeps it. The probe's
-`floor`, the walk and the reads of every file a search reads, is the bare cost
-the engine's own work on such a tree is measured against.
+sizes no corpus reaches. No comparison runs on one. A timing run writes each
+size once under the work root and keeps it; the one fixture CI writes is the
+small one of the system-call count. The probe's `floor`, the walk and the reads
+of every file a search reads, is the bare cost the engine's own work on such a
+tree is measured against.
+
+`python -m parity syscalls` counts the system calls and child processes of the
+binary's `lint` and `update --check` on a 2,000-file scale fixture under
+`strace -c -f` (`parity/syscalls.py`, and System-Call Count in the spec), but
+for the calls whose number turns on timing, and holds each count to its record
+in `parity/syscalls.toml`, either way, within an allowance a file. A count needs
+no quiet machine: a stat, open or child added for each file or folder shows on
+any host. It runs on Linux alone, where strace is, so the `syscalls` job of
+`tests.yaml` runs it; `--write` records what it counted, on the runner's
+platform, and the job prints each count for a record copied by hand. A command
+counted for the first time needs its record, or the count fails.
 
 `python -m parity container` runs one command in the Linux container
 (`parity/container.py`, `parity/Dockerfile`): the Ubuntu release of the CI

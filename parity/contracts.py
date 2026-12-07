@@ -7,6 +7,12 @@ puts beside the interpreter. No run of two engines on one tree shows any of
 that. Each check here installs the wheel, the sdist or a commit pin the way
 an installer does, on a scratch host that holds no Rust, and holds the
 ``wiki`` it gets to the checkout the files are built from.
+
+The command line is a contract too: exit codes, the shape of
+``lint --json``, two phrases of stderr, flags and variables. A check of
+the command line holds the ``wiki`` of the wheel and the ``wiki`` of v1's
+wheel to one of them, each on a small wiki the check writes, and waits
+while the list of ported commands leaves a command it runs to v1.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ import dataclasses
 import email
 import email.message
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -23,12 +30,12 @@ import tarfile
 import time
 import tomllib
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
 from packaging.version import InvalidVersion, Version
 
-from . import binary, oracle, side
+from . import binary, oracle, ported, side
 from .side import Side
 
 __all__ = []
@@ -52,6 +59,19 @@ CHECKS = (
     'sdist',
     'upgrade',
     'lock',
+    'lint-exit',
+    'update-exit',
+    'lint-json',
+    'excluded',
+    'encloses',
+    'path',
+    'subtree',
+    'config-dir',
+    'init-settings',
+    'config-path',
+    'offline',
+    'driver',
+    'attributes',
 )
 
 # the v1 side whose interpreter every venv takes, and whose pins v1 is
@@ -114,6 +134,83 @@ _LOGS = 'logs'
 _TIMEOUT = 3_600
 # how many lines of an installer's output a finding quotes
 _TAIL = 20
+# the command lines each check of the command line runs, as the ported list
+# reads a call: a check waits while the list leaves one of them to v1
+_COMMANDS = {
+    'lint-exit': (('lint',),),
+    'update-exit': (('update', '--check'),),
+    'lint-json': (('lint', '--json'),),
+    'excluded': (('lint',),),
+    'encloses': (('lint',),),
+    'path': (('lint', '--path'),),
+    'subtree': (('lint',), ('update', '--check')),
+    'config-dir': (('lint',),),
+    'init-settings': (('init', '--quiet', '--settings'),),
+    'config-path': (('config', '--path'),),
+    'offline': (('init',), ('config',)),
+    'driver': (('init',), ('config',)),
+    'attributes': (('init',), ('config',)),
+}
+# the folder below the work folder of what the checks share: v1's wheel
+_SHARED = 'shared'
+# the two sides each check of the command line holds to its contract
+_WHEEL = 'wheel'
+_V1 = 'v1'
+# the small converged wiki a check of the command line writes, by the path of
+# each file below its root, whose folder is named as its index names it
+_ROOT = 'wiki'
+_FIXTURE = {
+    '.wiki/settings.json': '{}\n',
+    '_index.md': (
+        '---\nname: wiki\ndesc: A small wiki.\ncreated: 2026-01-02T03:04:05Z\n'
+        'updated: 2026-01-02T03:04:05Z\n---\n\n# wiki\n\n'
+        '[[alpha|alpha]]: The first page.\n\n'
+        '[[guides/_index|guides/]]: The guides.\n\n***\n\nThe pages.\n'
+    ),
+    'alpha.md': (
+        '---\nname: alpha\ndesc: The first page.\ncreated: 2026-01-02T03:04:05Z\n'
+        'updated: 2026-01-02T03:04:05Z\n---\n\n# alpha\n\nSee [[guides/setup]].\n'
+    ),
+    'guides/_index.md': (
+        '---\nname: guides\ndesc: The guides.\ncreated: 2026-01-02T03:04:05Z\n'
+        'updated: 2026-01-02T03:04:05Z\n---\n\n# guides\n\n[[_index|..]]\n\n'
+        '[[guides/setup|setup]]: Setting up.\n\n***\n\nHow to.\n'
+    ),
+    'guides/setup.md': (
+        '---\nname: guides/setup\ndesc: Setting up.\n'
+        'created: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n'
+        '# guides/setup\n\nRun it.\n'
+    ),
+}
+# a page of the root that no index lists and that has no stamps: a change
+# that is pending, and an issue
+_PENDING = {'gamma.md': '---\ndesc: The third page.\n---\n\n# gamma\n\nText.\n'}
+# the first page with a link to a page the wiki does not hold: a stale link
+_STALE = {'alpha.md': _FIXTURE['alpha.md'].replace(']].', ']] and [[missing]].')}
+# the settings that make the stale link an issue
+_STRICT = {'.wiki/settings.json': '{\n  "lint": {\n    "strict": true\n  }\n}\n'}
+# a dot folder, which every wiki excludes, and a folder the settings exclude
+# by a pattern, each with a page
+_EXCLUDED = {
+    '.wiki/settings.json': '{\n  "exclude": {\n    "patterns": ["drafts"]\n  }\n}\n',
+    '.drafts/note.md': 'A note.\n',
+    'drafts/note.md': 'A note.\n',
+}
+# an index that declares no root, in the folder that holds the wiki's root
+_OUTER = '---\ndesc: The folder above.\n---\n\n# above\n\n***\n'
+# a folder below the wiki, and a name that names no folder of it
+_SUBTREE = 'guides'
+_ABSENT = 'absent'
+# the variable that names the user's config home, and the settings file of
+# the trust store that lives there
+_CONFIG_DIR = 'WIKI_CONFIG_DIR'
+_STORE = '{\n  "trusted": {}\n}\n'
+# the phrases of stderr, around the path each names
+_ERROR = 'Error: '
+_EXCLUDED_PHRASE = 'Path is inside an excluded directory: '
+_ENCLOSES_PHRASE = (
+    'Path encloses the wiki at: {path}; run the command from that declared root.'
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -238,6 +335,9 @@ def run(
     environment is inherited, uv reads no settings file, and the host holds
     no ``cargo``: a build there is the build of a host with no Rust.
 
+    A check of the command line whose command lines the list of ported
+    commands does not all take waits: it runs nothing and finds nothing.
+
     Args:
         package: The built files, from :func:`load`.
         work: New folder for the scratch host, the venvs and the projects.
@@ -249,12 +349,14 @@ def run(
     Raises:
         ValueError: If :func:`validate` refuses ``work``, if the wheel or
             the sdist is no file, if the caller's ``PATH`` holds no uv or
-            no git, or if a system folder holds a ``cargo``.
+            no git, if a system folder holds a ``cargo``, or if
+            :func:`parity.ported.load` refuses the list of ported commands.
         RuntimeError: If a step that is no part of a check fails: a venv
             that cannot be made, or v1's wheel that cannot be built.
 
     """
     validate(work)
+    entries = ported.load()
     for path in (package.wheel, package.sdist):
         if not path.is_file():
             raise ValueError(f'{path} is no file.')
@@ -309,6 +411,14 @@ def run(
         'sdist': _check_sdist,
         'upgrade': _check_upgrade,
         'lock': _check_lock,
+        'lint-exit': _check_lint_exit,
+        'update-exit': _check_update_exit,
+        'lint-json': _check_lint_json,
+        'excluded': _check_excluded,
+        'encloses': _check_encloses,
+        'path': _check_path,
+        'subtree': _check_subtree,
+        'config-dir': _check_config_dir,
     }
     findings = []
     rows = []
@@ -322,13 +432,22 @@ def run(
             check=name,
         )
         started = time.monotonic()
-        try:
-            problems = table[name](host)
-        except _Failed as e:
-            problems = [f'{e}']
+        # a check waits on each command line of its own that v1 still takes
+        lines = _COMMANDS.get(name, ())
+        waits = [' '.join(line) for line in lines if not ported.takes(entries, line)]
+        if waits:
+            problems = []
+        elif name not in table:
+            problems = ['every command it runs is ported, and the check is not built']
+        else:
+            try:
+                problems = table[name](host)
+            except _Failed as e:
+                problems = [f'{e}']
         row = {
             'name': name,
             'findings': problems,
+            'waits': waits,
             'seconds': round(time.monotonic() - started, 1),
         }
         rows.append(row)
@@ -634,6 +753,214 @@ def _check_lock(host: _Host) -> list[str]:
     return problems + [f'through a link: {problem}' for problem in linked]
 
 
+def _check_lint_exit(host: _Host) -> list[str]:
+    """Check the exit codes of ``lint``: 0 clean, 1 with an issue, 2 on an error."""
+    return _both(host, _lint_exit)
+
+
+def _check_update_exit(host: _Host) -> list[str]:
+    """Check the exit codes of ``update --check``: 0, 1 with a change pending, 2."""
+    return _both(host, _update_exit)
+
+
+def _check_lint_json(host: _Host) -> list[str]:
+    """Check the document ``lint --json`` prints, and a stale link in it."""
+    return _both(host, _lint_json)
+
+
+def _check_excluded(host: _Host) -> list[str]:
+    """Check the error of a name inside an excluded folder, around the name."""
+    return _both(host, _excluded)
+
+
+def _check_encloses(host: _Host) -> list[str]:
+    """Check the error of a folder that encloses a wiki, around the wiki's root."""
+    return _both(host, _encloses)
+
+
+def _check_path(host: _Host) -> list[str]:
+    """Check that ``--path DIR`` and ``--path=DIR`` both name the wiki's root."""
+    return _both(host, _path)
+
+
+def _check_subtree(host: _Host) -> list[str]:
+    """Check that the name of a folder of the wiki scopes a command to it."""
+    return _both(host, _subtree)
+
+
+def _check_config_dir(host: _Host) -> list[str]:
+    """Check that the folder whose ``.wiki`` the config home is declares no root."""
+    return _both(host, _config_dir)
+
+
+def _lint_exit(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each way ``lint`` exits otherwise than by its contract."""
+    root = _fixture(folder)
+    problems = _exits(wiki, ['lint'], root, env, 0, 'on a clean wiki')
+    _write(root, _PENDING)
+    problems += _exits(wiki, ['lint'], root, env, 1, 'on a wiki with an issue')
+    return problems + _error(wiki, ['lint', _ABSENT], root, env)
+
+
+def _update_exit(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each way ``update --check`` exits otherwise than by its contract."""
+    root = _fixture(folder)
+    args = ['update', '--check']
+    problems = _exits(wiki, args, root, env, 0, 'on a wiki with nothing pending')
+    _write(root, _PENDING)
+    problems += _exits(wiki, args, root, env, 1, 'on a wiki with a change pending')
+    return problems + _error(wiki, [*args, _ABSENT], root, env)
+
+
+def _lint_json(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each way ``lint --json`` breaks its contract.
+
+    A stale link is a note, which leaves the exit code 0, and under
+    ``lint.strict`` an issue, which makes it 1: the kind is the same.
+    """
+    root = _fixture(folder, _STALE)
+    problems = []
+    for held, where, code in (({}, 'notes', 0), (_STRICT, 'issues', 1)):
+        _write(root, held)
+        shown = side.run(wiki, ['lint', '--json'], cwd=root, env=env, notice=False)
+        label = 'under lint.strict' if held else 'by default'
+        if shown.code != code:
+            problems.append(f'{label}, lint --json exits {shown.code}, not {code}')
+        found = _document(shown.stdout, where)
+        problems += [f'{label}, {problem}' for problem in found]
+    return problems
+
+
+def _excluded(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each way the error of a name inside an excluded folder breaks it.
+
+    The name is printed as Python's ``repr`` gives it. A folder excluded by
+    a pattern of the settings adds what excludes it after the name.
+    """
+    root = _fixture(folder, _EXCLUDED)
+    problems = []
+    for name in ('.drafts', 'drafts'):
+        shown = side.run(wiki, ['lint', name], cwd=root, env=env, notice=False)
+        phrase = f'{_ERROR}{_EXCLUDED_PHRASE}{name!r}'
+        text = shown.stderr.decode('utf-8', 'replace')
+        if name.startswith('.'):
+            held = text == f'{phrase}\n'
+        else:
+            held = text.startswith(f'{phrase} ') and text.endswith('\n')
+            held = held and (text.count('\n') == 1)
+        if (shown.code != 2) or (not held):
+            problems.append(
+                f'lint {name} exits {shown.code} and prints {text!r} on stderr,'
+                f' not the line {phrase!r} and exit 2'
+            )
+    return problems
+
+
+def _encloses(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each way the error of a folder that encloses a wiki breaks its contract.
+
+    The folder holds an index that declares no root, so a command run there
+    would take the folder for the root of a wiki that holds another.
+    """
+    root = _fixture(folder)
+    _write(folder, {'_index.md': _OUTER})
+    shown = side.run(wiki, ['lint'], cwd=folder, env=env, notice=False)
+    line = f'{_ERROR}{_ENCLOSES_PHRASE.format(path=root.resolve())}\n'
+    text = shown.stderr.decode('utf-8', 'replace')
+    if (shown.code, text) == (2, line):
+        return []
+    return [
+        f'lint run in the folder above the root exits {shown.code} and prints'
+        f' {text!r} on stderr, not {line!r} and exit 2'
+    ]
+
+
+def _path(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each spelling of ``--path`` that does not name the wiki's root.
+
+    Run from a folder outside the wiki, each prints and exits as ``lint``
+    run at the root does. The folder is not the one that holds the root,
+    from which a command finds the wiki below it by its folder's name.
+    ``lint`` at the root exits 0, so a ``wiki`` that fails every command
+    alike does not pass.
+    """
+    root = _fixture(folder, _STALE)
+    outside = folder / 'outside'
+    outside.mkdir()
+    at = side.run(wiki, ['lint'], cwd=root, env=env, notice=False)
+    problems = []
+    if at.code != 0:
+        problems.append(f'lint run at the root exits {at.code}, not 0')
+    for args in (['lint', '--path', f'{root}'], ['lint', f'--path={root}']):
+        shown = side.run(wiki, args, cwd=outside, env=env, notice=False)
+        if (shown.stdout, shown.stderr, shown.code) != (at.stdout, at.stderr, at.code):
+            command = ' '.join(args)
+            problems.append(
+                f'{command} run outside the wiki prints {shown.stdout!r} and'
+                f' {shown.stderr!r} on stderr and exits {shown.code}, where lint'
+                f' run at its root prints {at.stdout!r} and {at.stderr!r} and'
+                f' exits {at.code}'
+            )
+    return problems
+
+
+def _subtree(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each command that the name of a folder of the wiki does not scope.
+
+    The root holds a pending page and the folder holds none, so each
+    command exits 1 on the whole wiki and 0 on the folder.
+    """
+    root = _fixture(folder, _PENDING)
+    problems = []
+    for args in (['lint'], ['update', '--check']):
+        whole = side.run(wiki, args, cwd=root, env=env, notice=False)
+        scoped = side.run(wiki, [*args, _SUBTREE], cwd=root, env=env, notice=False)
+        if (whole.code, scoped.code) != (1, 0):
+            command = ' '.join(args)
+            problems.append(
+                f'{command} exits {whole.code} on a wiki whose root holds a'
+                f' pending page, and {command} {_SUBTREE} exits {scoped.code}, not'
+                f' 1 and 0'
+            )
+    return problems
+
+
+def _config_dir(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+    """Return each way ``WIKI_CONFIG_DIR`` does not exempt its folder from roots.
+
+    A folder that holds the settings file of the trust store is a wiki's
+    root to a command run below it, unless the config home is that
+    folder's ``.wiki``: then the command finds no wiki, as in a folder no
+    wiki encloses.
+    """
+    store = folder / 'store'
+    _write(store, {'.wiki/settings.json': _STORE})
+    below = store / 'project'
+    plain = folder / 'plain'
+    for made in (below, plain):
+        made.mkdir(parents=True)
+    home = store / '.wiki'
+    named = {**env, _CONFIG_DIR: f'{home}'}
+    nowhere = side.run(wiki, ['lint'], cwd=plain, env=env, notice=False)
+    unset = side.run(wiki, ['lint'], cwd=below, env=env, notice=False)
+    exempt = side.run(wiki, ['lint'], cwd=below, env=named, notice=False)
+    problems = []
+    if nowhere.code != 2:
+        problems.append(f'lint where no wiki encloses it exits {nowhere.code}, not 2')
+    if unset == nowhere:
+        problems.append(
+            f'with {_CONFIG_DIR} unset, lint finds no wiki below a folder that'
+            f' holds a settings file'
+        )
+    if exempt != nowhere:
+        problems.append(
+            f'with {_CONFIG_DIR} naming the .wiki of a folder above, lint prints'
+            f' {exempt.stderr!r} on stderr and exits {exempt.code}, not what it'
+            f' does where no wiki encloses it'
+        )
+    return problems
+
+
 def _works(host: _Host, wiki: Side, label: str) -> list[str]:
     """Return each way the ``wiki`` of the side ``wiki`` is no working one.
 
@@ -683,6 +1010,171 @@ def _bare(host: _Host, shown: side.Outcome) -> list[str]:
         f'--version prints {shown.stdout!r} and {shown.stderr!r} on stderr and'
         f' exits {shown.code}, not the bare {host.package.version!r}'
     ]
+
+
+def _both(
+    host: _Host,
+    contract: Callable[[Side, pathlib.Path, Mapping[str, str]], list[str]],
+) -> list[str]:
+    """Hold the ``wiki`` of the wheel and the ``wiki`` of v1 to ``contract``.
+
+    ``contract`` takes a side, a new folder for the wikis it writes and the
+    environment, and returns each way the side breaks it. A way v1 breaks
+    it is a finding as much as a way the wheel does: the contract is v1's.
+
+    Raises:
+        RuntimeError: If uv cannot make a venv, or v1's wheel cannot be
+            built.
+        _Failed: If an installer fails.
+
+    """
+    installed = _installed(host) / 'bin' / 'wiki'
+    wikis = {
+        _WHEEL: _wiki(host, installed, build=host.package.commit),
+        _V1: _v1(host),
+    }
+    problems = []
+    for label, wiki in wikis.items():
+        folder = host.work / host.check / 'trees' / label
+        folder.mkdir(parents=True)
+        try:
+            found = contract(wiki, folder, host.env)
+        except OSError as e:
+            found = [f'wiki does not start: {e}']
+        problems += [f'{label}: {problem}' for problem in found]
+    return problems
+
+
+def _v1(host: _Host) -> Side:
+    """Install v1's wheel into a venv of the check's own, and return its ``wiki``.
+
+    The wheel is built once in a run, below the folder of what the checks
+    share, and installed under the constraints file of the ``oracle`` side.
+
+    Raises:
+        RuntimeError: If uv cannot make the venv, or the wheel cannot be
+            built.
+        _Failed: If the installer fails.
+
+    """
+    package = host.package
+    built = sorted((host.work / _SHARED / 'v1' / 'dist').glob('*.whl'))
+    if built:
+        (wheel,) = built
+    else:
+        wheel = _v1_wheel(dataclasses.replace(host, check=_SHARED))
+    venv = _venv(host, host.work / host.check / _V1)
+    constraints = package.v1_constraints
+    _install(host, 'v1-install', venv, wheel, constraints=constraints)
+    installed = venv / 'bin' / 'wiki'
+    return Side(name=_V1, argv=(f'{installed}',))
+
+
+def _fixture(
+    folder: pathlib.Path,
+    *changes: Mapping[str, str],
+) -> pathlib.Path:
+    """Write the small wiki below ``folder``, with each of ``changes`` over it.
+
+    Returns:
+        The wiki's root.
+
+    """
+    root = folder / _ROOT
+    _write(root, _FIXTURE)
+    for change in changes:
+        _write(root, change)
+    return root
+
+
+def _write(folder: pathlib.Path, files: Mapping[str, str]) -> None:
+    """Write each of ``files`` by its path below ``folder``."""
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+
+def _exits(
+    wiki: Side,
+    args: Sequence[str],
+    cwd: pathlib.Path,
+    env: Mapping[str, str],
+    code: int,
+    where: str,
+) -> list[str]:
+    """Return how ``args`` breaks the rule that it exits ``code`` ``where``."""
+    shown = side.run(wiki, args, cwd=cwd, env=env, notice=False)
+    if shown.code == code:
+        return []
+    command = ' '.join(args)
+    return [f'{command} exits {shown.code} {where}, not {code}']
+
+
+def _error(
+    wiki: Side,
+    args: Sequence[str],
+    cwd: pathlib.Path,
+    env: Mapping[str, str],
+) -> list[str]:
+    """Return how ``args``, a command error, breaks the rule of a command error.
+
+    A command error exits 2 and prints one line on stderr, ``Error:`` and
+    its message.
+    """
+    shown = side.run(wiki, args, cwd=cwd, env=env, notice=False)
+    text = shown.stderr.decode('utf-8', 'replace')
+    held = text.startswith(_ERROR) and text.endswith('\n') and (text.count('\n') == 1)
+    if (shown.code == 2) and held:
+        return []
+    command = ' '.join(args)
+    return [
+        f'{command} exits {shown.code} and prints {text!r} on stderr, not'
+        f' one line {_ERROR!r} and its message and exit 2'
+    ]
+
+
+def _document(stdout: bytes, where: str) -> list[str]:
+    """Return each way ``stdout`` is not the document of ``lint --json``.
+
+    The document holds ``issues`` and ``notes``, each a list of entries
+    that hold a ``severity`` of its own, a ``kind`` and a ``text``, and a
+    ``summary`` that counts them. The list ``where`` holds the stale link
+    under the kind ``link_stale``.
+    """
+    try:
+        document = json.loads(stdout)
+    except ValueError:
+        return [f'stdout is no JSON document: {stdout!r}']
+    keys = {'issues', 'notes', 'summary'}
+    if (not isinstance(document, dict)) or (set(document) != keys):
+        return [
+            f'the document is {document!r}, not an object of issues, notes and summary'
+        ]
+    problems = []
+    for key, severity in (('issues', 'issue'), ('notes', 'note')):
+        entries = document[key]
+        if not isinstance(entries, list):
+            problems.append(f'{key} is {entries!r}, not a list')
+            continue
+        for entry in entries:
+            fields = entry if isinstance(entry, dict) else {}
+            named = all(isinstance(fields.get(name), str) for name in ('kind', 'text'))
+            if (fields.get('severity') != severity) or (not named):
+                problems.append(
+                    f'{key} holds {entry!r}, not an entry with the severity'
+                    f' {severity!r}, a kind and a text'
+                )
+    if problems:
+        return problems
+    counts = {key: len(document[key]) for key in ('issues', 'notes')}
+    summary = document['summary']
+    if summary != counts:
+        problems.append(f'the summary is {summary!r}, not {counts!r}')
+    kinds = [entry['kind'] for entry in document[where]]
+    if 'link_stale' not in kinds:
+        problems.append(f'{where} holds the kinds {kinds!r}, and no link_stale')
+    return problems
 
 
 def _wiki(
