@@ -567,21 +567,56 @@ that keeps it off the schedule and a dispatch, and the `nightly`, `replay`,
 `differential` and `fuzz` jobs carry the opposite guard; no added job carries a
 YAML comment. The three other crates are the repository's own files. A seed file
 takes a change only where no file of the repository's own can hold it, such as a
-`mod` line, an `#[expect]` or a field of the configuration. Wiki's own command
-line (below) changes these seed files besides: the module lists of `wiki-cli`'s
-`src/lib.rs` and `tests/it/main.rs`, and the body of `main` in `src/lib.rs`,
-which runs it; the fields of `src/config.rs` (`user_home`, `config_dir`,
-`trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
-`src/app/clock.rs`, `threads`, whose judge is `src/app/threads.rs`, and
-`timings`); the `mod` lines of `wiki-cli`'s `tests/it/support.rs`, whose helpers
-of wiki's own are files of `tests/it/support/`; `wiki-core`'s
-`tests/it/support.rs`, which takes `ran`, the helper of its property tests; and
-the `[dependencies]` of `crates/wiki-cli/Cargo.toml` and the root manifest's
-`[workspace.dependencies]`, which take `signal-hook`, `libc` and `rayon` and
-leave out `anstream`, `anstyle` and `clap_complete`, since only the seed files
-it leaves out use them, and `crates/wiki-cli/Cargo.toml`'s `cargo-shear` table,
-which names those files. `wiki-core`'s `src/lib.rs` takes the `mod` lines and
-the re-exports of the engine's modules. `cruft update` and `cruft diff` render
+`mod` line, an `#[expect]` or a field of the configuration. Each change wiki
+makes to a seed file is listed here or in the bullet named beside it, so a
+`.rej` on any other line of one is drift:
+
+- `crates/wiki-cli/Cargo.toml`: `license.workspace = true` (The manifests carry
+  the license, below); the `[dependencies]`, which take `libc`, `rayon`,
+  `serde_json`, `signal-hook`, `wiki-format`, `wiki-pytext` and `wiki-yaml` and
+  leave out `anstream`, `anstyle` and `clap_complete`, since only the seed files
+  wiki's own command line leaves out use them, and in name order, so `thiserror`
+  moves (above); and the `cargo-shear` table, which names those files.
+- `crates/wiki-cli/src/lib.rs`, which runs wiki's own command line (below): its
+  `use` lines and module list, `#![deny(unsafe_code)]` with its comment (One
+  crate holds `unsafe`, below), the doc and the body of `main`, `interrupted` in
+  the place of `print_version`, and the test of the panic hook.
+- `crates/wiki-cli/src/config.rs`: the fields `user_home`, `config_dir`,
+  `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
+  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`, and
+  `timings`, with the imports they need; the doc of `home`; and the doc and the
+  `#[expect]` reason of `from_env`, which also reads the working folder.
+- `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
+  `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
+- `crates/wiki-cli/tests/it/support.rs`: its `mod` lines, whose helpers of
+  wiki's own are files of `tests/it/support/`, and the `#[expect]` of `new` and
+  of `normalize`.
+- `crates/wiki-core/Cargo.toml`: `license.workspace = true` (The manifests carry
+  the license); the `[dependencies]`, which take `rayon`, `rusqlite` with its
+  `bundled` feature, `tempfile`, a dev-dependency in the seed, `wiki-format` and
+  `wiki-pytext`; and the `[dev-dependencies]`, which take `proptest` and
+  `test-case`.
+- `crates/wiki-core/build.rs`: `#![forbid(unsafe_code)]` (One crate holds
+  `unsafe`), and the `rerun-if-changed` line of `wiki/_assets`, the folders the
+  `asset` module embeds.
+- `crates/wiki-core/src/lib.rs`: `#![forbid(unsafe_code)]` (One crate holds
+  `unsafe`), and the `mod` lines and the re-exports of the engine's modules.
+  `crates/wiki-core/tests/it/main.rs`: that line and the module list.
+- `crates/wiki-core/src/skill.rs`: `install` and `link` hand each skill to a
+  callback as soon as it is placed, one skill after another into each agent's
+  directory in turn, where the seed returns them all once every agent's
+  directory is made, so the command narrates each as v1 does (below); and the
+  `#[expect]` of the three functions that make a disallowed call.
+  `crates/wiki-core/tests/it/skill.rs` follows: its imports, the `#[expect]` of
+  its tests and of `temp_root`, the helpers `install` and `link`, which collect
+  what the callback is handed, a test of a callback that fails and one of a
+  skills directory that cannot be written, and a check of the link in the test
+  of linked agent directories.
+- `crates/wiki-core/tests/it/support.rs`: `ran`, the helper of its property
+  tests.
+
+The root manifest's `[workspace.dependencies]` leave out `anstream`, `anstyle`
+and `clap_complete` for the same reason. `cruft update` and `cruft diff` render
 the template, whose hooks call `cargo fmt`, so they need `cargo` on `PATH`;
 `cruft check` does not.
 
