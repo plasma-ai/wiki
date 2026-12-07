@@ -69,6 +69,10 @@ python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 # hold a built wheel and sdist to what the package keeps for whoever installs it
 python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
 
+# hold update and the repository's Markdown formatter to a fixed point on each wiki
+python -m parity mdformat [--engine NAME] [--sides SIDES] --corpora CORPORA \
+    [--corpus LABEL] --work DIR --out DIR
+
 # write a converged wiki of a given size, for timing an engine
 python -m parity scale --files N [--seed N] --work DIR
 
@@ -344,6 +348,22 @@ What each command of an installer printed is saved under
 `<out>/contracts/<check>/`. A check of the command line that waits is printed
 with what it waits on, a line then names every check that waits, and a check
 that waits is no finding.
+
+`mdformat` holds `update` and the repository's Markdown formatter to a fixed
+point on each corpus of the file (Formatter Fixed Point, below). `--engine`,
+`--sides`, `--corpus` and `--now` are those of `perturb`. It exits 0 when no
+corpus shows a difference or a finding and the control shows what it must, and 1
+otherwise. It exits 2 with a message, before it snapshots anything: on what
+`perturb corpus` refuses of an engine, a corpora file, a corpus and a work
+folder, and on a `PATH` that holds no uv. It makes `<work>/mdformat`, which must
+not exist beforehand, and removes it when the run passed; a corpus that failed
+keeps its snapshot and its trees under `<work>/mdformat/runs/<label>/`, because
+its checkout may move on. A corpus gets a result file `<out>/<label>.json`: the
+host and the sides as `matrix` records them, the formatter's version, each stage
+in the form `matrix` writes, the differences, and for each run of a formatted
+tree what the formatter did and the findings. The streams of a case that differs
+are saved under `<out>/<label>/<stage>/`. `<out>/mdformat.json` records the run:
+the corpora, the control, how many corpora failed, and the seconds.
 
 The sections below are the rules of the harness, one part each: the oracle,
 sides, snapshots, comparison, caches, the matrix, the partial engine, the
@@ -1196,6 +1216,99 @@ its kind compares less than the table says.
   quotes, or one that runs over several lines, is not read: `dirty-edit` then
   leaves both pages far from their stamps.
 
+## Formatter Fixed Point
+
+A wiki in a repository whose hooks run a Markdown formatter has two writers:
+`update` and the formatter. They settle when `update` reads back what the
+formatter made of a file and writes it again only to stamp it, and when the
+formatter leaves alone what `update` writes after that.
+`python -m parity mdformat` holds each side to that on each corpus. The
+formatter is this repository's own hook (`.pre-commit-config.yaml`): `mdformat`
+with `mdformat-gfm`, `mdformat-gfm-alerts` and `mdformat-wiki`, run with
+`--wrap 80 --number`.
+
+- **Formatter.** It runs from a venv of its own, below
+  `<work>/mdformat/formatter`, which the run makes with uv from the interpreter
+  of the oracle side and fills with exactly the packages
+  `parity/constraints/mdformat.txt` pins. It never runs from the harness's
+  environment, and never in a checkout: only on a clone, isolated from the
+  variables of the caller, from a folder outside the tree. A driver
+  (`parity/formatter.py`) formats every file it is handed in one process, each
+  as the hook's command line formats it, and answers for each by itself. The
+  formatter refuses a file whose output renders otherwise than its input, or
+  that is no UTF-8, and leaves it as it was; the result lists such a file, which
+  fails nothing. A `.mdformat.toml` in the tree applies, as it does under the
+  hook.
+- **Files.** The formatter takes every regular `.md` file below the wiki root,
+  outside dot folders. A symlink is left out, as the hook leaves it out.
+- **Answers kept.** The formatter's answer for a file depends on the file's path
+  and its bytes alone: it reads its settings from the folders above the file. A
+  run keeps each answer by the path and the digest, so a tree of the same corpus
+  that holds the same file again, at the path every side runs at, takes the same
+  answer without running the formatter.
+- **Trees.** Each corpus gives two trees: the snapshot, and the snapshot with
+  every index deleted, as the perturbation's stage `unindexed` starts
+  (Perturbation). On the first `update` writes almost nothing; on the second it
+  writes every index.
+- **Stages.** On each tree every side runs `update` (stage `update`, or
+  `unindexed`). The formatter then runs over the tree each side left, and every
+  side runs on each formatted tree, as in `cross`: `update --check --full`,
+  `update --full` and `update --check` (stage `fixed`, or `unindexed fixed`).
+  Every stage is compared by the comparison rule and the cache rule. A formatted
+  stage starts cold: the formatter's writes leave the counts of each file it
+  changed stale, at the moment the side that wrote the tree recorded them, which
+  the cache rule would read as a difference between the trees.
+- **What update wrote, what the formatter changed.** On a run of a formatted
+  tree, the files `update` wrote are the paths below the wiki root and outside
+  its cache folder that the first `update` touched or whose manifest it changed,
+  on the side whose tree it is; the files the formatter changed are those whose
+  bytes it changed there. A write of `update --full` is read the same way.
+- **Stamps.** Inside a repository `update` stamps again a tracked page whose
+  text differs from the committed one and whose time lies far from its stamp
+  (Perturbation, Times), and the formatter's write is such an edit. A write of
+  `update --full` to a file the formatter changed, in which the lines that
+  differ are `updated` lines of the frontmatter and nothing else, is
+  `restamped`: the result lists it apart, and it fails nothing.
+
+The findings, each on one run of a formatted tree:
+
+| Finding       | Rule                                                                                                                                                                                           |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `undone`      | `update --full` writes a file that `update` wrote and the formatter changed, other than to restamp it: it undoes the formatter, and the hook and `update` would rewrite the file on every run. |
+| `unchecked`   | the formatter changed no file but those `update` wrote, and `update --check --full` does not exit 0: the generated bytes did not survive the formatter as `update` reads them.                 |
+| `unformatted` | `update --full` writes a file the formatter left alone, or deletes one: the formatted tree is no fixed point of `update`.                                                                      |
+| `overwritten` | `update --full` writes a file the formatter changed and `update` did not write, other than to restamp it: `update` takes back what the formatter made of the author's file.                    |
+| `unsettled`   | the last `update --check` does not exit 0: `update --full` left work for another run.                                                                                                          |
+
+The first two are the survival of what `update` generates; the other three the
+fixed point of the formatter's output under `update`. The formatter may change a
+file that `update` wrote: it wraps an index row longer than 80 columns, and
+`update` reads the wrapped row back as the row it wrote. Such a file is counted
+as `reformatted` and fails nothing by itself; the rules hold `update` to reading
+it back. A finding on a run of v1 alone is v1's or the formatter plugin's, not a
+second engine's: it goes to the lead as an item of its own, reduced to a
+synthetic fixture with no corpus text.
+
+- **Sides.** With no `--engine` both sides are v1, under `PYTHONHASHSEED=1` and
+  `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
+  one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`; the
+  engine takes the cases of the ported commands (Partial Engine), and what the
+  registry excuses passes.
+- **Control.** With no `--engine` the run ends with a control, on the example
+  wiki with one more page, whose `desc` makes its row in the root index longer
+  than 80 columns. v1 runs against a doctored copy of itself
+  (`parity/unwrap.py`), whose `update --full` joins each row of the root index
+  that the formatter wrapped back onto one line, in place with the index's old
+  times put back. The control must report, on both trees, an `undone` finding at
+  `_index.md` on each run of the doctored side, and the difference `tree` at
+  that index on its `update --full`, and nothing else. A control that reports
+  anything else fails the run. The Self-Check table holds it as the check
+  `formatter`.
+- **Result.** For each run of a formatted tree the result file records how many
+  files the formatter took and changed, the files `update` wrote among them
+  (`reformatted`), the files it refused with the reason, the `restamped` files,
+  and the findings.
+
 ## Merge History
 
 A wiki is merged by git, and the engine is part of the merge: git hands each
@@ -1745,6 +1858,7 @@ corpus. It runs one engine on both sides.
 | `notice`     | drops the first line of stderr                                         | `full`  | `notice`                                    |
 | `identity`   | changes the build id in the identity record                            | `full`  | `identity`                                  |
 | `foreign`    | keeps its caches under other names, and writes v1's `word_counts.json` | `query` | `cache` (a file of another side)            |
+| `formatter`  | joins each row the formatter wrapped, in place, old times put back     | `fixed` | `undone`, `tree`                            |
 
 The first six are one stdout byte, one stderr byte, one exit code, one file
 byte, one mode and one extra written file. The others prove the rules those six
@@ -1766,6 +1880,12 @@ touched rule, a deleted path, a symlink's target, an unreadable file, the
 `(baseline)` and `(end)` cases, the runs after the second, and an identity
 record left twice or not at all have no doctored check; the unit tests in
 `parity/tests` pin them.
+
+The `formatter` check is no part of `selfcheck`: `mdformat` runs it as its
+control, on the example wiki, and its side doctors `update --full` in each of
+the two formatted stages (Formatter Fixed Point, Control). It proves the rule
+`undone`; a unit test in `parity/tests/test_mdformat.py` pins each of the other
+findings of that section.
 
 ### Registry Check
 
