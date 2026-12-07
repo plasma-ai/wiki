@@ -1,5 +1,5 @@
 //! Tests for the two streams: what reaches them, in which order, a reader
-//! that closes one early, and a reader that stalls.
+//! that closes one early, and a reader that stalls or is slow.
 
 use std::collections::HashSet;
 use std::fs;
@@ -8,6 +8,8 @@ use std::io::BufRead as _;
 use std::io::BufReader;
 use std::io::Read as _;
 use std::io::Write as _;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
@@ -20,12 +22,17 @@ use crate::support::signal;
 /// separator and a delete, which v1 writes to a pipe as they are.
 const SEQUENCES: &str = "\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
 
-/// The count of lines `match` finds on the page of the tests of a stalled
-/// reader, whose text is far more than a pipe holds.
+/// The count of lines `match` finds on the page of the tests of a stalled or
+/// slow reader, whose text is far more than a pipe holds.
 const LINES: usize = 20_000;
 
 /// How long a signal is given to arrive, and a write to fill a pipe.
 const PATIENCE: Duration = Duration::from_millis(300);
+
+/// How long the slow reader waits after each read: long enough that the
+/// run's writes meet a full stream, short enough that the stream has room
+/// again soon after.
+const PAUSE: Duration = Duration::from_micros(200);
 
 /// Checks that a reader that closes stdout after one line ends the run with
 /// exit 0 and nothing on stderr, though the run had far more to write than a
@@ -246,6 +253,44 @@ fn a_write_left_at_a_signal_is_not_sent_again() -> TestResult {
     thread::sleep(PATIENCE + PATIENCE / 4);
     reader.read_to_end(&mut shown)?;
     child.wait()?;
+    assert_no_line_twice(&shown)
+}
+
+/// Checks that a write to a stdout that would block, a non-blocking stream
+/// whose reader is slow, is the run's failure, worded as Python's buffered
+/// writer words it, and that the writes cut short by it send no line twice.
+/// The run exits 2, where v1 exits 120 once Python has reported its failed
+/// flush of stdout at exit.
+#[test]
+fn a_stdout_that_would_block_fails_the_run_and_sends_no_line_twice() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = lines_wiki(&sandbox)?;
+    let (mut reader, writer) = UnixStream::pair()?;
+    writer.set_nonblocking(true)?;
+    let mut command = sandbox.command(&["match", "needle", "--lines", "--path", &path]);
+    command.stdout(OwnedFd::from(writer)).stderr(Stdio::piped());
+    let child = command.spawn()?;
+    // The stream ends only once no process holds the run's end.
+    drop(command);
+    let mut shown = Vec::new();
+    let mut part = [0; 4096];
+    loop {
+        let read = reader.read(&mut part)?;
+        if read == 0 {
+            break;
+        }
+        shown.extend_from_slice(&part[..read]);
+        thread::sleep(PAUSE);
+    }
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        format!(
+            "Error: [Errno {}] write could not complete without blocking\n",
+            libc::EAGAIN
+        )
+    );
     assert_no_line_twice(&shown)
 }
 

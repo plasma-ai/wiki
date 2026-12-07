@@ -1,6 +1,7 @@
 //! The one path from a command to stdout and stderr.
 
 use std::error::Error as _;
+use std::fmt;
 use std::fs::File;
 use std::io;
 use std::io::BufWriter;
@@ -293,15 +294,27 @@ impl Write for Stream {
 /// A failed write to stdout or stderr.
 ///
 /// Its text is that of the `OSError` v1 reports in its place, such as
-/// `[Errno 28] No space left on device`.
+/// `[Errno 28] No space left on device`, or, for a write that would block,
+/// the text Python's buffered writer gives its `BlockingIOError`.
 #[derive(Debug, thiserror::Error)]
-#[error("{}", codec::os_error_text(.0))]
 pub(crate) struct WriteError(io::Error);
 
 impl WriteError {
     /// Returns whether the reader closed the pipe, which is not a failure.
     pub(crate) fn is_closed_pipe(&self) -> bool {
         self.0.kind() == io::ErrorKind::BrokenPipe
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.raw_os_error() {
+            Some(errno) if self.0.kind() == io::ErrorKind::WouldBlock => write!(
+                formatter,
+                "[Errno {errno}] write could not complete without blocking"
+            ),
+            _ => formatter.write_str(&codec::os_error_text(&self.0)),
+        }
     }
 }
 
