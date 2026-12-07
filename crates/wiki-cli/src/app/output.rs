@@ -341,7 +341,8 @@ mod tests {
 
     /// A writer that takes up to three bytes of each write but its second
     /// and third, which fail as a write that would block, as a pipe a reader
-    /// drains slowly.
+    /// drains slowly. Each write flushes first, as [`Panicking`]'s does, so
+    /// the flush the stream never asks for runs too.
     struct Halting {
         /// The bytes it has taken.
         taken: Arc<Mutex<Vec<u8>>>,
@@ -351,6 +352,7 @@ mod tests {
 
     impl Write for Halting {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.flush()?;
             self.calls += 1;
             if matches!(self.calls, 2 | 3) {
                 return Err(io::ErrorKind::WouldBlock.into());
@@ -426,7 +428,9 @@ mod tests {
     }
 
     /// A writer whose first write is interrupted, whose second takes two
-    /// bytes, and whose every write after them takes none.
+    /// bytes, and whose every write after them takes none. Each write
+    /// flushes first, as [`Panicking`]'s does, so the flush the stream never
+    /// asks for runs too.
     struct Stalling {
         /// The count of writes so far.
         calls: usize,
@@ -434,6 +438,7 @@ mod tests {
 
     impl Write for Stalling {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.flush()?;
             self.calls += 1;
             match self.calls {
                 1 => Err(io::ErrorKind::Interrupted.into()),

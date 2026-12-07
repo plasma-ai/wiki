@@ -766,6 +766,47 @@ fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
     Ok(())
 }
 
+/// Checks that an index lists the parent's row, then each row with a
+/// category, by its category and then its name, then the rest by their
+/// labels, as v1's `_sort_links` orders them on the same tree.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the categories of the pages it plans"
+)]
+fn an_index_lists_its_rows_by_category_and_then_name() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["a", "b", "c", "d"])])?;
+    for (page, category) in [("a", "zeta"), ("c", "alpha"), ("d", "alpha")] {
+        fs::write(
+            sandbox.path(&format!("notes/{page}.md")),
+            format!(
+                "---\nname: {page}\ndesc: The {page} page.\ncategory: {category}\n---\n\n# {page}\n\nContent for {page}.\n"
+            ),
+        )?;
+    }
+    let plan = sandbox.plan_whole()?;
+    let index = plan
+        .changes()
+        .find(|(path, _)| path.as_str() == "notes/_index.md")
+        .map(|(_, kept)| kept.text().to_owned())
+        .ok_or_else(|| anyhow::anyhow!("the index of notes changes"))?;
+    let rows: Vec<&str> = index
+        .lines()
+        .filter(|line| line.starts_with("[["))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "[[_index|..]]",
+            "[[notes/c|[alpha] c]]: The c page.",
+            "[[notes/d|[alpha] d]]: The d page.",
+            "[[notes/a|[zeta] a]]: The a page.",
+            "[[notes/b|b]]: The b page.",
+        ]
+    );
+    Ok(())
+}
+
 /// Checks that a root folder whose name is not UTF-8, and whose index gives
 /// no name, fails the plan at its index, where the wiki takes its name from
 /// the folder (D13): only a Linux file system holds such a name.
