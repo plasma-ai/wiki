@@ -208,6 +208,7 @@ fn match_survives_a_page_changed_after_the_walk(change: &str) -> TestResult {
                 let found = pool.install(|| {
                     matching::find_lines(&sandbox.root, files, search, None, context).result
                 });
+                // the receiver waits for as long as the test runs
                 let _ = sent.send(());
                 found
             });
@@ -269,6 +270,8 @@ fn change_page(page: &Path, outside: &Path, change: &str) -> TestResult {
         "crlf" => fs::write(page, "---\r\nname: x\r\n---\r\n\r\nContent for crlf.\r\n")?,
         _ => {
             fs::remove_file(page)?;
+            // NOTE: the standard library makes no FIFO, and the tests take
+            // no crate that does
             let made = std::process::Command::new("mkfifo").arg(page).status()?;
             anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
         }

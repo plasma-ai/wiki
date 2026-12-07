@@ -1032,6 +1032,8 @@ impl Sandbox {
             }
             Change::PageToFifo => {
                 fs::remove_file(&page)?;
+                // NOTE: the standard library makes no FIFO, and the tests
+                // take no crate that does
                 let made = std::process::Command::new("mkfifo").arg(&page).status()?;
                 anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
             }
@@ -1071,10 +1073,21 @@ impl Sandbox {
     }
 }
 
-/// What a run of `lint` gave: the text of each issue, or the failure.
-fn outcome(run: TestResult<Vec<Issue>>) -> Result<Vec<String>, String> {
-    run.map(|issues| issues.iter().map(|issue| issue.text().to_owned()).collect())
-        .map_err(|error| format!("{error:#}"))
+/// What a run of `lint` gave.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// The text of each issue.
+    Issues(Vec<String>),
+    /// The failure, in its words.
+    Failed(String),
+}
+
+/// Returns what the run `run` gave.
+fn outcome(run: TestResult<Vec<Issue>>) -> Outcome {
+    match run {
+        Ok(issues) => Outcome::Issues(issues.iter().map(|issue| issue.text().to_owned()).collect()),
+        Err(error) => Outcome::Failed(format!("{error:#}")),
+    }
 }
 
 /// Checks that a change of a kind v1's routed tests do not make, at each
@@ -1137,6 +1150,7 @@ fn lint_survives_a_change_at_each_seam(change: Change) -> TestResult {
                             Ok(())
                         })
                     });
+                    // the receiver waits for as long as the test runs
                     let _ = sent.send(());
                     raced
                 });
@@ -1153,7 +1167,7 @@ fn lint_survives_a_change_at_each_seam(change: Change) -> TestResult {
             let after = outcome(sandbox.lint().result.map_err(Into::into));
             let again = outcome(sandbox.lint().result.map_err(Into::into));
             assert_eq!(after, again, "{change:?} at {seam:?}");
-            if let Err(error) = &raced {
+            if let Outcome::Failed(error) = &raced {
                 assert!(
                     error.contains('/'),
                     "{change:?} at {seam:?} on {threads}: {error}"

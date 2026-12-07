@@ -51,7 +51,8 @@ impl TzInfo {
     /// RFC 8536's for data the judge takes, but for data with no transition
     /// and no rule in its footer, where `zoneinfo` gives the last local time
     /// type at every instant and RFC 8536 the first. It gives each local
-    /// time the offset `zoneinfo` gives it too ([`Self::wall_offset`]).
+    /// time the offset `zoneinfo` gives it too, by its table of the
+    /// transitions' wall-clock times.
     ///
     /// # Errors
     ///

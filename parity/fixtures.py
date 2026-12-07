@@ -396,7 +396,8 @@ def families() -> tuple[Family, ...]:
             name='epoch',
             tree=_epoch,
             stages=_stages(
-                [f'epoch/{name}.md' for name in _EPOCH_TIMES], ['epochword']
+                [f'epoch/{name}.md' for name in _EPOCH_TIMES],
+                ['epochword'],
             ),
             needs=frozenset({'epoch'}),
         ),
@@ -1014,9 +1015,8 @@ def _epoch() -> _Tree:
     """
     tree = _base('epoch', 'Pages modified near the epoch.')
     for name, mtime_ns in _EPOCH_TIMES.items():
-        page = _raw(
-            'desc: A dated page.', f'An epochword page modified {name} the epoch.'
-        )
+        body = f'An epochword page modified {name} the epoch.'
+        page = _raw('desc: A dated page.', body)
         tree[_path(f'epoch/{name}.md')] = Dated(page, mtime_ns)
     return tree
 
