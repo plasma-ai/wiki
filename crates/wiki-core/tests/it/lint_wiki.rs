@@ -940,6 +940,230 @@ fn lint_survives_index_deleted_mid_check() -> TestResult {
     Ok(())
 }
 
+/// A change to the tree made between two stages of a run, of a kind v1's
+/// routed tests do not make.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    /// A page becomes a folder of its name with a page inside.
+    PageToFolder,
+    /// A page becomes a symlink to another page of the wiki.
+    PageToInnerLink,
+    /// A page becomes a symlink to a file outside the wiki.
+    PageToOuterLink,
+    /// A page becomes a symlink to nothing.
+    PageToDanglingLink,
+    /// A page loses its permissions.
+    PageUnreadable,
+    /// A page is cut to no bytes.
+    PageEmptied,
+    /// A page is written again with conflict markers.
+    PageConflicted,
+    /// A page is written again with bytes that are no UTF-8.
+    PageNotUtf8,
+    /// A page is written again with CR LF line ends.
+    PageCrlf,
+    /// A page becomes a FIFO.
+    PageToFifo,
+    /// A folder becomes a symlink to a folder of the wiki.
+    FolderToInnerLink,
+    /// A folder becomes a symlink to a folder outside the wiki.
+    FolderToOuterLink,
+    /// A folder is renamed.
+    FolderRenamed,
+    /// An index becomes a symlink to another index.
+    IndexToLink,
+    /// An index becomes a folder named `_index.md`.
+    IndexToFolder,
+    /// An index is written again with no delimiter.
+    IndexUndelimited,
+    /// A page and a folder are added.
+    Added,
+    /// The settings file is deleted.
+    SettingsDeleted,
+    /// The settings file is written again as no JSON.
+    SettingsBroken,
+    /// The repository's `.git` is removed.
+    GitRemoved,
+}
+
+impl Sandbox {
+    /// Makes `change` to the wiki, whose folder `notes` holds the pages
+    /// `alpha` and `beta` and whose folder `other` holds `gamma`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test changes the files of the tree it builds"
+    )]
+    fn change(&self, change: Change) -> TestResult {
+        let page = self.path("notes/alpha.md");
+        let outside = self.top.join("outside");
+        match change {
+            Change::PageToFolder => {
+                fs::remove_file(&page)?;
+                self.write("notes/alpha.md/inner.md", "# inner\n\nInner.\n")?;
+            }
+            Change::PageToInnerLink => {
+                fs::remove_file(&page)?;
+                unix_fs::symlink("beta.md", &page)?;
+            }
+            Change::PageToOuterLink => {
+                write_outside(&outside.join("page.md"), "# outside\n\nOutside.\n")?;
+                fs::remove_file(&page)?;
+                unix_fs::symlink(outside.join("page.md"), &page)?;
+            }
+            Change::PageToDanglingLink => {
+                fs::remove_file(&page)?;
+                unix_fs::symlink("missing.md", &page)?;
+            }
+            Change::PageUnreadable => {
+                fs::set_permissions(&page, fs::Permissions::from_mode(0o000))?;
+            }
+            Change::PageEmptied => fs::write(&page, "")?,
+            Change::PageConflicted => fs::write(
+                &page,
+                format!(
+                    "---\nname: alpha\ndesc: The alpha page.\nupdated: {NOW}\n---\n\n<<<<<<< ours\nOne.\n=======\nTwo.\n>>>>>>> theirs\n"
+                ),
+            )?,
+            Change::PageNotUtf8 => fs::write(&page, b"---\nname: alpha\n---\n\n\xff\xfe body\n")?,
+            Change::PageCrlf => {
+                let bytes = fs::read(&page)?;
+                let text = String::from_utf8(bytes)?.replace('\n', "\r\n");
+                fs::write(&page, text)?;
+            }
+            Change::PageToFifo => {
+                fs::remove_file(&page)?;
+                let made = std::process::Command::new("mkfifo").arg(&page).status()?;
+                anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+            }
+            Change::FolderToInnerLink => {
+                fs::remove_dir_all(self.path("notes"))?;
+                unix_fs::symlink("other", self.path("notes"))?;
+            }
+            Change::FolderToOuterLink => {
+                write_outside(&outside.join("notes/alpha.md"), "# alpha\n\nOutside.\n")?;
+                fs::remove_dir_all(self.path("notes"))?;
+                unix_fs::symlink(outside.join("notes"), self.path("notes"))?;
+            }
+            Change::FolderRenamed => fs::rename(self.path("notes"), self.path("renamed"))?,
+            Change::IndexToLink => {
+                fs::remove_file(self.path("notes/_index.md"))?;
+                unix_fs::symlink("../other/_index.md", self.path("notes/_index.md"))?;
+            }
+            Change::IndexToFolder => {
+                fs::remove_file(self.path("notes/_index.md"))?;
+                fs::create_dir(self.path("notes/_index.md"))?;
+            }
+            Change::IndexUndelimited => fs::write(
+                self.path("notes/_index.md"),
+                format!(
+                    "---\nname: notes\ndesc: The notes section.\nupdated: {NOW}\n---\n\n# notes\n\nNo delimiter.\n"
+                ),
+            )?,
+            Change::Added => {
+                self.write("notes/late.md", "# late\n\nLate.\n")?;
+                self.write("fresh/page.md", "# page\n\nFresh.\n")?;
+            }
+            Change::SettingsDeleted => fs::remove_file(self.path(".wiki/settings.json"))?,
+            Change::SettingsBroken => fs::write(self.path(".wiki/settings.json"), "{\n")?,
+            Change::GitRemoved => fs::remove_dir_all(self.top.join(".git"))?,
+        }
+        Ok(())
+    }
+}
+
+/// What a run of `lint` gave: the text of each issue, or the failure.
+fn outcome(run: TestResult<Vec<Issue>>) -> Result<Vec<String>, String> {
+    run.map(|issues| issues.iter().map(|issue| issue.text().to_owned()).collect())
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Checks that a change of a kind v1's routed tests do not make, at each
+/// seam of a run on one and on four threads, ends the run without a panic
+/// or a hang, with the issues of the tree as the walk listed it, those of
+/// the tree as it ends, or a failure that names a path (D8); and that the
+/// run after it equals a fresh one.
+///
+/// A FIFO in a page's place holds the read until a writer comes, as it
+/// holds v1's: the test writes to it after 10 seconds, and the run must
+/// then end.
+#[test_case(Change::PageToFolder ; "a page that becomes a folder")]
+#[test_case(Change::PageToInnerLink ; "a page that becomes a link inside")]
+#[test_case(Change::PageToOuterLink ; "a page that becomes a link outside")]
+#[test_case(Change::PageToDanglingLink ; "a page that becomes a dangling link")]
+#[test_case(Change::PageUnreadable ; "a page that becomes unreadable")]
+#[test_case(Change::PageEmptied ; "a page cut to no bytes")]
+#[test_case(Change::PageConflicted ; "a page given conflict markers")]
+#[test_case(Change::PageNotUtf8 ; "a page given bytes that are no UTF-8")]
+#[test_case(Change::PageCrlf ; "a page given CR LF line ends")]
+#[test_case(Change::PageToFifo ; "a page that becomes a FIFO")]
+#[test_case(Change::FolderToInnerLink ; "a folder that becomes a link inside")]
+#[test_case(Change::FolderToOuterLink ; "a folder that becomes a link outside")]
+#[test_case(Change::FolderRenamed ; "a folder renamed")]
+#[test_case(Change::IndexToLink ; "an index that becomes a link")]
+#[test_case(Change::IndexToFolder ; "an index that becomes a folder")]
+#[test_case(Change::IndexUndelimited ; "an index with no delimiter")]
+#[test_case(Change::Added ; "a page and a folder added")]
+#[test_case(Change::SettingsDeleted ; "the settings deleted")]
+#[test_case(Change::SettingsBroken ; "the settings broken")]
+#[test_case(Change::GitRemoved ; "the repository removed")]
+fn lint_survives_a_change_at_each_seam(change: Change) -> TestResult {
+    for seam in [Seam::Walked, Seam::PagesStaged, Seam::BlocksStaged] {
+        for threads in [1, 4] {
+            let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("other", &["gamma"])])?;
+            sandbox.git(&["init", "-q"])?;
+            sandbox.git(&["add", "-A"])?;
+            sandbox.git(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "tree",
+            ])?;
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()?;
+            let fifo = sandbox.path("notes/alpha.md");
+            let raced = std::thread::scope(|scope| {
+                let (sent, received) = std::sync::mpsc::channel();
+                let (pool, sandbox) = (&pool, &sandbox);
+                let run = scope.spawn(move || {
+                    let raced = pool.install(|| {
+                        sandbox.lint_in_turn(|at| {
+                            if at == seam {
+                                sandbox.change(change)?;
+                            }
+                            Ok(())
+                        })
+                    });
+                    let _ = sent.send(());
+                    raced
+                });
+                if received
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .is_err()
+                {
+                    // the read waits on a writer: give it one, empty
+                    drop(fs::OpenOptions::new().write(true).open(&fifo));
+                }
+                run.join()
+            });
+            let raced = outcome(raced.map_err(|_panic| anyhow::anyhow!("the run panicked"))?);
+            let after = outcome(sandbox.lint().result.map_err(Into::into));
+            let again = outcome(sandbox.lint().result.map_err(Into::into));
+            assert_eq!(after, again, "{change:?} at {seam:?}");
+            if let Err(error) = &raced {
+                assert!(
+                    error.contains('/'),
+                    "{change:?} at {seam:?} on {threads}: {error}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes `text` to `path`, a file outside the wiki.
 #[expect(
     clippy::disallowed_methods,
