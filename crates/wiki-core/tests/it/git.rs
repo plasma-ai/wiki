@@ -618,6 +618,7 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
 #[test_case(&["nowhere", "locked", "file"], Some("[Errno 13] Permission denied: 'git'"); "a folder no one may search")]
 #[test_case(&["file", "nowhere"], None; "a file before a missing folder")]
 #[test_case(&["broken"], None; "a git whose interpreter is missing")]
+#[test_case(&["file", "broken"], None; "a file before a git whose interpreter is missing")]
 fn a_search_that_finds_no_git_fails_as_pythons_does(
     entries: &[&str],
     expected: Option<&str>,
