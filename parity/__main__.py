@@ -2675,8 +2675,9 @@ def _contracts(parser: argparse.ArgumentParser, options: argparse.Namespace) -> 
     failed = {finding.check for finding in result.findings}
     for row in result.report['checks']:
         if row['waits']:
+            name = row['name']
             waits = ', '.join(row['waits'])
-            print(f'{_CONTRACTS}: {row["name"]}: waiting on {waits}')
+            print(f'{_CONTRACTS}: {name}: waiting on {waits}')
             continue
         verdict = 'FAILED' if row['name'] in failed else 'passed'
         print(f'{_CONTRACTS}: {row["name"]}: {verdict}, {row["seconds"]} s')

@@ -135,8 +135,7 @@ _TIMEOUT = 3_600
 # how many lines of an installer's output a finding quotes
 _TAIL = 20
 # the command lines each check of the command line runs, as the ported list
-# reads a call: a check waits while the list leaves any of them to v1. The
-# last five run commands of later phases, and have no body until then
+# reads a call: a check waits while the list leaves one of them to v1
 _COMMANDS = {
     'lint-exit': (('lint',),),
     'check-exit': (('update', '--check'),),
@@ -187,11 +186,7 @@ _FIXTURE = {
 # that is pending, and an issue
 _PENDING = {'gamma.md': '---\ndesc: The third page.\n---\n\n# gamma\n\nText.\n'}
 # the first page with a link to a page the wiki does not hold: a stale link
-_STALE = {
-    'alpha.md': _FIXTURE['alpha.md'].replace(
-        'See [[guides/setup]].', 'See [[guides/setup]] and [[missing]].'
-    )
-}
+_STALE = {'alpha.md': _FIXTURE['alpha.md'].replace(']].', ']] and [[missing]].')}
 # the settings that make the stale link an issue
 _STRICT = {'.wiki/settings.json': '{\n  "lint": {\n    "strict": true\n  }\n}\n'}
 # a dot folder, which every wiki excludes, and a folder the settings exclude
@@ -438,11 +433,8 @@ def run(
         )
         started = time.monotonic()
         # a check waits on each command line of its own that v1 still takes
-        waits = [
-            ' '.join(line)
-            for line in _COMMANDS.get(name, ())
-            if ported.takes(entries, line) is None
-        ]
+        lines = _COMMANDS.get(name, ())
+        waits = [' '.join(line) for line in lines if not ported.takes(entries, line)]
         if waits:
             problems = []
         elif name not in table:
@@ -840,7 +832,7 @@ def _lint_json(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list
 
 
 def _excluded(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
-    """Return each way the error of a name inside an excluded folder breaks its contract.
+    """Return each way the error of a name inside an excluded folder breaks it.
 
     The name is printed as Python's ``repr`` gives it. A folder excluded by
     a pattern of the settings adds what excludes it after the name.
@@ -898,8 +890,9 @@ def _path(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]
     for args in (['lint', '--path', f'{root}'], ['lint', f'--path={root}']):
         shown = side.run(wiki, args, cwd=outside, env=env, notice=False)
         if (shown.stdout, shown.stderr, shown.code) != (at.stdout, at.stderr, at.code):
+            command = ' '.join(args)
             problems.append(
-                f'{" ".join(args)} run outside the wiki prints {shown.stdout!r} and'
+                f'{command} run outside the wiki prints {shown.stdout!r} and'
                 f' {shown.stderr!r} on stderr and exits {shown.code}, where lint'
                 f' run at its root prints {at.stdout!r} and {at.stderr!r} and'
                 f' exits {at.code}'
@@ -942,30 +935,24 @@ def _config_dir(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> lis
     plain = folder / 'plain'
     for made in (below, plain):
         made.mkdir(parents=True)
-    named = {**env, _CONFIG_DIR: f'{store / ".wiki"}'}
-    outcomes = {}
-    for label, cwd, environ in (
-        ('nowhere', plain, env),
-        ('unset', below, env),
-        ('named', below, named),
-    ):
-        shown = side.run(wiki, ['lint'], cwd=cwd, env=environ, notice=False)
-        outcomes[label] = (shown.stdout, shown.stderr, shown.code)
+    home = store / '.wiki'
+    named = {**env, _CONFIG_DIR: f'{home}'}
+    nowhere = side.run(wiki, ['lint'], cwd=plain, env=env, notice=False)
+    unset = side.run(wiki, ['lint'], cwd=below, env=env, notice=False)
+    exempt = side.run(wiki, ['lint'], cwd=below, env=named, notice=False)
     problems = []
-    if outcomes['nowhere'][2] != 2:
-        problems.append(
-            f'lint in a folder no wiki encloses exits {outcomes["nowhere"][2]}, not 2'
-        )
-    if outcomes['unset'] == outcomes['nowhere']:
+    if nowhere.code != 2:
+        problems.append(f'lint where no wiki encloses it exits {nowhere.code}, not 2')
+    if unset == nowhere:
         problems.append(
             f'with {_CONFIG_DIR} unset, lint finds no wiki below a folder that'
             f' holds a settings file'
         )
-    if outcomes['named'] != outcomes['nowhere']:
+    if exempt != nowhere:
         problems.append(
             f'with {_CONFIG_DIR} naming the .wiki of a folder above, lint prints'
-            f' {outcomes["named"][1]!r} on stderr and exits {outcomes["named"][2]},'
-            f' not what it does where no wiki encloses it'
+            f' {exempt.stderr!r} on stderr and exits {exempt.code}, not what it'
+            f' does where no wiki encloses it'
         )
     return problems
 
@@ -1075,7 +1062,8 @@ def _v1(host: _Host) -> Side:
     venv = _venv(host, host.work / host.check / _V1)
     constraints = package.v1_constraints
     _install(host, 'v1-install', venv, wheel, constraints=constraints)
-    return Side(name=_V1, argv=(f'{venv / "bin" / "wiki"}',))
+    installed = venv / 'bin' / 'wiki'
+    return Side(name=_V1, argv=(f'{installed}',))
 
 
 def _fixture(
@@ -1115,7 +1103,8 @@ def _exits(
     shown = side.run(wiki, args, cwd=cwd, env=env, notice=False)
     if shown.code == code:
         return []
-    return [f'{" ".join(args)} exits {shown.code} {where}, not {code}']
+    command = ' '.join(args)
+    return [f'{command} exits {shown.code} {where}, not {code}']
 
 
 def _error(
@@ -1134,8 +1123,9 @@ def _error(
     held = text.startswith(_ERROR) and text.endswith('\n') and (text.count('\n') == 1)
     if (shown.code == 2) and held:
         return []
+    command = ' '.join(args)
     return [
-        f'{" ".join(args)} exits {shown.code} and prints {text!r} on stderr, not'
+        f'{command} exits {shown.code} and prints {text!r} on stderr, not'
         f' one line {_ERROR!r} and its message and exit 2'
     ]
 
@@ -1164,13 +1154,9 @@ def _document(stdout: bytes, where: str) -> list[str]:
             problems.append(f'{key} is {entries!r}, not a list')
             continue
         for entry in entries:
-            held = (
-                isinstance(entry, dict)
-                and (entry.get('severity') == severity)
-                and isinstance(entry.get('kind'), str)
-                and isinstance(entry.get('text'), str)
-            )
-            if not held:
+            fields = entry if isinstance(entry, dict) else {}
+            named = all(isinstance(fields.get(name), str) for name in ('kind', 'text'))
+            if (fields.get('severity') != severity) or (not named):
                 problems.append(
                     f'{key} holds {entry!r}, not an entry with the severity'
                     f' {severity!r}, a kind and a text'
@@ -1178,8 +1164,9 @@ def _document(stdout: bytes, where: str) -> list[str]:
     if problems:
         return problems
     counts = {key: len(document[key]) for key in ('issues', 'notes')}
-    if document['summary'] != counts:
-        problems.append(f'the summary is {document["summary"]!r}, not {counts!r}')
+    summary = document['summary']
+    if summary != counts:
+        problems.append(f'the summary is {summary!r}, not {counts!r}')
     kinds = [entry['kind'] for entry in document[where]]
     if 'link_stale' not in kinds:
         problems.append(f'{where} holds the kinds {kinds!r}, and no link_stale')

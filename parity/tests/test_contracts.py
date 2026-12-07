@@ -483,18 +483,17 @@ def test_command_line_that_breaks_a_contract_is_reported_by_its_checks(
     contract that broke.
     """
     package = _forwarded(
-        tmp_path,
-        monkeypatch,
-        engine,
+        folder=tmp_path,
+        monkeypatch=monkeypatch,
+        engine=engine,
         doctored=doctored,
         before=before,
         after=after,
     )
     result = contracts.run(package, work=tmp_path / 'work', checks=_COMMAND_LINE)
     assert {finding.check for finding in result.findings} == checks
-    assert all(
-        finding.detail.startswith(f'{doctored}: ') for finding in result.findings
-    )
+    sides = {finding.detail.partition(': ')[0] for finding in result.findings}
+    assert sides == {doctored}
 
 
 @pytest.mark.parametrize(
@@ -588,11 +587,12 @@ def test_contracts_command_holds_a_wheel_to_the_checkout(
     # the wheel is a build of the commit
     assert cli.main([*argv, '--work', f'{work}', '--out', f'{out}']) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[-3:] == [
+    waiting = [
         'contracts: offline: waiting on init, config',
         'contracts: waiting on a command that is not ported: offline',
         'contracts: 3 checks: 0 failed',
     ]
+    assert lines[-3:] == waiting
     document = json.loads((out / 'contracts.json').read_text(encoding='utf-8'))
     assert [row['name'] for row in document['checks']] == ['name', 'venv', 'offline']
     assert (document['commit'], document['dirty']) == (
