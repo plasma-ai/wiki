@@ -12,8 +12,8 @@ clones, at the stored instant and with the stored seeds.
 The job's own code runs from the checkout that holds it, and every step that
 reads the commit runs in the job's worktree: the build, the venv, the oracle
 and the gate, so the harness that compares is the one the binary was built
-with. The fetch and the reading of CI run in the repository the job is given,
-where they change nothing but the remote-tracking references.
+with. In the repository the job is given, it fetches, reads CI and the
+branch's commits, and registers its worktree; no build or gate runs there.
 """
 
 from __future__ import annotations
@@ -29,12 +29,13 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import IO, Any, Optional
 
-from . import binary, config, side, snapshot
+from . import binary, config, oracle, side, snapshot
 from .runner import Corpus
 
 __all__ = []
@@ -53,18 +54,20 @@ SKIPPED = 'skipped'
 #: the exit code of the job for each status
 CODES = {PASSED: 0, SKIPPED: 0, DIFFERENCES: 1, ERROR: 2}
 
-# the folder of the job below the work root: its worktree, its lock and the
-# folder of each day
+# the folder of the job below the work root: its worktree, its lock, the
+# folder of each day, and the note that the job last found the gate's work
+# folder held by another gate
 _DAILY = 'daily'
 _TREE = 'tree'
 _LOCK = 'lock'
 _DAYS = 'days'
+_HELD = 'gate-held'
 # the gate's work folder below the work root, which every gate of a host
 # shares: a merge's entry in the cache is keyed on the path it ran at, below it
 _GATE = 'gate'
 # the parts of a day's folder: the clones and the corpora file that names
-# them, the logs of the steps, the gate's results, a work folder a failed gate
-# left, and the home of the binary's one run
+# them, the logs of the steps, the gate's results, the work folder a failed
+# gate left, and the home of the binary's one run
 _CLONES = 'corpora'
 _CORPORA = 'corpora.toml'
 _LOGS = 'logs'
@@ -152,8 +155,9 @@ def run(
     ran.
 
     Args:
-        repo: The repository the job fetches and reads CI in. Nothing runs
-            in its checkout.
+        repo: The repository the job fetches, reads CI and the branch's
+            commits in, and registers its worktree in. No build or gate runs
+            there.
         cache: Folder of the cache of the merge history.
         work: The work root: it holds the job's worktree, its lock, the
             folder of each day, and the gate's work folder.
@@ -172,9 +176,10 @@ def run(
 
     Raises:
         ValueError: If the job refuses its paths before a step runs: a work
-            root that is no folder or that others can read, a work root
-            inside a corpus checkout or inside the repository, a result file
-            or a day that exists, a stored day that kept no clones or whose
+            root that is no folder or that others can read, a work root, a
+            cache or a result file inside a corpus checkout or inside the
+            repository, a result file or a day that exists, a stored day
+            outside the work root's days, one that kept no clones or whose
             corpora are not its clones, or a lock another job holds.
 
     """
@@ -182,41 +187,45 @@ def run(
     day = root / _DAILY / _DAYS / out.stem
     stored = None if rerun is None else json.loads(rerun.read_text(encoding='utf-8'))
     declared = _corpora(stored, corpora)
-    _refuse(root=root, repo=repo.resolve(), out=out, day=day, corpora=declared)
+    _refuse(
+        work=work,
+        repo=repo.resolve(),
+        cache=cache.resolve(),
+        out=out,
+        day=day,
+        corpora=declared,
+    )
     if stored is not None:
-        _refuse_clones(stored, declared)
+        _refuse_clones(stored, declared, days=root / _DAILY / _DAYS)
     with _locked(root / _DAILY / _LOCK):
         _renice()
-        job = _Job(
-            root=root,
-            day=day,
-            out=out,
-            document={
-                'job': 'daily' if stored is None else 'rerun',
-                'status': ERROR,
-                'reason': 'the job had not ended when this file was written',
-                'started': _instant(),
-                'ended': None,
-                'engine': engine,
-                'now': now,
-                'commit': None,
-                'build': None,
-                'oracle': None,
-                'day': f'{day}',
-                'corpora': None,
-                'clones': {},
-                'seeds': {},
-                'merges': {},
-                'results': f'{day / _RESULTS}',
-                'cache': f'{cache.resolve()}',
-                'kept': None,
-                'rerun_of': None if rerun is None else f'{rerun.resolve()}',
-                'steps': [],
-                'layers': [],
-                'differences': 0,
-                'disk': {},
-            },
-        )
+        document = {
+            'job': 'daily' if stored is None else 'rerun',
+            'status': ERROR,
+            'reason': 'the job had not ended when this file was written',
+            'started': _instant(),
+            'ended': None,
+            'engine': engine,
+            'now': now,
+            'commit': None,
+            'build': None,
+            'oracle': None,
+            'day': f'{day}',
+            'corpora': None,
+            'clones': {},
+            'seeds': {},
+            'merges': {},
+            'results': f'{day / _RESULTS}',
+            'cache': f'{cache.resolve()}',
+            'kept': [],
+            'rerun_of': None if rerun is None else f'{rerun.resolve()}',
+            'steps': [],
+            'layers': [],
+            'differences': 0,
+            'disk': {},
+        }
+        job = _Job(root=root, day=day, out=out, document=document)
+        free = shutil.disk_usage(root).free
         job.day.mkdir(parents=True)
         (job.day / _LOGS).mkdir()
         if stored is not None:
@@ -239,6 +248,7 @@ def run(
             job.end(ERROR, f'{type(e).__name__}: {e}')
         job.document['ended'] = _instant()
         job.document['disk']['days'] = _size(root / _DAILY / _DAYS)
+        job.document['disk']['taken_day'] = free - shutil.disk_usage(root).free
         job.write()
     return job.document
 
@@ -246,7 +256,7 @@ def run(
 # ------ helper classes
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class _Job:
     """One day of the job, as it runs.
 
@@ -255,6 +265,8 @@ class _Job:
         day: The folder of the day.
         out: The result file.
         document: The result, written to ``out`` after each step.
+        printed: What each step whose output the job reads printed on
+            stdout, by the step's name.
 
     """
 
@@ -262,6 +274,7 @@ class _Job:
     day: pathlib.Path
     out: pathlib.Path
     document: dict[str, Any]
+    printed: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @property
     def tree(self: _Job) -> pathlib.Path:
@@ -274,10 +287,21 @@ class _Job:
         return self.root / _GATE
 
     def write(self: _Job) -> None:
-        """Write the result file as the result now stands."""
+        """Write the result file as the result now stands, whole or not at all.
+
+        The file is read while the job runs and after a job that was cut
+        short, so it is replaced, never written in place.
+        """
         self.out.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps(self.document, indent=2)
-        self.out.write_text(text + '\n', encoding='utf-8')
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=self.out.parent,
+            delete=False,
+        ) as handle:
+            handle.write(text + '\n')
+        os.replace(handle.name, self.out)
 
     def end(self: _Job, status: str, reason: Optional[str] = None) -> None:
         """Set the status of the day and why it is that."""
@@ -306,17 +330,16 @@ class _Job:
                 handle.write(f'{type(e).__name__}: {e}\n'.encode())
                 code = 2
         seconds = round(time.monotonic() - clock, 1)
-        self.document['steps'].append(
-            {
-                'name': name,
-                'started': started,
-                'ended': _instant(),
-                'seconds': seconds,
-                'exit': code,
-                'log': f'{log}',
-                **recorded,
-            },
-        )
+        row = {
+            'name': name,
+            'started': started,
+            'ended': _instant(),
+            'seconds': seconds,
+            'exit': code,
+            'log': f'{log}',
+            **recorded,
+        }
+        self.document['steps'].append(row)
         self.write()
         print(f'daily: {name}: exit {code}, {seconds:.0f} s', flush=True)
         return code
@@ -328,30 +351,42 @@ class _Job:
         *,
         cwd: pathlib.Path,
         env: Optional[Mapping[str, str]] = None,
+        read: bool = False,
     ) -> int:
-        """Run one command as a step, and return its exit code."""
+        """Run one command as a step, and return its exit code.
+
+        With ``read``, what the command prints on stdout is kept apart from
+        what it prints on stderr, for :meth:`output`, and joins the log after
+        it: a warning a tool prints is never read as its output.
+        """
+        environment = _environment()
+        if env is not None:
+            environment.update(env)
 
         def act(log: IO[bytes]) -> int:
             """Run the command with its output in the log."""
             line = ' '.join(argv)
             log.write(f'$ {line}\n# in {cwd}\n'.encode())
             log.flush()
+            printed = subprocess.PIPE if read else log
             result = subprocess.run(
                 argv,
                 cwd=cwd,
-                env={**_environment(), **(env or {})},
+                env=environment,
                 stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
+                stdout=printed,
+                stderr=log,
             )
+            if read:
+                log.write(result.stdout)
+                self.printed[name] = result.stdout.decode()
             return result.returncode
 
         return self.step(name, act, argv=list(argv), cwd=f'{cwd}')
 
     def output(self: _Job, name: str) -> str:
-        """Return what the step ``name`` printed after its command line."""
-        text = (self.day / _LOGS / f'{name}.txt').read_text(encoding='utf-8')
-        return text.split('\n', 2)[2]
+        """Return what the step ``name``, run with ``read``, printed on stdout."""
+        return self.printed[name]
 
 
 # ------ helper functions
@@ -386,12 +421,10 @@ def _day(
             '--json',
             'headSha,workflowName,status,conclusion,createdAt',
         ]
-        # gh's notice of a newer gh would join the JSON in the log
-        quiet = {'GH_NO_UPDATE_NOTIFIER': '1'}
-        if job.command('runs', listed, cwd=repo, env=quiet):
+        if job.command('runs', listed, cwd=repo, read=True):
             return job.end(ERROR, 'gh could not list the runs of CI')
         history = ['git', 'rev-list', f'{REMOTE}/{BRANCH}']
-        if job.command('commits', history, cwd=repo):
+        if job.command('commits', history, cwd=repo, read=True):
             return job.end(ERROR, f'git could not list the commits of {BRANCH}')
         commit = newest(json.loads(job.output('runs')), job.output('commits').split())
         if commit is None:
@@ -399,13 +432,14 @@ def _day(
             return job.end(SKIPPED, reason)
     else:
         resolved = ['git', 'rev-parse', '--verify', f'{commit}^{{commit}}']
-        if job.command('commits', resolved, cwd=repo):
+        if job.command('commits', resolved, cwd=repo, read=True):
             return job.end(ERROR, f'{commit} names no commit')
         commit = job.output('commits').strip()
     job.document['commit'] = commit
     # another gate holds the work folder every gate of the host shares
     if os.path.lexists(job.gate):
-        return job.end(SKIPPED, f'{job.gate} exists: another gate holds it')
+        return _held(job)
+    (job.root / _DAILY / _HELD).unlink(missing_ok=True)
     # check the commit out in the job's worktree and build it there
     if job.step('checkout', functools.partial(_checkout, repo, job.tree, commit)):
         return job.end(ERROR, f'the job could not check {commit} out')
@@ -434,6 +468,9 @@ def _day(
     if fresh:
         if job.step('clone', functools.partial(_clone, job, corpora)):
             return job.end(ERROR, 'the corpora could not be cloned')
+    # another gate may have taken the work folder while the day built
+    if os.path.lexists(job.gate):
+        return _held(job)
     # run the gate, and keep the trees of one that failed
     pace = [] if jobs is None else ['--jobs', f'{jobs}']
     gated = [
@@ -455,7 +492,7 @@ def _day(
         f'{job.day / _RESULTS}',
     ]
     codes = [job.command('gate', gated, cwd=job.tree)]
-    _keep(job, _LEFT)
+    _keep(job, results=_RESULTS, left=_LEFT)
     if fresh:
         job.document['seeds'] = _seeds(job.day / _RESULTS)
         job.document['merges'] = _merges(job.day / _RESULTS)
@@ -473,13 +510,14 @@ def _day(
         job.document['layers'].append(kept)
     job.document['differences'] = _count(job.day)
     job.document['disk']['day'] = _size(job.day)
-    code = max(codes)
-    if code == 0:
-        return job.end(PASSED)
-    if code == 1:
+    # a step that a signal ended has a negative code, which is an error like
+    # any code above 1, as a layer of the gate counts it
+    if set(codes) - {0, 1}:
+        return job.end(ERROR, 'a layer or a step ended in an error')
+    if 1 in codes:
         reason = 'a layer showed a result that is not the expected one'
         return job.end(DIFFERENCES, reason)
-    return job.end(ERROR, 'a layer or a step ended in an error')
+    return job.end(PASSED)
 
 
 def _again(
@@ -494,7 +532,9 @@ def _again(
     The gate draws a fresh seed for each corpus and replays only the merges
     its cache does not hold, so it would hold a new build to neither. Each
     seed therefore runs as a command of its own, and the merges of the day
-    run on the engine against the entries the day's gate stored.
+    run on the engine against the entries the day's gate stored. The merges
+    run in the gate's work folder, where the cache finds them; while another
+    gate holds it, they do not run, and their step ends in an error.
     """
     codes = []
     shared = ['--corpora', job.document['corpora'], '--now', job.document['now']]
@@ -517,7 +557,15 @@ def _again(
         ]
         codes.append(job.command(f'seeded-{label}', argv, cwd=job.tree))
     commits = [commit for rows in job.document['merges'].values() for commit in rows]
-    if commits:
+    if commits and os.path.lexists(job.gate):
+
+        def held(log: IO[bytes]) -> int:
+            """Log that another gate holds the work folder; return 2."""
+            log.write(f'{job.gate} exists: another gate holds it\n'.encode())
+            return 2
+
+        codes.append(job.step(_MERGES, held))
+    elif commits:
         pace = [] if jobs is None else ['--jobs', f'{jobs}']
         argv = [
             *_HARNESS,
@@ -537,7 +585,7 @@ def _again(
             f'{job.day / _MERGES}',
         ]
         codes.append(job.command(_MERGES, argv, cwd=job.tree))
-        _keep(job, f'{_MERGES}-work')
+        _keep(job, results=_MERGES, left=f'{_MERGES}-work')
     return codes
 
 
@@ -568,8 +616,9 @@ def _corpora(
 
 def _refuse(
     *,
-    root: pathlib.Path,
+    work: pathlib.Path,
     repo: pathlib.Path,
+    cache: pathlib.Path,
     out: pathlib.Path,
     day: pathlib.Path,
     corpora: Mapping[str, Corpus],
@@ -577,22 +626,24 @@ def _refuse(
     """Refuse the paths of a day before a step runs.
 
     The job writes below the work root, its worktree, the day and the gate's
-    work, and the result file. So the root must be a private folder, neither
-    may lie in a checkout the job reads, and a day is never written over.
+    work, the gate writes the cache, and the job writes the result file. So
+    the root must be a private folder that is no link, none of them may lie
+    in a checkout the job reads, and a day is never written over.
 
     Raises:
         ValueError: If a path is refused.
 
     """
-    if os.path.islink(root) or not root.is_dir():
-        raise ValueError(f'Work root {root} is no folder.')
+    if os.path.islink(work) or not work.is_dir():
+        raise ValueError(f'Work root {work} is no folder.')
+    root = work.resolve()
     if stat.S_IMODE(root.stat().st_mode) & 0o077:
         raise ValueError(
             f'Work root {root} is open to other users; the corpora are private'
             f' (chmod 700 {root}).'
         )
     checkouts = [repo, *(corpus.checkout.resolve() for corpus in corpora.values())]
-    for path in (root, out.resolve()):
+    for path in (root, cache, out.resolve()):
         for checkout in checkouts:
             if (path == checkout) or (checkout in path.parents):
                 raise ValueError(f'{path} lies in the checkout {checkout}.')
@@ -602,14 +653,25 @@ def _refuse(
         raise ValueError(f'Day {day} exists; a day is never written over.')
 
 
-def _refuse_clones(stored: Mapping[str, Any], corpora: Mapping[str, Corpus]) -> None:
-    """Refuse a stored day whose corpora are not the clones it kept.
+def _refuse_clones(
+    stored: Mapping[str, Any],
+    corpora: Mapping[str, Corpus],
+    *,
+    days: pathlib.Path,
+) -> None:
+    """Refuse a stored day of another work root, or whose corpora are not its clones.
 
     Raises:
-        ValueError: If a corpus's checkout lies outside the stored day.
+        ValueError: If the stored day is no folder of ``days``, or if a
+            corpus's checkout lies outside it.
 
     """
     day = pathlib.Path(stored['day']).resolve()
+    if day.parent != days:
+        raise ValueError(
+            f'The stored day {day} is no day of the work root, which keeps its'
+            f' days in {days}.'
+        )
     for corpus in corpora.values():
         if day not in corpus.checkout.resolve().parents:
             raise ValueError(
@@ -660,11 +722,12 @@ def _checkout(
         cmd = ['git', '-C', f'{repo}', 'worktree', 'add', '--force', '--detach']
         return _logged([*cmd, f'{tree}', commit], log)
     common = ['rev-parse', '--path-format=absolute', '--git-common-dir']
-    mine = _git(tree, *common)
-    theirs = _git(repo, *common)
+    mine = oracle._git(common, cwd=tree)
+    theirs = oracle._git(common, cwd=repo)
     if mine != theirs:
         raise ValueError(f'{tree} is no worktree of {repo}.')
-    changed = _git(tree, '--no-optional-locks', 'status', '--porcelain', '-uall')
+    status = ['--no-optional-locks', 'status', '--porcelain', '-uall']
+    changed = oracle._git(status, cwd=tree)
     if changed:
         raise ValueError(f'{tree} holds changes:\n{changed}')
     return _logged(['git', '-C', f'{tree}', 'checkout', '--detach', commit], log)
@@ -674,8 +737,10 @@ def _clone(job: _Job, corpora: Mapping[str, Corpus], log: IO[bytes]) -> int:
     """Clone each checkout once and write the corpora file of the clones.
 
     A clone takes the labels of the corpora that share its checkout as its
-    name. The disk the clones take from the volume is recorded beside the
-    size they show, which counts every cloned block again.
+    name. The size the clones show counts every block they share with their
+    checkouts again, so the fall in the volume's free space while they are
+    made is recorded beside it: an estimate, since every other process that
+    writes to the volume meanwhile counts in it too.
     """
     folder = job.day / _CLONES
     folder.mkdir()
@@ -703,23 +768,46 @@ def _clone(job: _Job, corpora: Mapping[str, Corpus], log: IO[bytes]) -> int:
     return 0
 
 
-def _keep(job: _Job, name: str) -> None:
-    """Move what a step left in the gate's work folder into the day.
+def _keep(job: _Job, *, results: str, left: str) -> None:
+    """Move what a step left in the gate's work folder into the day's ``left``.
 
-    A step that passed leaves nothing there. One that failed leaves its
-    trees, which the next gate would refuse to start beside.
+    A gate that passed leaves nothing there, and merges that passed leave
+    the folder empty. A step that failed leaves its trees, which the next
+    gate would refuse to start beside. The step makes its results folder,
+    the day's ``results``, only once it has found no other gate's work
+    folder in its way, so the folder is the step's only when that exists: a
+    folder another gate made stays where it is.
     """
-    if os.path.lexists(job.gate):
-        shutil.move(job.gate, job.day / name)
-        job.document['kept'] = f'{job.day / name}'
+    if os.path.lexists(job.gate) and (job.day / results).is_dir():
+        shutil.move(job.gate, job.day / left)
+        job.document['kept'].append(f'{job.day / left}')
+
+
+def _held(job: _Job) -> None:
+    """End a day whose gate's work folder another gate holds.
+
+    The day is skipped, and a note in the job's folder says so. The next
+    check that finds the folder held again ends its day in an error: a gate
+    that was cut short leaves the folder for good, and a day skipped for
+    that every time would hide that the job no longer gates.
+    """
+    note = job.root / _DAILY / _HELD
+    if note.exists():
+        reason = (
+            f'{job.gate} exists, as it did when the job last looked: a gate that'
+            f' was cut short may have left it'
+        )
+        return job.end(ERROR, reason)
+    note.touch()
+    return job.end(SKIPPED, f'{job.gate} exists: another gate holds it')
 
 
 def _seeds(results: pathlib.Path) -> dict[str, int]:
     """Return the seed the gate's perturbation drew for each corpus."""
     seeds = {}
     for path in sorted((results / _PERTURBED).glob('*/perturb.json')):
-        drawn = json.loads(path.read_text(encoding='utf-8'))['seeds']
-        seeds[path.parent.name] = drawn[0]
+        first, *_ = json.loads(path.read_text(encoding='utf-8'))['seeds']
+        seeds[path.parent.name] = first
     return seeds
 
 
@@ -757,12 +845,20 @@ def _count(day: pathlib.Path) -> int:
     return total
 
 
-def _size(path: pathlib.Path) -> int:
-    """Return the bytes the files below ``path`` take, by ``du``."""
+def _size(path: pathlib.Path) -> Optional[int]:
+    """Return the bytes the files below ``path`` take, by ``du``.
+
+    ``None`` when ``du`` fails, as on a file a test of v1 left unreadable in
+    a failed gate's trees: its total would leave that file out, and a
+    figure for the disk is no reason to end a day in an error.
+    """
     if not path.exists():
         return 0
     result = subprocess.run(['du', '-sk', f'{path}'], capture_output=True, text=True)
-    return int(result.stdout.split()[0]) * 1024
+    if result.returncode != 0:
+        return None
+    kibibytes, _ = result.stdout.split(maxsplit=1)
+    return int(kibibytes) * 1024
 
 
 def _environment() -> dict[str, str]:
@@ -783,24 +879,6 @@ def _logged(cmd: Sequence[str], log: IO[bytes]) -> int:
         stderr=subprocess.STDOUT,
     )
     return result.returncode
-
-
-def _git(cwd: pathlib.Path, *args: str) -> str:
-    """Return what git prints in ``cwd``, stripped.
-
-    Raises:
-        RuntimeError: If git fails.
-
-    """
-    result = subprocess.run(
-        ['git', '-C', f'{cwd}', *args],
-        env=_environment(),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f'git failed in {cwd}: {result.stderr.strip()}')
-    return result.stdout.strip()
 
 
 def _instant() -> str:

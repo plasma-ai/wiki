@@ -12,7 +12,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity interpreters --corpora FILE --work DIR --out DIR
        python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] --work DIR --out DIR
        python -m parity gate {full,daily} [--engine NAME] [--sides FILE] --corpora FILE --cache DIR --work DIR --out DIR
-       python -m parity daily {--corpora FILE | --rerun FILE --commit COMMIT} --repo DIR --cache DIR --work DIR --out FILE
+       python -m parity daily {--corpora FILE | --rerun FILE --commit COMMIT} [--engine NAME] --repo DIR --cache DIR --work DIR --out FILE
        python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
        python -m parity mdformat [--engine NAME] [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity oracle ensure [--side NAME]
@@ -139,8 +139,9 @@ way, and 2 otherwise. It exits 2, before a step runs, when the engine is the
 Rust side and a path its build reads differs from the commit.
 
 ``daily`` is the daily gate job. In the repository ``--repo`` it fetches the
-branch and takes its newest commit on which every workflow of CI passed. It
-checks that commit out in a worktree of its own below the work root, builds
+branch and takes its newest commit on which every workflow of CI passed; it
+only reads there, but for the fetch and the registration of its worktree. It
+checks that commit out in that worktree of its own below the work root, builds
 the binary and the harness's venv there, and builds the oracle. It clones each
 corpus checkout into a folder of the day below the work root, which it keeps,
 and runs ``gate daily`` with the Rust side on the clones, with the harness of
@@ -148,10 +149,12 @@ that commit. ``--rerun`` and ``--commit`` run a stored day again on the build
 of another commit, from its clones, at its instant and with its seeds. Each
 step and the gate's layers go in the result file ``--out``, with a status:
 ``passed`` exits 0, ``differences`` 1, ``error`` 2, and ``skipped``, when no
-commit passed or another gate holds the gate's work folder, 0. It exits 2,
-before a step runs, on a work root that is no private folder or that lies in a
-checkout, on a result file or a day that exists, on a stored day whose
-corpora are not its clones, and while another daily job runs.
+commit passed or another gate holds the gate's work folder, 0; a second check
+in a row that finds that folder held ends in ``error``. It exits 2, before a
+step runs, on a work root that is no private folder, on a work root, a cache
+or a result file that lies in a checkout, on a result file or a day that
+exists, on a stored day of another work root or whose corpora are not its
+clones, and while another daily job runs.
 
 ``contracts`` holds a built wheel and sdist to what the package keeps for
 whoever installs it: the distribution name, the bare version, a ``wiki``
@@ -789,7 +792,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     summary = 'Run the daily gate job, or a stored day again on another build.'
     command = commands.add_parser(_DAILY, help=summary, description=summary)
     # repository option
-    repo_help = 'Repository the job fetches and reads CI in; nothing runs in it.'
+    repo_help = (
+        'Repository the job fetches, reads CI in and registers its worktree in;'
+        ' no build or gate runs in it.'
+    )
     command.add_argument('--repo', type=pathlib.Path, required=True, help=repo_help)
     # corpora file option
     corpora_help = 'TOML file with one table per corpus, whose checkouts a day clones.'
@@ -2440,15 +2446,19 @@ def _daily(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     print(f'{_DAILY}: {status} on {commit}{because}')
     count = document['differences']
     print(f'{_DAILY}: {count} differences; result {options.out}')
-    mebibytes = {name: size / 2**20 for name, size in document['disk'].items()}
+    # a figure du could not take is None; a fall in free space is an estimate,
+    # and may be negative when another process freed disk meanwhile
+    disk = document['disk']
+    mebibytes = {name: size / 2**20 for name, size in disk.items() if size is not None}
     if 'clones' in mebibytes:
         shown, taken = mebibytes['clones'], mebibytes['taken']
         print(
-            f'{_DAILY}: the clones show {shown:,.0f} MiB and took {taken:,.0f} MiB'
-            f' of the volume'
+            f'{_DAILY}: the clones show {shown:,.0f} MiB; the free space of the'
+            f' volume changed by {-taken:+z,.0f} MiB while they were made'
         )
-    days = mebibytes['days']
-    print(f'{_DAILY}: the stored days hold {days:,.0f} MiB')
+    if 'days' in mebibytes:
+        days = mebibytes['days']
+        print(f'{_DAILY}: the stored days hold {days:,.0f} MiB')
     return daily.CODES[status]
 
 

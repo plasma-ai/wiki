@@ -65,7 +65,7 @@ python -m parity gate {full,daily} [--engine NAME] [--sides SIDES] --corpora COR
 
 # run the daily gate job, or a stored day again on the build of another commit
 python -m parity daily {--corpora CORPORA | --rerun RESULT --commit COMMIT} \
-    --repo DIR --cache DIR [--jobs N] --work ROOT --out RESULT
+    [--engine NAME] --repo DIR --cache DIR [--jobs N] --work ROOT --out RESULT
 
 # run a command in the Linux container
 python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
@@ -2779,10 +2779,10 @@ cache, the work root and the result file.
   checked out detached at the commit: `cargo build --release --locked`, a probe
   of the binary's build id, `uv sync --only-group parity`, `oracle ensure` and
   `gate daily --engine rust`. So the harness that compares is the one the binary
-  was built with, and its list of ported commands is the binary's. The fetch and
-  the reading of CI run in the repository, which they change in nothing but the
-  remote-tracking references. The worktree is made from the repository the first
-  time.
+  was built with, and its list of ported commands is the binary's. In the
+  repository the job only reads, but for the fetch, which moves the
+  remote-tracking references, and the registration of its worktree, which it
+  makes from the repository the first time; no build or gate runs there.
 - **Day.** Each day has a folder, `ROOT/daily/days/<name>`, named by the result
   file's name without its suffix. It keeps a copy-on-write clone of each corpus
   checkout, one for the corpora that share it, and a corpora file beside them
@@ -2801,29 +2801,49 @@ cache, the work root and the result file.
   and its steps; the count of differences, which is the length of every list of
   differences in the result files of the day; and the disk the day takes. It is
   written after each step, so a job that is cut short leaves the steps it ran.
-- **Status.** `passed` when the gate exits 0, `differences` when it exits 1,
-  `error` when a step of the job or of the gate ends in an error, and `skipped`
+- **Status.** `passed` when every command of the day exits 0, `differences` when
+  one exits 1 and none ends any other way, `error` when a step of the job or of
+  the gate ends in an error (a command a signal ended among them), and `skipped`
   when no commit passed or `ROOT/gate` exists: another gate holds it. The job
-  exits 0, 1, 2 and 0 for them. Only `differences` opens triage. A gate that
-  failed leaves its trees in `ROOT/gate`, which the job moves into the day's
-  `gate-work`, so the next gate can start.
+  looks for `ROOT/gate` before the checkout and again just before the gate; the
+  next check that finds it held after a skipped day ends that day in `error`,
+  since a gate that was cut short leaves it for good. The job exits 0, 1, 2 and
+  0 for the four. Only `differences` opens triage.
+- **Gate work.** A gate that failed leaves its trees in `ROOT/gate`, which the
+  job moves into the day's `gate-work`, so the next gate can start; merges a
+  rerun replays leave theirs, moved into `merges-work`. The job moves the folder
+  only when the step made its results folder in the day (`gate/` or `merges/`),
+  which the harness makes only once it has found no work folder in its way; a
+  folder another gate made stays where it is. A rerun's merges do not run while
+  another gate holds `ROOT/gate`, and their step ends in an error. The gates of
+  a host share no lock, so a gate that starts in the seconds between the job's
+  check and its gate's own still meets it there.
 - **Rerun.** `--rerun RESULT --commit COMMIT` runs a stored day again on the
   build of another commit: the gate on the day's clones at the day's instant,
   then `perturb corpus` at each stored seed and `merges --commit` on the day's
   merges, with the engine against the cache, at `ROOT/gate/at`. The gate itself
   draws fresh seeds and replays only merges the cache does not hold, so it would
   hold the build to neither. A rerun is a day of its own, with a result file
-  that names the stored one.
+  that names the stored one, and its stored day must be a day of the same work
+  root.
 - **Guards.** The job exits 2 with a message before a step runs: on a work root
-  that is no folder or that others may read, on a work root or a result file
-  that lies in the repository or in a corpus checkout, on a result file or a day
-  that exists, on a stored day whose corpora are not clones it kept, and while
-  another job holds the lock `ROOT/daily/lock`. A worktree that holds a change,
-  or a build that leaves a path it reads differing from the commit, ends the day
-  as an error before the gate. The job and every process it starts run at least
-  10 nice. The day folders are kept; the job prints the disk the clones show,
-  the disk they took from the volume (a clone shares its blocks until one side
-  changes them) and the disk every stored day holds.
+  that is a link, no folder or open to other users, on a work root, a cache or a
+  result file that lies in the repository or in a corpus checkout, on a result
+  file or a day that exists, on a stored day of another work root or whose
+  corpora are not clones it kept, and while another job holds the lock
+  `ROOT/daily/lock`. A worktree that holds a change, or a build that leaves a
+  path it reads differing from the commit, ends the day as an error before the
+  gate. The job reads only the stdout of a command whose output it parses, so a
+  warning on stderr never joins it. The job and every process it starts run at
+  least 10 nice.
+- **Disk.** The day folders are kept. The result holds the size `du` gives the
+  clones, the day and every stored day, which counts each block a clone shares
+  with its checkout again, and two estimates of what the volume gave: the fall
+  in its free space while the clones were made (`taken`) and over the whole day
+  (`taken_day`). A clone shares its blocks until one side changes them, so a day
+  costs little until its checkout or its gate changes blocks; every other
+  process that writes to the volume meanwhile counts in both estimates, so they
+  are measured on a quiet host. A figure `du` could not take is `null`.
 
 ## Container
 
