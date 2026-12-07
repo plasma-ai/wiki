@@ -164,8 +164,9 @@ nothing else. With no ``--engine`` both sides are v1, under two hash seeds,
 and a control then runs v1 against a copy of itself that undoes the
 formatter, which the run must report. It exits 0 when no corpus shows a
 difference or a finding and the control is reported, and 1 otherwise. It
-exits 2, before it snapshots anything, as ``perturb corpus`` does, and on a
-``PATH`` with no uv, which makes the formatter's venv.
+exits 2, before it snapshots anything, as ``perturb corpus`` does, on an
+engine that leaves ``update`` or ``update --full`` to v1, and on a ``PATH``
+with no uv, which makes the formatter's venv.
 
 The registry lists what a second engine may do differently from v1, and two
 builds of v1 have nothing registered between them. ``matrix`` therefore
@@ -2779,6 +2780,18 @@ def _mdformat(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
         commands = _ported(options.engine, named=('update',))
     except ValueError as e:
         parser.error(f'{e}')
+    # an engine that leaves a write of update to v1 would hold none of its own
+    # writes: v1 would write every tree the rules read
+    unported = [
+        ' '.join(args)
+        for args in (['update'], ['update', '--full'])
+        if (commands is not None) and (ported.takes(commands, args) is None)
+    ]
+    if unported:
+        parser.error(
+            f'{ported.PATH.name} leaves {unported!r} to v1, so the run would hold'
+            f' none of the writes of {options.engine!r}.'
+        )
     if shutil.which('uv') is None:
         parser.error(f'{_MDFORMAT} needs uv on PATH, for the venv of the formatter.')
     # refuse the work folder and the corpora, and probe every side, before a

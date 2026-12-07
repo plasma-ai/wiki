@@ -4,7 +4,8 @@ The formatter is the repository's own hook, in a venv each module run makes,
 and the sides are v1 from the oracle checkout. The wikis are the example
 wiki with a page whose row in the root index is longer than the formatter's
 width, and a page whose body is: one committed as ``update`` leaves it, and
-one committed as the hook leaves it.
+one committed as the hook leaves it. A third adds a page whose first heading
+is underlined, which the formatter rewrites to a ``#`` heading.
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ import os
 import pathlib
 import shutil
 import sys
+from collections.abc import Mapping, Sequence
 from typing import Optional
 
 import pytest
 
-from parity import __main__ as cli, mdformat, runner, selfcheck, side
+from parity import __main__ as cli, mdformat, ported, runner, selfcheck, side
 
 from .conftest import NOW, REPO_ROOT, _declare, _git, _needs_git
 
@@ -27,10 +29,12 @@ __all__ = [
     'test_formatter_is_the_repository_hook',
     'test_formatter_takes_every_markdown_file_outside_dot_folders',
     'test_wiki_of_v1_is_a_fixed_point_of_the_formatter',
+    'test_v1_overwrites_the_heading_the_formatter_makes_of_an_underlined_one',
     'test_each_rule_reports_the_run_that_breaks_it',
     'test_control_reports_an_update_that_undoes_the_formatter',
     'test_mdformat_command_holds_v1_and_runs_the_control',
     'test_mdformat_command_compares_v1_with_an_engine',
+    'test_mdformat_command_fails_a_corpus_or_a_control_that_breaks_a_rule',
     'test_run_that_would_hold_nothing_is_refused',
 ]
 
@@ -54,15 +58,29 @@ desc: A page of prose.
 
 A paragraph whose one line runs well past the eighty columns at which the formatter wraps it.
 """
+# a page whose first heading is underlined, and whose text is not the page's
+# name: the formatter rewrites it to a `#` heading on one line
+_UNDERLINED = """\
+---
+desc: A page whose heading is underlined.
+---
+
+Underlined Heading
+==================
+
+A page whose heading the formatter rewrites.
+"""
 # a side that runs v1 and changes what the variable `DOCTOR` names in one
-# command: `exit` sets the exit code to 1, and a file name has a line added
+# command on a wiki: `exit` sets the exit code to 1, a file name gets a line
 _DOCTORED = """
 import os, subprocess, sys
 args = sys.argv[1:]
 result = subprocess.run(args, capture_output=True)
 code = result.returncode
 action, target = os.environ['DOCTOR'].split(':')
-command = args[args.index('update') : args.index('--path')]
+command = []
+if ('update' in args) and ('--path' in args):
+    command = args[args.index('update') : args.index('--path')]
 if command == target.split(','):
     if action == 'exit':
         code = 1
@@ -77,6 +95,11 @@ sys.exit(code)
 # the instant the sides run at: after the one the wikis were stamped at, so
 # that a restamp writes
 _LATER = '2026-03-04T05:06:07Z'
+# a stand-in for the control's doctored side that doctors nothing
+_PASSING = """
+import subprocess, sys
+sys.exit(subprocess.run(sys.argv[3:]).returncode)
+"""
 # the hook's own lines in the repository's pre-commit config
 _HOOKS = REPO_ROOT / '.pre-commit-config.yaml'
 _REPO = '- repo: https://github.com/hukkin/mdformat'
@@ -107,6 +130,16 @@ def hooked(
     """Return a committed wiki as the hook leaves it, which the formatter keeps."""
     folder = tmp_path_factory.mktemp('hooked')
     return _wiki(folder, engine, formatter=formatter)
+
+
+@pytest.fixture(scope='module')
+def underlined(
+    tmp_path_factory: pytest.TempPathFactory,
+    engine: side.Side,
+) -> runner.Corpus:
+    """Return a committed wiki as ``update`` leaves it, with an underlined heading."""
+    folder = tmp_path_factory.mktemp('underlined')
+    return _wiki(folder, engine, pages={'underlined.md': _UNDERLINED})
 
 
 def test_formatter_is_the_repository_hook() -> None:
@@ -207,6 +240,37 @@ def test_wiki_of_v1_is_a_fixed_point_of_the_formatter(
     for row in trial.runs['unindexed fixed'].values():
         assert row['restamped'] == ['prose.md']
         assert row['reformatted'] == ['_index.md']
+
+
+@_needs_git
+def test_v1_overwrites_the_heading_the_formatter_makes_of_an_underlined_one(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    formatter: mdformat.Formatter,
+    underlined: runner.Corpus,
+) -> None:
+    """v1 rewrites the ``#`` heading the formatter makes of an underlined one.
+
+    v1 reads no underlined heading as the page's heading, so ``update``
+    leaves the page alone. The formatter rewrites the heading to a ``#``
+    line, which v1 then reads, and ``update --full`` replaces its text with
+    the page's name: a write past the stamp, on a line it does not add or
+    remove, to a file only the formatter changed. Every run of v1 shows it.
+    """
+    trial = mdformat.run(
+        corpus=underlined,
+        sides=selfcheck._seeded(engine),
+        formatter=formatter,
+        work=tmp_path,
+        now=_LATER,
+        second=False,
+    )
+    assert not trial.result.differences
+    found = set()
+    for stage in ('fixed', 'unindexed fixed'):
+        for run in trial.runs[stage]:
+            found.add(mdformat.Finding('overwritten', stage, run, 'underlined.md'))
+    assert set(trial.findings) == found
 
 
 @_needs_git
@@ -312,6 +376,97 @@ def test_mdformat_command_holds_v1_and_runs_the_control(
 
 
 @_needs_git
+def test_mdformat_command_compares_v1_with_an_engine(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    hooked: runner.Corpus,
+    capsys: pytest.CaptureFixture[str],
+    whole: tuple[str, ...],
+) -> None:
+    """With an engine the command compares v1, the engine and the engine on one thread.
+
+    The engine makes every write of its own runs, and the run has no
+    control, which holds v1 alone.
+    """
+    corpora = _declare(tmp_path, hooked)
+    out = tmp_path / 'out'
+    argv = [
+        'mdformat',
+        *('--engine', 'engine', '--sides', f'{_sides(tmp_path, engine)}'),
+        *('--corpora', f'{corpora}', '--work', f'{tmp_path / "work"}'),
+        *('--out', f'{out}', '--now', _LATER),
+    ]
+    assert cli.main(argv) == 0
+    assert 'control' not in capsys.readouterr().out
+    result = json.loads((out / f'{hooked.label}.json').read_text(encoding='utf-8'))
+    runs = {'engine on engine', 'engine on one thread on engine'}
+    assert runs <= set(result['runs']['fixed'])
+    # v1 runs no case of a run of the engine's, on any stage
+    ran = {
+        row['side']
+        for stage in result['stages']
+        for case in stage['cases']
+        for name, row in case['runs'].items()
+        if not name.startswith('oracle')
+    }
+    assert ran == {'engine', 'engine on one thread'}
+    run = json.loads((out / 'mdformat.json').read_text(encoding='utf-8'))
+    assert run['control'] is None
+
+
+@_needs_git
+@pytest.mark.parametrize(argnames='broken', argvalues=['corpus', 'control'])
+def test_mdformat_command_fails_a_corpus_or_a_control_that_breaks_a_rule(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    hooked: runner.Corpus,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    whole: tuple[str, ...],
+    broken: str,
+) -> None:
+    """A corpus that shows a finding, or a control that misses one, fails the run.
+
+    An engine whose last ``update --check`` reports work fails its corpus:
+    the run exits 1, the corpus's result file lists the findings, and its
+    trees stay to be read. A control whose doctored side doctors nothing
+    reports nothing, and the run exits 1 with the control failed.
+    """
+    corpora = _declare(tmp_path, hooked)
+    work = tmp_path / 'work'
+    out = tmp_path / 'out'
+    picked = []
+    if broken == 'corpus':
+        doctored = [sys.executable, '-c', _DOCTORED, *engine.argv]
+        sides = _sides(tmp_path, engine, argv=doctored, doctor='exit:update,--check')
+        picked = ['--engine', 'engine', '--sides', f'{sides}']
+    else:
+        passing = tmp_path / 'passing.py'
+        passing.write_text(_PASSING, encoding='utf-8')
+        monkeypatch.setattr(mdformat, '_UNWRAP', passing)
+    argv = [
+        'mdformat',
+        *('--corpora', f'{corpora}', *picked),
+        *('--work', f'{work}', '--out', f'{out}', '--now', _LATER),
+    ]
+    assert cli.main(argv) == 1
+    printed = capsys.readouterr().out
+    run = json.loads((out / 'mdformat.json').read_text(encoding='utf-8'))
+    if broken == 'corpus':
+        assert run['failed'] == [hooked.label]
+        result = json.loads((out / f'{hooked.label}.json').read_text(encoding='utf-8'))
+        kinds = {finding['kind'] for finding in result['findings']}
+        assert kinds == {'unsettled'}
+        kept = work / 'mdformat' / 'runs' / hooked.label
+        assert any(kept.rglob('_index.md'))
+    else:
+        assert 'mdformat: control: FAILED' in printed
+        assert run['failed'] == []
+        assert not run['control']['passed']
+        assert run['control']['findings'] == []
+
+
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('broken', 'message'),
     argvalues=[
@@ -320,10 +475,12 @@ def test_mdformat_command_holds_v1_and_runs_the_control(
         ('engine', 'the side v1 runs as'),
         ('work', 'the harness makes it new'),
         ('uv', 'needs uv on PATH'),
+        ('unported', "leaves ['update', 'update --full'] to v1"),
     ],
 )
 def test_run_that_would_hold_nothing_is_refused(
     tmp_path: pathlib.Path,
+    engine: side.Side,
     hooked: runner.Corpus,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -333,8 +490,9 @@ def test_run_that_would_hold_nothing_is_refused(
     """A run that would hold nothing exits 2 with a message, before it writes anything.
 
     An unknown corpus, a corpus named twice, an engine that is v1 itself,
-    a work folder that exists and a host with no uv to make the
-    formatter's venv each leave every folder as it stood.
+    a work folder that exists, a host with no uv to make the formatter's
+    venv, and an engine that leaves the writes of ``update`` to v1 each
+    leave every folder as it stood.
     """
     corpora = _declare(tmp_path, hooked)
     work = tmp_path / 'work'
@@ -350,6 +508,11 @@ def test_run_that_would_hold_nothing_is_refused(
         (work / 'mdformat').mkdir(parents=True)
     elif broken == 'uv':
         monkeypatch.setattr(shutil, 'which', lambda name: None)
+    elif broken == 'unported':
+        listed = tmp_path / 'ported.toml'
+        listed.write_text('commands = ["update --check"]\n', encoding='utf-8')
+        monkeypatch.setattr(ported, 'PATH', listed)
+        picked = ['--engine', 'engine', '--sides', f'{_sides(tmp_path, engine)}']
     argv = [
         'mdformat',
         *('--corpora', f'{corpora}', *picked),
@@ -363,37 +526,29 @@ def test_run_that_would_hold_nothing_is_refused(
     assert sorted(tmp_path.rglob('*')) == held
 
 
-@_needs_git
-def test_mdformat_command_compares_v1_with_an_engine(
-    tmp_path: pathlib.Path,
-    engine: side.Side,
-    hooked: runner.Corpus,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """With an engine the command compares v1, the engine and the engine on one thread.
-
-    The engine takes the cases of the ported commands, and the run has no
-    control, which holds v1 alone.
-    """
-    sides = tmp_path / 'sides.toml'
-    sides.write_text(f'[engine]\nargv = {json.dumps(engine.argv)}\n', encoding='utf-8')
-    corpora = _declare(tmp_path, hooked)
-    out = tmp_path / 'out'
-    argv = [
-        'mdformat',
-        *('--engine', 'engine', '--sides', f'{sides}', '--corpora', f'{corpora}'),
-        *('--work', f'{tmp_path / "work"}', '--out', f'{out}', '--now', _LATER),
-    ]
-    assert cli.main(argv) == 0
-    assert 'control' not in capsys.readouterr().out
-    result = json.loads((out / f'{hooked.label}.json').read_text(encoding='utf-8'))
-    runs = {'engine on engine', 'engine on one thread on engine'}
-    assert runs <= set(result['runs']['fixed'])
-    run = json.loads((out / 'mdformat.json').read_text(encoding='utf-8'))
-    assert run['control'] is None
-
-
 # ------ helper functions
+
+
+def _sides(
+    folder: pathlib.Path,
+    engine: side.Side,
+    *,
+    argv: Optional[Sequence[str]] = None,
+    doctor: Optional[str] = None,
+) -> pathlib.Path:
+    """Write a sides file whose side ``engine`` runs v1, and return its path.
+
+    ``argv`` replaces the side's command, and ``doctor`` sets its variable
+    ``DOCTOR``, for a side that breaks a rule.
+    """
+    if argv is None:
+        argv = engine.argv
+    text = f'[engine]\nargv = {json.dumps(list(argv))}\n'
+    if doctor is not None:
+        text += f'env = {{ DOCTOR = {json.dumps(doctor)} }}\n'
+    path = folder / 'sides.toml'
+    path.write_text(text, encoding='utf-8')
+    return path
 
 
 def _wiki(
@@ -401,11 +556,13 @@ def _wiki(
     engine: side.Side,
     *,
     formatter: Optional[mdformat.Formatter] = None,
+    pages: Optional[Mapping[str, str]] = None,
 ) -> runner.Corpus:
     """Write the example wiki with a long row and a long line of prose, and commit it.
 
-    ``update`` converges the wiki first. With ``formatter`` the formatter
-    then runs over it, as the hook runs before a commit.
+    ``pages`` adds more pages, by their path below the wiki root. ``update``
+    converges the wiki first. With ``formatter`` the formatter then runs
+    over it, as the hook runs before a commit.
     """
     checkout = folder / 'checkout'
     root = checkout / 'hello'
@@ -413,6 +570,8 @@ def _wiki(
     shutil.copytree(REPO_ROOT / 'examples' / 'hello', root, ignore=ignore)
     (root / 'long.md').write_text(_LONG, encoding='utf-8')
     (root / 'prose.md').write_text(_PROSE, encoding='utf-8')
+    for relpath, text in (pages or {}).items():
+        (root / relpath).write_text(text, encoding='utf-8')
     home = folder / 'home'
     home.mkdir()
     env = side.environment(engine, home, now=NOW)

@@ -2,8 +2,7 @@
 
 A wiki in a repository whose hooks run a Markdown formatter has two writers.
 They settle when ``update`` reads back what the formatter made of a file and
-writes it again only to stamp it, and when the formatter leaves alone what
-``update`` writes after that. :func:`build` makes the formatter's venv,
+writes it again only to stamp it. :func:`build` makes the formatter's venv,
 :func:`run` runs ``update``, the formatter and ``update`` again on two trees of
 a corpus and holds every run to the rules, and :func:`control` proves that the
 rules report an ``update`` that undoes the formatter.

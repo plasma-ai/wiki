@@ -355,15 +355,16 @@ point on each corpus of the file (Formatter Fixed Point, below). `--engine`,
 corpus shows a difference or a finding and the control shows what it must, and 1
 otherwise. It exits 2 with a message, before it snapshots anything: on what
 `perturb corpus` refuses of an engine, a corpora file, a corpus and a work
-folder, and on a `PATH` that holds no uv. It makes `<work>/mdformat`, which must
-not exist beforehand, and removes it when the run passed; a corpus that failed
-keeps its snapshot and its trees under `<work>/mdformat/runs/<label>/`, because
-its checkout may move on. A corpus gets a result file `<out>/<label>.json`: the
-host and the sides as `matrix` records them, the formatter's version, each stage
-in the form `matrix` writes, the differences, and for each run of a formatted
-tree what the formatter did and the findings. The streams of a case that differs
-are saved under `<out>/<label>/<stage>/`. `<out>/mdformat.json` records the run:
-the corpora, the control, how many corpora failed, and the seconds.
+folder, on an engine that leaves `update` or `update --full` to v1, and on a
+`PATH` that holds no uv. It makes `<work>/mdformat`, which must not exist
+beforehand, and removes it when the run passed; a corpus that failed keeps its
+snapshot and its trees under `<work>/mdformat/runs/<label>/`, because its
+checkout may move on. A corpus gets a result file `<out>/<label>.json`: the host
+and the sides as `matrix` records them, the formatter's version, each stage in
+the form `matrix` writes, the differences, and for each run of a formatted tree
+what the formatter did and the findings. The streams of a case that differs are
+saved under `<out>/<label>/<stage>/`. `<out>/mdformat.json` records the run: the
+corpora, the control, how many corpora failed, and the seconds.
 
 The sections below are the rules of the harness, one part each: the oracle,
 sides, snapshots, comparison, caches, the matrix, the partial engine, the
@@ -1220,12 +1221,13 @@ its kind compares less than the table says.
 
 A wiki in a repository whose hooks run a Markdown formatter has two writers:
 `update` and the formatter. They settle when `update` reads back what the
-formatter made of a file and writes it again only to stamp it, and when the
-formatter leaves alone what `update` writes after that.
+formatter made of a file and writes it again only to stamp it.
 `python -m parity mdformat` holds each side to that on each corpus. The
-formatter is this repository's own hook (`.pre-commit-config.yaml`): `mdformat`
-with `mdformat-gfm`, `mdformat-gfm-alerts` and `mdformat-wiki`, run with
-`--wrap 80 --number`.
+formatter does not run again after `update`: a restamp changes only `updated`
+lines of the frontmatter, and the formatter keeps a frontmatter block as it
+stands. The formatter is this repository's own hook (`.pre-commit-config.yaml`):
+`mdformat` with `mdformat-gfm`, `mdformat-gfm-alerts` and `mdformat-wiki`, run
+with `--wrap 80 --number`.
 
 - **Formatter.** It runs from a venv of its own, below
   `<work>/mdformat/formatter`, which the run makes with uv from the interpreter
@@ -1293,7 +1295,9 @@ synthetic fixture with no corpus text.
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
   one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`; the
   engine takes the cases of the ported commands (Partial Engine), and what the
-  registry excuses passes.
+  registry excuses passes. The engine must take both `update` and
+  `update --full`: where v1 runs either, v1 writes every tree the rules read,
+  and the run would hold none of the engine's writes, so it is refused.
 - **Control.** With no `--engine` the run ends with a control, on the example
   wiki with one more page, whose `desc` makes its row in the root index longer
   than 80 columns. v1 runs against a doctored copy of itself
