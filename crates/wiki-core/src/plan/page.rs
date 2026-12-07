@@ -289,9 +289,12 @@ fn stage_page<T>(
         fields,
         block,
     } = plan_page(path, &name, &text, now, titles_required)?;
-    let refusal = notices.iter().find_map(|notice| match notice {
-        Notice::FrontmatterMalformed { reason, .. } => Some(reason.as_str()),
-        _ => None,
+    let refusal = notices.iter().find_map(|notice| {
+        if let Notice::FrontmatterMalformed { reason, .. } = notice {
+            Some(reason.as_str())
+        } else {
+            None
+        }
     });
     let checked = check(&CheckedFile {
         kind: FileKind::Page,

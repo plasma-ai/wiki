@@ -72,9 +72,12 @@ fn link_folders(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
         .map(|error| error.to_string());
     let missing: Vec<String> = link::missing_link_folders(folders)
         .into_iter()
-        .filter_map(|notice| match notice {
-            Notice::LinkFolderMissing { folder } => Some(folder),
-            _ => None,
+        .filter_map(|notice| {
+            if let Notice::LinkFolderMissing { folder } = notice {
+                Some(folder)
+            } else {
+                None
+            }
         })
         .collect();
     Ok(ProbeOutcome::Returned(json!([refusal, missing])))

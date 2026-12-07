@@ -169,7 +169,22 @@ pub(in crate::app::probe) fn failed(error: &CheckSettingsError) -> ProbeOutcome 
         | CheckSettingsError::UnknownZone { missing: true, .. } => {
             ProbeOutcome::Refused(probe::chain(error))
         }
-        _ => ProbeOutcome::Raised {
+        CheckSettingsError::Unreadable(_)
+        | CheckSettingsError::Malformed(_)
+        | CheckSettingsError::NotAnObject
+        | CheckSettingsError::Block(_)
+        | CheckSettingsError::Value { .. }
+        | CheckSettingsError::Predicate(_)
+        | CheckSettingsError::Lengths { .. }
+        | CheckSettingsError::InvalidPattern(_)
+        | CheckSettingsError::PatternDigits(_)
+        | CheckSettingsError::Directive { .. }
+        | CheckSettingsError::OffsetDigit { .. }
+        | CheckSettingsError::ReadBack { .. }
+        | CheckSettingsError::UnknownZone { missing: false, .. }
+        | CheckSettingsError::UnusableZone { .. }
+        | CheckSettingsError::ExcludePattern { .. }
+        | CheckSettingsError::LinkFolder { .. } => ProbeOutcome::Raised {
             exception: PythonException::ValueError,
             text: error.to_string(),
         },
@@ -183,11 +198,12 @@ fn policies(settings: &Settings, root: &Path) -> Result<Value, CheckSettingsErro
     let warnings = settings
         .warnings()?
         .into_iter()
-        .filter_map(|notice| match notice {
-            wiki_core::notice::Notice::SettingsWarning { key, reason, .. } => {
+        .filter_map(|notice| {
+            if let wiki_core::notice::Notice::SettingsWarning { key, reason, .. } = notice {
                 Some(Value::List(vec![Value::Str(key), Value::Str(reason)]))
+            } else {
+                None
             }
-            _ => None,
         })
         .collect();
     let naming = settings.naming()?;

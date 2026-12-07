@@ -217,7 +217,7 @@ impl<'a> LinkCheck<'a> {
                         link::root_relative_form(listing, &joined, context, notices)
                     })?;
                     issues.push(inside_link(
-                        IssueKind::AbsoluteLink,
+                        Inside::Absolute,
                         relpath,
                         &link,
                         canonical.as_deref(),
@@ -246,7 +246,7 @@ impl<'a> LinkCheck<'a> {
                         })?;
                     }
                     issues.push(inside_link(
-                        IssueKind::RelativeLink,
+                        Inside::Relative,
                         relpath,
                         &link,
                         canonical.as_deref(),
@@ -335,7 +335,7 @@ impl<'a> LinkCheck<'a> {
                                 continue;
                             }
                             issues.push(inside_link(
-                                IssueKind::RelativeLink,
+                                Inside::Relative,
                                 relpath,
                                 &link,
                                 Some(&canonical),
@@ -483,19 +483,32 @@ impl CheckedLinks {
     }
 }
 
-/// Returns the issue of kind `kind`, `absolute_link` or `relative_link`, of
-/// `link` of the file `path`, which lands inside the wiki, with the target
-/// `canonical` to use from the root, where there is one.
-fn inside_link(kind: IssueKind, path: &str, link: &Wikilink<'_>, canonical: Option<&str>) -> Issue {
+/// How a link that lands inside the wiki spells its target, which names
+/// the kind of its issue.
+#[derive(Debug, Clone, Copy)]
+enum Inside {
+    /// Through an absolute path, an `absolute_link` issue.
+    Absolute,
+    /// From the page's folder, a `relative_link` issue.
+    Relative,
+}
+
+/// Returns the issue of `link` of the file `path`, which lands inside the
+/// wiki as `inside` says, with the target `canonical` to use from the root,
+/// where there is one.
+fn inside_link(inside: Inside, path: &str, link: &Wikilink<'_>, canonical: Option<&str>) -> Issue {
     let Wikilink {
         target,
         alias,
         anchor,
         ..
     } = link;
-    let words = match kind {
-        IssueKind::AbsoluteLink => "points inside the wiki through an absolute path",
-        _ => RELATIVE_LINK_TEXT,
+    let (kind, words) = match inside {
+        Inside::Absolute => (
+            IssueKind::AbsoluteLink,
+            "points inside the wiki through an absolute path",
+        ),
+        Inside::Relative => (IssueKind::RelativeLink, RELATIVE_LINK_TEXT),
     };
     let fix = canonical.map_or_else(String::new, |canonical| {
         format!(" (use [[{canonical}{anchor}{alias}]])")

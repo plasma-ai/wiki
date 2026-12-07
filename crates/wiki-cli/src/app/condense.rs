@@ -182,7 +182,28 @@ fn note_row(note: &Notice) -> Option<&'static str> {
         Notice::PathUntrackable { .. } => {
             "{n} indexed paths this machine's git ignores; their rows ship where the files cannot"
         }
-        _ => return None,
+        Notice::IndexCreate { .. }
+        | Notice::PageAdopt { .. }
+        | Notice::Restamp { .. }
+        | Notice::LinkAdd { .. }
+        | Notice::LinkPrune { .. }
+        | Notice::DescOverwrite { .. }
+        | Notice::NameSkip { .. }
+        | Notice::SymlinkSkip { .. }
+        | Notice::ExcludeSkip { .. }
+        | Notice::GitignoreSkip { .. }
+        | Notice::GitFenceUnavailable
+        | Notice::MergeDriverUnconfigured
+        | Notice::PageMergeUnmapped
+        | Notice::WriteSkip { .. }
+        | Notice::ReadSkip { .. }
+        | Notice::FrontmatterMalformed { .. }
+        | Notice::IndexTruncated { .. }
+        | Notice::IndexMarkerless { .. }
+        | Notice::SettingsRestore { .. }
+        | Notice::SettingsWarning { .. }
+        | Notice::CacheRestore { .. }
+        | Notice::ResolverNotice { .. } => return None,
     };
     Some(many)
 }
@@ -285,7 +306,25 @@ fn row(notice: &Notice) -> Option<Row> {
         Notice::IndexTruncated { .. } => {
             Row::Note("{n} empty or truncated indexes (restore from git or delete to rebuild)")
         }
-        _ => return None,
+        Notice::SymlinkSkip { .. }
+        | Notice::ExcludeSkip { .. }
+        | Notice::GitignoreSkip { .. }
+        | Notice::GitFenceUnavailable
+        | Notice::MergeDriverUnconfigured
+        | Notice::PageMergeUnmapped
+        | Notice::ReadSkip { .. }
+        | Notice::IndexMarkerless { .. }
+        | Notice::SettingsRestore { .. }
+        | Notice::SettingsWarning { .. }
+        | Notice::CacheRestore { .. }
+        | Notice::DescMissing { .. }
+        | Notice::DescLong { .. }
+        | Notice::ContentEmpty { .. }
+        | Notice::CrlfNotice { .. }
+        | Notice::ContentControlCharacter { .. }
+        | Notice::LinkStale { .. }
+        | Notice::LinkFolderMissing { .. }
+        | Notice::ResolverNotice { .. } => return None,
     };
     Some(row)
 }

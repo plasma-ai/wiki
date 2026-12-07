@@ -312,9 +312,12 @@ impl Atoms {
     fn new(atoms: Vec<Atom>) -> Self {
         let text = atoms
             .iter()
-            .map(|atom| match atom {
-                Atom::Char(c) => Some(*c),
-                _ => None,
+            .map(|atom| {
+                if let Atom::Char(c) = atom {
+                    Some(*c)
+                } else {
+                    None
+                }
             })
             .collect();
         Self { atoms, text }
