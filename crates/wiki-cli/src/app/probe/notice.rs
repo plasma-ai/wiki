@@ -86,7 +86,7 @@ fn notice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
             path: fields.text("path")?,
             source: fields.text("source")?,
             line: fields.count("line")?,
-            pattern: fields.text("pattern")?,
+            pattern: fields.text("pattern")?.into_bytes(),
         },
         "merge_driver_unconfigured" => Notice::MergeDriverUnconfigured,
         "page_merge_unmapped" => Notice::PageMergeUnmapped,

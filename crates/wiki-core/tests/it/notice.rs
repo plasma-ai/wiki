@@ -119,9 +119,15 @@ fn rows() -> Vec<Row> {
             level: Level::Warning,
         },
         Row {
-            notice: Notice::PathUntrackable { path: "a.md".to_owned(), source: ".gitignore".to_owned(), line: 3, pattern: "*.md".to_owned() },
+            notice: Notice::PathUntrackable { path: "a.md".to_owned(), source: ".gitignore".to_owned(), line: 3, pattern: b"*.md".to_vec() },
             line: "a.md: indexed, but this machine's git ignores it (.gitignore:3 '*.md'); its generated row ships where the file cannot, so every other clone reds on a broken link",
             row: r#"{"severity": "note", "kind": "path_untrackable", "path": "a.md", "source": ".gitignore", "line": 3, "pattern": "*.md", "text": "a.md: indexed, but this machine's git ignores it (.gitignore:3 '*.md'); its generated row ships where the file cannot, so every other clone reds on a broken link"}"#,
+            level: Level::Warning,
+        },
+        Row {
+            notice: Notice::PathUntrackable { path: "a.md".to_owned(), source: ".gitignore".to_owned(), line: 3, pattern: br"a\udc80.md".to_vec() },
+            line: r"a.md: indexed, but this machine's git ignores it (.gitignore:3 'a\\udc80.md'); its generated row ships where the file cannot, so every other clone reds on a broken link",
+            row: r#"{"severity": "note", "kind": "path_untrackable", "path": "a.md", "source": ".gitignore", "line": 3, "pattern": "a\\udc80.md", "text": "a.md: indexed, but this machine's git ignores it (.gitignore:3 'a\\\\udc80.md'); its generated row ships where the file cannot, so every other clone reds on a broken link"}"#,
             level: Level::Warning,
         },
         Row {

@@ -389,7 +389,7 @@ mod tests {
                     path: path(),
                     source: ".gitignore".to_owned(),
                     line: 1,
-                    pattern: "a.md".to_owned(),
+                    pattern: b"a.md".to_vec(),
                 },
                 "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
                 "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
@@ -480,7 +480,7 @@ mod tests {
                     path: path(),
                     source: ".gitignore".to_owned(),
                     line: 1,
-                    pattern: "a.md".to_owned(),
+                    pattern: b"a.md".to_vec(),
                 },
                 "2 indexed paths this machine's git ignores; their rows ship where the files \
                  cannot",

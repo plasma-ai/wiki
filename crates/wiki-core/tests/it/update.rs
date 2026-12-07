@@ -732,7 +732,7 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
             path: "notes/secret.md".to_owned(),
             source: excludes.display().to_string(),
             line: 2,
-            pattern: "secret.md".to_owned(),
+            pattern: b"secret.md".to_vec(),
         })
     );
     assert_eq!(
@@ -817,7 +817,7 @@ fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
         path: "notes/secret.md".to_owned(),
         source: excludes.display().to_string(),
         line: 1,
-        pattern: r"secret[.\udcff]md".to_owned(),
+        pattern: b"secret[.\xff]md".to_vec(),
     };
     assert_eq!(notices.first(), Some(&notice));
     assert!(

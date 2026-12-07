@@ -270,7 +270,7 @@ pub fn untrackable_rows(
             path: path::py_display(Path::new(OsStr::from_bytes(path))),
             source: path::py_display(Path::new(OsStr::from_bytes(source))),
             line,
-            pattern: path::py_display(Path::new(OsStr::from_bytes(pattern))),
+            pattern: pattern.to_vec(),
         });
     }
     Ok(())
