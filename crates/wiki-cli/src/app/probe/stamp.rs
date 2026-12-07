@@ -10,6 +10,8 @@
 //! `IndexError`.
 
 use std::any;
+use std::fs;
+use std::fs::File;
 use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
@@ -27,6 +29,7 @@ use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
+use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
@@ -163,6 +166,11 @@ fn settle_stamps(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
 /// write that stamped it, under the request's policy; `None` where the
 /// time, or the stamp's moment with the grace after it, falls outside the
 /// years Python's `datetime` holds, where v1 raises.
+///
+/// The time is set on a scratch file and read back, as the reference side
+/// reads it: a file system holds some times otherwise than they are set,
+/// such as Linux's, which drops the fraction of a second at the first
+/// second it holds.
 fn last_write_stamped(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let stamp = arguments.text("stamp")?;
     let seconds = arguments.wide_integer("seconds")?;
@@ -187,6 +195,15 @@ fn last_write_stamped(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Inv
         Ok(policy) => policy,
         Err(outcome) => return Ok(outcome),
     };
+    let folder = tree::fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;
+    let held = (|| {
+        let page = folder.join("page.md");
+        File::create(&page)?.set_modified(modified)?;
+        fs::metadata(&page)?.modified()
+    })();
+    let removed = fs::remove_dir_all(&folder);
+    let modified = held.map_err(InvalidRequestError::Unbuilt)?;
+    removed.map_err(InvalidRequestError::Unbuilt)?;
     Ok(match stamp::last_write_stamped(stamp, modified, &policy) {
         Ok(stamped) => ProbeOutcome::Returned(json!(stamped)),
         Err(_) => ProbeOutcome::Returned(Value::Null),
