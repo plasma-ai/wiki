@@ -168,6 +168,10 @@ uv run --no-sync python -m parity merges --corpora <file> --cache <dir> --work <
 # run a full gate with v1 alone: the harness checks itself and fills that cache
 uv run --no-sync python -m parity gate full --corpora <file> --cache <dir> --work <dir> --out <dir>
 
+# run the daily gate job: the newest v2 commit that passed CI, built and gated
+# on kept clones of the corpora (the scheduler that starts it names the paths)
+uv run --no-sync python -m parity daily --repo <dir> --corpora <file> --cache <dir> --work <root> --out <file>
+
 # run a command in the Linux container, on a clone of HEAD (needs Docker)
 uv run --no-sync python -m parity container -- <command>
 

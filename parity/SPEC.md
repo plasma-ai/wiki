@@ -63,6 +63,10 @@ python -m parity merges [--engine NAME] [--sides SIDES] --corpora CORPORA \
 python -m parity gate {full,daily} [--engine NAME] [--sides SIDES] --corpora CORPORA \
     [--loop LABEL] --cache DIR [--jobs N] --work DIR --out DIR
 
+# run the daily gate job, or a stored day again on the build of another commit
+python -m parity daily {--corpora CORPORA | --rerun RESULT --commit COMMIT} \
+    --repo DIR --cache DIR [--jobs N] --work ROOT --out RESULT
+
 # run a command in the Linux container
 python -m parity container [--commit COMMIT] [--out DIR] COMMAND [ARG ...]
 
@@ -2756,6 +2760,70 @@ of a gate that replays merges is therefore handed one folder, `--at <work>/at`,
 so the engine's layer reads what the layer of v1 alone stored, and the daily
 gate's `--new` names only the merges no gate has stored. Every gate of a host
 takes the same `--work`, or its merges run at other paths and it finds no entry.
+
+### Daily Job
+
+`python -m parity daily` runs the daily gate unattended and writes one result
+file; `parity/daily.py` is the job. A scheduler outside the repository starts it
+once a working day and names every path: the repository, the corpora file, the
+cache, the work root and the result file.
+
+- **Commit.** The job fetches the remote in the repository `--repo` and takes
+  the newest commit of `v2` on which the build, docs, lint and tests workflows
+  all passed: the newest run of each that a push started there is completed and
+  succeeded (`gh run list`). A workflow that is queued or running has no
+  conclusion, so its commit is not passing yet. A day with no newer passing
+  commit takes the last one again, on fresh clones.
+- **Trees.** The job's code runs from the checkout that holds it. Every step
+  that reads the commit runs in the job's own worktree, `ROOT/daily/tree`,
+  checked out detached at the commit: `cargo build --release --locked`, a probe
+  of the binary's build id, `uv sync --only-group parity`, `oracle ensure` and
+  `gate daily --engine rust`. So the harness that compares is the one the binary
+  was built with, and its list of ported commands is the binary's. The fetch and
+  the reading of CI run in the repository, which they change in nothing but the
+  remote-tracking references. The worktree is made from the repository the first
+  time.
+- **Day.** Each day has a folder, `ROOT/daily/days/<name>`, named by the result
+  file's name without its suffix. It keeps a copy-on-write clone of each corpus
+  checkout, one for the corpora that share it, and a corpora file beside them
+  that names the clones alone. The gate runs on that file, writes its results to
+  the day's `gate/` and works in `ROOT/gate`, the work folder every gate of the
+  host shares (Gates). The day also keeps each step's log.
+- **Instant.** The cache keys an entry on the instant its merge ran at (History
+  Cache), so every day runs at the harness's default instant, the one the gates
+  that fill the cache run at, and the result names it.
+- **Result.** The result file holds the commit, the binary's build id, the
+  oracle commit, the instant, the clones and their corpora file, the seed the
+  gate's perturbation drew for each corpus, the merges the gate replayed on the
+  engine, where the gate's results are (v1's among them) and the cache. It holds
+  each step with its command, its folder, its start, its end, its seconds, its
+  exit code and its log; each layer of the gate with its exit code, its seconds
+  and its steps; the count of differences, which is the length of every list of
+  differences in the result files of the day; and the disk the day takes. It is
+  written after each step, so a job that is cut short leaves the steps it ran.
+- **Status.** `passed` when the gate exits 0, `differences` when it exits 1,
+  `error` when a step of the job or of the gate ends in an error, and `skipped`
+  when no commit passed or `ROOT/gate` exists: another gate holds it. The job
+  exits 0, 1, 2 and 0 for them. Only `differences` opens triage. A gate that
+  failed leaves its trees in `ROOT/gate`, which the job moves into the day's
+  `gate-work`, so the next gate can start.
+- **Rerun.** `--rerun RESULT --commit COMMIT` runs a stored day again on the
+  build of another commit: the gate on the day's clones at the day's instant,
+  then `perturb corpus` at each stored seed and `merges --commit` on the day's
+  merges, with the engine against the cache, at `ROOT/gate/at`. The gate itself
+  draws fresh seeds and replays only merges the cache does not hold, so it would
+  hold the build to neither. A rerun is a day of its own, with a result file
+  that names the stored one.
+- **Guards.** The job exits 2 with a message before a step runs: on a work root
+  that is no folder or that others may read, on a work root or a result file
+  that lies in the repository or in a corpus checkout, on a result file or a day
+  that exists, on a stored day whose corpora are not clones it kept, and while
+  another job holds the lock `ROOT/daily/lock`. A worktree that holds a change,
+  or a build that leaves a path it reads differing from the commit, ends the day
+  as an error before the gate. The job and every process it starts run at least
+  10 nice. The day folders are kept; the job prints the disk the clones show,
+  the disk they took from the volume (a clone shares its blocks until one side
+  changes them) and the disk every stored day holds.
 
 ## Container
 
