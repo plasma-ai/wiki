@@ -474,10 +474,6 @@ fn surveyed(root: &Path, path: &RelativePath, index: bool) -> Option<Surveyed> {
 
 /// Returns the mtime of `metadata` as Python's `st_mtime` holds it
 /// ([`stamp::st_mtime`]).
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Python makes the double of the seconds and of the nanoseconds the same way"
-)]
 fn st_mtime(metadata: &Metadata) -> f64 {
     stamp::st_mtime(metadata.mtime() as f64, metadata.mtime_nsec() as f64)
 }

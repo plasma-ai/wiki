@@ -475,6 +475,10 @@ impl CheckedLinks {
     /// its failure, and its notices, with `git_fence_unavailable` where it
     /// first asked a fence git could not draw that `placed` does not hold,
     /// which then holds it.
+    ///
+    /// # Errors
+    ///
+    /// The run keeps the link check's failure, a [`LinkWikiError`].
     pub fn place(self, placed: &mut HashSet<FenceOwner>) -> Run<Vec<Issue>, LinkWikiError> {
         Run {
             result: self.result,

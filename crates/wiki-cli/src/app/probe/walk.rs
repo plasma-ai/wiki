@@ -187,7 +187,7 @@ fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
     let folder = tree::fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;
     let outcome = (|| {
         fs::write(folder.join(PAGE), &data).map_err(InvalidRequestError::Unbuilt)?;
-        let page = RelativePath::new(PAGE).expect("the page's name is a path below a root");
+        let page = RelativePath::new(PAGE).expect("the page's name should be a path below a root");
         let read = read::current_text(&folder, &page, None)
             .and_then(|text| Ok((text, read::has_crlf(&folder, &page)?)));
         let error = match read {

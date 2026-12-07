@@ -10,7 +10,7 @@ use wiki_pytext::repr;
 ///
 /// A path of this type is joined onto a root and never leaves it, so the
 /// walk takes its scope as one and a read takes its file as one.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RelativePath(String);
 
 impl RelativePath {

@@ -449,7 +449,8 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
         .map(|(draft, built)| {
             let mut checked = None;
             let outcome = draft.and_then(|draft| {
-                let built = built.expect("stage B builds the rows of every index stage A drafted");
+                let built =
+                    built.expect("stage B should build the rows of every index stage A drafted");
                 let (Built { head, pruned, rest }, found) = built?;
                 checked = found;
                 Ok(Box::new(Rows {
@@ -1117,7 +1118,7 @@ pub(crate) fn row_page(target: &str, child: &Path) -> RelativePath {
         format!("{target}{PAGE_SUFFIX}")
     };
     RelativePath::new(page)
-        .expect("a row's target is a path the walk spells, in one normal form or another")
+        .expect("a row's target should be a path the walk spells, in one normal form or another")
 }
 
 /// Returns the failure of the read of another file's field, where v1
@@ -1274,7 +1275,7 @@ fn folder_target(folder: &RelativePath) -> String {
 /// `stem` says so, and else its whole name.
 fn file_target(file: &RelativePath, stem: bool) -> String {
     if stem {
-        name::link_target(file).expect("a file is below the root")
+        name::link_target(file).expect("a file should be below the root")
     } else {
         file.as_str().to_owned()
     }
