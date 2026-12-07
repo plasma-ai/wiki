@@ -24,6 +24,7 @@ import posixpath
 import random
 
 from . import fixtures
+from .fixtures import _ROOT
 from .runner import WIKI_SETTINGS, Corpus
 
 __all__ = []
@@ -81,7 +82,7 @@ def generate(folder: pathlib.Path, *, files: int, seed: int = 0) -> Corpus:
     )
     folder.parent.mkdir(parents=True, exist_ok=True)
     fixtures._write(family, folder)
-    return Corpus(label=family.name, checkout=folder, root=fixtures._ROOT)
+    return Corpus(label=family.name, checkout=folder, root=_ROOT)
 
 
 # ------ helper functions
@@ -165,7 +166,7 @@ def _tree(
         rows[posixpath.dirname(name)].append((label, f'[[{name}|{label}]]: {desc}'))
     for folder in folders:
         listed = [row for _, row in sorted(rows[folder])]
-        name = folder or fixtures._ROOT
+        name = folder or _ROOT
         path = fixtures._path(posixpath.join(folder, '_index.md'))
         tree[path] = fixtures._index(name, descs[folder], listed)
     return tree
