@@ -852,18 +852,20 @@ writes the families and runs each as a corpus. The generator is
   scoped commands, so each of those is a folder a command can be scoped to. A
   folder the wiki excludes or refuses lies at the third level or below.
 - **Same on every host.** A family has the same bytes on every host, and every
-  path has one fixed modification time. Files and folders are made under one
-  fixed umask, so their modes are the same too; a symlink has the mode its
-  platform gives one. The tree is committed under a fixed identity and date, so
-  the commit is the same wherever git stores the names as they are written. On
-  macOS git composes a decomposed name, so the commit of `names` there is
-  another than on Linux. A family may be a plain folder with no repository.
+  path has one fixed modification time, but for the files a family dates itself,
+  each at a fixed time of its own. Files and folders are made under one fixed
+  umask, so their modes are the same too; a symlink has the mode its platform
+  gives one. The tree is committed under a fixed identity and date, so the
+  commit is the same wherever git stores the names as they are written. On macOS
+  git composes a decomposed name, so the commit of `names` there is another than
+  on Linux. A family may be a plain folder with no repository.
 - **File system.** A family may need a file system that keeps two names which
-  differ only in case, or a name that is no valid UTF-8. The generator asks the
-  file system of the work folder. With no `--family`, a family it cannot hold is
-  left out: the run prints its name, and every result file lists it under
-  `left_out`. A named family that cannot be written ends the run with exit 2,
-  and so does any family that cannot be written under `--every`.
+  differ only in case, a name that is no valid UTF-8, or a modification time
+  before the epoch. The generator asks the file system of the work folder. With
+  no `--family`, a family it cannot hold is left out: the run prints its name,
+  and every result file lists it under `left_out`. A named family that cannot be
+  written ends the run with exit 2, and so does any family that cannot be
+  written under `--every`.
 - **Stages.** A family runs the stages of the matrix (Matrix), then stages of
   its own, whose commands name its pages. The stage `fixture` starts from the
   snapshot: `lint --json`, `update --check --full`, a `read` of each page the
@@ -890,6 +892,7 @@ writes the families and runs each as a corpus. The generator is
 | `control`        | A page whose file name and body hold a color sequence, a title sequence that a bell ends, a unit separator and a delete; a page whose desc holds the same as YAML escapes; and an index whose rows hold a unit separator before a row, behind its colon, inside its desc and at its end. Its own stage runs twice: `fixture` under the built environment, and `fixture forced` with `NO_COLOR=1`, `CLICOLOR_FORCE=1` and `TERM=dumb` on every side.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `plain`          | A wiki outside any repository, with 5,001 files in a folder an exclude pattern names. An engine lists them all for git, which ends outside a repository before it has read the list.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `linux`          | Two pages and two folders that differ in case only, with links in each case and in a third. Three names that are no valid UTF-8, each where no engine reads it as a name: in a folder an exclude pattern names, in a gitignored folder, and as a gitignored file in a managed folder. It needs a file system that keeps case and bytes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `epoch`          | Two pages modified near the epoch, one 5.003945007 s after it and one 1 ns before it, where a build of the interpreter that fuses the sum of the seconds and the nanoseconds into one multiply-add reads another `st_mtime` than one that rounds twice; `map` writes each to the counts cache. It needs a file system that keeps a time before the epoch.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ### Refused Trees
 

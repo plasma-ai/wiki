@@ -34,8 +34,9 @@ from .runner import WIKI_SETTINGS, Corpus
 __all__ = []
 
 #: what a family may need of the file system it is written to: names that
-#: differ only in case, and names that are no valid UTF-8
-NEEDS = ('case', 'bytes')
+#: differ only in case, names that are no valid UTF-8, and modification
+#: times before the epoch
+NEEDS = ('case', 'bytes', 'epoch')
 
 # the wiki root of every family, below its checkout
 _ROOT = 'wiki'
@@ -76,6 +77,11 @@ _DEPTH = 101
 # two bytes that are no valid UTF-8 in a name
 _E9 = b'\xe9'
 _FF = b'\xff'
+# the modification times of the pages of the epoch family, in nanoseconds
+# since the epoch: two times near it whose ``st_mtime`` a build of the
+# interpreter that fuses ``sec + nsec * 1e-9`` into one multiply-add rounds
+# otherwise than one that rounds twice
+_EPOCH_TIMES = {'after': 5_003_945_007, 'before': -1}
 
 # what the block of each page of the frontmatter family holds, by the page's
 # name: every way a block can fail to be a mapping of fields, as the reader
@@ -128,9 +134,23 @@ class Link:
     target: str
 
 
+@dataclasses.dataclass(frozen=True)
+class Dated:
+    """A file of a family's tree with a modification time of its own.
+
+    Attributes:
+        content: The bytes of the file.
+        mtime_ns: Its modification time, in nanoseconds since the epoch.
+
+    """
+
+    content: bytes
+    mtime_ns: int
+
+
 # what a family's tree holds at each path below its checkout: the bytes of a
-# file, or a symlink
-_Tree = Mapping[bytes, Union[bytes, Link]]
+# file, a file with a time of its own, or a symlink
+_Tree = Mapping[bytes, Union[bytes, Dated, Link]]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -277,6 +297,13 @@ def lacking(folder: pathlib.Path) -> frozenset[str]:
                 pass
         except OSError:
             result.add('bytes')
+        dated = os.path.join(base, b'case')
+        try:
+            os.utime(dated, ns=(-1, -1))
+            if os.stat(dated).st_mtime_ns != -1:
+                result.add('epoch')
+        except OSError:
+            result.add('epoch')
     return frozenset(result)
 
 
@@ -363,7 +390,15 @@ def families() -> tuple[Family, ...]:
                 ['linux/case/Page.md', 'linux/case/page.md', 'linux/pointers.md'],
                 ['caseword'],
             ),
-            needs=frozenset(NEEDS),
+            needs=frozenset({'case', 'bytes'}),
+        ),
+        Family(
+            name='epoch',
+            tree=_epoch,
+            stages=_stages(
+                [f'epoch/{name}.md' for name in _EPOCH_TIMES], ['epochword']
+            ),
+            needs=frozenset({'epoch'}),
         ),
         Family(
             name='refused-page',
@@ -414,8 +449,9 @@ def _write(family: Family, checkout: pathlib.Path) -> None:
             if isinstance(content, Link):
                 os.symlink(os.fsencode(content.target), path)
             else:
+                data = content.content if isinstance(content, Dated) else content
                 with open(path, 'wb') as handle:
-                    handle.write(content)
+                    handle.write(data)
     finally:
         os.umask(previous)
     # give every path one modification time, the folders after what they hold
@@ -425,6 +461,11 @@ def _write(family: Family, checkout: pathlib.Path) -> None:
             path = os.path.join(folder, name)
             os.utime(path, (_WRITTEN, _WRITTEN), follow_symlinks=False)
         os.utime(folder, (_WRITTEN, _WRITTEN))
+    # then give a dated file its own, which leaves its folder's as it is
+    for relpath, content in tree.items():
+        if isinstance(content, Dated):
+            path = os.path.join(base, relpath)
+            os.utime(path, ns=(content.mtime_ns, content.mtime_ns))
     if family.repository:
         _commit(checkout, f'fixture family {family.name}')
 
@@ -962,6 +1003,21 @@ def _linux() -> _Tree:
     tree[_path('linux/area/build', b'o' + _E9 + b'.o')] = b'ignored\n'
     tree[_path('linux/area', b'run' + _E9 + b'.log')] = b'ignored\n'
     tree[b'.gitignore'] = b'build/\n*.log\n'
+    return tree
+
+
+def _epoch() -> _Tree:
+    """Return the epoch family: pages last modified near the epoch.
+
+    Each page of :data:`_EPOCH_TIMES` has its time, and ``map`` writes it
+    to the counts cache as the interpreter reads it.
+    """
+    tree = _base('epoch', 'Pages modified near the epoch.')
+    for name, mtime_ns in _EPOCH_TIMES.items():
+        page = _raw(
+            'desc: A dated page.', f'An epochword page modified {name} the epoch.'
+        )
+        tree[_path(f'epoch/{name}.md')] = Dated(page, mtime_ns)
     return tree
 
 

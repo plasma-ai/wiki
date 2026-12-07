@@ -222,6 +222,25 @@ jobs:
         run: >-
           uv run --no-sync python -m parity replay --engine rust
           --work "$RUNNER_TEMP/replay-work" --out "$RUNNER_TEMP/replay-out"
+      - name: Show how the oracle's interpreter and the file system read a time near the epoch
+        run: |
+          python=$(uv run --no-sync python -c 'from parity import oracle; print(oracle.side(oracle.load(), "oracle").argv[0])')
+          "$python" - <<'EOF'
+          import os, platform, sys, sysconfig, tempfile
+          flags = (sysconfig.get_config_var('CFLAGS') or '').split()
+          chosen = [flag for flag in flags if flag.startswith(('-march', '-ffp-contract'))]
+          print(os.path.realpath(sys.executable), sys.version, sysconfig.get_config_var('HOST_GNU_TYPE'), platform.machine(), chosen)
+          with tempfile.TemporaryDirectory() as folder:
+              for ns in (5_003_945_007, -1, -2_147_483_647_000_000_400):
+                  path = os.path.join(folder, f'{ns}')
+                  open(path, 'wb').close()
+                  os.utime(path, ns=(ns, ns))
+                  held = os.stat(path)
+                  print(f'{ns} ns set, {held.st_mtime_ns} ns held, st_mtime', repr(held.st_mtime))
+          EOF
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            df -T "$("$python" -c 'import tempfile; print(tempfile.gettempdir())')"
+          fi
       - name: Run the fixture families on the binary
         run: >-
           uv run --no-sync python -m parity fixtures --engine rust
