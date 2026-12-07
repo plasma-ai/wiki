@@ -592,16 +592,16 @@ makes to a seed file is listed here or in the bullet named beside it, so a
   wiki's own are files of `tests/it/support/`, and the `#[expect]` of `new` and
   of `normalize`.
 - `crates/wiki-core/Cargo.toml`: `license.workspace = true` (The manifests carry
-  the license); the `[dependencies]`, which take `rayon`, `rusqlite` with its
-  `bundled` feature, `tempfile`, a dev-dependency in the seed, `wiki-format` and
-  `wiki-pytext`; and the `[dev-dependencies]`, which take `proptest` and
-  `test-case`.
+  the license); the `[dependencies]`, which take `libc`, `rayon`, `rusqlite`
+  with its `bundled` feature, `tempfile`, a dev-dependency in the seed,
+  `wiki-format` and `wiki-pytext`; and the `[dev-dependencies]`, which take
+  `proptest` and `test-case`.
 - `crates/wiki-core/build.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`), and the `rerun-if-changed` line of `wiki/_assets`, the folders the
   `asset` module embeds.
-- `crates/wiki-core/src/lib.rs`: `#![forbid(unsafe_code)]` (One crate holds
-  `unsafe`), and the `mod` lines and the re-exports of the engine's modules.
-  `crates/wiki-core/tests/it/main.rs`: that line and the module list.
+- `crates/wiki-core/src/lib.rs`: `#![deny(unsafe_code)]` with its comment (One
+  crate holds `unsafe`), and the `mod` lines and the re-exports of the engine's
+  modules. `crates/wiki-core/tests/it/main.rs`: that line and the module list.
 - `crates/wiki-core/src/skill.rs`: `install` and `link` hand each skill to a
   callback as soon as it is placed, one skill after another into each agent's
   directory in turn, where the seed returns them all once every agent's
@@ -1028,20 +1028,29 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`, and one function besides.** The template's lint
+- **One crate holds `unsafe`, and two functions besides.** The template's lint
   table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
   manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
-  interface is C's. Every crate root of the three other engine crates declares
-  `#![forbid(unsafe_code)]` (each library, each test binary and each build
-  script), and so do the binary, the test binary and the build script of
-  `wiki-cli`, the test binary of `wiki-yaml` and both fuzz targets, so none of
-  them can take an exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe
-  item, each under `#[expect(unsafe_code, reason = "...")]`, and each `unsafe`
-  block holds one operation under a `// SAFETY:` comment. The library of
-  `wiki-cli` declares `#![deny(unsafe_code)]` for one function in the same form,
-  `interrupt::ignored`: it reads the action a signal holds through `libc`'s
-  `sigaction`, since no crate of the lock file reads it safely, so a signal the
-  process inherited as ignored stays ignored, as v1 leaves it.
+  interface is C's. The libraries of `wiki-core` and `wiki-cli` each declare
+  `#![deny(unsafe_code)]` for one function, and every other crate root declares
+  `#![forbid(unsafe_code)]` (the library and test binary of `wiki-format` and
+  `wiki-pytext`, the test binaries and build script of `wiki-core`, the binary,
+  the test binary and the build script of `wiki-cli`, the test binary of
+  `wiki-yaml` and both fuzz targets), so none of them can take an exception. In
+  `wiki-yaml`, `src/reader.rs` holds every unsafe item, each under
+  `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block holds one
+  operation under a `// SAFETY:` comment; the two functions take the same form.
+  `wiki-cli`'s `interrupt::ignored` reads the action a signal holds through
+  `libc`'s `sigaction`, since no crate of the lock file reads it safely, so a
+  signal the process inherited as ignored stays ignored, as v1 leaves it.
+  `wiki-core`'s `child::search_in_child` searches the `PATH` as Python's
+  `subprocess` does, in the forked child, by a `pre_exec` closure that calls
+  `libc`'s `execve` on each candidate. libc's own search, which std's spawn
+  uses, runs a file with no `#!` line through `sh` and reports another entry's
+  error than Python's, and on macOS a spawn of each candidate's path in turn
+  still runs such a file through `sh`. The closure allocates nothing and passes
+  its own environment, and `pre_exec` makes std fork where it would otherwise
+  call `posix_spawn`.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does

@@ -819,6 +819,7 @@ version = "2.0.0-dev.1"
 dependencies = [
  "anyhow",
  "include_dir",
+ "libc",
  "proptest",
  "rayon",
  "rusqlite",
