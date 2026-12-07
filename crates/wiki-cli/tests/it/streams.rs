@@ -1,6 +1,7 @@
-//! Tests for the two streams: what reaches them, in which order, and a
-//! reader that closes one early.
+//! Tests for the two streams: what reaches them, in which order, a reader
+//! that closes one early, and a reader that stalls.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::io::BufRead as _;
@@ -9,13 +10,22 @@ use std::io::Read as _;
 use std::io::Write as _;
 use std::process::Stdio;
 use std::thread;
+use std::time::Duration;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::signal;
 
 /// A folder name that holds a color sequence, a title sequence, a bell, a unit
 /// separator and a delete, which v1 writes to a pipe as they are.
 const SEQUENCES: &str = "\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
+
+/// The count of lines `match` finds on the page of the tests of a stalled
+/// reader, whose text is far more than a pipe holds.
+const LINES: usize = 20_000;
+
+/// How long a signal is given to arrive, and a write to fill a pipe.
+const PATIENCE: Duration = Duration::from_millis(300);
 
 /// Checks that a reader that closes stdout after one line ends the run with
 /// exit 0 and nothing on stderr, though the run had far more to write than a
@@ -209,5 +219,68 @@ fn the_streams_keep_the_order_of_the_writes() -> TestResult {
             work.display(),
         ),
     );
+    Ok(())
+}
+
+/// Checks that a run stopped while its write of stdout waits on a full pipe
+/// that both streams share writes no line twice, though the pipe is drained
+/// once the run has left that write and before it ends: the bytes of a write
+/// the run has left are not sent again.
+#[test]
+fn a_write_left_at_a_signal_is_not_sent_again() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = lines_wiki(&sandbox)?;
+    let (mut reader, writer) = io::pipe()?;
+    let mut command = sandbox.command(&["match", "needle", "--lines", "--path", &path]);
+    command.stdout(writer.try_clone()?).stderr(writer);
+    let mut child = command.spawn()?;
+    // The pipe ends only once no process holds its writing end.
+    drop(command);
+    // Once its first bytes are read, the run fills the pipe and waits.
+    let mut shown = vec![0; 1];
+    reader.read_exact(&mut shown)?;
+    thread::sleep(PATIENCE);
+    signal::send(&child, "INT")?;
+    // The run leaves its write of stdout 250 ms after the signal, then waits
+    // up to 250 ms on its write of `Interrupted.`: the pipe is drained there.
+    thread::sleep(PATIENCE + PATIENCE / 4);
+    reader.read_to_end(&mut shown)?;
+    child.wait()?;
+    assert_no_line_twice(&shown)
+}
+
+/// Makes a declared wiki in the sandbox's working folder whose one page
+/// holds [`LINES`] lines with the word `needle`, and returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn lines_wiki(sandbox: &Sandbox) -> TestResult<String> {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+    )?;
+    let lines: String = (0..LINES).map(|line| format!("needle {line}\n")).collect();
+    fs::write(
+        root.join("lines.md"),
+        format!("---\nname: lines\ndesc: Lines.\n---\n\n# lines\n\n{lines}"),
+    )?;
+    Ok(root.display().to_string())
+}
+
+/// Checks that no whole line of `shown` appears in it twice.
+fn assert_no_line_twice(shown: &[u8]) -> TestResult {
+    let text = String::from_utf8_lossy(shown);
+    let mut seen = HashSet::new();
+    for line in text
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+    {
+        anyhow::ensure!(seen.insert(line), "a line appears twice: {line:?}");
+    }
+    anyhow::ensure!(seen.len() > 1, "the run wrote no line");
     Ok(())
 }
