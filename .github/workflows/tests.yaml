@@ -12,7 +12,8 @@ on:
       - dev
       - v2
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "59 23 * * *"
+      timezone: "America/New_York"
   workflow_dispatch:
 
 env:
