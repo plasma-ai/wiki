@@ -311,6 +311,17 @@ struct Daylight<'a> {
     end: Change,
 }
 
+/// The local time type a footer rule gives at an instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuleType<'a> {
+    /// The offset east of UTC, in seconds.
+    offset: i128,
+    /// Whether it is daylight time.
+    daylight: bool,
+    /// The abbreviation.
+    abbreviation: &'a [u8],
+}
+
 /// A date of a footer rule and the local time it changes the clock at.
 #[derive(Debug, Clone, Copy)]
 struct Change {
@@ -678,11 +689,11 @@ fn check_last_type(block: &Block<'_>, rule: &Rule<'_>) -> Result<(), UnusableErr
     };
     let last = time.clamp(FIRST, LAST);
     let index = usize::from(index);
-    let found = (
-        i128::from(block.offsets[index]),
-        block.daylight[index] == 1,
-        block.abbreviations[index],
-    );
+    let found = RuleType {
+        offset: i128::from(block.offsets[index]),
+        daylight: block.daylight[index] == 1,
+        abbreviation: block.abbreviations[index],
+    };
     if rule_type(rule, i128::from(last)) != found {
         return Err(UnusableError::Disagrees);
     }
@@ -856,11 +867,16 @@ fn digit(reader: &mut Text<'_>, least: i128, most: i128) -> Result<i128, Unusabl
     Ok(value)
 }
 
-/// Returns the offset, whether daylight time, and the abbreviation `rule`
-/// gives at `instant`, as the strict reader gives them.
-fn rule_type<'a>(rule: &Rule<'a>, instant: i128) -> (i128, bool, &'a [u8]) {
+/// Returns the type `rule` gives at `instant`, as the strict reader gives
+/// it.
+fn rule_type<'a>(rule: &Rule<'a>, instant: i128) -> RuleType<'a> {
+    let standard = RuleType {
+        offset: rule.offset,
+        daylight: false,
+        abbreviation: rule.abbreviation,
+    };
     let Some(daylight) = &rule.daylight else {
-        return (rule.offset, false, rule.abbreviation);
+        return standard;
     };
     let moment = instant * NANOS;
     let (start, end) = daylight_span(rule.offset, daylight, year(moment));
@@ -870,9 +886,13 @@ fn rule_type<'a>(rule: &Rule<'a>, instant: i128) -> (i128, bool, &'a [u8]) {
         !((end <= moment) && (moment < start))
     };
     if inside {
-        return (daylight.offset, true, daylight.abbreviation);
+        return RuleType {
+            offset: daylight.offset,
+            daylight: true,
+            abbreviation: daylight.abbreviation,
+        };
     }
-    (rule.offset, false, rule.abbreviation)
+    standard
 }
 
 /// Returns the instant of the rule's first change after `instant`, `None`

@@ -300,7 +300,12 @@ fn linted(
         &link_check,
         context,
     );
-    let (pages, page_findings, indexes, folder_findings) = context.time(
+    let Staged {
+        pages,
+        page_findings,
+        indexes,
+        folder_findings,
+    } = context.time(
         || Stage::Read,
         || {
             staged(
@@ -332,15 +337,17 @@ fn linted(
     )
 }
 
-/// What the stages of the plan hand on, with what the checks found: each
-/// page's record and findings, in the order of the pages, and each index's
-/// record and its folder's findings, deepest folder first.
-type Staged = (
-    Vec<Option<PageStage>>,
-    Vec<Option<Findings>>,
-    Vec<IndexStage>,
-    Vec<Option<FolderFindings>>,
-);
+/// What the stages of the plan hand on, with what the checks found.
+struct Staged {
+    /// Each page's record, in the order of the pages.
+    pages: Vec<Option<PageStage>>,
+    /// Each page's findings, in the same order.
+    page_findings: Vec<Option<Findings>>,
+    /// Each index's record, deepest folder first.
+    indexes: Vec<IndexStage>,
+    /// The findings of each index's folder, in the same order.
+    folder_findings: Vec<Option<FolderFindings>>,
+}
 
 /// What stage A hands on, with what the checks found: each page's record
 /// and findings, in the order of the pages, `None` for a page found gone.
@@ -373,7 +380,12 @@ fn staged(
     let drafts = plan::stage_index_blocks(root, tree, now, titles_required, context)?;
     let (indexes, folder_findings) =
         check_folders(root, tree, &pages, drafts, now, settings, checks, context)?;
-    Ok((pages, page_findings, indexes, folder_findings))
+    Ok(Staged {
+        pages,
+        page_findings,
+        indexes,
+        folder_findings,
+    })
 }
 
 /// Runs stage A of the plan of `tree`, the judged walk of the wiki at
