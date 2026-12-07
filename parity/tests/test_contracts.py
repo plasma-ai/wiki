@@ -70,7 +70,7 @@ _SCRIPT = contracts.Finding(
 # committed list ports
 _COMMAND_LINE = (
     'lint-exit',
-    'check-exit',
+    'update-exit',
     'lint-json',
     'excluded',
     'encloses',
@@ -78,8 +78,8 @@ _COMMAND_LINE = (
     'subtree',
     'config-dir',
 )
-# the checks of the command line that wait on commands of later phases, each
-# with the command lines it waits on
+# the checks of the command line whose commands the committed list leaves to
+# v1, each with the command lines it waits on
 _WAITING = {
     'init-settings': ['init --quiet --settings'],
     'config-path': ['config --path'],
@@ -399,13 +399,55 @@ def test_command_line_of_v1_keeps_its_contracts_in_either_place(
             'wheel',
             '',
             'code = 0 if code == 1 else code',
-            {'lint-exit', 'check-exit', 'lint-json', 'subtree'},
+            {'lint-exit', 'update-exit', 'lint-json', 'subtree'},
+        ),
+        (
+            'wheel',
+            '',
+            'code = 1 if code == 2 else code',
+            {'lint-exit', 'update-exit', 'excluded', 'encloses', 'config-dir'},
         ),
         (
             'wheel',
             '',
             "stderr = stderr.replace(b'Error: ', b'error: ')",
-            {'lint-exit', 'check-exit', 'excluded', 'encloses'},
+            {'lint-exit', 'update-exit', 'excluded', 'encloses'},
+        ),
+        (
+            'wheel',
+            '',
+            "stderr = stderr.replace(b'not found: ', b'not found:\\n')",
+            {'lint-exit', 'update-exit'},
+        ),
+        (
+            'wheel',
+            '',
+            "stdout, stderr, code = b'', b'Error: broken\\n', 2",
+            set(_COMMAND_LINE),
+        ),
+        (
+            'wheel',
+            '',
+            "stdout = stdout.replace(b'{', b'{\"files\": [], ', 1)",
+            {'lint-json'},
+        ),
+        (
+            'wheel',
+            '',
+            'stdout = stdout.replace(b\'"note"\', b\'"issue"\')',
+            {'lint-json'},
+        ),
+        (
+            'wheel',
+            '',
+            'stdout = stdout.replace(b\'"text":\', b\'"message":\')',
+            {'lint-json'},
+        ),
+        (
+            'wheel',
+            '',
+            'stdout = stdout.replace(b\'"notes": 1\', b\'"notes": 2\')',
+            {'lint-json'},
         ),
         (
             'wheel',
@@ -422,8 +464,20 @@ def test_command_line_of_v1_keeps_its_contracts_in_either_place(
         (
             'wheel',
             '',
+            'stderr = stderr.replace(b"\'drafts\' (", b"\'drafts\'(")',
+            {'excluded'},
+        ),
+        (
+            'wheel',
+            '',
             "stderr = stderr.replace(b'; run the command', b', run the command')",
             {'encloses'},
+        ),
+        (
+            'wheel',
+            "args = args[:1] if '--path' in args else args",
+            '',
+            {'path'},
         ),
         (
             'wheel',
@@ -439,7 +493,19 @@ def test_command_line_of_v1_keeps_its_contracts_in_either_place(
         ),
         (
             'wheel',
+            "if '--check' in args and 'guides' in args: args.remove('guides')",
+            '',
+            {'subtree'},
+        ),
+        (
+            'wheel',
             "os.environ.pop('WIKI_CONFIG_DIR', None)",
+            '',
+            {'config-dir'},
+        ),
+        (
+            'wheel',
+            "os.environ.setdefault('WIKI_CONFIG_DIR', os.path.abspath('../.wiki'))",
             '',
             {'config-dir'},
         ),
@@ -452,13 +518,24 @@ def test_command_line_of_v1_keeps_its_contracts_in_either_place(
     ],
     ids=[
         'exit',
+        'error exit',
         'error',
+        'error lines',
+        'fails alike',
+        'document',
+        'severity',
+        'text',
+        'summary',
         'kind',
         'excluded',
+        'pattern',
         'encloses',
-        'path',
+        'path DIR',
+        'path=DIR',
         'subtree',
+        'check subtree',
         'config dir',
+        'config home',
         'v1',
     ],
 )
@@ -474,13 +551,19 @@ def test_command_line_that_breaks_a_contract_is_reported_by_its_checks(
     """Each contract a command line breaks is a finding of the checks that hold it.
 
     A ``lint`` or ``update --check`` that exits 0 where it finds something;
-    a command error whose line does not open with ``Error:``; a stale link
-    under another kind; each stderr phrase in other words around its path;
-    a ``--path=DIR`` that is not read; a folder's name that is not read; and
-    a ``WIKI_CONFIG_DIR`` that does not reach the command. A contract v1
-    breaks is a finding as much as one the wheel breaks, of the side that
-    breaks it. Every other check still passes, so a finding names the
-    contract that broke.
+    a command error that exits 1, that does not open with ``Error:`` or
+    that takes two lines; a ``wiki`` that fails every command alike; a
+    ``lint --json`` document with a fourth key, with a note of the
+    severity ``issue``, an entry with no ``text``, a summary that miscounts
+    or a stale link under another kind; each stderr phrase in other words
+    around its path, and the line of a folder a pattern excludes with no
+    space after the name; a ``--path DIR`` or a ``--path=DIR`` that is not
+    read; a folder's name that ``lint`` or only ``update --check`` does not
+    read; a ``WIKI_CONFIG_DIR`` that does not reach the command; and a
+    config home that defaults to the ``.wiki`` of the folder above. A
+    contract v1 breaks is a finding as much as one the wheel breaks, of the
+    side that breaks it. Every other check still passes, so a finding names
+    the contract that broke.
     """
     package = _forwarded(
         folder=tmp_path,
@@ -519,7 +602,7 @@ def test_command_line_that_breaks_a_contract_is_reported_by_its_checks(
             {'offline': 'not built'},
         ),
     ],
-    ids=['nothing ported', 'update ported whole', 'later phases ported'],
+    ids=['nothing ported', 'update ported whole', 'init and config ported'],
 )
 def test_check_of_the_command_line_waits_on_a_command_v1_takes(
     tmp_path: pathlib.Path,

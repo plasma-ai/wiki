@@ -60,7 +60,7 @@ CHECKS = (
     'upgrade',
     'lock',
     'lint-exit',
-    'check-exit',
+    'update-exit',
     'lint-json',
     'excluded',
     'encloses',
@@ -138,7 +138,7 @@ _TAIL = 20
 # reads a call: a check waits while the list leaves one of them to v1
 _COMMANDS = {
     'lint-exit': (('lint',),),
-    'check-exit': (('update', '--check'),),
+    'update-exit': (('update', '--check'),),
     'lint-json': (('lint', '--json'),),
     'excluded': (('lint',),),
     'encloses': (('lint',),),
@@ -412,7 +412,7 @@ def run(
         'upgrade': _check_upgrade,
         'lock': _check_lock,
         'lint-exit': _check_lint_exit,
-        'check-exit': _check_check_exit,
+        'update-exit': _check_update_exit,
         'lint-json': _check_lint_json,
         'excluded': _check_excluded,
         'encloses': _check_encloses,
@@ -758,9 +758,9 @@ def _check_lint_exit(host: _Host) -> list[str]:
     return _both(host, _lint_exit)
 
 
-def _check_check_exit(host: _Host) -> list[str]:
+def _check_update_exit(host: _Host) -> list[str]:
     """Check the exit codes of ``update --check``: 0, 1 with a change pending, 2."""
-    return _both(host, _check_exit)
+    return _both(host, _update_exit)
 
 
 def _check_lint_json(host: _Host) -> list[str]:
@@ -802,7 +802,7 @@ def _lint_exit(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list
     return problems + _error(wiki, ['lint', _ABSENT], root, env)
 
 
-def _check_exit(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
+def _update_exit(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]:
     """Return each way ``update --check`` exits otherwise than by its contract."""
     root = _fixture(folder)
     args = ['update', '--check']
@@ -881,12 +881,16 @@ def _path(wiki: Side, folder: pathlib.Path, env: Mapping[str, str]) -> list[str]
     Run from a folder outside the wiki, each prints and exits as ``lint``
     run at the root does. The folder is not the one that holds the root,
     from which a command finds the wiki below it by its folder's name.
+    ``lint`` at the root exits 0, so a ``wiki`` that fails every command
+    alike does not pass.
     """
     root = _fixture(folder, _STALE)
     outside = folder / 'outside'
     outside.mkdir()
     at = side.run(wiki, ['lint'], cwd=root, env=env, notice=False)
     problems = []
+    if at.code != 0:
+        problems.append(f'lint run at the root exits {at.code}, not 0')
     for args in (['lint', '--path', f'{root}'], ['lint', f'--path={root}']):
         shown = side.run(wiki, args, cwd=outside, env=env, notice=False)
         if (shown.stdout, shown.stderr, shown.code) != (at.stdout, at.stderr, at.code):

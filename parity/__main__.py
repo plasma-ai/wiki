@@ -151,7 +151,8 @@ Its checks of the command line hold the ``wiki`` of the wheel and the
 ``wiki`` of v1's wheel to the exit codes, the document of ``lint --json``,
 two phrases of stderr, the flags and ``WIKI_CONFIG_DIR``. A check whose
 commands the list of ported commands does not all take waits: it prints as
-waiting and is no finding.
+waiting and is no finding. A list of ported commands that cannot be read
+exits 2, before anything is installed.
 
 The registry lists what a second engine may do differently from v1, and two
 builds of v1 have nothing registered between them. ``matrix`` therefore
