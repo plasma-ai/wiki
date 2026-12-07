@@ -1991,6 +1991,15 @@ a stand-in in the sdist's place. No test builds the sdist or runs `pipx`,
 `upgrade` or `lock`, which fetch pipx, v1's packages and a Rust toolchain: only
 the job's real runs hold those.
 
+The checks of the command line in `CHECKS`, from `lint-exit` on, hold the `wiki`
+of the wheel and the `wiki` of v1's wheel to the exit codes, `lint --json`, the
+two stderr phrases, `--path`, a folder's name and `WIKI_CONFIG_DIR`, each on a
+small wiki it writes. A check waits while `parity/ported.toml` leaves a command
+it runs to v1, and prints as waiting. The five that wait on `init` and `config`
+are not built: once its commands are ported, each is a finding until it is.
+Their tests run them on stand-ins of both wheels that run v1's command line, one
+of them doctored in one contract.
+
 `python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
 Fixtures in the spec): a converged wiki of a given count of managed files, drawn
 from a seed with invented text and committed, for timing the Rust engine at
