@@ -25,7 +25,7 @@ use crate::settings::TimestampPolicy;
 /// How long after its stamp a file's last write still counts as the write
 /// that stamped it, in microseconds, v1's `_STAMP_GRACE`: a run takes one
 /// stamp as it starts, and its writes land after it.
-pub const STAMP_GRACE: i64 = 60 * MICROSECONDS;
+const STAMP_GRACE: i64 = 60 * MICROSECONDS;
 
 /// Microseconds in a second.
 const MICROSECONDS: i64 = 1_000_000;
@@ -182,7 +182,7 @@ pub fn settle_stamps(
 /// v1's check of a file edited since its stamp judges it: its time in the
 /// policy's zone writes the stamp, as a write within the stamp's period
 /// does (a second for the default format, a day for a format of the date
-/// alone), or it falls within [`STAMP_GRACE`] after the moment the stamp
+/// alone), or it falls within `STAMP_GRACE` after the moment the stamp
 /// names.
 ///
 /// `modified` is read as Python's `st_mtime`, a double, and its time as

@@ -397,7 +397,7 @@ pub fn store(
 /// Returns the words below each folder of a wiki, as v1's `_folder_words`
 /// sums them: each file's count added to every folder above it, the root's
 /// under the empty key.
-pub fn folder_words(counts: &Counts) -> HashMap<String, u64> {
+pub(crate) fn folder_words(counts: &Counts) -> HashMap<String, u64> {
     let mut sums: HashMap<String, u64> = HashMap::new();
     for (path, words) in counts {
         let mut folder = path.as_str();

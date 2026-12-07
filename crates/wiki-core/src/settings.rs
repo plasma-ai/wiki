@@ -42,7 +42,7 @@ use crate::exclusion::Exclusions;
 use crate::notice::Notice;
 
 /// The control folder that declares a wiki's root.
-pub const WIKI_DIR: &str = ".wiki";
+pub(crate) const WIKI_DIR: &str = ".wiki";
 
 /// The settings file, below a wiki's root.
 pub const SETTINGS: &str = ".wiki/settings.json";

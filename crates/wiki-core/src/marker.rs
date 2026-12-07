@@ -36,7 +36,7 @@ pub static LINK_ROW_SHAPE: LazyLock<Pattern> = LazyLock::new(|| {
 ///
 /// A folder that holds nothing to link is no index that lost its rows, so
 /// an empty wiki is not taken for a damaged one.
-pub fn index_missing_marker(text: &str, folder: &Folder) -> bool {
+pub(crate) fn index_missing_marker(text: &str, folder: &Folder) -> bool {
     if folder.folders.is_empty() && folder.files.is_empty() {
         return false;
     }

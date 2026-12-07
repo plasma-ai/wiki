@@ -374,7 +374,7 @@ pub fn stage_index_rows(
     clippy::too_many_arguments,
     reason = "each is an input of the stage: the walk, stage A's answers, the stamp, the naming policy, the files git lists, the check and the run"
 )]
-pub fn stage_checked_index_rows<T: Send>(
+pub(crate) fn stage_checked_index_rows<T: Send>(
     root: &Path,
     tree: &Tree,
     pages: &[Option<PageStage>],
