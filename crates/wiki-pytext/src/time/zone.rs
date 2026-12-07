@@ -13,6 +13,7 @@ use jiff::tz::TimeZone;
 use crate::codec;
 use crate::time::tzif;
 use crate::time::tzif::UnusableError;
+use crate::time::tzif::Walls;
 
 /// The search path the oracle's interpreter is built with, `sysconfig`'s
 /// `TZPATH`, which is CPython's default on both hosts it runs on.
@@ -24,12 +25,14 @@ const DEFAULT_TZPATH: &str =
 #[derive(Debug, Clone)]
 pub struct TzInfo {
     zone: TimeZone,
+    walls: Walls,
 }
 
 impl TzInfo {
     /// UTC, Python's `datetime.UTC`.
     pub const UTC: Self = Self {
         zone: TimeZone::UTC,
+        walls: Walls::NONE,
     };
 
     /// Returns the zone of the key `key`, as v1 gives the zone a
@@ -47,7 +50,9 @@ impl TzInfo {
     /// The zone gives each instant the offset `zoneinfo` gives it. That is
     /// RFC 8536's for data the judge takes, but for data with no transition
     /// and no rule in its footer, where `zoneinfo` gives the last local time
-    /// type at every instant and RFC 8536 the first.
+    /// type at every instant and RFC 8536 the first. It gives each local
+    /// time the offset `zoneinfo` gives it too, by its table of the
+    /// transitions' wall-clock times.
     ///
     /// # Errors
     ///
@@ -91,12 +96,24 @@ impl TzInfo {
         let Ok(zone) = zone else {
             return Err(ZoneInfoError::Unparsed { path });
         };
-        Ok(Self { zone })
+        Ok(Self {
+            zone,
+            walls: block.walls(),
+        })
     }
 
-    /// Returns the zone, for the offset from UTC at an instant.
+    /// Returns the zone, for the offset from UTC at an instant, and at a
+    /// local time past the last transition.
     pub(crate) fn zone(&self) -> &TimeZone {
         &self.zone
+    }
+
+    /// Returns the offset `zoneinfo` gives the local time `local`, in
+    /// seconds since the epoch, with a `fold` of 0, by its table of the
+    /// transitions; `None` past the last, where the zone's rule gives it as
+    /// [`Self::zone`] reads it.
+    pub(crate) fn wall_offset(&self, local: i64) -> Option<i32> {
+        self.walls.offset(local)
     }
 }
 

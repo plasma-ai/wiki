@@ -928,6 +928,7 @@ def operators() -> tuple[Operator, ...]:
             notices=('link_add',),
             issues=('requires_update',),
         ),
+        Operator(name='twice-row', change=_twice_row, issues=('requires_update',)),
         Operator(
             name='broken-row',
             change=_broken_row,
@@ -1698,6 +1699,22 @@ def _drop_row(tree: _Tree, generator: random.Random) -> None:
     del lines[at : _row_end(lines, at) + 1]
     tree.write(index, '\n'.join(lines), generator=generator)
     tree.expect(notices=['link_add'], issues=['requires_update'])
+
+
+def _twice_row(tree: _Tree, generator: random.Random) -> None:
+    """Add a file that is no page to an indexed folder, with two rows of two descs.
+
+    The engine keeps one row of a target, with the desc of the last, and a
+    file that is no page has no desc of its own to write over it.
+    """
+    folder = tree.folder(generator)
+    name = f'{tree.name()}.txt'
+    body = _body('file')
+    tree.write(posixpath.join(folder, name), f'{body}\n', generator=generator)
+    index = posixpath.join(folder, _INDEX)
+    for desc in ('The first desc of a file.', 'The second desc of the same file.'):
+        _add_row(tree, generator, index=index, name=name, desc=desc)
+    tree.expect(issues=['requires_update'])
 
 
 def _broken_row(tree: _Tree, generator: random.Random) -> None:

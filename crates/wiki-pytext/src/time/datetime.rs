@@ -187,17 +187,23 @@ impl DateTime {
     /// Returns the datetime in the zone `tz`, its date and time of day as
     /// they are, as `replace(tzinfo=tz)` gives it with its `fold` left at
     /// 0: a time a change of the clock skips or repeats takes the offset in
-    /// force before the change.
+    /// force before the change, and a time one change skips and the next
+    /// repeats the offset `zoneinfo`'s table of the transitions gives it.
     #[must_use]
     pub fn replace_tzinfo(&self, tz: &TzInfo) -> Self {
-        let offset = match tz.zone().to_ambiguous_timestamp(self.civil).offset() {
-            AmbiguousOffset::Unambiguous { offset }
-            | AmbiguousOffset::Gap { before: offset, .. }
-            | AmbiguousOffset::Fold { before: offset, .. } => offset,
-        };
+        // NOTE: `zoneinfo` reads a local time to the second, its
+        // microseconds left out.
+        let local = self.naive_micros().div_euclid(MICROSECONDS);
+        let seconds = tz.wall_offset(local).unwrap_or_else(|| {
+            match tz.zone().to_ambiguous_timestamp(self.civil).offset() {
+                AmbiguousOffset::Unambiguous { offset }
+                | AmbiguousOffset::Gap { before: offset, .. }
+                | AmbiguousOffset::Fold { before: offset, .. } => offset.seconds(),
+            }
+        });
         Self {
             civil: self.civil,
-            offset: Some(UtcOffset(i64::from(offset.seconds()) * MICROSECONDS)),
+            offset: Some(UtcOffset(i64::from(seconds) * MICROSECONDS)),
         }
     }
 

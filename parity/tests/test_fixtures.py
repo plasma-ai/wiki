@@ -52,8 +52,8 @@ def test_families_are_written_alike_every_time(tmp_path: pathlib.Path) -> None:
     """Two runs of the generator give the same trees and the same commits.
 
     Every family has the same bytes, modes and modification times at each
-    path, and a repository family the same commit, whatever umask the
-    generator runs under.
+    path, a dated page its own time, and a repository family the same
+    commit, whatever umask the generator runs under.
     """
     first = fixtures.generate(tmp_path / 'one')
     previous = os.umask(_PRIVATE)
@@ -74,6 +74,13 @@ def test_families_are_written_alike_every_time(tmp_path: pathlib.Path) -> None:
         ]
         assert held[0] == held[1], one.label
         assert f'{one.root}/.wiki/settings.json' in held[0]
+        # a page the family dates keeps its own time
+        if one.label == 'epoch':
+            times = {
+                name: held[0][f'{one.root}/epoch/{name}.md'][-1]
+                for name in ('after', 'before')
+            }
+            assert times == {'after': 5_003_945_007, 'before': -1}
         commits = [_head(corpus.checkout) for corpus in (one, two)]
         assert commits[0] == commits[1], one.label
     # a family outside any repository has no commit
