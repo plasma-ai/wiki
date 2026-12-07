@@ -1028,29 +1028,32 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`, and two functions besides.** The template's lint
+- **One crate holds `unsafe`, and three functions besides.** The template's lint
   table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
   manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
-  interface is C's. The libraries of `wiki-core` and `wiki-cli` each declare
-  `#![deny(unsafe_code)]` for one function, and every other crate root declares
-  `#![forbid(unsafe_code)]` (the library and test binary of `wiki-format` and
-  `wiki-pytext`, the test binaries and build script of `wiki-core`, the binary,
-  the test binary and the build script of `wiki-cli`, the test binary of
-  `wiki-yaml` and both fuzz targets), so none of them can take an exception. In
-  `wiki-yaml`, `src/reader.rs` holds every unsafe item, each under
-  `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block holds one
-  operation under a `// SAFETY:` comment; the two functions take the same form.
-  `wiki-cli`'s `interrupt::ignored` reads the action a signal holds through
-  `libc`'s `sigaction`, since no crate of the lock file reads it safely, so a
-  signal the process inherited as ignored stays ignored, as v1 leaves it.
+  interface is C's. The library of `wiki-core` declares `#![deny(unsafe_code)]`
+  for two functions and that of `wiki-cli` for one, and every other crate root
+  declares `#![forbid(unsafe_code)]` (the library and test binary of
+  `wiki-format` and `wiki-pytext`, the test binaries and build script of
+  `wiki-core`, the binary, the test binary and the build script of `wiki-cli`,
+  the test binary of `wiki-yaml` and both fuzz targets), so none of them can
+  take an exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item,
+  each under `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block
+  holds one operation under a `// SAFETY:` comment; the three functions take the
+  same form. `wiki-cli`'s `interrupt::ignored` reads the action a signal holds
+  through `libc`'s `sigaction`, since no crate of the lock file reads it safely,
+  so a signal the process inherited as ignored stays ignored, as v1 leaves it.
   `wiki-core`'s `child::search_in_child` searches the `PATH` as Python's
-  `subprocess` does, in the forked child, by a `pre_exec` closure that calls
-  `libc`'s `execve` on each candidate. libc's own search, which std's spawn
-  uses, runs a file with no `#!` line through `sh` and reports another entry's
-  error than Python's, and on macOS a spawn of each candidate's path in turn
-  still runs such a file through `sh`. The closure allocates nothing and passes
-  its own environment, and `pre_exec` makes std fork where it would otherwise
-  call `posix_spawn`.
+  `subprocess` does, in the forked child, by a `pre_exec` closure that runs
+  `child::Exec::search`, which calls `libc`'s `execve` on each candidate. libc's
+  own search, which std's spawn uses, runs a file with no `#!` line through `sh`
+  and reports another entry's error than Python's, and on macOS a spawn of each
+  candidate's path in turn still runs such a file through `sh`. The closure
+  allocates nothing and passes its own environment, and `pre_exec` makes std
+  fork where it would otherwise call `posix_spawn`. Miri runs no child process,
+  so the `miri` job leaves `wiki-core` out; the git tests run the search over
+  each kind of entry, and a unit test runs `Exec::search` in the test's own
+  process over candidates none of which starts, so coverage sees its lines.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does

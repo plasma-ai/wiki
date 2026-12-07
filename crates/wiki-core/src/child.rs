@@ -198,30 +198,17 @@ pub(crate) fn run<A: AsRef<OsStr>>(
 /// Makes the child of `command` run Python's search of `exec`'s
 /// candidates, in place of std's run of its program.
 ///
-/// The child tries each candidate in turn and keeps the failure Python
-/// keeps, which std hands back as the error of the spawn.
+/// std hands back the failure the search returns as the error of the spawn.
 #[expect(
     unsafe_code,
     reason = "only an `execve` of each candidate in the child searches as Python does; see AGENTS.md, Rust Workspace"
 )]
 fn search_in_child(command: &mut Command, exec: Exec) {
-    let search = move || {
-        let mut failure = io::Error::from_raw_os_error(libc::ENOENT);
-        for candidate in &exec.candidates {
-            // SAFETY: the path and each string of the two arrays are C
-            // strings, and each array ends in a null pointer, all owned by
-            // `exec`, which outlives the call.
-            unsafe { libc::execve(candidate.as_ptr(), exec.argv.as_ptr(), exec.envp.as_ptr()) };
-            if matches!(failure.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
-                failure = io::Error::last_os_error();
-            }
-        }
-        Err(failure)
-    };
     // SAFETY: the closure runs in the child of a fork, where only calls safe
-    // after a fork may run: it allocates nothing, and `execve` is safe there.
-    // std sets the environment only after the closure, so it passes its own.
-    unsafe { command.pre_exec(search) };
+    // after a fork may run: the search allocates nothing, and `execve` is
+    // safe there. std sets the environment only after the closure, so the
+    // search passes its own.
+    unsafe { command.pre_exec(move || Err(exec.search())) };
 }
 
 /// Writes `input` to the child's stdin and closes it.
@@ -367,6 +354,30 @@ impl Exec {
             envp,
         })
     }
+
+    /// Execs each candidate in turn, and returns the failure Python's
+    /// search keeps where none starts: the first that is neither a missing
+    /// file nor a part of the path that is no folder, or else the last.
+    ///
+    /// It allocates nothing, so a child of a fork may run it. A candidate
+    /// that starts replaces the process and never returns.
+    #[expect(
+        unsafe_code,
+        reason = "only an `execve` of each candidate searches as Python does; see AGENTS.md, Rust Workspace"
+    )]
+    fn search(&self) -> io::Error {
+        let mut failure = io::Error::from_raw_os_error(libc::ENOENT);
+        for candidate in &self.candidates {
+            // SAFETY: the path and each string of the two arrays are C
+            // strings, and each array ends in a null pointer, all owned by
+            // `self`, which outlives the call.
+            unsafe { libc::execve(candidate.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr()) };
+            if matches!(failure.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
+                failure = io::Error::last_os_error();
+            }
+        }
+        failure
+    }
 }
 
 /// An array of C strings as `execve` reads one: a pointer to each string,
@@ -417,4 +428,69 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
             .to_string()
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Checks that a search none of whose candidates starts keeps Python's
+    /// failure: the first that is neither a missing file nor a part of the
+    /// path that is no folder, or else the last. A run searches in a forked
+    /// child, whose lines no coverage counts, so the test searches in its
+    /// own process.
+    #[test_case(&["nowhere", "file", "noshebang", "nowhere"], libc::ENOEXEC; "the first other failure")]
+    #[test_case(&["noshebang", "noexec"], libc::ENOEXEC; "the first of two")]
+    #[test_case(&["nowhere", "file"], libc::ENOTDIR; "the last of the missing")]
+    #[test_case(&["file", "nowhere"], libc::ENOENT; "a missing file last")]
+    fn a_search_that_starts_nothing_keeps_pythons_failure(
+        entries: &[&str],
+        expected: i32,
+    ) -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::File::create(temp.path().join("file"))?;
+        for (folder, mode) in [("noshebang", 0o755), ("noexec", 0o644)] {
+            fs::create_dir(temp.path().join(folder))?;
+            let program = temp.path().join(folder).join("git");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test writes the files of the tree it builds, which nothing reads yet"
+            )]
+            fs::write(&program, "exit 0\n")?;
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode))?;
+        }
+        let path = entries
+            .iter()
+            .map(|entry| temp.path().join(entry).into_os_string())
+            .collect::<Vec<_>>()
+            .join(OsStr::new(":"));
+        let exec = Exec::new("git", &["--version"], &[(OsString::from("PATH"), path)])?;
+
+        assert_eq!(exec.search().raw_os_error(), Some(expected));
+        Ok(())
+    }
+
+    /// Checks that a NUL byte in a path of the search, an argument or a
+    /// variable fails the start, since no C string can hold it, rather than
+    /// cut the string short.
+    #[test_case("a\0b", "--version", "value"; "a path")]
+    #[test_case("/bin", "--ver\0sion", "value"; "an argument")]
+    #[test_case("/bin", "--version", "val\0ue"; "a variable")]
+    fn a_nul_byte_fails_the_start(path: &str, arg: &str, value: &str) {
+        let env = [
+            (OsString::from("PATH"), OsString::from(path)),
+            (OsString::from("NAME"), OsString::from(value)),
+        ];
+
+        let failed = Exec::new("git", &[arg], &env).err();
+        assert_eq!(
+            failed.map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+    }
 }
