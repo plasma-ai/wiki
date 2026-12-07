@@ -15,10 +15,8 @@ use wiki_core::Context;
 use wiki_core::Interrupted;
 use wiki_core::parallel;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The failure of a test's work on one item.
 #[derive(Debug, PartialEq, Eq)]
@@ -50,7 +48,7 @@ fn the_answers_keep_the_order_of_the_items() -> TestResult {
     let items: Vec<usize> = (0..1_000).collect();
     for threads in [1, 4] {
         let answers = on_threads(threads, || {
-            parallel::map(&items, Context::new(&RUNNING), |&item| {
+            parallel::map(&items, support::running(), |&item| {
                 // Items take unlike times, so they end out of their order.
                 thread::sleep(Duration::from_micros(u64::try_from(item % 7)? * 50));
                 Ok::<_, anyhow::Error>(item)
@@ -68,7 +66,7 @@ fn the_error_is_the_first_in_the_order_of_the_items() -> TestResult {
     let items: Vec<usize> = (0..1_000).collect();
     for threads in [1, 4] {
         let answers = on_threads(threads, || {
-            parallel::map(&items, Context::new(&RUNNING), |&item| {
+            parallel::map(&items, support::running(), |&item| {
                 if item % 250 == 249 {
                     Err(Failure::Item(item))
                 } else {
@@ -110,7 +108,7 @@ fn a_panic_in_the_work_unwinds_to_the_caller() -> TestResult {
     for threads in [1, 4] {
         let caught = on_threads(threads, || {
             panic::catch_unwind(AssertUnwindSafe(|| {
-                parallel::map(&items, Context::new(&RUNNING), |&item| {
+                parallel::map(&items, support::running(), |&item| {
                     assert_ne!(item, 42, "a panic the test raises");
                     Ok::<_, Failure>(item)
                 })

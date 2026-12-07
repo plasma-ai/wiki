@@ -8,8 +8,6 @@
 //! paths that `pathlib` reads by their text, and names that are not UTF-8,
 //! which run on Linux alone, since macOS refuses such names.
 
-use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -22,17 +20,14 @@ use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::exclusion::Exclusions;
-use wiki_core::git::Git;
 use wiki_core::name;
 use wiki_core::name::ResolveNameError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// A temporary folder that holds a test's wiki at `w`.
 struct Sandbox {
@@ -67,7 +62,7 @@ impl Sandbox {
     /// returns the file below the root or the error's text.
     fn resolve_path(&self, typed: &str, context: Context<'_>) -> Result<String, ResolveNameError> {
         let settings = Settings::new(self.root.clone(), Vec::new());
-        let git = git();
+        let git = support::git();
         let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
         let Run { result, .. } = name::resolve_path(&mut listing, typed, context);
         result.map(|path| {
@@ -84,27 +79,10 @@ impl Sandbox {
         context: Context<'_>,
     ) -> Result<RelativePath, ResolveNameError> {
         let settings = Settings::new(self.root.clone(), Vec::new());
-        let git = git();
+        let git = support::git();
         let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
         name::resolve_folder(&mut listing, typed, context).result
     }
-}
-
-/// Returns the helper of a run that finds git on the tests' own `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test finds git on its own `PATH`"
-)]
-fn git() -> Git {
-    Git::new([(
-        OsString::from("PATH"),
-        env::var_os("PATH").unwrap_or_default(),
-    )])
-}
-
-/// Returns the context of a run that is never asked to stop.
-fn running() -> Context<'static> {
-    Context::new(&RUNNING)
 }
 
 /// Checks that an exclude block that fails its check fails a resolution
@@ -125,28 +103,28 @@ fn a_broken_exclude_block_fails_only_where_v1_reads_it() -> TestResult {
     ])?;
     assert_eq!(
         sandbox
-            .resolve_path("missing", running())
+            .resolve_path("missing", support::running())
             .map_err(|error| error.to_string()),
         Err("Wiki entry not found: 'missing'".to_owned())
     );
     fs::write(sandbox.root.join("page.md"), "")?;
     fs::create_dir(sandbox.root.join("sub"))?;
-    assert_eq!(sandbox.resolve_path("page", running())?, "page.md");
+    assert_eq!(sandbox.resolve_path("page", support::running())?, "page.md");
     assert_eq!(
         sandbox
-            .resolve_path("missing", running())
+            .resolve_path("missing", support::running())
             .map_err(|error| error.to_string()),
         Err(BROKEN.to_owned())
     );
     assert_eq!(
         sandbox
-            .resolve_folder("nope", running())
+            .resolve_folder("nope", support::running())
             .map_err(|error| error.to_string()),
         Err("Wiki folder not found: 'nope'".to_owned())
     );
     assert_eq!(
         sandbox
-            .resolve_folder("sub", running())
+            .resolve_folder("sub", support::running())
             .map_err(|error| error.to_string()),
         Err(BROKEN.to_owned())
     );
@@ -161,7 +139,7 @@ fn a_scope_below_a_folder_that_cannot_be_listed_fails_as_v1_does() -> TestResult
     let sandbox = Sandbox::new(&[("a/b/page.md", "")])?;
     let locked = sandbox.root.join("a");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o100))?;
-    let resolved = sandbox.resolve_folder("a/b", running());
+    let resolved = sandbox.resolve_folder("a/b", support::running());
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
     assert_eq!(
         resolved.map_err(|error| error.to_string()),
@@ -228,13 +206,15 @@ fn a_walk_that_reaches_a_declared_wiki_is_refused() -> TestResult {
         ("b/p.md", ""),
     ])?;
     let exclusions = Exclusions::new(Vec::new());
-    let git = git();
+    let git = support::git();
     let mut listing = Listing::new(
         sandbox.root.clone(),
         PatternSource::Patterns(&exclusions),
         &git,
     );
-    let tree = listing.walk(&RelativePath::root(), running()).result?;
+    let tree = listing
+        .walk(&RelativePath::root(), support::running())
+        .result?;
     assert_eq!(
         name::refuse_enclosed_wiki(&sandbox.root, &tree).map_err(|error| error.to_string()),
         Err(format!(
@@ -242,7 +222,9 @@ fn a_walk_that_reaches_a_declared_wiki_is_refused() -> TestResult {
             sandbox.root.join("a/inner").display()
         ))
     );
-    let tree = listing.walk(&RelativePath::new("b")?, running()).result?;
+    let tree = listing
+        .walk(&RelativePath::new("b")?, support::running())
+        .result?;
     assert_eq!(name::refuse_enclosed_wiki(&sandbox.root, &tree), Ok(()));
     Ok(())
 }
@@ -298,14 +280,14 @@ mod not_utf8 {
         fs::write(folder.join("page.md"), "")?;
         unix::fs::symlink(OsStr::from_bytes(b"caf\xe9"), sandbox.root.join("cafe"))?;
         assert_eq!(
-            sandbox.resolve_folder("cafe", running()).map_err(|error| error.to_string()),
+            sandbox.resolve_folder("cafe", support::running()).map_err(|error| error.to_string()),
             Err(
                 "caf\\udce9: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
                     .to_owned()
             )
         );
         assert_eq!(
-            sandbox.resolve_path("cafe/page", running())?,
+            sandbox.resolve_path("cafe/page", support::running())?,
             "caf\u{fffd}/page.md"
         );
         Ok(())

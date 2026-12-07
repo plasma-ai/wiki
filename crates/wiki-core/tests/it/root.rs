@@ -30,10 +30,8 @@ use wiki_core::root::Places;
 use wiki_core::root::ResolveRootError;
 use wiki_core::root::ResolveWikiError;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// A temporary folder that holds a test's trees, and the home directory the
 /// resolution is given.
@@ -113,11 +111,6 @@ struct Hook {
     refused: bool,
 }
 
-/// Returns the context of a run that is never asked to stop.
-fn running() -> Context<'static> {
-    Context::new(&RUNNING)
-}
-
 /// Resolves the wiki at `path`, or from `places`' working folder where no
 /// path is given, and returns the root and the lines of the notices.
 fn resolve(
@@ -126,7 +119,7 @@ fn resolve(
     places: &Places<'_>,
 ) -> (Result<PathBuf, ResolveWikiError>, Vec<String>) {
     let Run { result, notices } =
-        root::resolve_wiki(path, fallbacks, Inside::Resolve, places, running());
+        root::resolve_wiki(path, fallbacks, Inside::Resolve, places, support::running());
     (result, notices.iter().map(Notice::description).collect())
 }
 
@@ -138,7 +131,7 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
     let sandbox = Sandbox::new()?;
     let top = &sandbox.top;
     assert_eq!(
-        root::resolve_wiki_root(Some(top), &[], &sandbox.places(top), running())?,
+        root::resolve_wiki_root(Some(top), &[], &sandbox.places(top), support::running())?,
         *top
     );
 
@@ -148,7 +141,7 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
     index(&tree.join("a"))?;
     index(&nested)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&nested), running())?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&nested), support::running())?,
         tree
     );
 
@@ -157,14 +150,14 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
     let raw = nested.join("raw/deep");
     fs::create_dir_all(&raw)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&raw), running())?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&raw), support::running())?,
         tree
     );
 
     let clean = top.join("clean_project");
     index(&clean.join("wiki"))?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&clean), running())?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&clean), support::running())?,
         clean.join("wiki")
     );
     Ok(())
@@ -184,7 +177,7 @@ fn resolve_wiki_root_prefers_declared_marker() -> TestResult {
     declare(&root, true)?;
     index(&nested)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&nested), running())?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&nested), support::running())?,
         root
     );
     Ok(())
@@ -200,7 +193,7 @@ fn resolve_wiki_root_falls_back_to_declared_subdir() -> TestResult {
     declare(&wiki, false)?;
     let places = sandbox.places(&project);
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &places, running())?,
+        root::resolve_wiki_root(None, &[], &places, support::running())?,
         wiki
     );
 
@@ -229,23 +222,23 @@ fn resolve_wiki_root_fallback_nominations() -> TestResult {
     let places = sandbox.places(&project);
     let nominated = [elsewhere.clone()];
     assert_eq!(
-        root::resolve_wiki_root(None, &nominated, &places, running())?,
+        root::resolve_wiki_root(None, &nominated, &places, support::running())?,
         elsewhere
     );
 
     let wiki = project.join("wiki");
     index(&wiki)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &nominated, &places, running())?,
+        root::resolve_wiki_root(None, &nominated, &places, support::running())?,
         elsewhere
     );
     let missing = [sandbox.top.join("missing/wiki")];
     assert_eq!(
-        root::resolve_wiki_root(None, &missing, &places, running())?,
+        root::resolve_wiki_root(None, &missing, &places, support::running())?,
         wiki
     );
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &places, running())?,
+        root::resolve_wiki_root(None, &[], &places, support::running())?,
         wiki
     );
 
@@ -270,7 +263,7 @@ fn resolver_refuses_ambiguous_root() -> TestResult {
     declare(&outer, true)?;
     declare(&inner, true)?;
     let places = sandbox.places(&deep);
-    let refused = root::resolve_wiki_root(None, &[], &places, running());
+    let refused = root::resolve_wiki_root(None, &[], &places, support::running());
     let Err(error @ ResolveRootError::Ambiguous { .. }) = refused else {
         panic!("the resolution should be ambiguous, and gave {refused:?}");
     };
@@ -470,8 +463,13 @@ fn a_path_inside_a_wiki_resolves_to_its_root_or_is_refused() -> TestResult {
                 wiki.display()
             )
         );
-        let Run { result, notices } =
-            root::resolve_wiki(Some(&inside), &[], Inside::Refuse, &places, running());
+        let Run { result, notices } = root::resolve_wiki(
+            Some(&inside),
+            &[],
+            Inside::Refuse,
+            &places,
+            support::running(),
+        );
         assert_eq!(
             result.map_err(|error| error.to_string()),
             Err(format!(
@@ -563,7 +561,7 @@ fn the_homes_are_never_roots() -> TestResult {
     let below = sandbox.home.join("project/a");
     index(&below)?;
     assert_eq!(
-        root::resolve_wiki_root(None, &[], &sandbox.places(&below), running())?,
+        root::resolve_wiki_root(None, &[], &sandbox.places(&below), support::running())?,
         below
     );
 
@@ -576,7 +574,7 @@ fn the_homes_are_never_roots() -> TestResult {
         ..sandbox.places(&inside)
     };
     assert!(matches!(
-        root::resolve_wiki_root(None, &[], &places, running()),
+        root::resolve_wiki_root(None, &[], &places, support::running()),
         Err(ResolveRootError::NotFound)
     ));
     assert_eq!(root::enclosing_wiki_root(&inside, &places)?, None);

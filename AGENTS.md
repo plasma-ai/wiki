@@ -613,7 +613,9 @@ makes to a seed file is listed here or in the bullet named beside it, so a
   skills directory that cannot be written, and a check of the link in the test
   of linked agent directories.
 - `crates/wiki-core/tests/it/support.rs`: `ran`, the helper of its property
-  tests.
+  tests, and the `mod` lines and re-exports of the helpers of wiki's own, files
+  of `tests/it/support/`: the context of a run no test stops, how a run finds
+  git, and the maker of a FIFO.
 
 The root manifest's `[workspace.dependencies]` leave out `anstream`, `anstyle`
 and `clap_complete` for the same reason. `cruft update` and `cruft diff` render

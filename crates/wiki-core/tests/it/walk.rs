@@ -8,7 +8,6 @@
 //! not UTF-8 run on Linux alone, since macOS refuses such names.
 
 use std::collections::HashMap;
-use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix;
@@ -36,10 +35,8 @@ use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 use wiki_core::walk::WalkError;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// A temporary folder that holds a test's tree.
 struct Sandbox {
@@ -77,29 +74,12 @@ impl Sandbox {
 
     /// Makes the sandbox a repository of its own.
     fn repository(&self) -> TestResult {
-        let finished = git()
-            .run(&self.top, &["init", "-q"], None, running())?
+        let finished = support::git()
+            .run(&self.top, &["init", "-q"], None, support::running())?
             .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
         anyhow::ensure!(finished.status.success(), "git init should succeed");
         Ok(())
     }
-}
-
-/// Returns the helper of a run that finds git on the tests' own `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test finds git on its own `PATH`"
-)]
-fn git() -> Git {
-    Git::new([(
-        OsString::from("PATH"),
-        env::var_os("PATH").unwrap_or_default(),
-    )])
-}
-
-/// Returns the context of a run that is never asked to stop.
-fn running() -> Context<'static> {
-    Context::new(&RUNNING)
 }
 
 /// Walks the wiki at `root` under `patterns` from `scope`, with git found
@@ -116,7 +96,7 @@ fn walk(
         PatternSource::Patterns(&exclusions),
         git,
     );
-    let Run { result, notices } = listing.walk(&relative(scope), running());
+    let Run { result, notices } = listing.walk(&relative(scope), support::running());
     (result, notices.iter().map(Notice::kind).collect())
 }
 
@@ -184,7 +164,7 @@ fn mixed(sandbox: &Sandbox) -> TestResult<PathBuf> {
 fn a_walk_keeps_and_takes_out_entries_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = mixed(&sandbox)?;
-    let (walked, notices) = walk(&root, &["x/"], "", &git());
+    let (walked, notices) = walk(&root, &["x/"], "", &support::git());
     let expected = Tree {
         folders: vec![
             folder("", true, &["_index.md.d", "a", "a-b"], &["a-b.md", "a.md"]),
@@ -241,9 +221,9 @@ fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = mixed(&sandbox)?;
     let exclusions = Exclusions::new(vec!["x/".to_owned()]);
-    let git = git();
+    let git = support::git();
     let mut listing = Listing::new(root, PatternSource::Patterns(&exclusions), &git);
-    let Run { result, notices } = listing.walk(&relative("a"), running());
+    let Run { result, notices } = listing.walk(&relative("a"), support::running());
     let expected = Tree {
         folders: vec![
             folder("a", true, &["a/b"], &["a/p.md"]),
@@ -253,7 +233,7 @@ fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
     };
     assert_eq!(result?, expected);
     assert!(notices.is_empty(), "{notices:?}");
-    let Run { result, notices } = listing.fence(running());
+    let Run { result, notices } = listing.fence(support::running());
     let mut fence: Vec<&[u8]> = result?.iter().map(Vec::as_slice).collect();
     fence.sort_unstable();
     assert_eq!(fence, [&b"ign"[..], b"ign/s.md", b"t.log"]);
@@ -267,7 +247,7 @@ fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
 #[test_case("gone"; "a folder")]
 fn a_folder_that_is_not_there_walks_as_absent(scope: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
-    let (walked, notices) = walk(&sandbox.top.join("missing"), &[], scope, &git());
+    let (walked, notices) = walk(&sandbox.top.join("missing"), &[], scope, &support::git());
     assert_eq!(
         walked?,
         Tree {
@@ -315,7 +295,7 @@ fn a_wiki_with_no_fence_keeps_its_entries() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.files(&[("w/page.md", ""), ("w/b.log", "")])?;
     let root = sandbox.top.join("w");
-    let (walked, notices) = walk(&root, &[], "", &git());
+    let (walked, notices) = walk(&root, &[], "", &support::git());
     assert_eq!(
         walked?.folders,
         [folder("", false, &[], &["b.log", "page.md"])]
@@ -324,7 +304,7 @@ fn a_wiki_with_no_fence_keeps_its_entries() -> TestResult {
 
     sandbox.repository()?;
     sandbox.files(&[(".gitignore", "*\n")])?;
-    let (walked, notices) = walk(&root, &[], "", &git());
+    let (walked, notices) = walk(&root, &[], "", &support::git());
     assert_eq!(
         walked?.folders,
         [folder("", false, &[], &["b.log", "page.md"])]
@@ -346,10 +326,10 @@ fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> Test
     let out = root.join("out");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
     fs::set_permissions(&out, fs::Permissions::from_mode(0o000))?;
-    let (refused, _) = walk(&root, &[], "", &git());
-    let (passed, notices) = walk(&root, &["locked", "out"], "", &git());
+    let (refused, _) = walk(&root, &[], "", &support::git());
+    let (passed, notices) = walk(&root, &["locked", "out"], "", &support::git());
     fs::set_permissions(&root, fs::Permissions::from_mode(0o300))?;
-    let (shut, _) = walk(&root, &[], "", &git());
+    let (shut, _) = walk(&root, &[], "", &support::git());
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
     fs::set_permissions(&out, fs::Permissions::from_mode(0o755))?;
@@ -386,7 +366,7 @@ fn a_folder_that_cannot_be_searched_walks_as_empty() -> TestResult {
     let root = sandbox.top.join("w");
     let shut = root.join("shut");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o600))?;
-    let (walked, notices) = walk(&root, &[], "", &git());
+    let (walked, notices) = walk(&root, &[], "", &support::git());
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o755))?;
     assert_eq!(
         walked?,
@@ -412,7 +392,7 @@ fn an_index_in_another_case_counts_where_the_volume_folds_case() -> TestResult {
     sandbox.files(&[("w/area/_Index.md", ""), ("w/area/page.md", "")])?;
     let root = sandbox.top.join("w");
     let folds = root.join("area/_index.md").exists();
-    let (walked, notices) = walk(&root, &[], "", &git());
+    let (walked, notices) = walk(&root, &[], "", &support::git());
     assert_eq!(
         walked?.folders,
         [
@@ -437,7 +417,7 @@ fn a_socket_is_passed_by_and_a_git_that_cannot_run_fails_the_walk() -> TestResul
     sandbox.files(&[("w/page.md", "")])?;
     let root = sandbox.top.join("w");
     let _socket = UnixListener::bind(root.join("socket"))?;
-    let (walked, notices) = walk(&root, &[], "", &git());
+    let (walked, notices) = walk(&root, &[], "", &support::git());
     assert_eq!(
         walked?,
         Tree {
@@ -464,7 +444,7 @@ fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.files(&[("w/page.md", "")])?;
     let exclusions = Exclusions::new(Vec::new());
-    let git = git();
+    let git = support::git();
     let mut listing = Listing::new(
         sandbox.top.join("w"),
         PatternSource::Patterns(&exclusions),
@@ -582,7 +562,7 @@ mod not_utf8 {
         sandbox.files(&[("w/_index.md", ""), ("w/refused/_index.md", "")])?;
         write(&sandbox, &[(name, "# odd\n")])?;
         let before = read_tree(&sandbox.top)?;
-        let (refused, notices) = walk(&sandbox.top.join("w"), patterns, "", &git());
+        let (refused, notices) = walk(&sandbox.top.join("w"), patterns, "", &support::git());
         assert_eq!(
             refused.map_err(|error| error.to_string()),
             Err(format!(
@@ -625,7 +605,7 @@ mod not_utf8 {
             ],
         )?;
         let root = sandbox.top.join("w");
-        let (walked, notices) = walk(&root, &["downloads/"], "", &git());
+        let (walked, notices) = walk(&root, &["downloads/"], "", &support::git());
         let expected = Tree {
             folders: vec![
                 folder("", true, &["area"], &[]),
@@ -645,7 +625,7 @@ mod not_utf8 {
         assert_eq!(walked?, expected);
         assert!(notices.is_empty(), "{notices:?}");
 
-        let (walked, notices) = walk(&root, &["downloads/"], "area/downloads", &git());
+        let (walked, notices) = walk(&root, &["downloads/"], "area/downloads", &support::git());
         let pattern = || Cause::Pattern("downloads/".to_owned());
         let expected = Tree {
             folders: vec![folder("area/downloads", false, &[], &[])],
@@ -671,7 +651,7 @@ mod not_utf8 {
         let sandbox = Sandbox::new()?;
         sandbox.files(&[("w/.\u{1f642}", ""), ("w/.\u{e000}", "")])?;
         write(&sandbox, &[(b"w/.\xff", "")])?;
-        let (walked, _) = walk(&sandbox.top.join("w"), &[], "", &git());
+        let (walked, _) = walk(&sandbox.top.join("w"), &[], "", &support::git());
         let order: Vec<Vec<u8>> = walked?
             .excluded
             .iter()

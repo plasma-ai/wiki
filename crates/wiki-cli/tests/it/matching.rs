@@ -38,9 +38,6 @@ const PINNED_CLOCK_NOTICE: &str =
 /// The lines of the page SIGINT stops in the middle of.
 const MANY_LINES: usize = 4_000;
 
-/// The number of SIGTERM.
-const SIGTERM: i32 = 15;
-
 /// A pattern the backtracking engine takes time exponential in the length
 /// of a run of `a` to answer no for: the filter keeps the run, and the
 /// engine tries each way to split it before the look-behind fails.
@@ -323,7 +320,7 @@ fn sigint_in_the_middle_of_a_long_line_exits_130() -> TestResult {
 fn sigterm_in_the_middle_of_a_long_line_ends_the_run_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
     let output = search_until(&sandbox, ENDLESS_LINE, ENDLESS, "TERM")?;
-    assert_eq!(output.status.signal(), Some(SIGTERM));
+    assert_eq!(output.status.signal(), Some(signal::SIGTERM));
     assert_eq!(String::from_utf8(output.stderr)?, "");
     assert_eq!(String::from_utf8(output.stdout)?, "");
     Ok(())

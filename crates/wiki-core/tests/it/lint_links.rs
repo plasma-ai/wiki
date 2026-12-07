@@ -8,20 +8,14 @@
 //! here states one link of each kind, with v1's answer for it.
 
 use std::collections::HashSet;
-use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix;
-use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
 use test_case::test_case;
-use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
-use wiki_core::git::Git;
 use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
 use wiki_core::link::SharedFence;
@@ -34,10 +28,8 @@ use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The tree of the verdict table: a wiki `w` that names the guest wiki
 /// `manual` and the absent folder `gone` beside it, with a folder `guides`
@@ -121,11 +113,11 @@ impl Sandbox {
             ("w/_index.md", ""),
             ("w/guides/_index.md", ""),
         ])?;
-        let made = git(None).run(
+        let made = support::git().run(
             &sandbox.top.join("w"),
             &["init", "-q"],
             None,
-            Context::new(&RUNNING),
+            support::running(),
         )?;
         assert!(made.is_some_and(|made| made.status.success()));
         Ok(sandbox)
@@ -141,20 +133,6 @@ impl Sandbox {
     }
 }
 
-/// Returns how a run runs git, found on `path`, or on the test's own
-/// `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test finds git on its own `PATH`"
-)]
-fn git(path: Option<&Path>) -> Git {
-    let path = path.map_or_else(
-        || env::var_os("PATH").unwrap_or_default(),
-        |path| path.as_os_str().to_owned(),
-    );
-    Git::new([(OsString::from("PATH"), path)])
-}
-
 /// Checks the links of each of `files` in turn and places what each
 /// noticed in that order, with one set of the fences already placed, as
 /// the pass of a run places them.
@@ -167,7 +145,7 @@ fn checked_in_order(
     let mut notices = Vec::new();
     for (path, content) in files {
         let run = check
-            .lint_stale_links(path, content, Context::new(&RUNNING))
+            .lint_stale_links(path, content, support::running())
             .place(&mut placed);
         notices.extend(run.notices);
         match run.result {
@@ -229,12 +207,12 @@ fn a_fence_drawn_by_a_later_file_is_noticed_at_the_earlier_one() -> TestResult {
     let root = sandbox.top.join("w");
     let nowhere = sandbox.top.join("nobin");
     fs::create_dir(&nowhere)?;
-    let git = git(Some(&nowhere));
+    let git = support::git_on(nowhere.as_os_str());
     let settings = Settings::new(root.clone(), Vec::new());
     let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
     let fence = SharedFence::default();
     let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let first = RelativePath::new("a.md")?;
     let second = RelativePath::new("b.md")?;
     let drawn = check.lint_stale_links(&second, "[[guides]]", context);
@@ -473,14 +451,14 @@ fn a_link_gets_v1s_verdict(
     let up = "../".repeat(40);
     let fill = |text: &str| text.replace("{top}", &top).replace("{up}", &up);
     let root = sandbox.top.join("w");
-    let git = git(None);
+    let git = support::git();
     let settings = Settings::new(root.clone(), Vec::new());
     let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
     let fence = SharedFence::default();
     let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, strict);
     let prose = fill(prose);
     let run = check
-        .lint_stale_links(&RelativePath::new(path)?, &prose, Context::new(&RUNNING))
+        .lint_stale_links(&RelativePath::new(path)?, &prose, support::running())
         .place(&mut HashSet::new());
     let found = run.result?;
     let expected: Vec<_> = issues
@@ -532,12 +510,12 @@ fn each_wiki_a_link_reaches_notices_its_fence(
     let sandbox = Sandbox::new(&tree)?;
     let (alias, target) = alias;
     unix::fs::symlink(target, sandbox.top.join(alias))?;
-    let made = git(None).run(&sandbox.top, &["init", "-q"], None, Context::new(&RUNNING))?;
+    let made = support::git().run(&sandbox.top, &["init", "-q"], None, support::running())?;
     assert!(made.is_some_and(|made| made.status.success()));
     let root = sandbox.top.join("w");
     let nowhere = sandbox.top.join("nobin");
     fs::create_dir(&nowhere)?;
-    let git = git(Some(&nowhere));
+    let git = support::git_on(nowhere.as_os_str());
     let settings = Settings::new(root.clone(), Vec::new());
     let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
     let fence = SharedFence::default();
@@ -562,13 +540,13 @@ fn a_fence_the_walk_drew_is_not_noticed_again(walked: bool, notices: &[&str]) ->
     let root = sandbox.top.join("w");
     let nowhere = sandbox.top.join("nobin");
     fs::create_dir(&nowhere)?;
-    let git = git(Some(&nowhere));
+    let git = support::git_on(nowhere.as_os_str());
     let settings = Settings::new(root.clone(), Vec::new());
     let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
     let patterns = PatternSource::Settings(&settings);
     let fence = if walked {
         let mut listing = Listing::new(root.clone(), patterns, &git);
-        let drawn = listing.fence(Context::new(&RUNNING));
+        let drawn = listing.fence(support::running());
         assert_eq!(drawn.notices, [Notice::GitFenceUnavailable]);
         drawn.result?;
         SharedFence::of(&listing)

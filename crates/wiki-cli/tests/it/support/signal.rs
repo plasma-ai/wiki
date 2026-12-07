@@ -4,8 +4,19 @@ use std::env;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
+use std::time::Duration;
 
 use crate::support::TestResult;
+
+/// The number of SIGTERM.
+pub(crate) const SIGTERM: i32 = 15;
+
+/// The longest a test waits for a run to reach a step, or to end once it is
+/// asked to stop, far above the time it needs on a loaded machine.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
+
+/// How often a test looks whether a run has reached a step or ended.
+pub(crate) const POLL: Duration = Duration::from_millis(20);
 
 /// Sends the signal `name`, such as `INT`, to `child`.
 ///

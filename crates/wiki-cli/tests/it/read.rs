@@ -34,9 +34,6 @@ const LONG_SIZE: usize = 4_000_000;
 /// How long a signal is given to arrive.
 const PATIENCE: Duration = Duration::from_millis(300);
 
-/// The number of SIGTERM.
-const SIGTERM: i32 = 15;
-
 /// The text of the page the slice tests read, as `update` leaves it: the
 /// frontmatter, then a body of a heading and two lines of prose.
 const DESIGN: &str = "---\nname: design\ndesc: A design document about widgets.\n---\n\n\
@@ -333,7 +330,7 @@ fn a_signal_ends_a_long_page_that_nothing_reads() -> TestResult {
     let root = wiki(&sandbox, &[("long.md", &page)])?;
     for (name, code, signal, stderr) in [
         ("INT", Some(130), None, "Interrupted.\n"),
-        ("TERM", None, Some(SIGTERM), ""),
+        ("TERM", None, Some(signal::SIGTERM), ""),
     ] {
         let mut command = sandbox.command(&["read", "long", "--path", &root.display().to_string()]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -348,10 +345,10 @@ fn a_signal_ends_a_long_page_that_nothing_reads() -> TestResult {
         stdout.read_exact(&mut head)?;
         thread::sleep(PATIENCE);
         signal::send(&child, name)?;
-        let deadline = Instant::now() + 10 * PATIENCE;
+        let deadline = Instant::now() + signal::DEADLINE;
         while child.try_wait()?.is_none() {
             anyhow::ensure!(Instant::now() < deadline, "{name}: the run did not end");
-            thread::sleep(PATIENCE / 10);
+            thread::sleep(signal::POLL);
         }
         let mut rest = Vec::new();
         stdout.read_to_end(&mut rest)?;

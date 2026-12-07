@@ -9,14 +9,12 @@
 //! failures and notes come; and that the size of the pool changes nothing.
 
 use std::collections::HashSet;
-use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
@@ -44,10 +42,8 @@ use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The flag of a run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -123,8 +119,8 @@ impl Sandbox {
                 )?;
             }
         }
-        let path = env::var_os("PATH").unwrap_or_default();
-        let git = Git::new(vars(&home, path));
+        let path = support::path();
+        let git = Git::new(support::vars(&home, path));
         let sandbox = Self {
             _guard: guard,
             top,
@@ -178,7 +174,7 @@ impl Sandbox {
 
     /// Lints the wiki whole at [`NOW`].
     fn lint(&self) -> Run<Vec<Issue>, LintError> {
-        self.lint_with("", &self.git, Context::new(&RUNNING))
+        self.lint_with("", &self.git, support::running())
     }
 
     /// Lints the scope `name` of the wiki at [`NOW`], running git as `git`
@@ -203,7 +199,7 @@ impl Sandbox {
     fn lint_in_turn(&self, at: impl Fn(Seam) -> TestResult) -> TestResult<Vec<Issue>> {
         let settings = self.settings();
         let mut listing = self.listing(&settings, &self.git);
-        let context = Context::new(&RUNNING);
+        let context = support::running();
         let tree = listing.walk(&RelativePath::root(), context).result?;
         at(Seam::Walked)?;
         let tree = plan::judge(&self.root, tree);
@@ -267,7 +263,7 @@ impl Sandbox {
         let settings = self.settings();
         let mut listing = self.listing(&settings, &self.git);
         Ok(listing
-            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .walk(&RelativePath::root(), support::running())
             .result?)
     }
 
@@ -282,7 +278,7 @@ impl Sandbox {
             NOW.to_owned(),
             false,
             &Listed::default(),
-            Context::new(&RUNNING),
+            support::running(),
         );
         Ok(planned.result?)
     }
@@ -292,7 +288,7 @@ impl Sandbox {
     fn git(&self, args: &[&str]) -> TestResult {
         let finished = self
             .git
-            .run(&self.top, args, None, Context::new(&RUNNING))?
+            .run(&self.top, args, None, support::running())?
             .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
         anyhow::ensure!(
             finished.status.success(),
@@ -301,18 +297,6 @@ impl Sandbox {
         );
         Ok(())
     }
-}
-
-/// Returns the environment of a run whose `PATH` is `path` and whose home,
-/// git's own config folder among it, is `home`: `PATH`, `HOME` and
-/// `XDG_CONFIG_HOME`.
-fn vars(home: &Path, path: OsString) -> Vec<(OsString, OsString)> {
-    let home = home.as_os_str().to_owned();
-    vec![
-        (OsString::from("PATH"), path),
-        (OsString::from("HOME"), home.clone()),
-        (OsString::from("XDG_CONFIG_HOME"), home),
-    ]
 }
 
 /// Returns each issue of `issues` as its kind and its path.
@@ -645,7 +629,7 @@ fn the_run_refuses_before_its_checks() -> TestResult {
     sandbox.write("deep/.wiki/settings.json", "{}\n")?;
     let refusal = |name: &str| -> TestResult<String> {
         match sandbox
-            .lint_with(name, &sandbox.git, Context::new(&RUNNING))
+            .lint_with(name, &sandbox.git, support::running())
             .result
         {
             Ok(issues) => anyhow::bail!("the run should be refused, not find {issues:?}"),
@@ -766,8 +750,8 @@ fn a_fence_the_plan_asked_is_noted_once() -> TestResult {
         "_index.md",
         text.replace("\n***\n", "\n[[.hidden|.hidden]]: Hidden.\n\n***\n"),
     )?;
-    let missing = Git::new(vars(&sandbox.home, OsString::from("/nonexistent")));
-    let run = sandbox.lint_with("", &missing, Context::new(&RUNNING));
+    let missing = Git::new(support::vars(&sandbox.home, OsString::from("/nonexistent")));
+    let run = sandbox.lint_with("", &missing, support::running());
     assert_eq!(
         found(&run.result?),
         [
@@ -809,11 +793,11 @@ fn a_guest_fence_git_cannot_draw_is_noted_at_the_first_file_that_asks_it(
         "notes/beta.md",
         texts.1 + "\nSee [[nowhere]] then [[../guest/guides]].\n",
     )?;
-    let missing = Git::new(vars(&sandbox.home, OsString::from("/nonexistent")));
+    let missing = Git::new(support::vars(&sandbox.home, OsString::from("/nonexistent")));
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()?;
-    let run = pool.install(|| sandbox.lint_with("", &missing, Context::new(&RUNNING)));
+    let run = pool.install(|| sandbox.lint_with("", &missing, support::running()));
     run.result?;
     assert_eq!(
         kinds(&run.notices),
@@ -1033,10 +1017,7 @@ impl Sandbox {
             }
             Change::PageToFifo => {
                 fs::remove_file(&page)?;
-                // NOTE: the standard library makes no FIFO, and the tests
-                // take no crate that does
-                let made = Command::new("mkfifo").arg(&page).status()?;
-                anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+                support::fifo(&page)?;
             }
             Change::FolderToInnerLink => {
                 fs::remove_dir_all(self.path("notes"))?;

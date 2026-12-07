@@ -1,13 +1,10 @@
 //! Tests for the `read` operation that the probe and v1's tests do not
 //! hold: a run asked to stop ends it as the run's own interrupt.
 
-use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::sync::atomic::AtomicBool;
 
 use wiki_core::Context;
-use wiki_core::git::Git;
 use wiki_core::read;
 use wiki_core::read::ReadEntryError;
 use wiki_core::read::Slice;
@@ -16,6 +13,7 @@ use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
+use crate::support;
 use crate::support::TestResult;
 
 /// Checks that a run asked to stop ends a read that walks the tree for a
@@ -24,7 +22,7 @@ use crate::support::TestResult;
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made, writes the files of its tree, and finds git on its own `PATH`"
+    reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
 )]
 fn a_run_asked_to_stop_ends_the_read() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -32,10 +30,7 @@ fn a_run_asked_to_stop_ends_the_read() -> TestResult {
     let root = guard.path().canonicalize()?;
     fs::write(root.join("page.md"), "text\n")?;
     let settings = Settings::new(root.clone(), Vec::new());
-    let git = Git::new([(
-        OsString::from("PATH"),
-        env::var_os("PATH").unwrap_or_default(),
-    )]);
+    let git = support::git();
     let mut listing = Listing::new(root, PatternSource::Settings(&settings), &git);
     let stopped = Context::new(&STOPPED);
     let slice = Slice {

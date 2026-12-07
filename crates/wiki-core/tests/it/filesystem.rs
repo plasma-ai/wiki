@@ -17,10 +17,8 @@ use wiki_core::Context;
 use wiki_core::filesystem;
 use wiki_core::filesystem::WriteAtomicError;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// A run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// A run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -35,7 +33,7 @@ fn write_atomic_writes_the_bytes_as_given(name: &str, bytes: &[u8]) -> TestResul
     let folder = TempDir::new()?;
     let target = folder.path().join(name);
 
-    filesystem::write_atomic(&target, bytes, Context::new(&RUNNING))?;
+    filesystem::write_atomic(&target, bytes, support::running())?;
     assert_eq!(fs::read(&target)?, bytes);
     assert_eq!(names(folder.path())?, [PathBuf::from(name)]);
     Ok(())
@@ -48,7 +46,7 @@ fn write_atomic_writes_the_bytes_as_given(name: &str, bytes: &[u8]) -> TestResul
 fn write_atomic_preserves_mode() -> TestResult {
     let folder = TempDir::new()?;
     let target = folder.path().join("page.md");
-    let context = Context::new(&RUNNING);
+    let context = support::running();
 
     filesystem::write_atomic(&target, b"first\n", context)?;
     let created = File::create(folder.path().join("created"))?.metadata()?;
@@ -68,7 +66,7 @@ fn a_write_to_a_link_replaces_the_link_with_a_plain_file() -> TestResult {
     let folder = TempDir::new()?;
     let led = folder.path().join("led.md");
     let target = folder.path().join("page.md");
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     filesystem::write_atomic(&led, b"led\n", context)?;
     fs::set_permissions(&led, fs::Permissions::from_mode(0o640))?;
     unix::fs::symlink("led.md", &target)?;
@@ -100,7 +98,7 @@ fn a_write_that_fails_leaves_no_temp_file(fault: Fault) -> TestResult {
     }
     let before = names(folder.path())?;
 
-    let written = filesystem::write_atomic(&target, b"updated\n", Context::new(&RUNNING));
+    let written = filesystem::write_atomic(&target, b"updated\n", support::running());
     assert!(
         matches!(written, Err(WriteAtomicError::Os { ref path, .. }) if *path == target),
         "{written:?}"
@@ -115,7 +113,7 @@ fn a_write_that_fails_leaves_no_temp_file(fault: Fault) -> TestResult {
 fn an_interrupted_write_leaves_no_temp_file() -> TestResult {
     let folder = TempDir::new()?;
     let target = folder.path().join("page.md");
-    filesystem::write_atomic(&target, b"original\n", Context::new(&RUNNING))?;
+    filesystem::write_atomic(&target, b"original\n", support::running())?;
 
     let written = filesystem::write_atomic(&target, b"updated\n", Context::new(&STOPPED));
     assert!(

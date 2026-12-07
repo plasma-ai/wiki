@@ -4,14 +4,11 @@
 //! line; the order of the lines whatever the thread count; and a run asked
 //! to stop in the middle of a search, between lines or inside one.
 
-use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -29,10 +26,8 @@ use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The flag of a run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
@@ -60,7 +55,7 @@ impl Sandbox {
     /// and its text, beside its settings.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
+        reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
     )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -72,10 +67,7 @@ impl Sandbox {
             fs::create_dir_all(path.parent().unwrap_or(&root))?;
             fs::write(path, text)?;
         }
-        let git = Git::new([(
-            OsString::from("PATH"),
-            env::var_os("PATH").unwrap_or_default(),
-        )]);
+        let git = support::git();
         Ok(Self {
             _guard: guard,
             root,
@@ -156,7 +148,7 @@ fn match_survives_page_deleted_mid_scan() -> TestResult {
         PatternSource::Settings(&settings),
         &sandbox.git,
     );
-    let context = Context::new(&RUNNING);
+    let context = support::running();
 
     let files = listing
         .walk(&RelativePath::root(), context)
@@ -222,7 +214,7 @@ fn match_survives_a_page_changed_after_the_walk(
             PatternSource::Settings(&settings),
             &sandbox.git,
         );
-        let context = Context::new(&RUNNING);
+        let context = support::running();
         let files = listing
             .walk(&RelativePath::root(), context)
             .result?
@@ -295,10 +287,7 @@ fn change_page(page: &Path, outside: &Path, change: Change) -> TestResult {
         Change::PageCrlf => fs::write(page, "---\r\nname: x\r\n---\r\n\r\nContent for crlf.\r\n")?,
         Change::PageToFifo => {
             fs::remove_file(page)?;
-            // NOTE: the standard library makes no FIFO, and the tests take
-            // no crate that does
-            let made = Command::new("mkfifo").arg(page).status()?;
-            anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+            support::fifo(page)?;
         }
     }
     Ok(())
@@ -315,14 +304,14 @@ fn a_page_of_one_very_long_line_is_searched_whole() -> TestResult {
     let page = format!("---\nname: long\n---\n{line}\n");
     let sandbox = Sandbox::new(&[("long.md", &page)])?;
     for pattern in ["needle!$", r"\bneedle(?=!)", r"(?<=é )needle\b"] {
-        let hits = sandbox.match_lines(pattern, Context::new(&RUNNING))?;
+        let hits = sandbox.match_lines(pattern, support::running())?;
         let found: Vec<(&str, usize, bool)> = hits
             .iter()
             .map(|hit| (hit.path.as_str(), hit.line_number, hit.line == line))
             .collect();
         assert_eq!(found, [("long.md", 4, true)], "{pattern}");
     }
-    let hits = sandbox.match_lines(r"\bneedle(?=\?)", Context::new(&RUNNING))?;
+    let hits = sandbox.match_lines(r"\bneedle(?=\?)", support::running())?;
     assert_eq!(hits, []);
     Ok(())
 }
@@ -356,7 +345,7 @@ fn the_lines_come_in_the_walks_order_on_any_pool() -> TestResult {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()?;
-        let hits = pool.install(|| sandbox.match_lines("^hit", Context::new(&RUNNING)))?;
+        let hits = pool.install(|| sandbox.match_lines("^hit", support::running()))?;
         let found: Vec<(String, usize, String)> = hits
             .into_iter()
             .map(|hit| (hit.path.as_str().to_owned(), hit.line_number, hit.line))
@@ -409,7 +398,7 @@ fn a_search_that_runs_out_of_its_stack_names_the_file() -> TestResult {
     // itself runs, a round of its repeat for each `a`.
     let page = format!("{}b\n", "a".repeat(1_000_001));
     let sandbox = Sandbox::new(&[("deep.md", &page)])?;
-    let result = sandbox.match_lines("(?:(?=a)a)*b", Context::new(&RUNNING));
+    let result = sandbox.match_lines("(?:(?=a)a)*b", support::running());
     let Err(error @ MatchError::Search { .. }) = result else {
         anyhow::bail!("not a search error: {result:?}");
     };
@@ -439,7 +428,7 @@ fn each_line_of_a_field_is_read_as_v1_reads_it() -> TestResult {
         ("bare.md", "desc: body\n"),
     ])?;
     let desc = [String::from("desc")];
-    let hits = sandbox.match_scope("^desc", "", Some(&desc), Context::new(&RUNNING))?;
+    let hits = sandbox.match_scope("^desc", "", Some(&desc), support::running())?;
     let found: Vec<(&str, usize, &str)> = hits
         .iter()
         .map(|hit| (hit.path.as_str(), hit.line_number, hit.line.as_str()))
@@ -466,7 +455,7 @@ fn each_failure_of_a_run_is_its_own() -> TestResult {
     let digits = matching::compile(&settings, &format!("a{{{}}}", "9".repeat(5_000)), false);
     assert!(matches!(digits, Err(MatchError::Digits(_))), "{digits:?}");
 
-    let missing = sandbox.match_scope("x", "missing", None, Context::new(&RUNNING));
+    let missing = sandbox.match_scope("x", "missing", None, support::running());
     let Err(error @ MatchError::Scope(_)) = missing else {
         anyhow::bail!("not a scope error: {missing:?}");
     };
@@ -491,7 +480,7 @@ fn each_failure_of_a_run_is_its_own() -> TestResult {
 
     let page = sandbox.root.join("page.md");
     fs::set_permissions(&page, fs::Permissions::from_mode(0o000))?;
-    let unread = sandbox.match_lines("x", Context::new(&RUNNING));
+    let unread = sandbox.match_lines("x", support::running());
     fs::set_permissions(&page, fs::Permissions::from_mode(0o644))?;
     let Err(error @ MatchError::Read(_)) = unread else {
         anyhow::bail!("not a read error: {unread:?}");
@@ -503,7 +492,7 @@ fn each_failure_of_a_run_is_its_own() -> TestResult {
 
     let shut = sandbox.root.join("shut");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o000))?;
-    let unlisted = sandbox.match_lines("x", Context::new(&RUNNING));
+    let unlisted = sandbox.match_lines("x", support::running());
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o755))?;
     let Err(error @ MatchError::Walk(_)) = unlisted else {
         anyhow::bail!("not a walk error: {unlisted:?}");

@@ -11,7 +11,7 @@ use std::process::Stdio;
 use tempfile::TempDir;
 
 mod build_script;
-mod git;
+pub(crate) mod git;
 mod shell;
 pub(crate) mod signal;
 

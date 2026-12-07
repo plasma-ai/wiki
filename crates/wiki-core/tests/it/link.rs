@@ -12,9 +12,7 @@
 //! home.
 
 use std::collections::HashSet;
-use std::env;
 use std::ffi::OsStr;
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix;
 #[cfg(target_os = "linux")]
@@ -27,7 +25,6 @@ use std::sync::atomic::AtomicBool;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
-use wiki_core::git::Git;
 use wiki_core::link;
 use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
@@ -36,10 +33,8 @@ use wiki_core::notice::Notice;
 use wiki_core::root::Places;
 use wiki_core::settings::Settings;
 
+use crate::support;
 use crate::support::TestResult;
-
-/// The flag of a run that is never asked to stop.
-static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The settings of a wiki that names the folder `manual` beside it.
 const LINKS_MANUAL: &str = r#"{"links": {"external": ["../manual"]}}"#;
@@ -108,14 +103,14 @@ impl Sandbox {
         let root = self.top.join(root);
         let settings = Settings::new(root.clone(), Vec::new());
         let folders = settings.links()?;
-        let git = git(path);
+        let git = path.map_or_else(support::git, |path| support::git_on(path.as_os_str()));
         let places = Places {
             cwd: Ok(&self.top),
             home: Some(&self.home),
             config_dir: self.config_dir.as_deref(),
         };
         let links = Links::new(&root, folders, places, &[], &git);
-        let context = Context::new(&RUNNING);
+        let context = support::running();
         let joined = link::joined(&root, target);
         let folder = links.external_folder(&joined);
         let entry = folder
@@ -174,19 +169,6 @@ fn indexed_guides(notices: Vec<&'static str>) -> Answer {
     }
 }
 
-/// Returns how a run runs git, found on `path`, or on the test's own `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test finds git on its own `PATH`"
-)]
-fn git(path: Option<&Path>) -> Git {
-    let path = path.map_or_else(
-        || env::var_os("PATH").unwrap_or_default(),
-        |path| path.as_os_str().to_owned(),
-    );
-    Git::new([(OsString::from("PATH"), path)])
-}
-
 /// Checks that a guest whose settings cannot be read, or do not read as
 /// JSON, fails the question that needs it with the host's own message
 /// behind a prefix that names the guest, and never its absolute path, as
@@ -235,7 +217,7 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
     // The spelling alone passes the guest over, and judges it again.
     let root = sandbox.top.join("w");
     let settings = Settings::new(root.clone(), Vec::new());
-    let git = git(None);
+    let git = support::git();
     let places = Places {
         cwd: Ok(&sandbox.top),
         home: Some(&sandbox.home),
@@ -243,7 +225,7 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
     };
     let links = Links::new(&root, settings.links()?, places, &[], &git);
     let joined = link::joined(&root, "../manual/guides");
-    let context = Context::new(&RUNNING);
+    let context = support::running();
     let mut noticed = Noticed::default();
     if let Some(locked) = &locked {
         fs::set_permissions(locked, fs::Permissions::from_mode(0o000))?;
@@ -387,7 +369,7 @@ fn a_home_that_loops_leaves_a_guest_found() -> TestResult {
 fn a_guests_fence_notice_is_the_hosts_once() -> TestResult {
     let sandbox = Sandbox::with_manual()?;
     let manual = sandbox.top.join("manual");
-    let made = git(None).run(&manual, &["init", "-q"], None, Context::new(&RUNNING))?;
+    let made = support::git().run(&manual, &["init", "-q"], None, support::running())?;
     assert!(made.is_some_and(|made| made.status.success()));
     let nowhere = sandbox.top.join("nobin");
     fs::create_dir(&nowhere)?;
@@ -408,7 +390,7 @@ fn a_question_that_needs_a_guest_fails_where_the_run_cannot_go_on(fault: &str) -
     static STOPPED: AtomicBool = AtomicBool::new(true);
     let sandbox = Sandbox::with_manual()?;
     let manual = sandbox.top.join("manual");
-    let made = git(None).run(&manual, &["init", "-q"], None, Context::new(&RUNNING))?;
+    let made = support::git().run(&manual, &["init", "-q"], None, support::running())?;
     assert!(made.is_some_and(|made| made.status.success()));
     let unstartable = sandbox.top.join("bin");
     fs::create_dir(&unstartable)?;
@@ -419,18 +401,22 @@ fn a_question_that_needs_a_guest_fails_where_the_run_cannot_go_on(fault: &str) -
     fs::write(unstartable.join("git"), "")?;
     let root = sandbox.top.join("w");
     let settings = Settings::new(root.clone(), Vec::new());
-    let git = git((fault == "git").then_some(unstartable.as_path()));
+    let git = if fault == "git" {
+        support::git_on(unstartable.as_os_str())
+    } else {
+        support::git()
+    };
     let places = Places {
         cwd: Ok(&sandbox.top),
         home: (fault != "home").then_some(sandbox.home.as_path()),
         config_dir: None,
     };
     let links = Links::new(&root, settings.links()?, places, &[], &git);
-    let context = Context::new(if fault == "interrupt" {
-        &STOPPED
+    let context = if fault == "interrupt" {
+        Context::new(&STOPPED)
     } else {
-        &RUNNING
-    });
+        support::running()
+    };
     let joined = link::joined(&root, "../manual/guides");
     let mut noticed = Noticed::default();
     let error = links
