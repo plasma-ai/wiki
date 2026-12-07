@@ -72,6 +72,9 @@ python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR -
 # write a converged wiki of a given size, for timing an engine
 python -m parity scale --files N [--seed N] --work DIR
 
+# count the system calls of the Rust side against their record
+python -m parity syscalls [--write] --work DIR
+
 # hold the format map to v1 at the oracle commit
 python -m parity formatmap
 
@@ -914,9 +917,10 @@ A scale fixture is a converged wiki of tens or hundreds of thousands of managed
 files, which times an engine at sizes no corpus reaches.
 `python -m parity scale --files N --seed S --work DIR` writes one as the
 checkout `DIR/scale-N-S`, whose wiki root is `wiki`; the generator is
-`parity/scale.py`. No run compares on a scale fixture, and CI never writes one:
-it is for timing the Rust engine on the dev machine, under the work root, where
-a fixture is written once and kept.
+`parity/scale.py`. No run compares on a scale fixture. It is for timing the Rust
+engine on the dev machine, under the work root, where a fixture is written once
+and kept; the one fixture CI writes is the small one of the system-call count
+(System-Call Count).
 
 - **Converged.** The wiki is as the Python engine leaves one: every folder has
   its index, every index the row of each folder and page in it, sorted by label,
@@ -933,6 +937,49 @@ a fixture is written once and kept.
 - **Same from one seed.** The same `N` and seed give the same bytes, the same
   modification time at every path and the same commit on every host, as a
   fixture family does (Fixture Families), and another seed another tree.
+
+## System-Call Count
+
+A time needs a quiet machine, and a stage that lost its threads or a subprocess
+run for each file can hide in a time's spread. A count of system calls needs
+neither: an extra stat, open or child for each managed file is one call more a
+file on any host. `python -m parity syscalls --work DIR` runs the Rust side's
+`lint` and `update --check` on a scale fixture under `strace -c -f` and holds
+each count to the record in `parity/syscalls.toml`; the module is
+`parity/syscalls.py`. CI's `syscalls` job runs it on Linux, the one platform
+with strace.
+
+- **Fixture.** The scale fixture the record names by size and seed (Scale
+  Fixtures), written below the work folder: the same bytes and the same commit
+  on every host. Both commands exit 0 there, as on any converged wiki.
+- **Run.** The binary of a release build of the checkout (Sides), in the
+  environment every side runs in (a scratch home, git's folder first on `PATH`,
+  no system git config) with the clock its own, at the default thread count.
+  strace and git are found on the harness's `PATH`. `strace -f` follows the
+  threads and the git children, so a count holds the calls of git too.
+- **Count.** The calls of every row of strace's table, but for the calls whose
+  number turns on timing rather than on the work (`UNSTEADY`): a thread's wait
+  and yield (`futex`, `sched_yield`), the polls of a child and the pauses
+  between them (`wait4`, `waitid`, `nanosleep`, `clock_nanosleep`), and the
+  memory the allocator maps (`mmap`, `munmap`, `mprotect`, `madvise`, `mremap`,
+  `brk`). The children are the `execve` calls that succeed, less the run's own:
+  a failed one is a folder of `PATH` searched in vain.
+- **Judge.** A command fails when its calls lie more than the record's allowance
+  a file above or below the record, when it starts a child more or fewer than
+  the record, or when the record holds no count of it. The allowance is 0.05
+  calls a file: a call more for each file fails, and so does one for each
+  folder, about one in nine files of the fixture. A count below the record fails
+  too, with a line that says to record it again, since a record above the count
+  leaves the next rise that much room. `--write` records what it counted. Exit 0
+  when every count holds, 1 when one moves or has no record, 2 when the side is
+  not built, a command does not exit 0, or strace or git is not on `PATH`.
+- **Record.** The counts are those of CI's runner (x86-64, `ubuntu-latest`),
+  copied from what the job prints; the job prints its git's and strace's
+  versions first. A count holds git's calls, so a new git on the runner's image
+  can move one either way: that is a new record, not a defect. The allowance is
+  set from the spread of several runs of the job on the runner, and stays below
+  a call a folder: a call whose number moves from run to run joins `UNSTEADY`
+  instead of widening the allowance.
 
 ## Perturbation
 
