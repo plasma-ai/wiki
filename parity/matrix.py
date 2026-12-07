@@ -310,6 +310,7 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         _case(['match', term, '--all']),
         _case(['match', desc, '--field', 'desc']),
         _case(['match', label, '--field', 'name,tags', '--lines']),
+        _case(['match', r'^-{3}$', '--lineno'], codes=_REPORTS),
         _case(['match', _ABSENT], codes=_NOTHING),
         _case(['match', '('], codes=_FAILS),
         _case(['read', _INDEX]),
