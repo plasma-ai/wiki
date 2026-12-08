@@ -2629,13 +2629,23 @@ fn a_write_of_one_file_answers_as_v1_does() -> TestResult {
         r##"{"name": "apply_plan", "args": {"baseline": null, "planned": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": null, "now": "2026-01-02T03:04:05Z"}}"##,
         r##"{"name": "apply_plan", "args": {"baseline": "a\n", "planned": "---\n\ufeff\ufeff\ufeff\nupdated: u\n---\n", "disk": "a\n", "now": "2026-01-02T03:04:05Z"}}"##,
     ];
-    assert_snapshot!(probe(&sandbox, &requests)?, @r##"
-    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],420,0]}
-    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",false,[],420,0]}
-    {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\nx\n",false,[["write_skip","Skipping page.md: changed during update; re-run `wiki update`"]],420,0]}
+    // A file's mode is the one a new file takes, which the umask decides,
+    // so it reads as `new`.
+    let new = File::create(sandbox.work().join("new"))?
+        .metadata()?
+        .permissions()
+        .mode()
+        & 0o777;
+    let answers = probe(&sandbox, &requests)?
+        .to_string()
+        .replace(&format!("],{new},"), "],new,");
+    assert_snapshot!(answers, @r##"
+    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],new,0]}
+    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",false,[],new,0]}
+    {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\nx\n",false,[["write_skip","Skipping page.md: changed during update; re-run `wiki update`"]],new,0]}
     {"returned":[null,false,[["write_skip","Skipping page.md: changed during update; re-run `wiki update`"]],null,0]}
-    {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",true,[],420,0]}
-    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],420,0]}
+    {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",true,[],new,0]}
+    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],new,0]}
     {"raised":"IndexError","text":"list index out of range"}
     "##);
     Ok(())
