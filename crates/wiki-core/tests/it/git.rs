@@ -608,33 +608,65 @@ fn a_git_that_cannot_be_started_fails_with_pythons_text_alone() -> TestResult {
     Ok(())
 }
 
-/// Checks that a search of the `PATH` that finds no git fails as Python's
-/// does: with the first failure that is neither a missing file nor a part
-/// of the path that is no folder, or else with the last entry's failure,
-/// where only a missing file is a missing git.
-#[test_case(&["nowhere", "file"], Some("[Errno 20] Not a directory: 'git'"); "a file as the last entry")]
-#[test_case(&["nowhere", "locked", "file"], Some("[Errno 13] Permission denied: 'git'"); "a folder no one may search")]
-#[test_case(&["file", "nowhere"], None; "a file before a missing folder")]
-#[test_case(&["broken"], None; "a git whose interpreter is missing")]
-#[test_case(&["file", "broken"], None; "a file before a git whose interpreter is missing")]
-fn a_search_that_finds_no_git_fails_as_pythons_does(
-    entries: &[&str],
-    expected: Option<&str>,
-) -> TestResult {
+/// The text of the failure of a `git` that is a link to itself, whose
+/// number differs between platforms.
+#[cfg(target_os = "macos")]
+const LOOP: &str = "[Errno 62] Too many levels of symbolic links: 'git'";
+#[cfg(target_os = "linux")]
+const LOOP: &str = "[Errno 40] Too many levels of symbolic links: 'git'";
+
+/// How a search of the `PATH` for git ends.
+#[derive(Debug)]
+enum Search {
+    /// It runs the git it finds.
+    Runs,
+    /// It finds no git, which is no error.
+    Missing,
+    /// It fails with Python's text.
+    Fails(&'static str),
+}
+
+/// Checks that a search of the `PATH` ends as Python's does: it runs the
+/// first git that starts, never a file with no `#!` line through `sh`, and
+/// where none starts it fails with the first failure that is neither a
+/// missing file nor a part of the path that is no folder, or else with the
+/// last entry's, where only a missing file is a missing git.
+#[test_case(&["nowhere", "file"], Search::Fails("[Errno 20] Not a directory: 'git'"); "a file as the last entry")]
+#[test_case(&["nowhere", "locked", "file"], Search::Fails("[Errno 13] Permission denied: 'git'"); "a folder no one may search")]
+#[test_case(&["file", "nowhere"], Search::Missing; "a file before a missing folder")]
+#[test_case(&["broken"], Search::Missing; "a git whose interpreter is missing")]
+#[test_case(&["file", "broken"], Search::Missing; "a file before a git whose interpreter is missing")]
+#[test_case(&["notdir"], Search::Fails("[Errno 20] Not a directory: 'git'"); "a git whose interpreter leads through a file")]
+#[test_case(&["nowhere", "notdir"], Search::Fails("[Errno 20] Not a directory: 'git'"); "a missing folder before a git whose interpreter leads through a file")]
+#[test_case(&["noshebang"], Search::Fails("[Errno 8] Exec format error: 'git'"); "a git with no interpreter line")]
+#[test_case(&["empty"], Search::Fails("[Errno 8] Exec format error: 'git'"); "an empty git")]
+#[test_case(&["noshebang", "real"], Search::Runs; "a git with no interpreter line before one that runs")]
+#[test_case(&["loop", "noexec"], Search::Fails(LOOP); "a link loop before a git no one may run")]
+fn a_search_of_the_path_ends_as_pythons_does(entries: &[&str], expected: Search) -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::File::create(sandbox.path("file"))?;
     fs::create_dir(sandbox.path("locked"))?;
     fs::set_permissions(sandbox.path("locked"), fs::Permissions::from_mode(0o000))?;
-    fs::create_dir(sandbox.path("broken"))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
-    fs::write(sandbox.path("broken/git"), "#!/nowhere/sh\n")?;
-    fs::set_permissions(
-        sandbox.path("broken/git"),
-        fs::Permissions::from_mode(0o755),
-    )?;
+    let interpreter = sandbox.path("file/sh");
+    for (folder, script, mode) in [
+        ("broken", "#!/nowhere/sh\n".to_owned(), 0o755),
+        ("notdir", format!("#!{}\n", interpreter.display()), 0o755),
+        ("noshebang", "exit 0\n".to_owned(), 0o755),
+        ("empty", String::new(), 0o755),
+        ("real", "#!/bin/sh\nprintf ran\n".to_owned(), 0o755),
+        ("noexec", "#!/bin/sh\n".to_owned(), 0o644),
+    ] {
+        fs::create_dir(sandbox.path(folder))?;
+        let program = sandbox.path(folder).join("git");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test writes the files of the tree it builds, which nothing reads yet"
+        )]
+        fs::write(&program, script)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(mode))?;
+    }
+    fs::create_dir(sandbox.path("loop"))?;
+    unix::fs::symlink("git", sandbox.path("loop/git"))?;
     let path = entries
         .iter()
         .map(|entry| sandbox.path(entry).into_os_string())
@@ -645,8 +677,12 @@ fn a_search_that_finds_no_git_fails_as_pythons_does(
     let ran = git.run(&sandbox.top, &["status"], None, support::running());
     fs::set_permissions(sandbox.path("locked"), fs::Permissions::from_mode(0o755))?;
     match (ran, expected) {
-        (Ok(None), None) => {}
-        (Err(error), Some(expected)) => assert_eq!(error.to_string(), expected),
+        (Ok(Some(finished)), Search::Runs) => {
+            assert!(finished.status.success());
+            assert_eq!(finished.stdout, b"ran");
+        }
+        (Ok(None), Search::Missing) => {}
+        (Err(error), Search::Fails(expected)) => assert_eq!(error.to_string(), expected),
         (ran, _) => anyhow::bail!("{ran:?}"),
     }
     Ok(())

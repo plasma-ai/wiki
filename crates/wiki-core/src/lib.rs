@@ -1,6 +1,9 @@
 //! Domain library for `wiki`.
 
-#![forbid(unsafe_code)]
+// The two unsafe items, each under its own `#[expect]`, run Python's search
+// of the `PATH` in a child process (`child::search_in_child` and
+// `child::Exec::search`).
+#![deny(unsafe_code)]
 
 pub mod asset;
 pub mod child;

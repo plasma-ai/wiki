@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 include_dir.workspace = true
+libc.workspace = true
 rayon.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 tempfile.workspace = true

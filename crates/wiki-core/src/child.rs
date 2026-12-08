@@ -1,23 +1,32 @@
 //! A child process, run to its end while the run can still stop it.
 //!
 //! `run` is the one function of the engine that starts a process: git
-//! goes through it, and so does every program the engine runs. It feeds the
-//! child's stdin and reads its stdout and stderr on threads of their own, and
-//! the run's thread waits on the child by checking the run's interrupt, so
-//! an interrupt stops the child rather than wait for it to end.
+//! goes through it, and so does every program the engine runs. It finds the
+//! program on the `PATH` as Python's `subprocess` does, feeds the child's
+//! stdin and reads its stdout and stderr on threads of their own, and the
+//! run's thread waits on the child by checking the run's interrupt, so an
+//! interrupt stops the child rather than wait for it to end.
 
 use std::convert::Infallible;
+use std::ffi::CString;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::ffi::c_char;
 use std::io;
 use std::io::Read;
 use std::io::Write as _;
+use std::iter;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::panic;
+use std::path::Path;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
+use std::ptr;
+use std::sync::atomic::AtomicPtr;
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -31,6 +40,10 @@ use wiki_pytext::codec::OSError;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+
+/// The search path Python's `subprocess` reads where the child's
+/// environment has no `PATH` (`os.defpath`).
+const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 
 /// The longest the run waits on a child between two checks of its
 /// interrupt.
@@ -84,10 +97,17 @@ pub enum RunChildError {
 /// Runs `program` with `args` in an environment of `env` alone, writes
 /// `input` to its stdin, and returns how it ended and what it wrote.
 ///
-/// The program is found on the `PATH` of `env`. Without `input` its stdin is
-/// closed. A child that ends before it reads all of `input` is no failure of
-/// the run: what it did is read from its status, as Python's `communicate`
-/// reads it.
+/// The program, a bare name, is found as Python's `subprocess` finds it:
+/// the child tries it in each entry of the `PATH` of `env`, or of
+/// `/bin:/usr/bin` where `env` has none, and runs the first that starts. A
+/// file that is no program fails to start, where libc's search would run it
+/// through `sh`. Where none starts, the failure is the first that is neither
+/// a missing file nor a part of the path that is no folder, or else the last
+/// entry's.
+///
+/// Without `input` its stdin is closed. A child that ends before it reads
+/// all of `input` is no failure of the run: what it did is read from its
+/// status, as Python's `communicate` reads it.
 ///
 /// # Errors
 ///
@@ -111,18 +131,21 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     } else {
         Stdio::null()
     };
-    let mut child = Command::new(program)
-        .args(args)
-        .env_clear()
-        .envs(env.iter().map(|(name, value)| (name, value)))
+    let spawn_error = |error| RunChildError::Spawn {
+        program: program.to_owned(),
+        error,
+    };
+    let exec = Exec::new(program, args, env).map_err(spawn_error)?;
+    // NOTE: The child runs the search itself and never returns from it, so
+    // the program std is given is never run, and the arguments and the
+    // environment are the search's alone.
+    let mut command = Command::new(program);
+    command
         .stdin(stdin)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| RunChildError::Spawn {
-            program: program.to_owned(),
-            error,
-        })?;
+        .stderr(Stdio::piped());
+    search_in_child(&mut command, exec);
+    let mut child = command.spawn().map_err(spawn_error)?;
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
@@ -170,6 +193,22 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         stdout,
         stderr,
     })
+}
+
+/// Makes the child of `command` run Python's search of `exec`'s
+/// candidates, in place of std's run of its program.
+///
+/// std hands back the failure the search returns as the error of the spawn.
+#[expect(
+    unsafe_code,
+    reason = "only an `execve` of each candidate in the child searches as Python does; see AGENTS.md, Rust Workspace"
+)]
+fn search_in_child(command: &mut Command, exec: Exec) {
+    // SAFETY: the closure runs in the child of a fork, where only calls safe
+    // after a fork may run: the search allocates nothing, and `execve` is
+    // safe there. std sets the environment only after the closure, so the
+    // search passes its own.
+    unsafe { command.pre_exec(move || Err(exec.search())) };
 }
 
 /// Writes `input` to the child's stdin and closes it.
@@ -268,6 +307,114 @@ fn join<T>(handle: JoinHandle<T>) -> T {
         .unwrap_or_else(|payload| panic::resume_unwind(payload))
 }
 
+/// What the child of a run execs, built before the fork, since the child of
+/// a process that runs threads may not allocate.
+struct Exec {
+    /// The paths the search tries, in order: the program in each entry of
+    /// the `PATH`.
+    candidates: Vec<CString>,
+    /// The arguments, the program first.
+    argv: CStrings,
+    /// The environment, each variable as `NAME=value`.
+    envp: CStrings,
+}
+
+impl Exec {
+    /// Builds what the child of a run of `program` with `args` in an
+    /// environment of `env` alone execs.
+    ///
+    /// An entry of the `PATH` joins the program as Python's `os.path.join`
+    /// does, so an empty entry tries the bare name in the working folder.
+    fn new<A: AsRef<OsStr>>(
+        program: &str,
+        args: &[A],
+        env: &[(OsString, OsString)],
+    ) -> io::Result<Self> {
+        let entries = env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map_or(DEFAULT_PATH, |(_, value)| value.as_bytes());
+        let candidates = entries
+            .split(|&byte| byte == b':')
+            .map(|entry| {
+                let candidate = Path::new(OsStr::from_bytes(entry)).join(program);
+                CString::new(candidate.as_os_str().as_bytes())
+            })
+            .collect::<Result<_, _>>()?;
+        let argv = CStrings::new(
+            iter::once(program.as_bytes()).chain(args.iter().map(|arg| arg.as_ref().as_bytes())),
+        )?;
+        let envp = CStrings::new(
+            env.iter()
+                .map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes()].concat()),
+        )?;
+        Ok(Self {
+            candidates,
+            argv,
+            envp,
+        })
+    }
+
+    /// Execs each candidate in turn, and returns the failure Python's
+    /// search keeps where none starts: the first that is neither a missing
+    /// file nor a part of the path that is no folder, or else the last.
+    ///
+    /// It allocates nothing, so a child of a fork may run it. A candidate
+    /// that starts replaces the process and never returns.
+    #[expect(
+        unsafe_code,
+        reason = "only an `execve` of each candidate searches as Python does; see AGENTS.md, Rust Workspace"
+    )]
+    fn search(&self) -> io::Error {
+        let mut failure = io::Error::from_raw_os_error(libc::ENOENT);
+        for candidate in &self.candidates {
+            // SAFETY: the path and each string of the two arrays are C
+            // strings, and each array ends in a null pointer, all owned by
+            // `self`, which outlives the call.
+            unsafe { libc::execve(candidate.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr()) };
+            if matches!(failure.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
+                failure = io::Error::last_os_error();
+            }
+        }
+        failure
+    }
+}
+
+/// An array of C strings as `execve` reads one: a pointer to each string,
+/// then a null pointer.
+struct CStrings {
+    /// The strings, which only the pointers read.
+    _strings: Vec<CString>,
+    /// A pointer to each string, then a null pointer. An `AtomicPtr` has the
+    /// layout of a raw pointer and, unlike one, is `Send` and `Sync`, as
+    /// `pre_exec` asks of what its closure holds.
+    pointers: Vec<AtomicPtr<c_char>>,
+}
+
+impl CStrings {
+    /// Builds the array of `strings`.
+    fn new<S: Into<Vec<u8>>>(strings: impl IntoIterator<Item = S>) -> io::Result<Self> {
+        let strings = strings
+            .into_iter()
+            .map(CString::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let pointers = strings
+            .iter()
+            .map(|string| AtomicPtr::new(string.as_ptr().cast_mut()))
+            .chain(iter::once(AtomicPtr::new(ptr::null_mut())))
+            .collect();
+        Ok(Self {
+            _strings: strings,
+            pointers,
+        })
+    }
+
+    /// Returns the array, as `execve` takes it.
+    fn as_ptr(&self) -> *const *const c_char {
+        self.pointers.as_ptr().cast()
+    }
+}
+
 /// Returns the text Python gives the `OSError` of a program that cannot be
 /// started: `[Errno 2] No such file or directory: 'git'`.
 fn spawn_text(program: &str, error: &io::Error) -> String {
@@ -281,4 +428,69 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
             .to_string()
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Checks that a search none of whose candidates starts keeps Python's
+    /// failure: the first that is neither a missing file nor a part of the
+    /// path that is no folder, or else the last. A run searches in a forked
+    /// child, whose lines no coverage counts, so the test searches in its
+    /// own process.
+    #[test_case(&["nowhere", "file", "noshebang", "nowhere"], libc::ENOEXEC; "the first other failure")]
+    #[test_case(&["noshebang", "noexec"], libc::ENOEXEC; "the first of two")]
+    #[test_case(&["nowhere", "file"], libc::ENOTDIR; "the last of the missing")]
+    #[test_case(&["file", "nowhere"], libc::ENOENT; "a missing file last")]
+    fn a_search_that_starts_nothing_keeps_pythons_failure(
+        entries: &[&str],
+        expected: i32,
+    ) -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::File::create(temp.path().join("file"))?;
+        for (folder, mode) in [("noshebang", 0o755), ("noexec", 0o644)] {
+            fs::create_dir(temp.path().join(folder))?;
+            let program = temp.path().join(folder).join("git");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test writes the files of the tree it builds, which nothing reads yet"
+            )]
+            fs::write(&program, "exit 0\n")?;
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode))?;
+        }
+        let path = entries
+            .iter()
+            .map(|entry| temp.path().join(entry).into_os_string())
+            .collect::<Vec<_>>()
+            .join(OsStr::new(":"));
+        let exec = Exec::new("git", &["--version"], &[(OsString::from("PATH"), path)])?;
+
+        assert_eq!(exec.search().raw_os_error(), Some(expected));
+        Ok(())
+    }
+
+    /// Checks that a NUL byte in a path of the search, an argument or a
+    /// variable fails the start, since no C string can hold it, rather than
+    /// cut the string short.
+    #[test_case("a\0b", "--version", "value"; "a path")]
+    #[test_case("/bin", "--ver\0sion", "value"; "an argument")]
+    #[test_case("/bin", "--version", "val\0ue"; "a variable")]
+    fn a_nul_byte_fails_the_start(path: &str, arg: &str, value: &str) {
+        let env = [
+            (OsString::from("PATH"), OsString::from(path)),
+            (OsString::from("NAME"), OsString::from(value)),
+        ];
+
+        let failed = Exec::new("git", &[arg], &env).err();
+        assert_eq!(
+            failed.map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+    }
 }
