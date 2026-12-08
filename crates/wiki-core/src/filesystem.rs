@@ -366,15 +366,12 @@ mod tests {
         fs::set_permissions(&locked, Permissions::from_mode(0o555))?;
         let made = make_folders(&locked.join("x/y"));
         fs::set_permissions(&locked, Permissions::from_mode(0o755))?;
-        let failed = made
-            .err()
-            .ok_or_else(|| anyhow::anyhow!("a folder in a locked folder should fail"))?;
+        let failed = made.expect_err("a folder in a locked folder should fail");
         assert_eq!(failed.path, locked.join("x"));
         assert_eq!(failed.error.raw_os_error(), Some(libc::EACCES));
         File::create(top.path().join("file"))?;
-        let failed = make_folders(&top.path().join("file"))
-            .err()
-            .ok_or_else(|| anyhow::anyhow!("a folder a file holds should fail"))?;
+        let failed =
+            make_folders(&top.path().join("file")).expect_err("a folder a file holds should fail");
         assert_eq!(failed.path, top.path().join("file"));
         assert_eq!(failed.error.raw_os_error(), Some(libc::EEXIST));
         Ok(())
