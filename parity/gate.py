@@ -163,10 +163,11 @@ def layers(
     the fixture families, the perturbation in both modes and a sample of the
     merges. With an engine it then compares v1 with the engine over the
     corpora, the families and the perturbation, and function by function on
-    the blocks, the indexes and every page of the corpora, and it ends with
-    the merge history. A daily gate holds the comparison of the commands with the
-    engine, without the loop of fresh seeds, and the merges the cache does
-    not hold yet.
+    the blocks, the indexes and every page of the corpora, holds the engine's
+    ``update`` and the Markdown formatter to a fixed point on each corpus,
+    and it ends with the merge history. A daily gate holds the comparison of
+    the commands with the engine, without the loop of fresh seeds, and the
+    merges the cache does not hold yet.
 
     Args:
         kind: :data:`FULL` or :data:`DAILY`.
@@ -275,6 +276,8 @@ def layers(
         if kind == FULL:
             functions = ['probe', *second, *shared, '--pages', *chosen]
             result.append(layer('probe-engine', _CORPUS, functions))
+            formatted = ['mdformat', *second, *shared, *clock]
+            result.append(layer('mdformat-engine', _CORPUS, formatted, each=True))
         # the engine on the merges of the day, each against v1 as it runs
         # there; the layer below then keeps what v1 did
         if kind == DAILY:

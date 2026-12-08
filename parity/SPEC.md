@@ -2714,8 +2714,10 @@ an output folder and a log below the gate's.
   compares v1 with the engine on the corpora, on the fixture families and on the
   perturbation in both modes, and function by function on the blocks, the
   indexes and every page of the corpora: both runs of the function differential
-  pass `--pages`. It ends with the whole merge history: v1 alone on every merge
-  the cache does not hold, which stores them, then the engine on every merge.
+  pass `--pages`. It then holds the engine's `update` and the Markdown formatter
+  to a fixed point on each corpus (Formatter Fixed Point). It ends with the
+  whole merge history: v1 alone on every merge the cache does not hold, which
+  stores them, then the engine on every merge.
 - **Daily gate.** The comparison with the engine on fresh snapshots, without the
   loop of fresh seeds and without the function differential, so it reads no page
   as a case, and the merges made since the last gate: the engine on every merge
@@ -2776,6 +2778,7 @@ an output folder and a log below the gate's.
 | `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus              |
 | `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora        |
 | `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                     |
+| `mdformat-engine`       | `corpora`    | full, with an engine  | `mdformat --engine`, a step for each corpus                    |
 | `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`               |
 | `merges`                | `history`    | both                  | `merges --cache`                                               |
 | `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                      |
