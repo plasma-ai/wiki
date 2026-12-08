@@ -236,8 +236,8 @@ that side's own probe, whose list of functions is also held to the format
 map, and each pattern of v1 that probe answers for is held to what ``re``
 finds with the pattern's text. It exits 0 when no case is answered
 differently and the run has no finding, and 1 otherwise; ``--every`` makes a
-finding of each function that still waits for the engine on a crate whose port
-is complete, as ``parity/ported.toml`` lists them. It exits 2 as
+finding of each function that still waits for the engine on a crate
+``parity/ported.toml`` lists, one the engine answers for in full. It exits 2 as
 ``suite`` does, on a function ``--name`` gives that the second side does not
 answer for, on a request of the file that is none or that names a function
 the run does not compare, and on ``--every`` with no engine.

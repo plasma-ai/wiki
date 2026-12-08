@@ -5,7 +5,10 @@
 # one flag a call of it must hold (`update --check`); v1 takes every other call
 commands = ["--version", "lint", "map", "match", "read", "update --check"]
 
-# the crates whose port is complete, as Rust paths name them: under
-# `probe --every` a function or a pattern of the format map, or a routed test,
-# that waits on one of them is a finding, and those of the others wait
+# the crates the engine answers for in full, as Rust paths name them: every
+# function and pattern of the format map on a path of the crate, and every test
+# routed to the probe on it (a listed crate's commands may still be in part, as
+# `commands` says); under `probe --every` a function or a pattern of the format
+# map, or a routed test, that waits on one of them is a finding, and those of
+# the others wait
 crates = ["wiki_yaml", "wiki_pytext", "wiki_format", "wiki_cli"]
