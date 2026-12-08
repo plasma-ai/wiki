@@ -274,9 +274,7 @@ mod tests {
             matches!(landed, Err(ApplyError::Interrupted(_))),
             "{landed:?}"
         );
-        let names: Vec<_> = fs::read_dir(top.path())?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<Result<_, _>>()?;
+        let names = fs::read_dir(top.path())?.collect::<Result<Vec<_>, _>>()?;
         assert_eq!(names.len(), 2, "{names:?}");
         Ok(())
     }

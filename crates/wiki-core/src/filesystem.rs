@@ -120,21 +120,12 @@ pub fn write_atomic(
     // path that leaves before the rename.
     let (staged, created) = stage(path, folder, &prefix)?;
     let (file, staged) = staged.into_parts();
-    (&file)
-        .write_all(bytes)
-        .map_err(|error| WriteAtomicError::Write { error })?;
-    close(file).map_err(|error| WriteAtomicError::Write { error })?;
-    // The file's own mode is kept, and a new file takes a new file's. A
-    // file that went after the first look had its temporary file made under
-    // 0600, so a new file's mode is read from a file made to be asked.
-    let mode = match fs::metadata(path) {
-        Ok(metadata) => metadata.permissions().mode(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => match created {
-            Some(created) => created,
-            None => mode_of(&make(folder, &prefix, NEW_FILE_MODE)?)?,
-        },
-        Err(error) => return Err(naming(path)(error)),
-    };
+    // The file is closed whether or not the write fails, and the write's
+    // failure is the one reported.
+    let written = (&file).write_all(bytes).and(close(file));
+    written.map_err(|error| WriteAtomicError::Write { error })?;
+    // The file's own mode is kept, and a new file takes a new file's.
+    let mode = kept_mode(path, folder, &prefix, created)?;
     fs::set_permissions(&staged, Permissions::from_mode(mode & 0o777)).map_err(naming(&staged))?;
     context.check_interrupt()?;
     staged
@@ -166,6 +157,29 @@ fn stage(
             Ok((staged, Some(created)))
         }
         _ => Ok((make(folder, prefix, STAGED_MODE)?, None)),
+    }
+}
+
+/// Returns the mode the file `path` keeps, as a look at it after the write
+/// finds it, or a new file's mode where it is not there: `created`, the mode
+/// [`stage`] made its temporary file under, or else the mode of a file made
+/// in `folder` to be asked, its name opening with `prefix`.
+///
+/// A file that went after the first look had its temporary file made under
+/// 0600, so its mode is no new file's.
+fn kept_mode(
+    path: &Path,
+    folder: &Path,
+    prefix: &OsStr,
+    created: Option<u32>,
+) -> Result<u32, WriteAtomicError> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.permissions().mode()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match created {
+            Some(created) => Ok(created),
+            None => mode_of(&make(folder, prefix, NEW_FILE_MODE)?),
+        },
+        Err(error) => Err(naming(path)(error)),
     }
 }
 
@@ -243,10 +257,8 @@ mod tests {
         let top = TempDir::new()?;
         let target = top.path().join("page.md");
         let prefix = OsStr::new(".page.md.");
-        let new = File::create(top.path().join("new"))?
-            .metadata()?
-            .permissions()
-            .mode();
+        let made = File::create(top.path().join("new"))?.metadata()?;
+        let new = made.permissions().mode();
         // The file is not there.
         let (staged, created) = stage(&target, top.path(), prefix)?;
         assert_eq!(mode_of(&staged)?, new);
@@ -256,6 +268,31 @@ mod tests {
         let (staged, created) = stage(&target, top.path(), prefix)?;
         assert_eq!(mode_of(&staged)? & 0o777, 0o600);
         assert_eq!(created, None);
+        Ok(())
+    }
+
+    /// Checks that a file that is there keeps its mode, and that one that
+    /// went after the first look takes a new file's mode rather than the
+    /// 0600 its temporary file was made under, from a file made to be asked
+    /// and then removed.
+    #[test]
+    fn a_file_gone_after_the_first_look_takes_a_new_files_mode() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let target = top.path().join("page.md");
+        let prefix = OsStr::new(".page.md.");
+        let made = File::create(top.path().join("new"))?.metadata()?;
+        let new = made.permissions().mode();
+        File::create(&target)?.set_permissions(Permissions::from_mode(0o640))?;
+        let (_staged, created) = stage(&target, top.path(), prefix)?;
+        let kept = kept_mode(&target, top.path(), prefix, created)?;
+        assert_eq!(kept & 0o777, 0o640);
+        // The file goes after the first look.
+        fs::remove_file(&target)?;
+        assert_eq!(kept_mode(&target, top.path(), prefix, created)?, new);
+        // The folder holds the file made at the start and the temporary
+        // file, and no file made to be asked.
+        let names = fs::read_dir(top.path())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(names.len(), 2, "{names:?}");
         Ok(())
     }
 }
