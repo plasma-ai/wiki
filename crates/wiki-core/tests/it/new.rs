@@ -171,7 +171,7 @@ impl Sandbox {
         update::write_warned(
             &mut listing,
             &settings,
-            draft.scope.as_str(),
+            draft.scope().as_str(),
             Some(PINNED),
             context,
         )
@@ -476,7 +476,7 @@ fn a_cause_after_the_preflight_fails_the_sweep_with_the_index_written(setup: &st
     let sandbox = Sandbox::new()?;
     let draft = sandbox.prepare("notes/raw").result?;
     lay_out(&sandbox, setup)?;
-    new::write_index(&sandbox.root, &draft, support::running())?;
+    new::write_index(&draft, support::running())?;
     let Run { result, .. } = sandbox.sweep(&draft, support::running());
     assert!(
         matches!(
@@ -485,7 +485,7 @@ fn a_cause_after_the_preflight_fails_the_sweep_with_the_index_written(setup: &st
         ),
         "{result:?}"
     );
-    assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text);
+    assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text());
     assert!(!sandbox.read("notes/_index.md")?.contains("raw"));
     Ok(())
 }
@@ -498,13 +498,13 @@ fn an_interrupt_after_the_write_stops_the_sweep_with_the_index_written() -> Test
     let sandbox = Sandbox::new()?;
     let parent = sandbox.read("notes/_index.md")?;
     let draft = sandbox.prepare("notes/raw").result?;
-    new::write_index(&sandbox.root, &draft, support::running())?;
+    new::write_index(&draft, support::running())?;
     let Run { result, .. } = sandbox.sweep(&draft, Context::new(&STOPPED));
     assert!(
         matches!(result, Err(UpdateError::Interrupted(_))),
         "{result:?}"
     );
-    assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text);
+    assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text());
     assert_eq!(sandbox.read("notes/_index.md")?, parent);
 
     let sandbox = Sandbox::new()?;

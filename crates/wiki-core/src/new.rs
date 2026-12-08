@@ -26,6 +26,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
 use wiki_pytext::path;
 use wiki_pytext::repr;
@@ -257,19 +258,35 @@ impl From<UpdateError> for NewError {
     }
 }
 
-/// The index of a new folder, rendered and cleared to be written: what
-/// [`prepare`] hands [`write_index`] and the sweep.
+/// The index of a new folder, rendered and cleared to be written below the
+/// root it was cleared against: what [`prepare`] alone makes, and hands
+/// [`write_index`] and the sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
+    /// The wiki's root, resolved.
+    root: PathBuf,
     /// The folder, below the root.
-    pub folder: RelativePath,
+    folder: RelativePath,
     /// Its index, below the root.
-    pub index: RelativePath,
+    index: RelativePath,
     /// The text of the index.
-    pub text: String,
+    text: String,
     /// The scope of the sweep: the folder's parent, the root's empty path
     /// for a folder in the root.
-    pub scope: RelativePath,
+    scope: RelativePath,
+}
+
+impl Draft {
+    /// Returns the text of the index.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns the scope of the sweep: the folder's parent, the root's
+    /// empty path for a folder in the root.
+    pub fn scope(&self) -> &RelativePath {
+        &self.scope
+    }
 }
 
 /// Writes the index of the folder `name` of the wiki `listing` lists, with
@@ -345,8 +362,8 @@ pub fn prepare(
     Run { result, notices }
 }
 
-/// Makes the folder of `draft` below the wiki's root `root` where it is
-/// missing, as Python's `Path.mkdir` makes it with `exist_ok` set, and
+/// Makes the folder of `draft` below the root it was cleared against where
+/// it is missing, as Python's `Path.mkdir` makes it with `exist_ok` set, and
 /// writes its index atomically.
 ///
 /// # Errors
@@ -355,10 +372,10 @@ pub fn prepare(
 /// [`NewError::Write`] where the index cannot be written, and
 /// [`NewError::Interrupted`] where `context` asks the run to stop before
 /// the index takes its place.
-pub fn write_index(root: &Path, draft: &Draft, context: Context<'_>) -> Result<(), NewError> {
-    filesystem::make_folder(&root.join(draft.folder.as_str())).map_err(NewError::Folder)?;
+pub fn write_index(draft: &Draft, context: Context<'_>) -> Result<(), NewError> {
+    filesystem::make_folder(&draft.root.join(draft.folder.as_str())).map_err(NewError::Folder)?;
     filesystem::write_atomic(
-        &root.join(draft.index.as_str()),
+        &draft.root.join(draft.index.as_str()),
         draft.text.as_bytes(),
         context,
     )?;
@@ -384,19 +401,14 @@ fn created(
     let draft = prepared(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
-    write_index(listing.root(), &draft, context)?;
+    write_index(&draft, context)?;
     // The sweep lists the tree as it stands now, the new index in it, and
     // reads the clock again; the settings warnings are said already.
+    *listing = listing.relisted();
     let Run {
         result,
         notices: swept,
-    } = update::write_warned(
-        &mut listing.relisted(),
-        settings,
-        draft.scope.as_str(),
-        pinned,
-        context,
-    );
+    } = update::write_warned(listing, settings, draft.scope.as_str(), pinned, context);
     notices.extend(swept);
     result?;
     Ok(draft.index)
@@ -512,6 +524,7 @@ fn prepared(
     }
     preflight(listing, settings, &scope, now, context, notices)?;
     Ok(Draft {
+        root,
         folder,
         index,
         text,
