@@ -457,8 +457,10 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::AtomicBool;
 
     use test_case::test_case;
 
@@ -468,12 +470,12 @@ mod tests {
     /// `PATH` as Python's `subprocess` does: in `os.defpath` where the
     /// environment has no `PATH`, and as the bare name, in the working
     /// folder, for an empty entry.
-    #[test_case(None, &["/bin/git", "/usr/bin/git"]; "no path")]
-    #[test_case(Some(""), &["git"]; "an empty path")]
-    #[test_case(Some(":/a::/b/:"), &["git", "/a/git", "git", "/b/git", "git"]; "empty entries")]
+    #[test_case(None, &[c"/bin/git", c"/usr/bin/git"]; "no path")]
+    #[test_case(Some(""), &[c"git"]; "an empty path")]
+    #[test_case(Some(":/a::/b/:"), &[c"git", c"/a/git", c"git", c"/b/git", c"git"]; "empty entries")]
     fn the_search_tries_each_entry_as_python_joins_it(
         path: Option<&str>,
-        expected: &[&str],
+        expected: &[&CStr],
     ) -> anyhow::Result<()> {
         let env = path
             .map(|path| (OsString::from("PATH"), OsString::from(path)))
@@ -481,13 +483,9 @@ mod tests {
             .chain([(OsString::from("NAME"), OsString::from("value"))])
             .collect::<Vec<_>>();
 
-        let expected = expected
-            .iter()
-            .map(|candidate| CString::new(*candidate))
-            .collect::<Result<Vec<_>, _>>()?;
-
         let exec = Exec::new("git", &["--version"], &env)?;
-        assert_eq!(exec.candidates, expected);
+        let candidates: Vec<&CStr> = exec.candidates.iter().map(CString::as_c_str).collect();
+        assert_eq!(candidates, expected);
         Ok(())
     }
 
@@ -550,11 +548,12 @@ mod tests {
             (OsString::from("PATH"), OsString::from(path)),
             (OsString::from("NAME"), OsString::from(value)),
         ];
+        let interrupted = AtomicBool::new(false);
 
-        let failed = Exec::new("git", &[arg], &env).err();
-        assert_eq!(
-            failed.map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidInput)
-        );
+        let failed = run("git", &[arg], &env, None, Context::new(&interrupted)).err();
+        assert!(matches!(
+            failed,
+            Some(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::InvalidInput
+        ));
     }
 }
