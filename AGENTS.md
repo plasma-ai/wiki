@@ -83,6 +83,11 @@ uv run --no-sync safety scan
 
 The test suite uses `pytest` with `--doctest-modules` enabled.
 
+`.github/workflows/nightly.yaml` is a fifth workflow beside the four CI
+workflows: a schedule fires only on the default branch, so it dispatches the
+tests workflow on `v2` each night, and `dev` carries `main`'s copy byte for
+byte, so a release merge changes nothing.
+
 ## Consistency
 
 The single most important pattern in this codebase is the pattern of **adhering
