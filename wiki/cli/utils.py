@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import errno
 import fcntl
@@ -15,8 +16,8 @@ import stat
 import sys
 import time
 import warnings
-from collections.abc import Callable, Iterable, Sequence
-from typing import Any, Literal, Optional
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import Any, Literal, Optional, TextIO
 
 import typer
 
@@ -36,6 +37,7 @@ from wiki.core.wiki import Wiki
 
 __all__ = [
     'command',
+    'guard_stderr',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -118,7 +120,10 @@ def command(
     the command's own nonzero outcome and a script gating on one can
     never read a failed run as the other. A failed write to stdout is a
     command error too, apart from a reader closing the pipe, which ends
-    the run with 0. A command run under a set ``WIKI_FREEZE_TIME`` opens
+    the run with 0. A reader closing stderr's pipe never stops a
+    command: under :func:`guard_stderr`, the command runs to its end
+    without stderr, and a public command's run then exits 0, as after a
+    closed stdout. A command run under a set ``WIKI_FREEZE_TIME`` opens
     stderr with one fixed line; an invalid value is a command error,
     raised before the command does anything. A private command never
     reads the variable.
@@ -131,12 +136,14 @@ def command(
         @functools.wraps(f)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
-                # NOTE: a private command's exit code is its caller's protocol
-                #   (git reads the merge driver's as the merge outcome), so a
-                #   WIKI_FREEZE_TIME the command never reads must not fail it
-                if (not private) and (wiki.core.wiki._pinned_now() is not None):
-                    typer.echo(_PINNED_CLOCK_NOTICE, err=True)
-                return f(*args, **kwargs)
+                with _past_closed_stderr(private=private):
+                    # NOTE: a private command's exit code is its caller's
+                    #   protocol (git reads the merge driver's as the merge
+                    #   outcome), so a WIKI_FREEZE_TIME the command never
+                    #   reads must not fail it
+                    if (not private) and (wiki.core.wiki._pinned_now() is not None):
+                        typer.echo(_PINNED_CLOCK_NOTICE, err=True)
+                    return f(*args, **kwargs)
             except (typer.Exit, typer.Abort, typer.BadParameter):
                 raise
             except KeyboardInterrupt:
@@ -168,6 +175,26 @@ def command(
         return app.command(name, **kwargs)(wrapper)
 
     return decorator
+
+
+def guard_stderr() -> None:
+    """Point ``sys.stderr`` at a stream that a lost reader never stops.
+
+    A descriptor closed at startup takes the null device, where click
+    would print a usage error on stdout. A write to a descriptor not open
+    for writing is dropped, as one to a closed descriptor is. A write that
+    meets a pipe whose reader has gone is dropped too, and raises
+    ``BrokenPipeError``, as the pipe would, except in a command's body,
+    which runs on to its end (see :func:`command`). Either way the stream
+    turns to the null device, so neither its later writes nor the
+    interpreter's flush at exit fail on the same bytes again.
+    """
+    stream = sys.stderr
+    if stream is None:
+        # the lowest free descriptor: 2 itself, unless stdin or stdout was
+        # closed too, so no file the run opens later takes stderr's place
+        stream = open(os.devnull, 'w', encoding='utf-8')  # noqa: SIM115
+    sys.stderr = _Stderr(stream)
 
 
 def parse_int(value: str) -> int:
@@ -753,7 +780,87 @@ class ResolverNoticeEvent(Event):
         return self.text
 
 
+# ------ helper classes
+
+
+class _Stderr:
+    """The run's stderr, which drops a write its descriptor cannot take.
+
+    Every other attribute is the wrapped stream's (see
+    :func:`guard_stderr`).
+    """
+
+    def __init__(self: _Stderr, stream: TextIO) -> None:
+        """Initialize the stream around ``stream``."""
+        self._stream = stream
+        #: whether a write met a pipe whose reader had gone
+        self.closed_pipe = False
+        #: whether such a write returns as if made, as a command's body needs
+        self.carry_on = False
+
+    def write(self: _Stderr, text: str) -> int:
+        """Write ``text``, or drop it where the descriptor cannot take it."""
+        # a pipe stays closed once its reader has gone: a later line fails as
+        # the first did, though the null device took the stream's place
+        if self.closed_pipe and (not self.carry_on):
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+        self._guard(self._stream.write, text)
+        return len(text)
+
+    def flush(self: _Stderr) -> None:
+        """Flush the stream, or drop what it holds where it cannot."""
+        self._guard(self._stream.flush)
+
+    def __getattr__(self: _Stderr, name: str) -> Any:
+        """Return the wrapped stream's attribute ``name``."""
+        return getattr(self._stream, name)
+
+    def _guard(self: _Stderr, call: Callable[..., Any], *args: Any) -> None:
+        """Run ``call`` on the stream, past a descriptor that takes no write."""
+        try:
+            call(*args)
+        except OSError as e:
+            if e.errno not in (errno.EPIPE, errno.EBADF):
+                raise
+            # the bytes the stream still holds drain into the null device
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, self._stream.fileno())
+            os.close(devnull)
+            if e.errno == errno.EPIPE:
+                self.closed_pipe = True
+                if not self.carry_on:
+                    raise
+
+
 # ------ helper functions
+
+
+@contextlib.contextmanager
+def _past_closed_stderr(*, private: bool) -> Iterator[None]:
+    """Run a command's body on past a stderr whose reader has gone.
+
+    The body's lines to such a stderr are dropped. A public command's
+    run then exits 0 however the body ended, as after a closed stdout,
+    save an interrupt, whose line meets the closed pipe and exits 1, as
+    typer exits on one. A private command keeps the body's outcome, the
+    exit code its caller reads.
+    """
+    stderr = sys.stderr
+    if not isinstance(stderr, _Stderr):
+        yield
+        return
+    stderr.carry_on = True
+    try:
+        yield
+    except KeyboardInterrupt:
+        raise
+    except BaseException:
+        if private or (not stderr.closed_pipe):
+            raise
+    finally:
+        stderr.carry_on = False
+    if (not private) and stderr.closed_pipe:
+        raise SystemExit(0)
 
 
 def _append_attributes(

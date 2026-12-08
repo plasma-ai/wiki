@@ -63,6 +63,7 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
+    'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
     'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
@@ -974,6 +975,98 @@ def test_interrupt_reports_and_exits_130() -> None:
     )
     assert result.returncode == 130, result.stderr
     assert result.stderr == 'Interrupted.\n'
+
+
+# a wrapped command that may say a line on stderr and then ends one way,
+# run as the CLI runs one: under the stderr guard, through typer
+_ENDING = """
+import os
+import signal
+import sys
+
+import typer
+
+from wiki.cli.utils import command, guard_stderr
+
+name, says, ending = sys.argv[1:]
+app = typer.Typer()
+
+
+# a root callback keeps the command a subcommand, as the CLI's are
+@app.callback()
+def root() -> None:
+    pass
+
+
+@command(app, name)
+def body() -> None:
+    if says == 'says':
+        typer.echo('A notice.', err=True)
+    if ending == 'exit-1':
+        raise typer.Exit(1)
+    if ending == 'error':
+        raise ValueError('failed')
+    if ending == 'interrupt':
+        os.kill(os.getpid(), signal.SIGINT)
+
+
+guard_stderr()
+app([name])
+"""
+
+
+@pytest.mark.parametrize(
+    argnames=('name', 'says', 'ending', 'code'),
+    argvalues=[
+        ('public', 'says', 'return', 0),
+        ('public', 'says', 'exit-1', 0),
+        ('public', 'says', 'error', 0),
+        ('public', 'says', 'interrupt', 1),
+        ('public', 'silent', 'error', 1),
+        ('public', 'silent', 'interrupt', 1),
+        ('_private', 'says', 'exit-1', 1),
+        ('_private', 'says', 'interrupt', 1),
+    ],
+    ids=[
+        'public-returns',
+        'public-exits-1',
+        'public-fails',
+        'public-interrupted',
+        'public-fails-silently-before',
+        'public-interrupted-silently-before',
+        'private-exits-1',
+        'private-interrupted',
+    ],
+)
+def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
+    name: str,
+    says: str,
+    ending: str,
+    code: int,
+) -> None:
+    """A command whose stderr reader has gone ends its run as the reader's loss decides.
+
+    A public command that said a line into the closed pipe runs to its
+    end and exits 0 whatever its outcome, save an interrupt, whose own
+    line meets the closed pipe and exits 1; so does an ``Error:`` line
+    that is the first write to meet it. A private command keeps its own
+    exit code, which its caller reads.
+    """
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        result = subprocess.run(
+            [sys.executable, '-c', _ENDING, name, says, ending],
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            text=True,
+            env=_env(),
+            timeout=60,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == code
+    assert result.stdout == ''
 
 
 # ------ pattern_hints

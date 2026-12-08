@@ -365,6 +365,15 @@ may include breaking changes, each listed under a Breaking heading.
   and the exit code was 120. A reader that closes the pipe early, as `| head`
   does, still ends the command with exit 0, and `--help` and `--version` are
   unchanged.
+- A stderr that takes no write no longer stops a command, which does its work
+  and writes its stdout as with stderr open. Where a reader closed stderr's
+  pipe, the command runs to its end and exits 0, as with a closed stdout. A
+  usage error, a run with no command, and an `Error:` line that meets the closed
+  pipe first exit 1. A stderr closed at startup (`2>&-`) or open only for
+  reading drops every line and changes no exit code. Before, a closed pipe
+  stopped a command at its first line on stderr, so `wiki update --full` wrote
+  nothing, and the run exited 120; a stderr open only for reading did the same;
+  and with stderr closed at startup, a usage error was printed on stdout.
 - A page's words are counted again where `.wiki/cache/word_counts.json` holds a
   count for it below 0 or above the file's size in bytes, which no run writes,
   since a word takes a byte at least. Before, `wiki map` showed that count. A

@@ -7,6 +7,7 @@ from typing import Any
 import typer
 
 from . import cmd
+from .utils import guard_stderr
 
 __all__ = ['cli']
 
@@ -41,7 +42,13 @@ def cli(**kwargs: Any) -> None:
     cmd.map(app)
     cmd.merge(app)
     # run app
-    app()
+    guard_stderr()
+    try:
+        app()
+    except BrokenPipeError:
+        # a usage error that meets stderr's closed pipe ends the run with 1,
+        # as typer ends one whose other lines meet it
+        raise SystemExit(1) from None
 
 
 if __name__ == '__main__':
