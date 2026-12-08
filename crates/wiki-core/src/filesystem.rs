@@ -358,4 +358,35 @@ mod tests {
         assert_eq!(names.len(), 2, "{names:?}");
         Ok(())
     }
+
+    /// Checks that the folders above a folder are made where they are
+    /// missing, that a folder that is there is no failure, and that a
+    /// failure names the folder whose making failed, as Python names it:
+    /// one above the folder asked for where that one is missing and cannot
+    /// be made, and the folder itself where a file holds its name.
+    #[test]
+    fn folders_are_made_as_python_makes_them() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let deep = top.path().join("a/b/c");
+        make_folders(&deep)?;
+        assert!(deep.is_dir());
+        make_folders(&deep)?;
+        let locked = top.path().join("locked");
+        fs::create_dir(&locked)?;
+        fs::set_permissions(&locked, Permissions::from_mode(0o555))?;
+        let made = make_folders(&locked.join("x/y"));
+        fs::set_permissions(&locked, Permissions::from_mode(0o755))?;
+        let failed = made
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a folder in a locked folder should fail"))?;
+        assert_eq!(failed.path, locked.join("x"));
+        assert_eq!(failed.error.raw_os_error(), Some(libc::EACCES));
+        File::create(top.path().join("file"))?;
+        let failed = make_folders(&top.path().join("file"))
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a folder a file holds should fail"))?;
+        assert_eq!(failed.path, top.path().join("file"));
+        assert_eq!(failed.error.raw_os_error(), Some(libc::EEXIST));
+        Ok(())
+    }
 }

@@ -1073,3 +1073,33 @@ fn a_scoped_write_counts_the_whole_wiki_after_its_writes() -> TestResult {
     assert!(cache.contains("\"other/beta.md\""), "{cache}");
     Ok(())
 }
+
+/// Checks that a write of a wiki whose root is gone before its walk makes
+/// the root again with its settings file, walks it again and writes its
+/// index, as v1 does: the restore says so first, then the new index and
+/// the cache folder made again.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the files the run wrote"
+)]
+fn a_write_restores_a_root_gone_before_its_walk() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    fs::remove_dir_all(&sandbox.root)?;
+    let Run { result, notices } = sandbox.write("");
+    assert_eq!(texts(&result?), ["_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        [
+            "Restored missing .wiki/settings.json ({} -- all defaults)",
+            "New index: _index.md (fill in its desc)",
+            "Recreated .wiki/cache/ (derived counts cache)",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path(".wiki/settings.json"))?,
+        "{}\n"
+    );
+    assert!(fs::read_to_string(sandbox.path("_index.md"))?.starts_with("---\nname: wiki\n"));
+    Ok(())
+}
