@@ -218,6 +218,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"stamp_instant","rust":"wiki_core::stamp::stamp_instant"}
     {"name":"settle_stamps","rust":"wiki_core::stamp::settle_stamps"}
     {"name":"last_write_stamped","rust":"wiki_core::stamp::last_write_stamped"}
+    {"name":"apply_plan","rust":"wiki_core::apply::write_file"}
     {"name":"lint_file","rust":"wiki_core::lint::CheckedFile<'_>"}
     {"name":"lint_stale_links","rust":"wiki_core::lint::links::LinkCheck<'_>::lint_stale_links"}
     {"flags":"","name":"LINK_ROW","operations":["match"],"pattern":"^\\[\\[(.+?)\\|(.+?)\\]\\](?::\\s*(.*))?$","rust":"wiki_format::patterns::LINK_ROW"}
@@ -2606,6 +2607,46 @@ fn a_stamp_reads_back_as_v1_does() -> TestResult {
     {"returned":true}
     {"refused":"no folder of the search path holds a zone file named \"Parity/None\""}
     {"invalid":"the argument for `nanoseconds` is not a count of nanoseconds below a second"}
+    "##);
+    Ok(())
+}
+
+/// Checks that the write of one file answers as v1's does: a file that
+/// holds the text the plan read is written and stamped; one that holds the
+/// planned text is left, silently; one that holds another text, or is gone,
+/// is left with the notice; one whose line ends alone change is written and
+/// not stamped; a new file is written; and a restamp that meets a field
+/// whose first line holds no colon raises v1's `IndexError`.
+#[test]
+fn a_write_of_one_file_answers_as_v1_does() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let requests = [
+        r##"{"name": "apply_plan", "args": {"baseline": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "planned": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "now": "2026-01-02T03:04:05Z"}}"##,
+        r##"{"name": "apply_plan", "args": {"baseline": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "planned": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "now": "2026-01-02T03:04:05Z"}}"##,
+        r##"{"name": "apply_plan", "args": {"baseline": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "planned": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\nx\n", "now": "2026-01-02T03:04:05Z"}}"##,
+        r##"{"name": "apply_plan", "args": {"baseline": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "planned": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": null, "now": "2026-01-02T03:04:05Z"}}"##,
+        r##"{"name": "apply_plan", "args": {"baseline": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "planned": "---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": "---\r\nname: page\r\ndesc: A page.\r\nupdated: 2025-01-01T00:00:00Z\r\n---\r\n\r\n# page\r\n", "now": "2026-01-02T03:04:05Z"}}"##,
+        r##"{"name": "apply_plan", "args": {"baseline": null, "planned": "---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n", "disk": null, "now": "2026-01-02T03:04:05Z"}}"##,
+        r##"{"name": "apply_plan", "args": {"baseline": "a\n", "planned": "---\n\ufeff\ufeff\ufeff\nupdated: u\n---\n", "disk": "a\n", "now": "2026-01-02T03:04:05Z"}}"##,
+    ];
+    // A file's mode is the one a new file takes, which the umask decides,
+    // so it reads as `new`.
+    let new = File::create(sandbox.work().join("new"))?
+        .metadata()?
+        .permissions()
+        .mode()
+        & 0o777;
+    let answers = probe(&sandbox, &requests)?
+        .to_string()
+        .replace(&format!("],{new},"), "],new,");
+    assert_snapshot!(answers, @r##"
+    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],new,0]}
+    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",false,[],new,0]}
+    {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\nx\n",false,[["write_skip","Skipping page.md: changed during update; re-run `wiki update`"]],new,0]}
+    {"returned":[null,false,[["write_skip","Skipping page.md: changed during update; re-run `wiki update`"]],null,0]}
+    {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",true,[],new,0]}
+    {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],new,0]}
+    {"raised":"IndexError","text":"list index out of range"}
     "##);
     Ok(())
 }

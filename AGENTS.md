@@ -1029,18 +1029,18 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`, and three functions besides.** The template's lint
+- **One crate holds `unsafe`, and four functions besides.** The template's lint
   table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
   manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
   interface is C's. The library of `wiki-core` declares `#![deny(unsafe_code)]`
-  for two functions and that of `wiki-cli` for one, and every other crate root
+  for three functions and that of `wiki-cli` for one, and every other crate root
   declares `#![forbid(unsafe_code)]` (the library and test binary of
   `wiki-format` and `wiki-pytext`, the test binaries and build script of
   `wiki-core`, the binary, the test binary and the build script of `wiki-cli`,
   the test binary of `wiki-yaml` and both fuzz targets), so none of them can
   take an exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item,
   each under `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block
-  holds one operation under a `// SAFETY:` comment; the three functions take the
+  holds one operation under a `// SAFETY:` comment; the four functions take the
   same form. `wiki-cli`'s `interrupt::ignored` reads the action a signal holds
   through `libc`'s `sigaction`, since no crate of the lock file reads it safely,
   so a signal the process inherited as ignored stays ignored, as v1 leaves it.
@@ -1057,7 +1057,11 @@ full-text table, so a binary whose C code does not work leaves none.
   name no file. Miri runs no child process, so the `miri` job leaves `wiki-core`
   out; the git tests run the search over each kind of entry, and a unit test
   runs `Exec::search` in the test's own process over candidates none of which
-  starts, so coverage sees its lines.
+  starts, so coverage sees its lines. `wiki-core`'s `filesystem::close` closes
+  the temporary file of a write through `libc`'s `close`, since std's drop of a
+  file passes over the failure a close reports, which a network file system may
+  report in place of a failed write, and v1 fails such a write before its
+  rename.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does
@@ -1333,13 +1337,49 @@ full-text table, so a binary whose C code does not work leaves none.
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
   by, the target's mode kept or a new file's taken, then a rename. The temporary
-  file is a guard that removes itself on every path that leaves before the
-  rename, an interrupt among them. Nothing is synced, as v1 syncs nothing, and a
-  target that is a link becomes a plain file with the mode of the file the link
-  led to, as v1's `os.replace` leaves it. `clippy.toml` disallows
-  `std::fs::write`; a seed or test function that writes a file of its own tree
-  carries an `#[expect]`. `test_case` keeps no attribute but `allow` on the body
-  of the function it expands, so there each write carries the `#[expect]`.
+  file of a target that is there is made under mode 0600, less the umask, as
+  Python's `mkstemp` makes it, and takes its last mode once it holds the bytes
+  and is closed, so no other user reads a file's new text before the file has
+  the mode it keeps; that of a new file is made under a new file's mode, the
+  mode it keeps. A target that goes between the look that chose the mode and the
+  write takes a new file's mode, read from a file made to be asked and then
+  removed. The close is checked before the rename, as v1 closes the file before
+  it, so a failure reported only at the close leaves the target as it was. It is
+  a guard that removes itself on every path that leaves before the rename, an
+  interrupt among them. Nothing is synced, as v1 syncs nothing, and a target
+  that is a link becomes a plain file with the mode of the file the link led to,
+  as v1's `os.replace` leaves it. A failure reads as Python's `OSError` of the
+  step that failed (`WriteAtomicError`): with the temporary file where it cannot
+  be made or given its mode, with the target where that cannot be asked for its
+  mode, with no file where the bytes cannot be written or the file closed, and
+  with both where the rename fails. The function opens the temporary file itself
+  (`Builder::make_in`), since `tempfile`'s own open wraps the error and loses
+  its number. The random part of the name is `tempfile`'s, of Python's length
+  and not its alphabet. `clippy.toml` disallows `std::fs::write`; a seed or test
+  function that writes a file of its own tree carries an `#[expect]`.
+  `test_case` keeps no attribute but `allow` on the body of the function it
+  expands, so there each write carries the `#[expect]`.
+- **The writer reads again only the files it writes, and writes them one at a
+  time.** `wiki_core::apply::apply` is v1's `_apply_plan` over
+  `Plan::changes()`, in v1's order, and `apply::write_file` is one turn of it. A
+  file is read again once, its text and its bytes together
+  (`read::read_source`). The checks keep v1's order: a file that holds the
+  planned text, with no carriage return, is left silently; then a file whose
+  text is not the text the plan read is left with `Notice::WriteSkip`; so an
+  edit that lands on the planned text draws no notice. A write is stamped only
+  where it changes the file's text, and the block is put in order and stripped
+  of stray blank lines after the stamp, never before: the stamp can drop the
+  alias that kept the order or close the quote that kept a blank line. A write
+  of line ends alone and a text with no closed block are not stamped. A write
+  that finds its folder gone is dropped, and so is any other failed write once
+  the folder is no folder; a failure while the folder is there ends the run. The
+  writes are serial on purpose: a failure leaves every file before it written
+  and none after it touched, which a parallel write could not promise. A file
+  the plan changes nothing of is not read again, where v1 reads every planned
+  file, so an edit to one during the run draws no notice and is kept (registry
+  entry D8). The run is asked whether to stop before each file, and
+  `write_atomic` asks again before its rename, so after an interrupt every file
+  is the old one or the new one.
 - **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
   counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
   `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as

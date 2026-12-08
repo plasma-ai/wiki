@@ -1,16 +1,22 @@
 //! The one way the engine writes a file of a wiki: whole or not at all, as
 //! v1's `wiki.util.filesystem.write_atomic` writes one.
 
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::fs::Permissions;
 use std::io;
 use std::io::Write as _;
+use std::os::fd::IntoRawFd as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
 use tempfile::Builder;
+use tempfile::NamedTempFile;
 use wiki_pytext::codec;
 use wiki_pytext::path;
 
@@ -21,20 +27,50 @@ use crate::context::Interrupted;
 /// makes one.
 const NEW_FILE_MODE: u32 = 0o666;
 
+/// The mode the temporary file of a file that is there is made with, less
+/// the process's umask, as Python's `mkstemp` makes one: no other user
+/// reads the file's new text before it takes the mode the file keeps.
+const STAGED_MODE: u32 = 0o600;
+
 /// The random characters of a temporary file's name, as many as Python's
 /// `mkstemp` gives it.
 const RANDOM_CHARACTERS: usize = 8;
 
-/// The failure of [`write_atomic`].
+/// The failure of [`write_atomic`], each step's as Python's `OSError` of
+/// that step words it: with the one file its call names, with none, or with
+/// both files of the rename.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteAtomicError {
-    /// The temporary file cannot be made or written, or cannot take the
-    /// place of the file, as Python's `OSError` words it, with the file.
+    /// The temporary file cannot be made or given its mode, which names the
+    /// temporary file, or the file cannot be asked for its mode, which
+    /// names the file.
     #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     Os {
-        /// The file.
+        /// The file the failed call names.
         path: PathBuf,
         /// The error of the step that failed.
+        error: io::Error,
+    },
+    /// The bytes cannot be written to the temporary file, or the file
+    /// cannot be closed.
+    #[error("{}", codec::os_error_text(.error))]
+    Write {
+        /// The error of the write.
+        error: io::Error,
+    },
+    /// The temporary file cannot take the place of the file.
+    #[error(
+        "{}: {} -> {}",
+        codec::os_error_text(.error),
+        path::py_repr(.from),
+        path::py_repr(.to)
+    )]
+    Replace {
+        /// The temporary file.
+        from: PathBuf,
+        /// The file.
+        to: PathBuf,
+        /// The error of the rename.
         error: io::Error,
     },
     /// The run was asked to stop before the file was replaced.
@@ -47,10 +83,17 @@ pub enum WriteAtomicError {
 /// a reader sees the old file or the new one and never a part of either.
 ///
 /// The temporary file's name opens with a dot and the file's name, so a
-/// walk of the wiki passes it by. The new file keeps the mode of the file
-/// it replaces, or takes the mode a new file is made with. Whatever step
-/// fails, and where `context` asks the run to stop before the file is
-/// replaced, the temporary file is removed and the file is left as it was.
+/// walk of the wiki passes it by. Where the file is there, the temporary
+/// file is made under mode 0600, less the umask, as Python's `mkstemp`
+/// makes one, so no other user reads the new text before it takes the
+/// file's mode. Where the file is not there, it is made under the mode a
+/// new file is made with, the mode it keeps, so it shows no other user
+/// more than the new file does. It is closed before it takes its last mode
+/// and the file's place, as v1 closes it, so a failure the system reports
+/// only at the close, as a network file system may, leaves the file as it
+/// was. Whatever step fails, and where `context` asks the run to stop
+/// before the file is replaced, the temporary file is removed and the file
+/// is left as it was.
 ///
 /// Nothing is synced to the disk, as v1 syncs nothing: a process that dies
 /// at any step leaves the old file or the new one, but a system that stops
@@ -61,41 +104,195 @@ pub enum WriteAtomicError {
 ///
 /// # Errors
 ///
-/// Returns [`WriteAtomicError::Os`] where a step fails, and
-/// [`WriteAtomicError::Interrupted`] where the run is asked to stop.
+/// Returns the failure of the step that fails, each described at
+/// [`WriteAtomicError`], and [`WriteAtomicError::Interrupted`] where the run
+/// is asked to stop.
 pub fn write_atomic(
     path: &Path,
     bytes: &[u8],
     context: Context<'_>,
 ) -> Result<(), WriteAtomicError> {
-    let failed = |error: io::Error| WriteAtomicError::Os {
-        path: path.to_path_buf(),
-        error,
-    };
     let folder = path.parent().unwrap_or(Path::new(""));
     let mut prefix = OsString::from(".");
     prefix.push(path.file_name().unwrap_or_default());
     prefix.push(".");
     // The guard removes the temporary file when it is dropped, on every
     // path that leaves before the rename.
-    let mut staged = Builder::new()
-        .prefix(&prefix)
-        .rand_bytes(RANDOM_CHARACTERS)
-        .permissions(Permissions::from_mode(NEW_FILE_MODE))
-        .tempfile_in(folder)
-        .map_err(failed)?;
-    staged.write_all(bytes).map_err(failed)?;
-    // The file's own mode is kept; a new file keeps the mode it was made
-    // with, which the umask has already cut.
-    match fs::metadata(path) {
-        Ok(metadata) => {
-            let mode = metadata.permissions().mode() & 0o777;
-            fs::set_permissions(staged.path(), Permissions::from_mode(mode)).map_err(failed)?;
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(failed(error)),
-    }
+    let (staged, created) = stage(path, folder, &prefix)?;
+    let (file, staged) = staged.into_parts();
+    // The file is closed whether or not the write fails, and the write's
+    // failure is the one reported.
+    let written = (&file).write_all(bytes).and(close(file));
+    written.map_err(|error| WriteAtomicError::Write { error })?;
+    // The file's own mode is kept, and a new file takes a new file's.
+    let mode = kept_mode(path, folder, &prefix, created)?;
+    fs::set_permissions(&staged, Permissions::from_mode(mode & 0o777)).map_err(naming(&staged))?;
     context.check_interrupt()?;
-    staged.persist(path).map_err(|error| failed(error.error))?;
+    staged
+        .persist(path)
+        .map_err(|failed| WriteAtomicError::Replace {
+            from: failed.path.to_path_buf(),
+            to: path.to_path_buf(),
+            error: failed.error,
+        })?;
     Ok(())
+}
+
+/// Makes the temporary file of a write to the file `path` in its folder
+/// `folder`, its name opening with `prefix`, and returns it with the mode a
+/// new file is made with where it was made under that mode.
+///
+/// It is made under mode 0600 unless a look at the file finds nothing
+/// there. A look that fails for another reason makes it under 0600, and
+/// the look after the write reports that failure, as v1 reports it.
+fn stage(
+    path: &Path,
+    folder: &Path,
+    prefix: &OsStr,
+) -> Result<(NamedTempFile, Option<u32>), WriteAtomicError> {
+    match fs::metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let staged = make(folder, prefix, NEW_FILE_MODE)?;
+            let created = mode_of(&staged)?;
+            Ok((staged, Some(created)))
+        }
+        _ => Ok((make(folder, prefix, STAGED_MODE)?, None)),
+    }
+}
+
+/// Returns the mode the file `path` keeps, as a look at it after the write
+/// finds it, or a new file's mode where it is not there: `created`, the mode
+/// [`stage`] made its temporary file under, or else the mode of a file made
+/// in `folder` to be asked, its name opening with `prefix`.
+///
+/// A file that went after the first look had its temporary file made under
+/// 0600, so its mode is no new file's.
+fn kept_mode(
+    path: &Path,
+    folder: &Path,
+    prefix: &OsStr,
+    created: Option<u32>,
+) -> Result<u32, WriteAtomicError> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.permissions().mode()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match created {
+            Some(created) => Ok(created),
+            None => mode_of(&make(folder, prefix, NEW_FILE_MODE)?),
+        },
+        Err(error) => Err(naming(path)(error)),
+    }
+}
+
+/// Makes a file in `folder` whose name is `prefix` and random characters,
+/// as Python's `mkstemp` names one, under `mode` less the umask, which is
+/// removed when it is dropped.
+///
+/// The file is opened here, so a failure keeps the number of its error and
+/// the name it asked for.
+fn make(folder: &Path, prefix: &OsStr, mode: u32) -> Result<NamedTempFile, WriteAtomicError> {
+    let mut asked = None;
+    let made = Builder::new()
+        .prefix(prefix)
+        .rand_bytes(RANDOM_CHARACTERS)
+        .make_in(folder, |name| {
+            asked = Some(name.to_path_buf());
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(name)
+        });
+    made.map_err(naming(asked.as_deref().unwrap_or(folder)))
+}
+
+/// Returns the mode the file `made` was made with.
+fn mode_of(made: &NamedTempFile) -> Result<u32, WriteAtomicError> {
+    Ok(made
+        .as_file()
+        .metadata()
+        .map_err(naming(made.path()))?
+        .permissions()
+        .mode())
+}
+
+/// Closes `file` and returns the failure the system reports at the close,
+/// which std's drop of a file passes over.
+#[expect(
+    unsafe_code,
+    reason = "std reports no failure of a close, and v1 fails a write whose close fails; see AGENTS.md, Rust Workspace"
+)]
+fn close(file: File) -> io::Result<()> {
+    let descriptor = file.into_raw_fd();
+    // SAFETY: `into_raw_fd` hands over the file's descriptor, which nothing
+    // else holds, so it is closed here once.
+    let status = unsafe { libc::close(descriptor) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Returns the function that makes a step's error the failure of a step
+/// whose call names `path`.
+fn naming(path: &Path) -> impl FnOnce(io::Error) -> WriteAtomicError {
+    |error| WriteAtomicError::Os {
+        path: path.to_path_buf(),
+        error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Checks that the temporary file of a file that is there is made under
+    /// mode 0600, before a byte of the new text is written, as Python's
+    /// `mkstemp` makes it, and that of a new file under a new file's mode,
+    /// which it returns.
+    #[test]
+    fn a_staged_file_shows_no_other_user_more_than_the_file_does() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let target = top.path().join("page.md");
+        let prefix = OsStr::new(".page.md.");
+        let made = File::create(top.path().join("new"))?.metadata()?;
+        let new = made.permissions().mode();
+        // The file is not there.
+        let (staged, created) = stage(&target, top.path(), prefix)?;
+        assert_eq!(mode_of(&staged)?, new);
+        assert_eq!(created, Some(new));
+        // The file is there, and any user may read it.
+        File::create(&target)?.set_permissions(Permissions::from_mode(0o644))?;
+        let (staged, created) = stage(&target, top.path(), prefix)?;
+        assert_eq!(mode_of(&staged)? & 0o777, 0o600);
+        assert_eq!(created, None);
+        Ok(())
+    }
+
+    /// Checks that a file that is there keeps its mode, and that one that
+    /// went after the first look takes a new file's mode rather than the
+    /// 0600 its temporary file was made under, from a file made to be asked
+    /// and then removed.
+    #[test]
+    fn a_file_gone_after_the_first_look_takes_a_new_files_mode() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let target = top.path().join("page.md");
+        let prefix = OsStr::new(".page.md.");
+        let made = File::create(top.path().join("new"))?.metadata()?;
+        let new = made.permissions().mode();
+        File::create(&target)?.set_permissions(Permissions::from_mode(0o640))?;
+        let (_staged, created) = stage(&target, top.path(), prefix)?;
+        let kept = kept_mode(&target, top.path(), prefix, created)?;
+        assert_eq!(kept & 0o777, 0o640);
+        // The file goes after the first look.
+        fs::remove_file(&target)?;
+        assert_eq!(kept_mode(&target, top.path(), prefix, created)?, new);
+        // The folder holds the file made at the start and the temporary
+        // file, and no file made to be asked.
+        let names = fs::read_dir(top.path())?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(names.len(), 2, "{names:?}");
+        Ok(())
+    }
 }

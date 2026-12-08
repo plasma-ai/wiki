@@ -390,7 +390,12 @@ pub fn store(
     })();
     match written {
         Err(WriteAtomicError::Interrupted(interrupted)) => Err(interrupted),
-        Ok(()) | Err(WriteAtomicError::Os { .. }) => Ok(()),
+        Ok(())
+        | Err(
+            WriteAtomicError::Os { .. }
+            | WriteAtomicError::Write { .. }
+            | WriteAtomicError::Replace { .. },
+        ) => Ok(()),
     }
 }
 

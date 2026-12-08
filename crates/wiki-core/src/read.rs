@@ -29,6 +29,7 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::name;
 use crate::name::ResolveNameError;
+use crate::plan::Source;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::walk::Listing;
@@ -187,6 +188,37 @@ pub fn current_text(
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Reads the file `relative` below the wiki's root `root` once, as a plan
+/// and a write read one: its text, as [`read_text`] reads it, or `None` for
+/// a file that is gone, and whether its bytes hold a carriage return, which
+/// v1's `_has_crlf` reads the file again to tell.
+///
+/// # Errors
+///
+/// Returns [`ReadError::Decode`] for bytes that are not UTF-8 and
+/// [`ReadError::Os`] for a file there that cannot be read.
+pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source, ReadError> {
+    let path = root.join(relative.as_str());
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Source {
+                text: None,
+                crlf: false,
+            });
+        }
+        Err(error) => return Err(ReadError::Os { path, error }),
+    };
+    let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
+        path: relative.clone(),
+        start: error.start(),
+    })?;
+    Ok(Source {
+        text: Some(text.into_owned()),
+        crlf: bytes.contains(&b'\r'),
+    })
 }
 
 /// Returns the text of the entry `name` names in the wiki `listing` lists,
