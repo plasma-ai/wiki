@@ -8,12 +8,15 @@
 //! the file the writer never reads again.
 
 use std::fs;
+use std::fs::File;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
@@ -107,6 +110,12 @@ impl Sandbox {
     /// Returns the path of `relative` below the root.
     fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// Returns the path of the file `name` beside the root, outside the
+    /// wiki.
+    fn outside(&self, name: &str) -> PathBuf {
+        self.root.with_file_name(name)
     }
 
     /// Walks the wiki from its root and plans it under the stamp `now`.
@@ -482,4 +491,199 @@ fn a_run_asked_to_stop_writes_nothing() -> TestResult {
     assert_eq!(sandbox.text("notes/alpha.md")?, before);
     assert!(sandbox.leftovers()?.is_empty());
     Ok(())
+}
+
+/// Checks that a file deleted between the plan and the write is not made
+/// again and is named by the notice, while the rest of the plan is written.
+#[test]
+fn a_file_deleted_after_the_plan_is_not_made_again() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.unsettle("notes/alpha.md", "A changed")?;
+    let plan = sandbox.plan(NOW)?;
+    fs::remove_file(sandbox.path("notes/alpha.md"))?;
+
+    let Run { result, notices } = sandbox.write(&plan);
+    assert_eq!(texts(&result?), ["notes/_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        ["Skipping notes/alpha.md: changed during update; re-run `wiki update`"]
+    );
+    assert!(fs::symlink_metadata(sandbox.path("notes/alpha.md")).is_err());
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// Checks that a file the writer cannot read again ends the run before any
+/// write, with v1's words for the read and the file named: one swapped for
+/// a folder, one no user may read, and one whose folder is swapped for a
+/// file, which v1 meets at the read and never drops as a write whose
+/// folder is gone.
+#[test_case(Swap::Folder, "[Errno 21] Is a directory"; "a file swapped for a folder")]
+#[test_case(Swap::Unreadable, "[Errno 13] Permission denied"; "a file no user may read")]
+#[test_case(Swap::FolderFile, "[Errno 20] Not a directory"; "a folder swapped for a file")]
+fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.unsettle("notes/alpha.md", "A changed")?;
+    let plan = sandbox.plan(NOW)?;
+    let page = sandbox.path("notes/alpha.md");
+    match swap {
+        Swap::Folder => {
+            fs::remove_file(&page)?;
+            fs::create_dir(&page)?;
+        }
+        Swap::Unreadable => set_mode(&page, 0o000)?,
+        Swap::FolderFile => {
+            fs::remove_dir_all(sandbox.path("notes"))?;
+            File::create(sandbox.path("notes"))?;
+        }
+    }
+
+    let Run { result, notices } = sandbox.write(&plan);
+    if let Swap::Unreadable = swap {
+        set_mode(&page, 0o644)?;
+    }
+    assert!(
+        matches!(result, Err(ApplyError::Read(ReadError::Os { .. }))),
+        "{result:?}"
+    );
+    assert_eq!(
+        result.expect_err("the read should fail").to_string(),
+        format!("{error}: '{}'", page.display())
+    );
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    let text = sandbox.text("_index.md")?;
+    assert!(text.contains(&format!("\nupdated: {BUILT}\n")), "{text}");
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// Checks that a file swapped for a link to the text the plan read is
+/// written through: the link is replaced by a plain file with the mode of
+/// the file it led to, and that file is left as it was.
+#[test]
+fn a_file_swapped_for_a_link_is_written_as_a_plain_file() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.unsettle("notes/alpha.md", "A changed")?;
+    let plan = sandbox.plan(NOW)?;
+    let read = sandbox.text("notes/alpha.md")?;
+    let led = sandbox.outside("led.md");
+    fs::rename(sandbox.path("notes/alpha.md"), &led)?;
+    set_mode(&led, 0o640)?;
+    unix::fs::symlink(&led, sandbox.path("notes/alpha.md"))?;
+
+    let Run { result, notices } = sandbox.write(&plan);
+    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    let metadata = fs::symlink_metadata(sandbox.path("notes/alpha.md"))?;
+    assert!(metadata.is_file(), "{metadata:?}");
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+    let text = sandbox.text("notes/alpha.md")?;
+    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
+    assert_eq!(fs::read(&led)?, read.as_bytes());
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// Checks that a file swapped for a link that leads nowhere reads as gone:
+/// it is named by the notice and the link is left as it is.
+#[test]
+fn a_file_swapped_for_a_dangling_link_is_left_as_it_is() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.unsettle("notes/alpha.md", "A changed")?;
+    let plan = sandbox.plan(NOW)?;
+    fs::remove_file(sandbox.path("notes/alpha.md"))?;
+    unix::fs::symlink("nowhere.md", sandbox.path("notes/alpha.md"))?;
+
+    let Run { result, notices } = sandbox.write(&plan);
+    assert_eq!(texts(&result?), ["notes/_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        ["Skipping notes/alpha.md: changed during update; re-run `wiki update`"]
+    );
+    assert_eq!(
+        fs::read_link(sandbox.path("notes/alpha.md"))?,
+        Path::new("nowhere.md")
+    );
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// Checks that a new file whose place holds a link that leads nowhere when
+/// the writer comes to it reads as still not there, and is written as a
+/// plain file in the link's place.
+#[test]
+fn a_new_file_is_written_over_a_dangling_link() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::create_dir(sandbox.path("fresh"))?;
+    let plan = sandbox.plan(NOW)?;
+    assert_eq!(changed(&plan), ["fresh/_index.md", "_index.md"]);
+    unix::fs::symlink("nowhere.md", sandbox.path("fresh/_index.md"))?;
+
+    let Run { result, notices } = sandbox.write(&plan);
+    assert_eq!(texts(&result?), ["fresh/_index.md", "_index.md"]);
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    assert!(fs::symlink_metadata(sandbox.path("fresh/_index.md"))?.is_file());
+    assert!(!sandbox.path("fresh/nowhere.md").exists());
+    let text = sandbox.text("fresh/_index.md")?;
+    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// Checks that an index that is a link is read through by the plan and
+/// written as a plain file in the link's place, and that the file the link
+/// led to is left as it was.
+#[test]
+fn a_linked_index_is_read_through_and_written_as_a_plain_file() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let read = sandbox.text("notes/_index.md")?;
+    let led = sandbox.outside("index.md");
+    fs::rename(sandbox.path("notes/_index.md"), &led)?;
+    unix::fs::symlink(&led, sandbox.path("notes/_index.md"))?;
+    sandbox.unsettle("notes/alpha.md", "A changed")?;
+    let plan = sandbox.plan(NOW)?;
+    assert_eq!(changed(&plan), ["notes/alpha.md", "notes/_index.md"]);
+
+    let Run { result, notices } = sandbox.write(&plan);
+    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    assert!(fs::symlink_metadata(sandbox.path("notes/_index.md"))?.is_file());
+    let text = sandbox.text("notes/_index.md")?;
+    assert!(text.contains("A changed alpha page."), "{text}");
+    assert_eq!(fs::read(&led)?, read.as_bytes());
+    assert!(changed(&sandbox.plan(NOW)?).is_empty());
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// Checks that a write keeps the mode of the file it replaces, one only
+/// its owner may read and one no user may write among them.
+#[test_case(0o600; "owner only")]
+#[test_case(0o644; "readable by all")]
+#[test_case(0o444; "read-only")]
+fn a_write_keeps_the_mode_of_the_file(mode: u32) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.unsettle("notes/alpha.md", "A changed")?;
+    set_mode(&sandbox.path("notes/alpha.md"), mode)?;
+    let plan = sandbox.plan(NOW)?;
+
+    let Run { result, .. } = sandbox.write(&plan);
+    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
+    let metadata = fs::metadata(sandbox.path("notes/alpha.md"))?;
+    assert_eq!(metadata.permissions().mode() & 0o777, mode);
+    let text = sandbox.text("notes/alpha.md")?;
+    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
+    assert!(sandbox.leftovers()?.is_empty());
+    Ok(())
+}
+
+/// How a test swaps a planned file for something the writer cannot read.
+#[derive(Debug, Clone, Copy)]
+enum Swap {
+    /// The file is a folder.
+    Folder,
+    /// The file is there, and no user may read it.
+    Unreadable,
+    /// The file's folder is a file.
+    FolderFile,
 }
