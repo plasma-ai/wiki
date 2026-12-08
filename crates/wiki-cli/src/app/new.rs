@@ -84,12 +84,12 @@ pub(crate) struct NewArgs {
 /// where it is not UTF-8, since each lands in a file every writer encodes
 /// as UTF-8. A `--path` inside a wiki is refused, as the name is read from
 /// the wiki's root. The sweep's notices print on stderr before the index's
-/// path or the failure, condensed as a write's, and closed, where a kind
-/// that changes no file is counted, by the line that names the check that
-/// lists each: but for files edited during the run, which only a write
-/// meets, and whose count line names its own remedy. After SIGTERM it
-/// prints no notices, since SIGTERM ends v1 before it prints the notices it
-/// holds.
+/// path or the failure, condensed as a write's. Where a kind that changes no
+/// file is counted, a closing line names the check that lists each notice,
+/// unless the only such kind is the files edited during the run: only a
+/// write meets those, and their count line names its own remedy. After
+/// SIGTERM it prints no notices, since SIGTERM ends v1 before it prints the
+/// notices it holds.
 pub(crate) fn run(
     output: &mut Output,
     args: &NewArgs,

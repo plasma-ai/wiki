@@ -17,8 +17,8 @@
 //! still holds, a wiki of its own below the parent, and a file that holds a
 //! conflict marker, found by a plan that is thrown away with its notices.
 //! Only then is the folder made, where it is missing, and the index written
-//! ([`write_index`]). `update` then sweeps the parent's scope, or the whole
-//! wiki for a folder below the root, and reads the clock again: the index
+//! ([`write_index`]). `update` then sweeps the parent's scope, the whole
+//! wiki for a folder in the root, and reads the clock again: the index
 //! gains its rows there, so its `updated` is the sweep's stamp and its
 //! `created` the first. A cause that lands between the pre-flight and the
 //! sweep fails the sweep with the index written, as in v1.
@@ -267,7 +267,7 @@ pub struct Draft {
     /// The text of the index.
     pub text: String,
     /// The scope of the sweep: the folder's parent, the root's empty path
-    /// for a folder below the root.
+    /// for a folder in the root.
     pub scope: RelativePath,
 }
 
