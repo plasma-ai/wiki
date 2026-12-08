@@ -698,11 +698,12 @@ exit = 0
 
 # new: the folder with both inputs, in each spelling and order; an input given
 # twice, and one whose value opens with a dash; a missing input and a missing
-# name; an empty input in the `=` spelling; a name that opens with a dash,
-# before and after `--`; the root, a page, a path outside the root, a missing
-# parent and a name the policy refuses; an empty `--path` in each spelling and
-# one whose value opens with a dash, which names a folder inside the wiki; an
-# argument too many, an option it does not know and the help page
+# name; an empty input in the `=` spelling; the placeholder for each input; a
+# name that opens with a dash, before and after `--`; the root, a page, a path
+# outside the root, a missing parent and a name the policy refuses; an empty
+# `--path` in each spelling and one whose value opens with a dash, which names
+# a folder inside the wiki; an argument too many, an option it does not know
+# and the help page
 [[case]]
 args = ["new", "fresh", "--desc", "D.", "--content", "C."]
 exit = 0
@@ -741,6 +742,14 @@ exit = 2
 
 [[case]]
 args = ["new", "fresh", "--desc", "D.", "--content="]
+exit = 2
+
+[[case]]
+args = ["new", "fresh", "--desc", "...", "--content", "C."]
+exit = 2
+
+[[case]]
+args = ["new", "fresh", "--desc", "D.", "--content", "..."]
 exit = 2
 
 [[case]]

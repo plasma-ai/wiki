@@ -13,6 +13,9 @@ use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use tempfile::TempDir;
 use test_case::test_case;
@@ -299,6 +302,8 @@ fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
 #[test_case("plain", ".", "D.", "...", "Content is required (the section below *** is authored, never stubbed)." ; "the placeholder before the root")]
 #[test_case("inner wiki", "notes/inner/bad#", "D.", "C.", "Path is inside the wiki at: [ROOT]/notes/inner; nested wikis are not supported." ; "a wiki above before a name")]
 #[test_case("plain", "missing/bad#", "D.", "C.", "Invalid folder name 'bad#': contains a denied character" ; "a name before a missing parent")]
+#[test_case("plain", "a\0b/c", "D.", "C.", "Invalid folder name 'a\\x00b': non-printable or a leading-dot name" ; "a NUL in a folder above")]
+#[test_case("plain", "notes/a\0b", "D.", "C.", "Invalid folder name 'a\\x00b': non-printable or a leading-dot name" ; "a NUL in the folder")]
 #[test_case("link", "notes/evil", "D.", "C.", "Path crosses a symlink at: 'notes/evil'; symlinked directories are not indexed." ; "a link before a pattern")]
 #[test_case("excluded page", "notes/alpha.md", "D.", "C.", "Folder is excluded from indexing (exclude.patterns 'notes/alpha.md')." ; "a pattern before a file")]
 #[test_case("ignored file", "ignored", "D.", "C.", "Folder is gitignored, or its _index.md is; gitignored paths are not indexed." ; "the fence before a file")]
@@ -528,5 +533,62 @@ fn an_interrupt_after_the_write_stops_the_sweep_with_the_index_written() -> Test
         "{result:?}"
     );
     assert!(!sandbox.path("notes/fresh").exists());
+    Ok(())
+}
+
+/// Checks that a run asked to stop during the pre-flight, here while git
+/// draws the fence for the walk of the parent's scope once the target's own
+/// probe has passed, stops with nothing written.
+#[test]
+fn an_interrupt_in_the_preflight_writes_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    let parent = sandbox.read("notes/_index.md")?;
+    // The first `check-ignore` is the target's probe, and the second the
+    // fence of the walk, which marks that it has begun and waits.
+    let probed = sandbox.top.join("probed");
+    let fencing = sandbox.top.join("fencing");
+    let git = sandbox.stand_in(
+        "check-ignore",
+        &format!(
+            "if [ -e '{probed}' ]; then touch '{fencing}'; sleep 2; else touch '{probed}'; fi",
+            probed = probed.display(),
+            fencing = fencing.display(),
+        ),
+    )?;
+    let settings = sandbox.settings();
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Settings(&settings),
+        &git,
+    );
+    let interrupted = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let Run { result, .. } = thread::scope(|threads| {
+        threads.spawn(|| {
+            while !fencing.exists() && !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            interrupted.store(true, Ordering::Release);
+        });
+        let run = new::new(
+            &mut listing,
+            &settings,
+            "notes/fresh",
+            "The fresh folder.",
+            "Its content.",
+            Some(PINNED),
+            Context::new(&interrupted),
+        );
+        done.store(true, Ordering::Release);
+        run
+    });
+    assert!(
+        matches!(result, Err(NewError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert!(fencing.exists());
+    assert!(!sandbox.path("notes/fresh").exists());
+    assert_eq!(sandbox.read("notes/_index.md")?, parent);
     Ok(())
 }
