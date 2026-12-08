@@ -267,6 +267,7 @@ tests = [
     "tests/test_cli/test_wiki_commands.py::test_trust_store_does_not_mark_home_as_wiki_root",
     "tests/test_cli/test_wiki_commands.py::test_trust_store_exemption_survives_symlinked_home",
     "tests/test_cli/test_wiki_commands.py::test_untrusted_hook_refusal_exits_two",
+    "tests/test_cli/test_wiki_commands.py::test_update_names_a_lone_skip_and_counts_a_repeated_kind[concurrent-edit]",
     "tests/test_cli/test_wiki_commands.py::test_update_names_the_page_of_an_overwrite_a_hook_announces",
     "tests/test_cli/test_wiki_commands.py::test_wiki_freeze_time_stamps_the_trust_record",
 ]
