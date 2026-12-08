@@ -5,6 +5,7 @@
 // `child::Exec::search`).
 #![deny(unsafe_code)]
 
+pub mod apply;
 pub mod asset;
 pub mod child;
 pub mod clock;

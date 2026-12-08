@@ -4,13 +4,21 @@
 
 # a test changes the tree, or makes a read fail, while its call runs
 [[route]]
-tests = [
-    "tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh",
-    "tests/test_core/test_plan.py::test_update_preserves_concurrent_edit",
-    "tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_write",
-]
+tests = ["tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh"]
 to = "rust"
 reason = "The test changes the tree between two steps of one call, through a function it patches. A command starts from the tree as it stood before the call and meets no change."
+
+[[route]]
+tests = ["tests/test_core/test_plan.py::test_update_preserves_concurrent_edit"]
+to = "rust"
+target = "crates/wiki-core/tests/it/apply.rs::update_preserves_concurrent_edit"
+reason = "The test edits a page between the plan and the write, through a function it patches. The engine's test plans the tree, edits a page the plan changes, then writes the plan: the writer reads again only the files it writes, so an edit to a file with nothing to change draws no notice (D8)."
+
+[[route]]
+tests = ["tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_write"]
+to = "rust"
+target = "crates/wiki-core/tests/it/apply.rs::update_survives_folder_deleted_mid_write"
+reason = "The test deletes a folder between the plan and the write, through a function it patches. The engine's test plans the tree, deletes the folder, then writes the plan."
 
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_survives_folder_deleted_mid_walk"]
