@@ -688,6 +688,20 @@ fn a_search_of_the_path_ends_as_pythons_does(entries: &[&str], expected: Search)
     Ok(())
 }
 
+/// Checks that a name the run's environment holds twice reaches git with
+/// its first value, as Python's `os.environ` keeps it.
+#[test]
+fn a_name_held_twice_reaches_git_with_its_first_value() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let record = sandbox.path("record");
+    let script = format!("printf '%s' \"$TWICE\" > '{}'\n", record.display());
+    let git = sandbox.stand_in(&script, &[("TWICE", "first"), ("TWICE", "second")])?;
+
+    succeed(&git, &sandbox.top, &["status"])?;
+    assert_eq!(fs::read(&record)?, b"first");
+    Ok(())
+}
+
 /// Checks that a failed pipe or wait, which no test can cause in a real
 /// child, reads as the `OSError` Python raises for it, which names no file,
 /// with no cause beside it.

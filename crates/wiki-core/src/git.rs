@@ -52,7 +52,9 @@ const CHECK_IGNORE: [&str; 7] = [
 /// `GIT_DIR`, and a caller may export one that names another repository, and
 /// either would answer from that repository or change it. Every variable of
 /// git but `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS` is dropped:
-/// those two only restrict git, so they pass and still hold.
+/// those two only restrict git, so they pass and still hold. A name the
+/// environment holds twice keeps its first value, as Python's `os.environ`
+/// does.
 #[derive(Debug, Clone)]
 pub struct Git {
     /// The environment of each child.
@@ -62,10 +64,13 @@ pub struct Git {
 impl Git {
     /// Creates the helper of a run whose environment is `vars`.
     pub fn new(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
+        let mut seen = HashSet::new();
         let env = vars
             .into_iter()
             .filter(|(name, _)| {
-                !name.as_bytes().starts_with(b"GIT_") || RESTRICTING.iter().any(|kept| name == kept)
+                (!name.as_bytes().starts_with(b"GIT_")
+                    || RESTRICTING.iter().any(|kept| name == kept))
+                    && seen.insert(name.clone())
             })
             .collect();
         Self { env }
