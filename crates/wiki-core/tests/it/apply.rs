@@ -526,6 +526,7 @@ fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestRe
     sandbox.unsettle("notes/alpha.md", "A changed")?;
     let plan = sandbox.plan(NOW)?;
     let page = sandbox.path("notes/alpha.md");
+    let index = sandbox.text("notes/_index.md")?;
     match swap {
         Swap::Folder => {
             fs::remove_file(&page)?;
@@ -551,8 +552,11 @@ fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestRe
         format!("{error}: '{}'", page.display())
     );
     assert!(notices.is_empty(), "{:?}", lines(&notices));
-    let text = sandbox.text("_index.md")?;
-    assert!(text.contains(&format!("\nupdated: {BUILT}\n")), "{text}");
+    // The plan writes the folder's index after the page, so it is as it
+    // was, where the folder is still there to hold it.
+    if !matches!(swap, Swap::FolderFile) {
+        assert_eq!(sandbox.text("notes/_index.md")?, index);
+    }
     assert!(sandbox.leftovers()?.is_empty());
     Ok(())
 }

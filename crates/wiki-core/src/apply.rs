@@ -59,6 +59,7 @@ pub enum ApplyError {
 
 /// What the writer did with one file of a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a skipped file is for the caller to report"]
 pub enum WriteOutcome {
     /// The file holds the planned text, with no carriage return in its
     /// bytes, and is left as it is.
