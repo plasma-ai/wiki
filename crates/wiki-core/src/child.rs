@@ -464,6 +464,33 @@ mod tests {
 
     use super::*;
 
+    /// Checks that the search tries the program in each entry of the
+    /// `PATH` as Python's `subprocess` does: in `os.defpath` where the
+    /// environment has no `PATH`, and as the bare name, in the working
+    /// folder, for an empty entry.
+    #[test_case(None, &["/bin/git", "/usr/bin/git"]; "no path")]
+    #[test_case(Some(""), &["git"]; "an empty path")]
+    #[test_case(Some(":/a::/b/:"), &["git", "/a/git", "git", "/b/git", "git"]; "empty entries")]
+    fn the_search_tries_each_entry_as_python_joins_it(
+        path: Option<&str>,
+        expected: &[&str],
+    ) -> anyhow::Result<()> {
+        let env = path
+            .map(|path| (OsString::from("PATH"), OsString::from(path)))
+            .into_iter()
+            .chain([(OsString::from("NAME"), OsString::from("value"))])
+            .collect::<Vec<_>>();
+
+        let expected = expected
+            .iter()
+            .map(|candidate| CString::new(*candidate))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let exec = Exec::new("git", &["--version"], &env)?;
+        assert_eq!(exec.candidates, expected);
+        Ok(())
+    }
+
     /// Checks that a search none of whose candidates starts keeps Python's
     /// failure: the first that is neither a missing file nor a part of the
     /// path that is no folder, or else the last, its number negated as the
