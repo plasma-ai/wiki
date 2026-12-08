@@ -359,14 +359,14 @@ the two agree, since Python then uses UTF-8.\
 reason = """
 A wiki's files are UTF-8, so text in another encoding on a stream no longer \
 matches the file it came from, and a name decoded in another encoding is \
-written back into the wiki changed. The write half reaches `update` in \
-Phase 4.\
+written back into the wiki changed.\
 """
 status = "approved"
 question = [43]
 check = "test"
 tests = [
     "wiki-cli::it read::a_page_prints_as_utf8_under_any_locale",
+    "wiki-cli::it update::a_write_writes_names_as_utf8_under_any_locale",
 ]
 
 [D20]
