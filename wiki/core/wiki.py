@@ -2033,7 +2033,8 @@ class Wiki:
                 outside it, missing its indexed parent, reached through a
                 symlinked segment, excluded from indexing (a pattern or
                 the repo's gitignore fence), already a file or an
-                indexed folder, or named against the naming policy.
+                indexed folder, or named blank, with white space at an
+                end, or against the naming policy.
             ValueError: If the wiring sweep would refuse -- merge
                 conflict markers in the authored input or the parent
                 scope, a nested declared wiki within it, or a missing
@@ -2067,9 +2068,16 @@ class Wiki:
             raise self._outside_root(name)
         self._refuse_enclosing_wiki(folder)
         # refuse names the policy rejects and paths indexing cannot reach --
-        # an index written there would be junk no later walk sees or repairs
+        # an index written there would be junk no later walk sees or repairs;
+        # white space at an end of a name is lost wherever the name is typed
+        # (read refuses a blank one), so it is refused before any policy
         for part in folder.relative_to(self._root).parts:
-            violation = self._name_violation(part)
+            if not part.strip():
+                violation = 'a blank name'
+            elif part.strip() != part:
+                violation = 'opens or ends with white space'
+            else:
+                violation = self._name_violation(part)
             if violation is not None:
                 raise ValueError(f'Invalid folder name {part!r}: {violation}')
         # a symlinked segment is excluded from every walk and may point outside

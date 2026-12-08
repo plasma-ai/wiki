@@ -74,6 +74,7 @@ __all__ = [
     'test_update_condenses_batch_adoption',
     'test_new_requires_authored_desc_and_content',
     'test_new_refuses_an_argument_that_is_not_utf8',
+    'test_new_refuses_a_folder_name_with_white_space_at_an_end',
     'test_update_counts_files_with_malformed_frontmatter',
     'test_update_names_a_lone_skip_and_counts_a_repeated_kind',
     'test_update_counts_paths_git_ignores_as_lint_does',
@@ -2067,6 +2068,62 @@ def test_new_refuses_an_argument_that_is_not_utf8(
     assert not (root / 'latin').exists()
     if command == 'init':
         assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    argnames=('name', 'refused', 'reason'),
+    argvalues=[
+        (' ', ' ', 'a blank name'),
+        ('tools/  ', '  ', 'a blank name'),
+        ('tools/backup ', 'backup ', 'opens or ends with white space'),
+        (' tools/backup', ' tools', 'opens or ends with white space'),
+        ('tools /backup', 'tools ', 'opens or ends with white space'),
+        ('tools/a b', 'a b', None),
+        ('\t', '\t', 'a blank name'),
+        ('tools /bad#name', 'tools ', 'opens or ends with white space'),
+        ('bad#name/backup ', 'bad#name', 'contains a denied character'),
+    ],
+    ids=[
+        'blank',
+        'blank-below-a-folder',
+        'trailing',
+        'leading-in-a-parent',
+        'trailing-in-a-parent',
+        'inner-space-taken',
+        'blank-and-non-printable',
+        'white-space-before-a-later-denied-character',
+        'denied-character-before-a-later-white-space',
+    ],
+)
+def test_new_refuses_a_folder_name_with_white_space_at_an_end(
+    tmp_path: pathlib.Path,
+    name: str,
+    refused: str,
+    reason: Optional[str],
+) -> None:
+    """A folder name ``new`` creates or names that is blank, or has white space at an end, is refused.
+
+    Each segment of the path is checked in turn, from the root down, and
+    within a segment the white space comes before the naming policy, so
+    the refusal names the first segment that breaks either, and a blank
+    segment is called blank whatever policy it also breaks. Nothing is
+    written. White space inside a name is the policy's to judge.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'tools' / '_index.md', _index('Tools', 'The tools.', 'Text.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    before = _tree(root)
+
+    args = ['new', name, '--desc', 'A desc.', '--content', 'Body.']
+    result = _wiki(tmp_path, *args, '--path', str(root))
+    if reason is None:
+        assert result.returncode == 0, result.stderr
+        return
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr == f'Error: Invalid folder name {refused!r}: {reason}\n'
+    assert result.stdout == ''
+    assert _tree(root) == before
 
 
 def test_update_counts_files_with_malformed_frontmatter(tmp_path: pathlib.Path) -> None:

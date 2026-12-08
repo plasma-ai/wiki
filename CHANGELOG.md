@@ -376,6 +376,13 @@ may include breaking changes, each listed under a Breaking heading.
   stopped a command at its first line on stderr, so `wiki update --full` wrote
   nothing, and the run exited 120; a stderr open only for reading did the same;
   and with stderr closed at startup, a usage error was printed on stdout.
+- `wiki new` refuses a folder name on its path that is blank or that opens or
+  ends with white space, such as
+  `Invalid folder name 'notes ': opens or ends with white space`, and writes
+  nothing. The check comes before the naming policy for each name, and the first
+  name on the path that breaks either is the one named. Before, `wiki new ' '`
+  created a folder named with one space, which `wiki read` could not reach, and
+  `wiki new 'notes/sub '` created one beside `notes/sub`.
 - A page's words are counted again where `.wiki/cache/word_counts.json` holds a
   count for it below 0 or above the file's size in bytes, which no run writes,
   since a word takes a byte at least. Before, `wiki map` showed that count. A
