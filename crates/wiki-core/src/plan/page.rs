@@ -9,14 +9,12 @@
 //! [`Kept::admit`] keeps, and the [`ChildFields`] its folder's index reads.
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use wiki_format::Frontmatter;
 use wiki_format::ReadFieldError;
 use wiki_format::RepairError;
 use wiki_format::RepairOptions;
-use wiki_pytext::codec;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::text;
 
@@ -36,6 +34,7 @@ use crate::plan::Position;
 use crate::plan::ReadChildError;
 use crate::plan::Source;
 use crate::plan::Staged;
+use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::walk::Tree;
@@ -341,16 +340,8 @@ fn read_page(root: &Path, path: &RelativePath) -> Result<Option<(String, bool)>,
     if is_link || !fs::metadata(&file).is_ok_and(|meta| meta.is_file()) {
         return Ok(None);
     }
-    let bytes = match fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ReadError::Os { path: file, error }),
-    };
-    let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
-        path: path.clone(),
-        start: error.start(),
-    })?;
-    Ok(Some((text.into_owned(), bytes.contains(&b'\r'))))
+    let Source { text, crlf } = read::read_source(root, path)?;
+    Ok(text.map(|text| (text, crlf)))
 }
 
 /// Returns the plan of a page kept as it is written, with the notice that

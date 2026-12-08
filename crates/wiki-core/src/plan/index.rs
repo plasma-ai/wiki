@@ -22,7 +22,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
-use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -32,7 +31,6 @@ use wiki_format::Link;
 use wiki_format::ReadFieldError;
 use wiki_format::RepairError;
 use wiki_format::RepairOptions;
-use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::text;
@@ -573,7 +571,7 @@ fn draft_index(
 ) -> Result<IndexDraft, PlanError> {
     // Read the index once, and name it.
     let path = index_of(folder);
-    let source = read_index(root, &path)?;
+    let source = read::read_source(root, &path)?;
     let parsed = source
         .text
         .as_deref()
@@ -763,36 +761,6 @@ fn malformed(path: &RelativePath, reason: &str) -> Notice {
 /// `IndexError`.
 fn index_error(error: RepairError) -> PlanError {
     PlanError::Index(PlanPageError::from(error))
-}
-
-/// Reads the index `path` below `root` once, as v1's index pass reads it:
-/// its text, `None` where it is not there, and whether its bytes hold a
-/// carriage return.
-///
-/// # Errors
-///
-/// Returns [`ReadError::Decode`] for bytes that are not UTF-8 and
-/// [`ReadError::Os`] for a file there that cannot be read.
-fn read_index(root: &Path, path: &RelativePath) -> Result<Source, ReadError> {
-    let file = root.join(path.as_str());
-    let bytes = match fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Source {
-                text: None,
-                crlf: false,
-            });
-        }
-        Err(error) => return Err(ReadError::Os { path: file, error }),
-    };
-    let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
-        path: path.clone(),
-        start: error.start(),
-    })?;
-    Ok(Source {
-        text: Some(text.into_owned()),
-        crlf: bytes.contains(&b'\r'),
-    })
 }
 
 /// What stage B makes of one index, as [`Rows`] holds it, with `T` in the
