@@ -1,7 +1,5 @@
-//! The `update` command, in its check mode: the files a write would change.
-//!
-//! Until the engine writes, `--check` is required, so a command line
-//! without it is a usage error and never a run that does nothing.
+//! The `update` command: the files a plan of the wiki changes, written, or
+//! listed under `--check`.
 
 use std::path::PathBuf;
 
@@ -11,6 +9,7 @@ use clap::builder::TypedValueParser as _;
 use signal_hook::consts::SIGTERM;
 use wiki_core::Context;
 use wiki_core::Run;
+use wiki_core::notice::Notice;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::update;
@@ -56,12 +55,7 @@ pub(crate) struct UpdateArgs {
             chain), else {cwd}/wiki/."
     )]
     path: Option<PathBuf>,
-    // NOTE: Required until the engine writes: a run without it is v1's.
-    #[arg(
-        long,
-        required = true,
-        help = "Report files that would change without writing them."
-    )]
+    #[arg(long, help = "Report files that would change without writing them.")]
     check: bool,
     #[arg(
         long,
@@ -76,14 +70,18 @@ pub(crate) struct UpdateArgs {
     count: bool,
 }
 
-/// Runs the `update` command with `--check`: prints each file a write would
-/// change and exits 1, or says nothing would change, as v1 does.
+/// Runs the `update` command: writes the files a plan of the wiki changes
+/// and says how many it wrote, or, under `--check`, prints each file a
+/// write would change and exits 1, or says nothing would change, as v1 does.
 ///
 /// The options are checked in v1's order, before the wiki is found: an
 /// empty `--path`, then `--full` given with `--count`. The run's notices
-/// print on stderr before the files: each as a check words it under
-/// `--full`, and otherwise condensed, as v1 condenses them, which a failure
-/// follows. After SIGTERM it prints no condensed notices, since SIGTERM ends
+/// print on stderr before the count or the files: each as its description
+/// says it under `--full`, worded as pending in a check, and otherwise
+/// condensed, as v1 condenses them, worded for a write or for a check. A
+/// failure follows them, so the notices of a write that fails after some
+/// files are written, such as that of a restored settings file, are still
+/// said. After SIGTERM it prints no condensed notices, since SIGTERM ends
 /// v1 before it prints the notices it holds.
 pub(crate) fn run(
     output: &mut Output,
@@ -114,12 +112,18 @@ pub(crate) fn run(
     );
     let name = args.name.as_deref().unwrap_or_default();
     let pinned = clock::pinned_now(config)?;
-    let Run { result, notices } = update::check(&mut listing, &settings, name, pinned, context);
+    let Run { result, notices } = if args.check {
+        update::check(&mut listing, &settings, name, pinned, context)
+    } else {
+        update::write(&mut listing, &settings, name, pinned, context)
+    };
     // NOTE: v1 streams each notice under `--full`, and otherwise holds them
     // until the command ends, which SIGTERM, with no handler in v1, never
     // lets it reach.
-    let lines = if args.full {
+    let lines = if args.full && args.check {
         notices.iter().map(condense::check_line).collect()
+    } else if args.full {
+        notices.iter().map(Notice::description).collect()
     } else if interrupt.signal() == Some(SIGTERM) {
         Vec::new()
     } else {
@@ -128,16 +132,24 @@ pub(crate) fn run(
     for line in lines {
         output.notice(&line)?;
     }
-    let pending = result?;
-    if pending.is_empty() {
+    let files = result?;
+    let count = files.len();
+    let plural = if count == 1 { "" } else { "s" };
+    if !args.check {
+        if files.is_empty() {
+            output.status("Nothing to update.")?;
+        } else {
+            output.status(&format!("Updated {count} file{plural}."))?;
+        }
+        return Ok(CommandOutcome::Success);
+    }
+    if files.is_empty() {
         output.status("Nothing to update.")?;
         return Ok(CommandOutcome::Success);
     }
-    for path in &pending {
+    for path in &files {
         output.data(&format!("Would update: {path}"))?;
     }
-    let count = pending.len();
-    let plural = if count == 1 { "" } else { "s" };
     output.status(&format!(
         "\n{count} file{plural} would change (run without --check to apply)."
     ))?;

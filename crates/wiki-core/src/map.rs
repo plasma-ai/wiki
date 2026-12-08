@@ -237,7 +237,7 @@ fn mapped(
         let Run {
             result,
             notices: counted,
-        } = counts::load_counts(listing, context);
+        } = counts::load_counts(listing, None, context);
         notices.extend(counted);
         result?
     } else {

@@ -806,6 +806,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tempfile",
+ "test-case",
  "thiserror",
  "wiki-core",
  "wiki-format",

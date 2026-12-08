@@ -1,14 +1,21 @@
-//! The `update` operation, v1's `Wiki.update`, in its check mode: the files
-//! a write would change, with every notice of the run, and nothing written.
+//! The `update` operation, v1's `Wiki.update`: the files a plan of the
+//! scope changes, written, or, in its check mode, listed with nothing
+//! written; with every notice of the run.
 //!
 //! The run keeps v1's order. The settings are checked and their warnings
 //! said; the scope resolves; the run refuses a scope inside a wiki of its
 //! own, a wiki of the legacy layout and a settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
-//! a walk that reaches a wiki of its own is refused; the plan is made, a
-//! file that holds a conflict marker refused, and a file edited since its
-//! stamp stamped again; then the plan's notices are said and the files that
-//! would change are listed.
+//! a walk that reaches a wiki of its own is refused. A writing run then
+//! restores a missing settings file, and walks the scope again where the
+//! first walk found no folder, since the restore may have made the root.
+//! The plan is made, a file that holds a conflict marker refused, and a
+//! file edited since its stamp stamped again; then the plan's notices are
+//! said. A check lists the files that would change. A write writes them
+//! ([`apply::apply`]) and then refreshes the word counts of the whole wiki
+//! ([`refresh`]): from the run's own walk where the scope is the whole
+//! wiki, and else from a walk of the tree as it then stands. The refresh
+//! says where it made the cache folder again.
 //!
 //! A file would change where the plan's text of it is not the text it read,
 //! or where its bytes hold a carriage return. v1 reads each file again to
@@ -23,18 +30,26 @@
 //! v1's. A walk that fails gives the read up and kills git at once, since
 //! v1 never starts it then. A refusal of a conflict marker and a failure of
 //! the plan still wait for it, since the plan reads its answer first; v1
-//! never starts it on those paths either.
+//! never starts it on those paths either. A writing run's restore of the
+//! settings file comes after git's answer, where v1's comes before it; the
+//! file is one git does not hold, and no file of the plan.
 
+use std::fs;
 use std::panic;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
 
+use crate::apply;
+use crate::apply::ApplyError;
 use crate::clock;
 use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::counts;
+use crate::counts::Counts;
+use crate::counts::CountsError;
 use crate::edited;
 use crate::edited::EditedError;
 use crate::edited::Status;
@@ -44,6 +59,7 @@ use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
 use crate::notice::Notice;
 use crate::plan;
+use crate::plan::Plan;
 use crate::plan::PlanError;
 use crate::relative::RelativePath;
 use crate::run::Run;
@@ -57,7 +73,7 @@ use crate::walk::Listing;
 use crate::walk::Tree;
 use crate::walk::WalkError;
 
-/// The failure of [`check`], where v1 raises.
+/// The failure of [`write()`] and [`check`], where v1 raises.
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     /// A block of the settings fails its check.
@@ -71,7 +87,7 @@ pub enum UpdateError {
     Nested(#[from] RefuseNestedWikiError),
     /// The wiki is of the legacy layout, or has lost a settings file git
     /// still holds, or git cannot be asked which; or the untrackable check
-    /// fails.
+    /// fails; or a missing settings file cannot be restored.
     #[error(transparent)]
     Sweep(SweepError),
     /// The walk of the scope fails.
@@ -90,6 +106,12 @@ pub enum UpdateError {
     /// The stamp of a file edited since its stamp cannot be written again.
     #[error(transparent)]
     Stamp(#[from] StampError),
+    /// A write of the plan fails.
+    #[error(transparent)]
+    Apply(ApplyError),
+    /// The refresh of the word counts after the writes fails.
+    #[error(transparent)]
+    Counts(CountsError),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -150,6 +172,76 @@ impl From<EditedError> for UpdateError {
     }
 }
 
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<ApplyError> for UpdateError {
+    fn from(error: ApplyError) -> Self {
+        match error {
+            ApplyError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Apply(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<CountsError> for UpdateError {
+    fn from(error: CountsError) -> Self {
+        match error {
+            CountsError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Counts(error),
+        }
+    }
+}
+
+/// What a run does with its plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// It lists the files the plan would change.
+    Check,
+    /// It writes them, and refreshes the word counts.
+    Write,
+}
+
+/// A plan of a run's scope, with what a write needs beside it.
+struct Planned {
+    /// The plan, the files edited since their stamps stamped again.
+    plan: Plan,
+    /// The walk of the whole wiki, as the run walked it before the plan
+    /// judged it, where a writing run's scope is the whole wiki.
+    walked: Option<Tree>,
+}
+
+/// Writes each file a plan of the scope `name` of the wiki `listing` lists
+/// changes, as v1's `update` does, and returns the files written, each
+/// relative to the root, in the order they were written: v1's order, every
+/// page and then every index, each folder after the folders below it. An
+/// empty name is the whole wiki. `pinned` is the instant `WIKI_FREEZE_TIME`
+/// pins, in seconds since the epoch, where it pins one.
+///
+/// A missing settings file is restored before the plan, and the word
+/// counts of the whole wiki are refreshed after the writes. The run is
+/// described at the [module level](self), and each write at
+/// [`apply::apply`].
+///
+/// # Errors
+///
+/// Returns the failure v1 raises first, each described at [`UpdateError`].
+/// The notices emitted before it stay in the [`Run`], and so do the writes
+/// made before it: a restored settings file, and each file written before a
+/// write that fails or a refresh of the counts that fails.
+pub fn write(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+) -> Run<Vec<RelativePath>, UpdateError> {
+    let mut notices = Vec::new();
+    let result = written(listing, settings, name, pinned, context, &mut notices);
+    Run { result, notices }
+}
+
 /// Returns the files a write of the scope `name` of the wiki `listing`
 /// lists would change, each relative to the root, in v1's order, as v1's
 /// `update` with `check` set does: nothing is written. An empty name is the
@@ -178,6 +270,82 @@ pub fn check(
     Run { result, notices }
 }
 
+/// Refreshes the word counts of the whole wiki `listing` lists once a
+/// write's files are written, as v1's `update` does, and returns them:
+/// from `walked`, the run's own walk, where the run's scope is the whole
+/// wiki, and else from a walk of the tree as it then stands, since only a
+/// walk of the whole wiki has listed every file. Each step is
+/// [`counts::load_counts`]'s.
+///
+/// It says where it made the cache folder again, unless the root is no
+/// plain folder by then: a refresh through a root replaced since the walk
+/// makes nothing.
+///
+/// # Errors
+///
+/// Returns the failure of [`counts::load_counts`]. The notices of its walk
+/// stay in the [`Run`].
+pub fn refresh(
+    listing: &mut Listing<'_>,
+    walked: Option<&Tree>,
+    context: Context<'_>,
+) -> Run<Counts, CountsError> {
+    let root = listing.root().to_path_buf();
+    let recreated = fs::metadata(root.join(counts::CACHE)).is_err();
+    let Run {
+        result,
+        mut notices,
+    } = match walked {
+        Some(tree) => counts::load_counts(listing, Some(tree), context),
+        None => counts::load_counts(&mut listing.relisted(), None, context),
+    };
+    // A refresh that found the root replaced since the walk made nothing,
+    // so the notice waits on a root that still stands.
+    let standing = fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir());
+    if result.is_ok() && recreated && standing {
+        notices.push(Notice::CacheRestore {
+            path: counts::CACHE.to_owned(),
+        });
+    }
+    Run { result, notices }
+}
+
+/// Writes the scope as [`write()`] does, and pushes each notice onto
+/// `notices` as it is emitted.
+fn written(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<RelativePath>, UpdateError> {
+    let Planned { plan, walked } = planned(
+        listing,
+        settings,
+        name,
+        pinned,
+        Mode::Write,
+        context,
+        notices,
+    )?;
+    let root = listing.root().to_path_buf();
+    let Run {
+        result,
+        notices: applied,
+    } = apply::apply(&root, &plan, context);
+    notices.extend(applied);
+    let written = result?;
+    drop(plan);
+    let Run {
+        result,
+        notices: counted,
+    } = refresh(listing, walked.as_ref(), context);
+    notices.extend(counted);
+    result?;
+    Ok(written)
+}
+
 /// Checks the scope as [`check`] does, and pushes each notice onto
 /// `notices` as it is emitted.
 fn checked(
@@ -188,6 +356,30 @@ fn checked(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<RelativePath>, UpdateError> {
+    let Planned { plan, .. } = planned(
+        listing,
+        settings,
+        name,
+        pinned,
+        Mode::Check,
+        context,
+        notices,
+    )?;
+    Ok(plan.changes().map(|(path, _)| path.clone()).collect())
+}
+
+/// Plans the scope `name` as a run in `mode` does, up to the files it
+/// changes, and pushes each notice onto `notices` as it is emitted: the
+/// plan's own last of all.
+fn planned(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    pinned: Option<i64>,
+    mode: Mode,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Planned, UpdateError> {
     // Check every block, then say what the file holds to no effect.
     settings.validate().map_err(UpdateError::Settings)?;
     notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
@@ -221,7 +413,22 @@ fn checked(
             .unwrap_or_else(|payload| panic::resume_unwind(payload));
         (walked, status)
     });
-    let tree = walked?;
+    let mut tree = walked?;
+    // Restore the settings file before the plan reads its policy, and walk
+    // again a root the restore made, which the first walk found absent.
+    if mode == Mode::Write {
+        notices.extend(sweep::ensure_settings(git, &root, context)?);
+        if tree.folders.is_empty() {
+            *listing = listing.relisted();
+            let Run {
+                result,
+                notices: walked,
+            } = context.time(|| Stage::Walk, || listing.walk(&scope, context));
+            notices.extend(walked);
+            tree = result?;
+        }
+    }
+    let walked = (mode == Mode::Write && scope.is_root()).then(|| tree.clone());
     let listed = status.as_ref().map(Status::listed).unwrap_or_default();
     // Plan the scope under one stamp.
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
@@ -270,7 +477,7 @@ fn checked(
         });
     }
     notices.extend(plan.notices().iter().cloned());
-    Ok(plan.changes().map(|(path, _)| path.clone()).collect())
+    Ok(Planned { plan, walked })
 }
 
 /// Walks the scope as `update` does, and pushes each notice onto `notices`
@@ -295,4 +502,54 @@ fn walk(
     }
     name::refuse_enclosed_wiki(root, &tree)?;
     Ok(tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::git::Git;
+    use crate::walk::PatternSource;
+
+    /// Checks that a write of the whole wiki hands the refresh of the
+    /// counts the walk it planned from, and that a write of one folder and
+    /// a check hand none, so a write of one folder walks the whole wiki
+    /// again.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made, and writes the settings file of its wiki"
+    )]
+    fn only_a_write_of_the_whole_wiki_keeps_its_walk() -> anyhow::Result<()> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("wiki");
+        fs::create_dir_all(root.join(".wiki"))?;
+        fs::create_dir_all(root.join("notes"))?;
+        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+        let settings = Settings::new(root.clone(), Vec::new());
+        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+        let listing = || Listing::new(root.clone(), PatternSource::Settings(&settings), &git);
+        let walked = |name: &str, mode: Mode| -> anyhow::Result<Option<Tree>> {
+            let mut notices = Vec::new();
+            let Planned { walked, .. } = planned(
+                &mut listing(),
+                &settings,
+                name,
+                None,
+                mode,
+                Context::new(&RUNNING),
+                &mut notices,
+            )?;
+            Ok(walked)
+        };
+        let tree = listing()
+            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .result?;
+        assert_eq!(walked("", Mode::Write)?, Some(tree));
+        assert_eq!(walked("notes", Mode::Write)?, None);
+        assert_eq!(walked("", Mode::Check)?, None);
+        Ok(())
+    }
 }

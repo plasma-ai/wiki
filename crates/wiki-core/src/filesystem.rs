@@ -1,5 +1,7 @@
 //! The one way the engine writes a file of a wiki: whole or not at all, as
-//! v1's `wiki.util.filesystem.write_atomic` writes one.
+//! v1's `wiki.util.filesystem.write_atomic` writes one; and the folders such
+//! a file needs, made as Python's `Path.mkdir` makes them with `parents` and
+//! `exist_ok` set.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -78,6 +80,18 @@ pub enum WriteAtomicError {
     Interrupted(#[from] Interrupted),
 }
 
+/// The failure of `make_folders`, as Python's `OSError` of the `mkdir`
+/// that fails words it: with the folder it names, which may be one above
+/// the folder asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+pub struct MakeFoldersError {
+    /// The folder whose making failed.
+    pub path: PathBuf,
+    /// The error of the `mkdir`.
+    pub error: io::Error,
+}
+
 /// Writes `bytes` to the file `path` as v1's `write_atomic` does: to a
 /// temporary file in the same folder, which then takes the file's place, so
 /// a reader sees the old file or the new one and never a part of either.
@@ -136,6 +150,45 @@ pub fn write_atomic(
             error: failed.error,
         })?;
     Ok(())
+}
+
+/// Makes the folder `folder` and every folder above it that is missing, as
+/// Python's `Path.mkdir` with `parents` and `exist_ok` set makes them: a
+/// folder that is there, or that another process makes meanwhile, is no
+/// failure.
+///
+/// The folder is made first, and only where a folder above it is missing
+/// is that one made, and then the folder again, so the failure names the
+/// folder whose making failed, as Python names it.
+///
+/// # Errors
+///
+/// Returns [`MakeFoldersError`] where a folder cannot be made and is no
+/// folder after the attempt, such as one in a folder this process cannot
+/// write or whose name a file holds.
+pub(crate) fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
+    let made = match (fs::create_dir(folder), folder.parent()) {
+        (Err(error), Some(parent)) if error.kind() == io::ErrorKind::NotFound => {
+            make_folders(parent)?;
+            fs::create_dir(folder)
+        }
+        (made, _) => made,
+    };
+    match made {
+        Ok(()) => Ok(()),
+        // Python's second `mkdir` of the folder makes none above it, so a
+        // folder above it that is gone again fails it, whatever is there.
+        Err(error)
+            if (error.kind() != io::ErrorKind::NotFound)
+                && fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(MakeFoldersError {
+            path: folder.to_path_buf(),
+            error,
+        }),
+    }
 }
 
 /// Makes the temporary file of a write to the file `path` in its folder
@@ -293,6 +346,34 @@ mod tests {
         // file, and no file made to be asked.
         let names = fs::read_dir(top.path())?.collect::<Result<Vec<_>, _>>()?;
         assert_eq!(names.len(), 2, "{names:?}");
+        Ok(())
+    }
+
+    /// Checks that the folders above a folder are made where they are
+    /// missing, that a folder that is there is no failure, and that a
+    /// failure names the folder whose making failed, as Python names it:
+    /// one above the folder asked for where that one is missing and cannot
+    /// be made, and the folder itself where a file holds its name.
+    #[test]
+    fn folders_are_made_as_python_makes_them() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let deep = top.path().join("a/b/c");
+        make_folders(&deep)?;
+        assert!(deep.is_dir());
+        make_folders(&deep)?;
+        let locked = top.path().join("locked");
+        fs::create_dir(&locked)?;
+        fs::set_permissions(&locked, Permissions::from_mode(0o555))?;
+        let made = make_folders(&locked.join("x/y"));
+        fs::set_permissions(&locked, Permissions::from_mode(0o755))?;
+        let failed = made.expect_err("a folder in a locked folder should fail");
+        assert_eq!(failed.path, locked.join("x"));
+        assert_eq!(failed.error.raw_os_error(), Some(libc::EACCES));
+        File::create(top.path().join("file"))?;
+        let failed =
+            make_folders(&top.path().join("file")).expect_err("a folder a file holds should fail");
+        assert_eq!(failed.path, top.path().join("file"));
+        assert_eq!(failed.error.raw_os_error(), Some(libc::EEXIST));
         Ok(())
     }
 }

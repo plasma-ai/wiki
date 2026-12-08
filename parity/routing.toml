@@ -6,7 +6,8 @@
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh"]
 to = "rust"
-reason = "The test changes the tree between two steps of one call, through a function it patches. A command starts from the tree as it stood before the call and meets no change."
+target = "crates/wiki-core/tests/it/update.rs::update_counts_skip_folder_unreadable_before_refresh"
+reason = "The test strips a walked folder of its permissions once the writes are made, through a function it patches. The engine's test runs the stages of a write in turn and strips the folder between the writer and `update::refresh`, which it hands the run's own walk."
 
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_preserves_concurrent_edit"]
@@ -68,8 +69,8 @@ reason = "The test swaps a walked page for a link or a folder as the clock is re
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_survives_root_replaced_after_walk"]
 to = "rust"
-target = "crates/wiki-core/tests/it/plan_index.rs::update_survives_root_replaced_after_walk"
-reason = "The test swaps the root for a file or a link as the clock is read ahead of the plan, through a function it patches. The engine's test walks the tree, changes it, then plans it."
+target = "crates/wiki-core/tests/it/update.rs::update_survives_root_replaced_after_walk"
+reason = "The test swaps the root for a file or a link as the clock is read ahead of the plan, through a function it patches. The engine's test walks the tree, swaps the root, then plans, writes and refreshes the counts in turn, and writes through the link once more."
 
 [[route]]
 tests = [
@@ -266,6 +267,7 @@ tests = [
     "tests/test_cli/test_wiki_commands.py::test_trust_store_does_not_mark_home_as_wiki_root",
     "tests/test_cli/test_wiki_commands.py::test_trust_store_exemption_survives_symlinked_home",
     "tests/test_cli/test_wiki_commands.py::test_untrusted_hook_refusal_exits_two",
+    "tests/test_cli/test_wiki_commands.py::test_update_names_a_lone_skip_and_counts_a_repeated_kind[concurrent-edit]",
     "tests/test_cli/test_wiki_commands.py::test_update_names_the_page_of_an_overwrite_a_hook_announces",
     "tests/test_cli/test_wiki_commands.py::test_wiki_freeze_time_stamps_the_trust_record",
 ]

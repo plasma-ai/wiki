@@ -457,7 +457,8 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
     fs::write(sandbox.path(counts::CACHE).join(counts::COUNTS), bytes)?;
 
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
-    let counts = counts::load_counts(&mut sandbox.listing(&settings), support::running()).result?;
+    let counts =
+        counts::load_counts(&mut sandbox.listing(&settings), None, support::running()).result?;
     assert_eq!(
         counts.get("core/design.md").copied(),
         Some(filled(words).parse()?)
@@ -767,7 +768,11 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     let link = sandbox.root.with_file_name("link");
     unix::fs::symlink(&sandbox.root, &link)?;
     let mut linked = Listing::new(link, PatternSource::Settings(&settings), &sandbox.git);
-    assert!(counts::load_counts(&mut linked, context).result?.is_empty());
+    assert!(
+        counts::load_counts(&mut linked, None, context)
+            .result?
+            .is_empty()
+    );
     assert!(!sandbox.path(counts::CACHE).exists());
     Ok(())
 }

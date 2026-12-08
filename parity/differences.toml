@@ -359,14 +359,14 @@ the two agree, since Python then uses UTF-8.\
 reason = """
 A wiki's files are UTF-8, so text in another encoding on a stream no longer \
 matches the file it came from, and a name decoded in another encoding is \
-written back into the wiki changed. The write half reaches `update` in \
-Phase 4.\
+written back into the wiki changed.\
 """
 status = "approved"
 question = [43]
 check = "test"
 tests = [
     "wiki-cli::it read::a_page_prints_as_utf8_under_any_locale",
+    "wiki-cli::it update::a_write_writes_names_as_utf8_under_any_locale",
 ]
 
 [D20]
@@ -390,3 +390,30 @@ status = "approved"
 question = [22, 46]
 check = "classifier"
 tests = []
+
+[D21]
+scope = """
+`update --full` with stderr closed. v1 streams each notice as it is \
+emitted, meets the closed stream at the first, before the writes, and ends \
+there: no file of the plan is written. The engine prints a run's notices \
+once the run ends, so it writes every file of the plan first and then \
+meets the closed stream. Neither prints a line. Where the settings file is \
+missing, the warning that the wiki's root is found without it meets the \
+closed stream first on both sides, so neither restores it or writes. \
+Without `--full` both write first, since v1 holds the condensed notices \
+until the command ends.\
+"""
+reason = """
+The engine's runs return their notices with their outcome. v1 says every \
+notice of the plan in one pass ahead of its writes, so the command could \
+match it by printing the notices it holds between the plan and the writes; \
+a notice said before the settings restore, or a skip during the writes, \
+would still come later. A reader that closed stderr asked for no notice, \
+and the writes are what the command was asked to make.\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-cli::it update::a_stream_closed_after_the_writes_ends_the_run_silently",
+]

@@ -542,12 +542,84 @@ exit = 2
 args = ["match", "--help"]
 exit = 0
 
-# update with --check, which a second engine requires: the flag alone, twice
-# and after another flag; each output flag, twice and the two together in each
-# order; a flag given a value; the root as the scope, a page, a missing folder,
-# an option it does not know and a name after `--`; an empty `--path` in each
-# spelling and one whose value opens with a dash; an argument too many and the
-# help page
+# update: the write alone; each output flag, twice and the two together in
+# each order; a flag given a value; the root as the scope, a page, a missing
+# folder, an option it does not know and a name after `--`; an empty `--path`
+# in each spelling and one whose value opens with a dash; an argument too many
+# and the help page
+[[case]]
+args = ["update"]
+exit = 0
+
+[[case]]
+args = ["update", "--full"]
+exit = 0
+
+[[case]]
+args = ["update", "--count"]
+exit = 0
+
+[[case]]
+args = ["update", "--full", "--full"]
+exit = 0
+
+[[case]]
+args = ["update", "--full", "--count"]
+exit = 2
+
+[[case]]
+args = ["update", "--count", "--full"]
+exit = 2
+
+[[case]]
+args = ["update", "--full=1"]
+exit = 2
+
+[[case]]
+args = ["update", "."]
+exit = 0
+
+[[case]]
+args = ["update", "page"]
+exit = 2
+
+[[case]]
+args = ["update", "missing"]
+exit = 2
+
+[[case]]
+args = ["update", "-x"]
+exit = 2
+
+[[case]]
+args = ["update", "--", "-x"]
+exit = 2
+
+[[case]]
+args = ["update", "--path", ""]
+exit = 2
+
+[[case]]
+args = ["update", "--path="]
+exit = 2
+
+[[case]]
+args = ["update", "--path", "-x"]
+exit = 0
+
+[[case]]
+args = ["update", "one", "two"]
+exit = 2
+
+[[case]]
+args = ["update", "-h"]
+exit = 0
+
+# update with --check: the flag alone, twice and after another flag; each
+# output flag, twice and the two together in each order; a flag given a value;
+# the root as the scope, a page, a missing folder, an option it does not know
+# and a name after `--`; an empty `--path` in each spelling and one whose value
+# opens with a dash; an argument too many and the help page
 [[case]]
 args = ["update", "--check"]
 exit = 0

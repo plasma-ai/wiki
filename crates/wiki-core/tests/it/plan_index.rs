@@ -433,30 +433,6 @@ fn update_survives_page_replaced_after_walk(replacement: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a root replaced by a file or a link to another wiki before
-/// the plan is never planned or read through: the plan holds no file.
-#[test_case("file" ; "file")]
-#[test_case("symlink" ; "symlink")]
-fn update_survives_root_replaced_after_walk(replacement: &str) -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    let other = Sandbox::new(&[("notes", &["alpha"])])?;
-    let tree = sandbox.walk()?;
-    fs::remove_dir_all(&sandbox.root)?;
-    if replacement == "file" {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the file that takes the root's place"
-        )]
-        fs::write(&sandbox.root, "raw\n")?;
-    } else {
-        unix::fs::symlink(&other.root, &sandbox.root)?;
-    }
-    let plan = sandbox.plan(tree, support::running()).result?;
-    assert!(planned(&plan).is_empty());
-    assert!(lines(&plan).is_empty());
-    Ok(())
-}
-
 /// Checks that a walked folder deleted before the plan is judged gone: it
 /// is planned as absent, and its row is pruned from its parent in the same
 /// run.
