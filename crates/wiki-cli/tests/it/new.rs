@@ -1,0 +1,310 @@
+//! Tests for `new` that v1's tests do not hold: the order of the checks of
+//! its arguments; the form of the notices of its sweep before the index it
+//! made or its refusal, and the line that closes them; a run that SIGINT or
+//! SIGTERM stops once the index is written; and a name that is not UTF-8
+//! outside the parent, refused before the write. Every test of v1's also
+//! runs against the binary through the parity harness.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::thread;
+use std::time::Instant;
+
+use insta::assert_snapshot;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+use crate::support::signal;
+
+/// The count of folders of the wiki whose sweep a signal stops.
+const FOLDERS: usize = 20;
+
+/// The count of bare pages in each of its folders: enough that the sweep
+/// outlasts the wait for the index and the signal's arrival.
+const PAGES: usize = 60;
+
+/// The text of each of its pages.
+const BARE: &str = "Text.\n";
+
+/// Checks that the arguments are checked in v1's order before the wiki is
+/// found: an empty `--path`, then the name, `--desc` and `--content`, each
+/// refused in v1's words where it is not UTF-8; and that a `--path` inside
+/// the wiki is then refused, since the name is read from the root.
+#[test]
+fn the_arguments_are_checked_in_v1s_order() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let run = |args: &[&[u8]]| {
+        let mut command = sandbox.command(&["new"]);
+        command.args(args.iter().map(|arg| OsStr::from_bytes(arg)));
+        sandbox.observe(command)
+    };
+    assert_snapshot!(run(&[b"\xff", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b""])?, @"
+    ------- stderr -------
+    Error: Invalid value: --path must not be empty.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&[b"\xff", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
+    ------- stderr -------
+    Error: Invalid value: NAME is not valid UTF-8.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&[b"fresh", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --desc is not valid UTF-8.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&[b"fresh", b"--desc", b"D.", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --content is not valid UTF-8.
+    [exit status: 2]
+    ");
+    let inside = root.join("notes");
+    assert_snapshot!(run(&[b"fresh", b"--desc", b"D.", b"--content", b"C.", b"--path", inside.as_os_str().as_bytes()])?, @"
+    ------- stderr -------
+    Error: Path is inside the wiki at: [ROOT]/work/w; pass --path [ROOT]/work/w and the root-relative name.
+    [exit status: 2]
+    ");
+    assert!(!root.join("notes/fresh").exists());
+    Ok(())
+}
+
+/// Checks that a run prints its sweep's notices condensed as a write's on
+/// stderr, then the index it made on stdout; and that a refusal prints the
+/// notices said before it, the settings warnings, then the error.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the settings file of the wiki it builds"
+)]
+fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    let new = |name: &str| {
+        sandbox.run(&[
+            "new",
+            name,
+            "--desc",
+            "The raw files.",
+            "--content",
+            "Its content.",
+            "--path",
+            &path,
+        ])
+    };
+    assert_snapshot!(new("notes/raw")?, @"
+    Created notes/raw/_index.md.
+    ------- stderr -------
+    Adopted 2 bare pages (frontmatter added)
+    Added 4 new links
+    Pruned 1 broken link
+    Recreated .wiki/cache/ (derived counts cache)
+    ");
+    fs::write(root.join(".wiki/settings.json"), r#"{"bogus": 1}"#)?;
+    assert_snapshot!(new("notes/raw")?, @"
+    ------- stderr -------
+    .wiki/settings.json: unknown key 'bogus' (ignored)
+    Error: Index already exists: notes/raw/_index.md (edit it; the generator never overwrites).
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
+/// Checks that a kind of notice that changes no file, counted, closes the
+/// notices with the line that names the check that lists each, as v1's
+/// `new` words it: `new` takes no `--full`.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the pages of the wiki it builds"
+)]
+fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    for page in ["a|b.md", "c|d.md"] {
+        fs::write(root.join("notes").join(page), "Text.\n")?;
+    }
+    let path = root.display().to_string();
+    let args = [
+        "new",
+        "notes/fresh",
+        "--desc",
+        "A fresh folder.",
+        "--content",
+        "Its content.",
+        "--path",
+        &path,
+    ];
+    assert_snapshot!(sandbox.run(&args)?, @"
+    Created notes/fresh/_index.md.
+    ------- stderr -------
+    Adopted 4 bare pages (frontmatter added)
+    Created 1 new index (fill in its desc)
+    Added 5 new links
+    Skipped 2 invalid names
+    Pruned 1 broken link
+    Recreated .wiki/cache/ (derived counts cache)
+    Run `wiki update --check --full` to list each line.
+    ");
+    Ok(())
+}
+
+/// Checks that a signal once the index is written stops the sweep, the
+/// index left whole and no temporary file left: after SIGINT the run prints
+/// the notices it holds and `Interrupted.` and exits 130, and SIGTERM ends it
+/// by the signal with nothing but the clock's notice on stderr. Nothing
+/// reaches stdout.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test builds a tree and reads the index the run wrote"
+)]
+fn a_signal_in_the_sweep_leaves_the_index_written() -> TestResult {
+    for (name, code, killed) in [
+        ("INT", Some(130), None),
+        ("TERM", None, Some(signal::SIGTERM)),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let root = many_pages(&sandbox)?;
+        let index = root.join("fresh/_index.md");
+        let mut command = sandbox.command(&[
+            "new",
+            "fresh",
+            "--desc",
+            "A fresh folder.",
+            "--content",
+            "Its content.",
+            "--path",
+            &root.display().to_string(),
+        ]);
+        command
+            .env("WIKI_FREEZE_TIME", "2026-03-04T05:06:07Z")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let begun = Instant::now();
+        let child = command.spawn()?;
+        while !index.exists() {
+            anyhow::ensure!(
+                begun.elapsed() < signal::DEADLINE,
+                "the index should be written"
+            );
+            thread::sleep(signal::POLL);
+        }
+        signal::send(&child, name)?;
+        let output = child.wait_with_output()?;
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), killed, "{name}");
+        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
+        let stderr = String::from_utf8(output.stderr)?;
+        let ending = if code.is_some() {
+            "Interrupted.\n"
+        } else {
+            "the clock.\n"
+        };
+        assert!(stderr.ends_with(ending), "{name}: {stderr}");
+        assert!(
+            fs::read_to_string(&index)?.ends_with("***\n\nIts content.\n"),
+            "{name}"
+        );
+        let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"."))
+            .collect();
+        assert!(temporary.is_empty(), "{name}: {temporary:?}");
+    }
+    Ok(())
+}
+
+/// Checks that a folder below another refuses a name that is not UTF-8
+/// outside its parent, with exit 2 and a message that names it, before the
+/// index is written, though the walk of the parent does not reach the name
+/// (D4).
+#[cfg(target_os = "linux")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads those the run leaves"
+)]
+fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    fs::create_dir(root.join("other"))?;
+    fs::write(root.join(OsStr::from_bytes(b"other/\xff.md")), "Text.\n")?;
+    let parent = fs::read_to_string(root.join("notes/_index.md"))?;
+    let path = root.display().to_string();
+    let args = [
+        "new",
+        "notes/fresh",
+        "--desc",
+        "A fresh folder.",
+        "--content",
+        "Its content.",
+        "--path",
+        &path,
+    ];
+    assert_snapshot!(sandbox.run(&args)?, @r"
+    ------- stderr -------
+    Error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    [exit status: 2]
+    ");
+    assert!(!root.join("notes/fresh").exists());
+    assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, parent);
+    Ok(())
+}
+
+/// Makes a declared wiki at `w` in the sandbox's working folder, whose
+/// folder `notes` holds a row to a page that is gone and none to its bare
+/// page, and whose folder `notes/raw` holds a bare page and a file and no
+/// index, and returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::create_dir_all(root.join("notes/raw"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n[[notes/_index|notes/]]: The notes.\n\n***\n",
+    )?;
+    fs::write(
+        root.join("notes/_index.md"),
+        "---\nname: notes\ndesc: The notes.\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/gone|gone]]: Gone.\n\n***\n",
+    )?;
+    fs::write(root.join("notes/alpha.md"), "# Alpha\n\nText.\n")?;
+    fs::write(root.join("notes/raw/main.py"), "print(0)\n")?;
+    fs::write(root.join("notes/raw/bare.md"), "Bare.\n")?;
+    Ok(root)
+}
+
+/// Makes a declared wiki at `w` in the sandbox's working folder, whose
+/// [`FOLDERS`] folders each hold [`PAGES`] bare pages and no index, and
+/// returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn many_pages(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+    )?;
+    for folder in 0..FOLDERS {
+        let folder = root.join(format!("f{folder:02}"));
+        fs::create_dir(&folder)?;
+        for page in 0..PAGES {
+            fs::write(folder.join(format!("p{page:03}.md")), BARE)?;
+        }
+    }
+    Ok(root)
+}

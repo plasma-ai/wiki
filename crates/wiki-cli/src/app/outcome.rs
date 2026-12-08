@@ -8,6 +8,7 @@ use wiki_core::Interrupted;
 use wiki_core::lint::LintError;
 use wiki_core::map::MapError;
 use wiki_core::matching::MatchError;
+use wiki_core::new::NewError;
 use wiki_core::read::ReadEntryError;
 use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
@@ -108,6 +109,17 @@ pub(crate) enum CommandError {
     /// The issues `lint` reports cannot be found.
     #[error(transparent)]
     Lint(LintError),
+    /// An argument that lands in a file is not UTF-8, which v1 refuses as a
+    /// value its parser takes and its command does not, in its parser's
+    /// words.
+    #[error("Invalid value: {option} is not valid UTF-8.")]
+    NotUtf8 {
+        /// The argument, as v1 names it.
+        option: &'static str,
+    },
+    /// The index `new` writes cannot be written, or its sweep fails.
+    #[error(transparent)]
+    New(NewError),
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
@@ -177,6 +189,16 @@ impl From<UpdateError> for CommandError {
         match error {
             UpdateError::Interrupted(_) => Self::Interrupted,
             error => Self::Update(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<NewError> for CommandError {
+    fn from(error: NewError) -> Self {
+        match error {
+            NewError::Interrupted(_) => Self::Interrupted,
+            error => Self::New(error),
         }
     }
 }

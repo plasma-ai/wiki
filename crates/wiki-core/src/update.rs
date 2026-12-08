@@ -3,10 +3,13 @@
 //! written; with every notice of the run.
 //!
 //! The run keeps v1's order. The settings are checked and their warnings
-//! said; the scope resolves; the run refuses a scope inside a wiki of its
+//! said, unless the run is the sweep of `new`, which has said them; the
+//! scope resolves; the run refuses a scope inside a wiki of its
 //! own, a wiki of the legacy layout and a settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
-//! a walk that reaches a wiki of its own is refused. A writing run then
+//! a walk that reaches a wiki of its own is refused. A writing run of one
+//! folder then refuses a name that is not UTF-8 anywhere in the wiki, which
+//! the refresh would meet only after the writes (D4). A writing run then
 //! restores a missing settings file, and walks the scope again where the
 //! first walk found no folder, since the restore may have made the root.
 //! The plan is made, a file that holds a conflict marker refused, and a
@@ -203,6 +206,15 @@ enum Mode {
     Write,
 }
 
+/// Whether a run says the settings warnings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Warnings {
+    /// It says them, ahead of its other notices.
+    Say,
+    /// The operation that runs it has said them.
+    Said,
+}
+
 /// A plan of a run's scope, with what a write needs beside it.
 struct Planned {
     /// The plan, the files edited since their stamps stamped again.
@@ -238,7 +250,44 @@ pub fn write(
     context: Context<'_>,
 ) -> Run<Vec<RelativePath>, UpdateError> {
     let mut notices = Vec::new();
-    let result = written(listing, settings, name, pinned, context, &mut notices);
+    let result = written(
+        listing,
+        settings,
+        name,
+        pinned,
+        Warnings::Say,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Writes the scope `name` of the wiki `listing` lists as [`write()`] does,
+/// for a run that has said the settings warnings already, as v1's `new`
+/// runs `update` once it has written its index: the settings are checked
+/// again, and their warnings are not said again.
+///
+/// # Errors
+///
+/// Returns the failures of [`write()`], with the notices and the writes made
+/// before each.
+pub fn write_warned(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+) -> Run<Vec<RelativePath>, UpdateError> {
+    let mut notices = Vec::new();
+    let result = written(
+        listing,
+        settings,
+        name,
+        pinned,
+        Warnings::Said,
+        context,
+        &mut notices,
+    );
     Run { result, notices }
 }
 
@@ -317,6 +366,7 @@ fn written(
     settings: &Settings,
     name: &str,
     pinned: Option<i64>,
+    warnings: Warnings,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<RelativePath>, UpdateError> {
@@ -326,6 +376,7 @@ fn written(
         name,
         pinned,
         Mode::Write,
+        warnings,
         context,
         notices,
     )?;
@@ -362,6 +413,7 @@ fn checked(
         name,
         pinned,
         Mode::Check,
+        Warnings::Say,
         context,
         notices,
     )?;
@@ -370,19 +422,27 @@ fn checked(
 
 /// Plans the scope `name` as a run in `mode` does, up to the files it
 /// changes, and pushes each notice onto `notices` as it is emitted: the
-/// plan's own last of all.
+/// settings warnings first, where `warnings` says them, and the plan's own
+/// last of all.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of a run, what it does with its plan and its warnings, and the notices it pushes onto"
+)]
 fn planned(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
     pinned: Option<i64>,
     mode: Mode,
+    warnings: Warnings,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Planned, UpdateError> {
     // Check every block, then say what the file holds to no effect.
     settings.validate().map_err(UpdateError::Settings)?;
-    notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
+    if warnings == Warnings::Say {
+        notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
+    }
     let scope = if name.is_empty() {
         RelativePath::root()
     } else {
@@ -414,6 +474,12 @@ fn planned(
         (walked, status)
     });
     let mut tree = walked?;
+    // Refuse a name that is not UTF-8 anywhere in the wiki before a write of
+    // one folder writes, since the refresh of the counts walks the whole
+    // wiki only after the writes (D4).
+    if mode == Mode::Write && !scope.is_root() {
+        context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
+    }
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
     if mode == Mode::Write {
@@ -539,6 +605,7 @@ mod tests {
                 name,
                 None,
                 mode,
+                Warnings::Say,
                 Context::new(&RUNNING),
                 &mut notices,
             )?;

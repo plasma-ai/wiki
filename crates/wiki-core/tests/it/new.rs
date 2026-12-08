@@ -1,0 +1,594 @@
+//! Tests for `new`: the order of its refusals, the clock's two reads, the
+//! notices it says once, and a cause or an interrupt that lands between its
+//! steps.
+//!
+//! What a run does to a tree is held to v1's by the CLI suite, the replay
+//! and the matrix. These tests pin what those cannot show: a tree that
+//! trips two refusals, a clock that moves during a run, and a tree changed
+//! at the seam between two steps of a run.
+
+use std::env;
+use std::fs;
+use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+
+use tempfile::TempDir;
+use test_case::test_case;
+use wiki_core::Context;
+use wiki_core::RelativePath;
+use wiki_core::Run;
+use wiki_core::git::Git;
+use wiki_core::new;
+use wiki_core::new::Draft;
+use wiki_core::new::NewError;
+use wiki_core::notice::Notice;
+use wiki_core::settings::Settings;
+use wiki_core::update;
+use wiki_core::update::UpdateError;
+use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
+
+use crate::support;
+use crate::support::TestResult;
+
+/// The flag of a run asked to stop before it begins.
+static STOPPED: AtomicBool = AtomicBool::new(true);
+
+/// The instant a pinned run stamps its files with.
+const PINNED: i64 = 1_767_323_045;
+
+/// The stamp of [`PINNED`].
+const PINNED_STAMP: &str = "2026-01-02T03:04:05Z";
+
+/// The authored input that holds a merge conflict marker.
+const MARKED: &str = "Ours.\n<<<<<<< HEAD\nTheirs.";
+
+/// The text of a page whose content holds a merge conflict.
+const CONFLICTED: &str = "---\nname: notes/alpha\ndesc: The alpha page.\n---\n\n# alpha\n\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n";
+
+/// A temporary folder that holds a test's wiki, below the top of the
+/// repository a test may make there, and the home directory its git reads.
+///
+/// The wiki holds the folder `notes`, indexed, with the page `alpha`, and
+/// the folder `notes/raw`, which holds a file and no index.
+struct Sandbox {
+    _guard: TempDir,
+    /// The folder, resolved.
+    top: PathBuf,
+    /// The wiki's root, `wiki` below the folder.
+    root: PathBuf,
+    /// How a run runs git.
+    git: Git,
+}
+
+impl Sandbox {
+    /// Makes the sandbox and its wiki.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+    )]
+    fn new() -> TestResult<Self> {
+        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let top = guard.path().canonicalize()?;
+        let root = top.join("wiki");
+        fs::create_dir_all(top.join("home"))?;
+        fs::create_dir_all(root.join(".wiki"))?;
+        fs::create_dir_all(root.join("notes/raw"))?;
+        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+        fs::write(
+            root.join("_index.md"),
+            "---\nname: wiki\ndesc: The wiki.\n---\n\n# wiki\n\n[[notes/_index|notes/]]: The notes.\n\n***\n",
+        )?;
+        fs::write(
+            root.join("notes/_index.md"),
+            "---\nname: notes\ndesc: The notes.\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/alpha|alpha]]: The alpha page.\n\n***\n",
+        )?;
+        fs::write(
+            root.join("notes/alpha.md"),
+            "---\nname: notes/alpha\ndesc: The alpha page.\n---\n\n# alpha\n\nText.\n",
+        )?;
+        fs::write(root.join("notes/raw/main.py"), "print(0)\n")?;
+        let git = Git::new(support::vars(&top.join("home"), support::path()));
+        Ok(Self {
+            _guard: guard,
+            top,
+            root,
+            git,
+        })
+    }
+
+    /// Returns the path of `relative` below the root.
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    /// Returns the settings of the wiki.
+    fn settings(&self) -> Settings {
+        Settings::new(self.root.clone(), Vec::new())
+    }
+
+    /// Runs `new` on the folder `name` with the inputs `desc` and `content`,
+    /// running git as `git` does, at the instant `pinned` names, where it
+    /// names one.
+    fn create_with(
+        &self,
+        name: &str,
+        desc: &str,
+        content: &str,
+        git: &Git,
+        pinned: Option<i64>,
+    ) -> Run<RelativePath, NewError> {
+        let settings = self.settings();
+        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), git);
+        new::new(
+            &mut listing,
+            &settings,
+            name,
+            desc,
+            content,
+            pinned,
+            support::running(),
+        )
+    }
+
+    /// Runs `new` on the folder `name` with the inputs `desc` and `content`,
+    /// at [`PINNED`].
+    fn create(&self, name: &str, desc: &str, content: &str) -> Run<RelativePath, NewError> {
+        self.create_with(name, desc, content, &self.git, Some(PINNED))
+    }
+
+    /// Prepares the index of the folder `name`, at [`PINNED`], as `new` does
+    /// before it writes.
+    fn prepare(&self, name: &str) -> Run<Draft, NewError> {
+        let settings = self.settings();
+        let mut listing = Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(&settings),
+            &self.git,
+        );
+        new::prepare(
+            &mut listing,
+            &settings,
+            name,
+            "The new folder.",
+            "Its content.",
+            Some(PINNED),
+            support::running(),
+        )
+    }
+
+    /// Sweeps the scope of `draft`, at [`PINNED`] and under `context`, as
+    /// `new` does once it has written the index.
+    fn sweep(&self, draft: &Draft, context: Context<'_>) -> Run<Vec<RelativePath>, UpdateError> {
+        let settings = self.settings();
+        let mut listing = Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(&settings),
+            &self.git,
+        );
+        update::write_warned(
+            &mut listing,
+            &settings,
+            draft.scope().as_str(),
+            Some(PINNED),
+            context,
+        )
+    }
+
+    /// Runs git with `args` at the top of the sandbox, and fails unless it
+    /// ends with status 0.
+    fn git(&self, args: &[&str]) -> TestResult {
+        let mut all = vec!["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        all.extend(args);
+        let finished = self
+            .git
+            .run(&self.top, &all, None, support::running())?
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        anyhow::ensure!(
+            finished.status.success(),
+            "git {args:?} should succeed: {}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        Ok(())
+    }
+
+    /// Writes a stand-in `git` that runs the shell `script` for a call of
+    /// its `command`, such as `status`, and hands every call to the real git
+    /// after it, and returns the helper of a run that finds it first on its
+    /// `PATH`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a stand-in `git`"
+    )]
+    fn stand_in(&self, command: &str, script: &str) -> TestResult<Git> {
+        let real = env::split_paths(&support::path())
+            .map(|folder| folder.join("git"))
+            .find(|program| program.is_file())
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        let bin = self.top.join("bin");
+        fs::create_dir_all(&bin)?;
+        let program = bin.join("git");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nfor arg; do if [ \"$arg\" = {command} ]; then {script}; fi; done\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        Ok(Git::new(support::vars(&self.top.join("home"), path)))
+    }
+
+    /// Returns the text of the file `relative` below the root.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the files the run wrote"
+    )]
+    fn read(&self, relative: &str) -> TestResult<String> {
+        Ok(fs::read_to_string(self.path(relative))?)
+    }
+}
+
+/// Returns the value of the field `key` of the block of `text`, as written.
+fn field<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+    text.split('\n')
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
+}
+
+/// Returns the kinds of `notices`, in order.
+fn kinds(notices: &[Notice]) -> Vec<&'static str> {
+    notices.iter().map(Notice::kind).collect()
+}
+
+/// Lays out the tree a refusal case needs, beside the sandbox's wiki.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
+    match setup {
+        "plain" => {}
+        "link" => {
+            fs::create_dir(sandbox.top.join("outside"))?;
+            unix::fs::symlink(sandbox.top.join("outside"), sandbox.path("notes/evil"))?;
+            fs::write(
+                sandbox.path(".wiki/settings.json"),
+                r#"{"exclude": {"patterns": ["notes/evil"]}}"#,
+            )?;
+        }
+        "excluded page" => fs::write(
+            sandbox.path(".wiki/settings.json"),
+            r#"{"exclude": {"patterns": ["notes/alpha.md"]}}"#,
+        )?,
+        "ignored file" => {
+            fs::write(sandbox.path("ignored"), "x\n")?;
+            fs::write(sandbox.path(".gitignore"), "ignored\n")?;
+            sandbox.git(&["init", "-q"])?;
+        }
+        "inner wiki" => {
+            fs::create_dir_all(sandbox.path("notes/inner/.wiki"))?;
+            fs::write(sandbox.path("notes/inner/.wiki/settings.json"), "{}\n")?;
+        }
+        "inner wiki and conflict" => {
+            lay_out(sandbox, "inner wiki")?;
+            fs::write(sandbox.path("notes/alpha.md"), CONFLICTED)?;
+        }
+        "legacy, inner wiki and conflict" => {
+            lay_out(sandbox, "inner wiki and conflict")?;
+            fs::create_dir(sandbox.path("_config"))?;
+            fs::write(sandbox.path("_config/settings.json"), "{}\n")?;
+        }
+        "conflict" => fs::write(sandbox.path("notes/alpha.md"), CONFLICTED)?,
+        _ => anyhow::bail!("no tree {setup:?}"),
+    }
+    Ok(())
+}
+
+/// Checks that each refusal of the target names its cause in v1's words,
+/// that a tree that trips two of `new`'s refusals is refused for the one v1
+/// checks first, and that nothing is written.
+#[test_case("plain", ".", "D.", "C.", "The root index belongs to `wiki init`." ; "the root")]
+#[test_case("plain", "../x", "D.", "C.", "Path is outside wiki root: '../x'" ; "outside the root")]
+#[test_case("plain", "notes/alpha.md", "D.", "C.", "A file already stands at: 'notes/alpha.md'" ; "a file")]
+#[test_case("plain", "missing/x", "D.", "C.", "Parent folder does not exist: 'missing'; create it first (each level carries its own index)." ; "a missing parent")]
+#[test_case("plain", "../x", "", "C.", "A desc is required (descriptions are authored, never stubbed)." ; "a blank desc before the target")]
+#[test_case("plain", ".", "D.", "...", "Content is required (the section below *** is authored, never stubbed)." ; "the placeholder before the root")]
+#[test_case("inner wiki", "notes/inner/bad#", "D.", "C.", "Path is inside the wiki at: [ROOT]/notes/inner; nested wikis are not supported." ; "a wiki above before a name")]
+#[test_case("plain", "missing/bad#", "D.", "C.", "Invalid folder name 'bad#': contains a denied character" ; "a name before a missing parent")]
+#[test_case("plain", "a\0b/c", "D.", "C.", "Invalid folder name 'a\\x00b': non-printable or a leading-dot name" ; "a NUL in a folder above")]
+#[test_case("plain", "notes/a\0b", "D.", "C.", "Invalid folder name 'a\\x00b': non-printable or a leading-dot name" ; "a NUL in the folder")]
+#[test_case("link", "notes/evil", "D.", "C.", "Path crosses a symlink at: 'notes/evil'; symlinked directories are not indexed." ; "a link before a pattern")]
+#[test_case("excluded page", "notes/alpha.md", "D.", "C.", "Folder is excluded from indexing (exclude.patterns 'notes/alpha.md')." ; "a pattern before a file")]
+#[test_case("ignored file", "ignored", "D.", "C.", "Folder is gitignored, or its _index.md is; gitignored paths are not indexed." ; "the fence before a file")]
+#[test_case("plain", "notes/raw/sub", "D.", MARKED, "Parent folder is not indexed: 'notes/raw'; run `wiki new` on it first (each level carries its own authored index)." ; "an unindexed parent before the input's marker")]
+#[test_case("plain", "notes", "D.", MARKED, "Index already exists: notes/_index.md (edit it; the generator never overwrites)." ; "an index before the input's marker")]
+#[test_case("conflict", "notes/new", "D.", MARKED, "Merge conflict markers in the authored input; resolve them and rerun." ; "the input's marker before a file's")]
+#[test_case("legacy, inner wiki and conflict", "notes/new", "D.", "C.", "Legacy wiki layout. Please perform the following migration:\n  (1) move `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  (2) run `wiki config`\n  (3) run `wiki update`" ; "the legacy layout before a wiki below")]
+#[test_case("inner wiki and conflict", "notes/new", "D.", "C.", "Path encloses the wiki at: [ROOT]/notes/inner; run the command from that declared root." ; "a wiki below before a file's marker")]
+fn the_first_refusal_in_v1s_order_is_named(
+    setup: &str,
+    name: &str,
+    desc: &str,
+    content: &str,
+    refusal: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, setup)?;
+    let Run { result, .. } = sandbox.create(name, desc, content);
+    let refused = result
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("{name:?} should be refused"))?;
+    assert_eq!(
+        refused
+            .to_string()
+            .replace(&sandbox.root.display().to_string(), "[ROOT]"),
+        refusal
+    );
+    assert!(!sandbox.path("notes/new").exists());
+    assert!(!sandbox.path("notes/raw/_index.md").exists());
+    Ok(())
+}
+
+/// Checks that a failure after the checks of the target ends the run in
+/// v1's words, with the index written only where the failure comes after
+/// its write: a folder of the parent's scope that the walk cannot list, a
+/// page the pre-flight's plan cannot read, a parent the folder cannot be
+/// made in, a folder the index cannot be written in, and a settings file
+/// the sweep cannot restore.
+#[test_case("locked folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/locked'", false ; "the walk")]
+#[test_case("locked page", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/alpha.md'", false ; "the plan")]
+#[test_case("locked parent", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/x'", false ; "the folder")]
+#[test_case("locked folder of raw files", "notes/raw", "[Errno 13] Permission denied: '[ROOT]/notes/raw/._index.md.", false ; "the index")]
+#[test_case("locked settings folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/.wiki/.settings.json.", true ; "the sweep")]
+fn a_failure_after_the_checks_is_v1s(
+    setup: &str,
+    name: &str,
+    failure: &str,
+    written: bool,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    // A folder or a page that cannot be read at all, or a folder that can
+    // be read and not written.
+    let (locked, mode) = match setup {
+        "locked folder" => {
+            fs::create_dir(sandbox.path("notes/locked"))?;
+            (sandbox.path("notes/locked"), 0o000)
+        }
+        "locked page" => (sandbox.path("notes/alpha.md"), 0o000),
+        "locked parent" => (sandbox.path("notes"), 0o555),
+        "locked folder of raw files" => (sandbox.path("notes/raw"), 0o555),
+        "locked settings folder" => {
+            fs::remove_file(sandbox.path(".wiki/settings.json"))?;
+            (sandbox.path(".wiki"), 0o555)
+        }
+        _ => anyhow::bail!("no tree {setup:?}"),
+    };
+    let open = fs::metadata(&locked)?.permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(mode))?;
+    let Run { result, .. } = sandbox.create(name, "The folder.", "Its content.");
+    fs::set_permissions(&locked, open)?;
+    let failed = result
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("{setup:?} should fail"))?
+        .to_string()
+        .replace(&sandbox.root.display().to_string(), "[ROOT]");
+    assert!(failed.starts_with(failure), "{failed}");
+    let index = sandbox.path(name).join("_index.md");
+    assert_eq!(index.exists(), written, "{setup:?}");
+    Ok(())
+}
+
+/// Checks that a fence git cannot draw inside a repository is noted where
+/// the target is probed and again where the walk draws the fence, as v1
+/// notes it, and that the run goes on unfenced.
+#[test]
+fn a_fence_git_cannot_draw_is_noted_by_the_probe_and_by_the_walk() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    let broken = sandbox.stand_in(&format!("core.excludesFile={}", "/dev/null"), "exit 128")?;
+    let Run { result, notices } = sandbox.create_with(
+        "notes/x",
+        "The folder.",
+        "Its content.",
+        &broken,
+        Some(PINNED),
+    );
+    assert_eq!(result?.as_str(), "notes/x/_index.md");
+    assert_eq!(
+        kinds(&notices[..2]),
+        ["git_fence_unavailable", "git_fence_unavailable"]
+    );
+    assert!(!kinds(&notices[2..]).contains(&"git_fence_unavailable"));
+    Ok(())
+}
+
+/// Checks that `new` reads the clock before it writes the index and again in
+/// the sweep: with a pinned clock the index's two stamps agree, and with a
+/// clock that moves between the reads, here while `git status` runs for the
+/// sweep, `created` is the first read and `updated` the later one.
+#[test]
+fn the_clock_is_read_before_the_write_and_again_by_the_sweep() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let Run { result, .. } = sandbox.create("notes/raw", "The raw files.", "Its content.");
+    let text = sandbox.read(&result?.to_string())?;
+    assert_eq!(field(&text, "created"), Some(PINNED_STAMP));
+    assert_eq!(field(&text, "updated"), Some(PINNED_STAMP));
+
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["add", "-A"])?;
+    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
+    let slow = sandbox.stand_in("status", "sleep 1.5")?;
+    let Run { result, .. } =
+        sandbox.create_with("notes/raw", "The raw files.", "Its content.", &slow, None);
+    let text = sandbox.read(&result?.to_string())?;
+    let created = field(&text, "created").ok_or_else(|| anyhow::anyhow!("{text}"))?;
+    let updated = field(&text, "updated").ok_or_else(|| anyhow::anyhow!("{text}"))?;
+    assert!(created < updated, "{created} {updated}");
+    Ok(())
+}
+
+/// Checks that the settings warnings are said once, ahead of every other
+/// notice, and that the pre-flight's plan says nothing: a bare page of the
+/// parent's scope is adopted once, and the folder with no index is given
+/// one once, by the sweep.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn the_warnings_are_said_once_and_the_preflight_plan_says_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::write(sandbox.path(".wiki/settings.json"), r#"{"bogus": 1}"#)?;
+    fs::write(sandbox.path("notes/bare.md"), "Bare.\n")?;
+    let Run { result, notices } = sandbox.prepare("notes/fresh");
+    result?;
+    assert_eq!(kinds(&notices), ["settings_warning"]);
+
+    let Run { result, notices } =
+        sandbox.create("notes/fresh", "The fresh folder.", "Its content.");
+    assert_eq!(result?.as_str(), "notes/fresh/_index.md");
+    assert_eq!(
+        kinds(&notices),
+        [
+            "settings_warning",
+            "page_adopt",
+            "index_create",
+            "link_add",
+            "link_add",
+            "link_add",
+            "link_add",
+            "cache_restore"
+        ]
+    );
+    Ok(())
+}
+
+/// Checks that a cause of a refusal that lands after the pre-flight and
+/// before the sweep fails the sweep with the index written and its parent's
+/// row not wired, as in v1: a file that holds a conflict marker, or a wiki of
+/// its own below the parent.
+#[test_case("conflict" ; "conflict")]
+#[test_case("inner wiki" ; "inner wiki")]
+fn a_cause_after_the_preflight_fails_the_sweep_with_the_index_written(setup: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let draft = sandbox.prepare("notes/raw").result?;
+    lay_out(&sandbox, setup)?;
+    new::write_index(&draft, support::running())?;
+    let Run { result, .. } = sandbox.sweep(&draft, support::running());
+    assert!(
+        matches!(
+            result,
+            Err(UpdateError::Conflicted(_) | UpdateError::Nested(_))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text());
+    assert!(!sandbox.read("notes/_index.md")?.contains("raw"));
+    Ok(())
+}
+
+/// Checks that a run asked to stop once the index is written stops before
+/// the sweep changes anything, the index left in place, and that a run
+/// asked to stop before it begins writes nothing.
+#[test]
+fn an_interrupt_after_the_write_stops_the_sweep_with_the_index_written() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let parent = sandbox.read("notes/_index.md")?;
+    let draft = sandbox.prepare("notes/raw").result?;
+    new::write_index(&draft, support::running())?;
+    let Run { result, .. } = sandbox.sweep(&draft, Context::new(&STOPPED));
+    assert!(
+        matches!(result, Err(UpdateError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text());
+    assert_eq!(sandbox.read("notes/_index.md")?, parent);
+
+    let sandbox = Sandbox::new()?;
+    let settings = sandbox.settings();
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Settings(&settings),
+        &sandbox.git,
+    );
+    let Run { result, .. } = new::new(
+        &mut listing,
+        &settings,
+        "notes/fresh",
+        "The fresh folder.",
+        "Its content.",
+        Some(PINNED),
+        Context::new(&STOPPED),
+    );
+    assert!(
+        matches!(result, Err(NewError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert!(!sandbox.path("notes/fresh").exists());
+    Ok(())
+}
+
+/// Checks that a run asked to stop during the pre-flight, here while git
+/// draws the fence for the walk of the parent's scope once the target's own
+/// probe has passed, stops with nothing written.
+#[test]
+fn an_interrupt_in_the_preflight_writes_nothing() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    let parent = sandbox.read("notes/_index.md")?;
+    // The first `check-ignore` is the target's probe, and the second the
+    // fence of the walk, which marks that it has begun and waits.
+    let probed = sandbox.top.join("probed");
+    let fencing = sandbox.top.join("fencing");
+    let git = sandbox.stand_in(
+        "check-ignore",
+        &format!(
+            "if [ -e '{probed}' ]; then touch '{fencing}'; sleep 2; else touch '{probed}'; fi",
+            probed = probed.display(),
+            fencing = fencing.display(),
+        ),
+    )?;
+    let settings = sandbox.settings();
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Settings(&settings),
+        &git,
+    );
+    let interrupted = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let Run { result, .. } = thread::scope(|threads| {
+        threads.spawn(|| {
+            while !fencing.exists() && !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            interrupted.store(true, Ordering::Release);
+        });
+        let run = new::new(
+            &mut listing,
+            &settings,
+            "notes/fresh",
+            "The fresh folder.",
+            "Its content.",
+            Some(PINNED),
+            Context::new(&interrupted),
+        );
+        done.store(true, Ordering::Release);
+        run
+    });
+    assert!(
+        matches!(result, Err(NewError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert!(fencing.exists());
+    assert!(!sandbox.path("notes/fresh").exists());
+    assert_eq!(sandbox.read("notes/_index.md")?, parent);
+    Ok(())
+}

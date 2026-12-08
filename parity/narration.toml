@@ -89,6 +89,13 @@ text = "f'Updated {file_count} file{s}.'"
 command = "update"
 route = "narration"
 
+# new: the index it made
+[[site]]
+function = "wiki.cli.cmd.wiki.new._new"
+text = "f'Created {created}.'"
+command = "new"
+route = "narration"
+
 # lint: the JSON document, each issue, the closing summary, alone under
 # --count or after a blank line, and the line that says no issue was found
 [[site]]

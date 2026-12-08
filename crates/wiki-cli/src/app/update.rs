@@ -127,7 +127,7 @@ pub(crate) fn run(
     } else if interrupt.signal() == Some(SIGTERM) {
         Vec::new()
     } else {
-        condense::condense(&notices, condense::POINTER, args.check)
+        condense::condense(&notices, condense::POINTER, |_| false, args.check)
     };
     for line in lines {
         output.notice(&line)?;

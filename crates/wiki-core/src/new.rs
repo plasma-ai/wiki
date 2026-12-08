@@ -1,0 +1,642 @@
+//! The `new` operation, v1's `Wiki.new`: the index of a folder, written with
+//! an authored desc and content, and the sweep that wires it into the wiki.
+//!
+//! The run keeps v1's order, and so the first refusal a tree trips is v1's.
+//! The settings are checked and their warnings said; the desc and the
+//! content are refused where blank or the `...` placeholder; the target is
+//! read from the name as text alone, and refused where it is the root, lies
+//! outside it or below a wiki of its own, holds a name the naming policy
+//! refuses, crosses a link, is excluded by a pattern or by the repository's
+//! ignore rules, or is a file; then its parent must be a folder, and an
+//! indexed one below the root, and the folder must hold no index yet.
+//!
+//! The index is rendered before anything is written, under the stamp of the
+//! clock's first read, so authored input that holds a conflict marker is
+//! refused at once. The sweep's own refusals are then made against the
+//! parent's scope as it is walked: the legacy layout, a settings file git
+//! still holds, a wiki of its own below the parent, a name that is not UTF-8
+//! anywhere in the wiki (D4), and a file that holds a conflict marker, found
+//! by a plan that is thrown away with its notices.
+//! Only then is the folder made, where it is missing, and the index written
+//! ([`write_index`]). `update` then sweeps the parent's scope, the whole
+//! wiki for a folder in the root, and reads the clock again: the index
+//! gains its rows there, so its `updated` is the sweep's stamp and its
+//! `created` the first. A cause that lands between the pre-flight and the
+//! sweep fails the sweep with the index written, as in v1.
+
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+
+use wiki_pytext::path;
+use wiki_pytext::repr;
+use wiki_pytext::text;
+
+use crate::child::RunChildError;
+use crate::clock;
+use crate::conflict;
+use crate::conflict::ConflictedError;
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::filesystem;
+use crate::filesystem::MakeFoldersError;
+use crate::filesystem::WriteAtomicError;
+use crate::git;
+use crate::link;
+use crate::name;
+use crate::name::RefuseNestedWikiError;
+use crate::notice::Notice;
+use crate::plan;
+use crate::plan::Listed;
+use crate::plan::PlanError;
+use crate::relative::RelativePath;
+use crate::run::Run;
+use crate::settings::CheckSettingsError;
+use crate::settings::SETTINGS;
+use crate::settings::Settings;
+use crate::settings::ValidateNameError;
+use crate::settings::Violation;
+use crate::sweep;
+use crate::sweep::SweepError;
+use crate::timing::Stage;
+use crate::update;
+use crate::update::UpdateError;
+use crate::walk::INDEX;
+use crate::walk::Listing;
+use crate::walk::WalkError;
+
+/// The line that ends an index's rows, v1's `index_delimiter`.
+const DELIMITER: &str = "***";
+
+/// The text that stands in for an authored desc or content, which `new`
+/// refuses as none.
+const PLACEHOLDER: &str = "...";
+
+/// The failure of [`new()`], [`prepare`] and [`write_index`], where v1
+/// raises, each in v1's words. v1 raises a refusal as a `ValueError`.
+#[derive(Debug, thiserror::Error)]
+pub enum NewError {
+    /// A block of the settings fails its check.
+    #[error(transparent)]
+    Settings(CheckSettingsError),
+    /// The desc is blank or the placeholder.
+    #[error("A desc is required (descriptions are authored, never stubbed).")]
+    DescRequired,
+    /// The content is blank or the placeholder.
+    #[error("Content is required (the section below *** is authored, never stubbed).")]
+    ContentRequired,
+    /// The target is the root, whose index `init` writes.
+    #[error("The root index belongs to `wiki init`.")]
+    RootIndex,
+    /// The target lies outside the root, as v1's `_outside_root` words it.
+    #[error("Path is outside wiki root: {}", repr::py_repr(.name))]
+    OutsideRoot {
+        /// The name as given.
+        name: String,
+    },
+    /// A folder above the target declares a wiki of its own, or a folder of
+    /// the parent's scope does.
+    #[error(transparent)]
+    Nested(#[from] RefuseNestedWikiError),
+    /// A name on the target's path breaks the naming policy.
+    #[error("Invalid folder name {}: {violation}", repr::py_repr(.part))]
+    InvalidName {
+        /// The name.
+        part: String,
+        /// The rule it breaks.
+        violation: Violation,
+    },
+    /// The naming policy cannot judge a name on the target's path.
+    #[error(transparent)]
+    Name(#[from] ValidateNameError),
+    /// A folder on the target's path is a link.
+    #[error(
+        "Path crosses a symlink at: {}; symlinked directories are not indexed.",
+        repr::py_repr(.crossed)
+    )]
+    Symlink {
+        /// The link, relative to the root.
+        crossed: String,
+    },
+    /// An exclude pattern takes out the target or a folder above it.
+    #[error("Folder is excluded from indexing (exclude.patterns {}).", repr::py_repr(.pattern))]
+    Excluded {
+        /// The pattern, as written.
+        pattern: String,
+    },
+    /// The repository's ignore rules fence the target, or the index it
+    /// would hold.
+    #[error("Folder is gitignored, or its _index.md is; gitignored paths are not indexed.")]
+    Gitignored,
+    /// The fence's probe of the target cannot be run.
+    #[error(transparent)]
+    Fence(RunChildError),
+    /// A file stands at the target.
+    #[error("A file already stands at: {}", repr::py_repr(.name))]
+    FileStands {
+        /// The name as given.
+        name: String,
+    },
+    /// The target's parent is no folder.
+    #[error(
+        "Parent folder does not exist: {}; create it first (each level carries its own index).",
+        repr::py_repr(.parent)
+    )]
+    NoParent {
+        /// The parent, relative to the root: `.` for the root.
+        parent: String,
+    },
+    /// The target's parent, below the root, holds no index.
+    #[error(
+        "Parent folder is not indexed: {}; run `wiki new` on it first (each level carries its own authored index).",
+        repr::py_repr(.parent)
+    )]
+    ParentNotIndexed {
+        /// The parent, relative to the root.
+        parent: String,
+    },
+    /// The target holds an index already.
+    #[error("Index already exists: {index} (edit it; the generator never overwrites).")]
+    IndexExists {
+        /// The index, relative to the root.
+        index: RelativePath,
+    },
+    /// The rendered index holds a merge conflict marker, which only the
+    /// authored input can bring.
+    #[error("Merge conflict markers in the authored input; resolve them and rerun.")]
+    AuthoredConflict,
+    /// The wiki is of the legacy layout, or has lost a settings file git
+    /// still holds, or git cannot be asked which.
+    #[error(transparent)]
+    Sweep(SweepError),
+    /// The walk of the parent's scope fails.
+    #[error(transparent)]
+    Walk(WalkError),
+    /// The plan of the parent's scope fails.
+    #[error(transparent)]
+    Plan(PlanError),
+    /// A file of the parent's scope holds a merge conflict marker.
+    #[error(transparent)]
+    Conflicted(#[from] ConflictedError),
+    /// The folder cannot be made.
+    #[error(transparent)]
+    Folder(MakeFoldersError),
+    /// The index cannot be written.
+    #[error(transparent)]
+    Write(WriteAtomicError),
+    /// The sweep after the index is written fails.
+    #[error(transparent)]
+    Update(UpdateError),
+    /// The run was asked to stop.
+    #[error(transparent)]
+    Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<RunChildError> for NewError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Fence(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<SweepError> for NewError {
+    fn from(error: SweepError) -> Self {
+        match error {
+            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Sweep(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<WalkError> for NewError {
+    fn from(error: WalkError) -> Self {
+        match error {
+            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Walk(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<PlanError> for NewError {
+    fn from(error: PlanError) -> Self {
+        match error {
+            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Plan(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<WriteAtomicError> for NewError {
+    fn from(error: WriteAtomicError) -> Self {
+        match error {
+            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Write(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<UpdateError> for NewError {
+    fn from(error: UpdateError) -> Self {
+        match error {
+            UpdateError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Update(error),
+        }
+    }
+}
+
+/// The index of a new folder, rendered and cleared to be written below the
+/// root it was cleared against: what [`prepare`] alone makes, and hands
+/// [`write_index`] and the sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    /// The wiki's root, resolved.
+    root: PathBuf,
+    /// The folder, below the root.
+    folder: RelativePath,
+    /// Its index, below the root.
+    index: RelativePath,
+    /// The text of the index.
+    text: String,
+    /// The scope of the sweep: the folder's parent, the root's empty path
+    /// for a folder in the root.
+    scope: RelativePath,
+}
+
+impl Draft {
+    /// Returns the text of the index.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns the scope of the sweep: the folder's parent, the root's
+    /// empty path for a folder in the root.
+    pub fn scope(&self) -> &RelativePath {
+        &self.scope
+    }
+}
+
+/// Writes the index of the folder `name` of the wiki `listing` lists, with
+/// the authored `desc` and `content`, and sweeps the folder's parent so the
+/// index and its parent's row are wired in the same run, as v1's `new` does;
+/// returns the index, relative to the root. `pinned` is the instant
+/// `WIKI_FREEZE_TIME` pins, in seconds since the epoch, where it pins one.
+///
+/// The run is described at the [module level](self): [`prepare`], then
+/// [`write_index`], then [`update::write_warned`] on the draft's scope,
+/// which finds the tree as it stands once the index is written.
+///
+/// # Errors
+///
+/// Returns the failure v1 raises first, each described at [`NewError`]. The
+/// notices emitted before it stay in the [`Run`], and so does the index once
+/// it is written: a failure of the sweep leaves it in place.
+pub fn new(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    desc: &str,
+    content: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+) -> Run<RelativePath, NewError> {
+    let mut notices = Vec::new();
+    let result = created(
+        listing,
+        settings,
+        name,
+        desc,
+        content,
+        pinned,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Checks the target `name` of the wiki `listing` lists and renders its
+/// index from the authored `desc` and `content`, as v1's `new` does before
+/// it writes, and makes the sweep's refusals against the parent's scope: a
+/// [`Draft`] that [`write_index`] then writes. Nothing is written. `pinned`
+/// is the instant `WIKI_FREEZE_TIME` pins, where it pins one.
+///
+/// # Errors
+///
+/// Returns the refusal v1 makes first, each described at [`NewError`]. The
+/// notices emitted before it stay in the [`Run`]: the settings warnings,
+/// and those of the fence and of the walk of the parent's scope. The
+/// notices of the pre-flight's plan are not among them.
+pub fn prepare(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    desc: &str,
+    content: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+) -> Run<Draft, NewError> {
+    let mut notices = Vec::new();
+    let result = prepared(
+        listing,
+        settings,
+        name,
+        desc,
+        content,
+        pinned,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Makes the folder of `draft` below the root it was cleared against where
+/// it is missing, as Python's `Path.mkdir` makes it with `exist_ok` set, and
+/// writes its index atomically.
+///
+/// # Errors
+///
+/// Returns [`NewError::Folder`] where the folder cannot be made,
+/// [`NewError::Write`] where the index cannot be written, and
+/// [`NewError::Interrupted`] where `context` asks the run to stop before
+/// the index takes its place.
+pub fn write_index(draft: &Draft, context: Context<'_>) -> Result<(), NewError> {
+    filesystem::make_folder(&draft.root.join(draft.folder.as_str())).map_err(NewError::Folder)?;
+    filesystem::write_atomic(
+        &draft.root.join(draft.index.as_str()),
+        draft.text.as_bytes(),
+        context,
+    )?;
+    Ok(())
+}
+
+/// Writes the index as [`new()`] does, and pushes each notice onto `notices`
+/// as it is emitted.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of `new` and the notices it pushes onto"
+)]
+fn created(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    desc: &str,
+    content: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<RelativePath, NewError> {
+    let draft = prepared(
+        listing, settings, name, desc, content, pinned, context, notices,
+    )?;
+    write_index(&draft, context)?;
+    // The sweep lists the tree as it stands now, the new index in it, and
+    // reads the clock again; the settings warnings are said already.
+    *listing = listing.relisted();
+    let Run {
+        result,
+        notices: swept,
+    } = update::write_warned(listing, settings, draft.scope.as_str(), pinned, context);
+    notices.extend(swept);
+    result?;
+    Ok(draft.index)
+}
+
+/// Prepares the index as [`prepare`] does, and pushes each notice onto
+/// `notices` as it is emitted.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of `new` and the notices it pushes onto"
+)]
+fn prepared(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    desc: &str,
+    content: &str,
+    pinned: Option<i64>,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Draft, NewError> {
+    // Check every block, then say what the file holds to no effect.
+    settings.validate().map_err(NewError::Settings)?;
+    notices.extend(settings.warnings().map_err(NewError::Settings)?);
+    // Refuse the placeholders outright: the inputs are authored, never
+    // stubbed.
+    let desc = text::strip(desc);
+    let content = text::strip(content);
+    if desc.is_empty() || (desc == PLACEHOLDER) {
+        return Err(NewError::DescRequired);
+    }
+    if content.is_empty() || (content == PLACEHOLDER) {
+        return Err(NewError::ContentRequired);
+    }
+    let root = listing.root().to_path_buf();
+    let folder = target(&root, name)?;
+    let parts: Vec<&str> = folder.split('/').collect();
+    refuse_enclosing_wiki(&root, &parts)?;
+    // Refuse a name the policy rejects, and a path no walk reaches: an
+    // index written there would be one no later run sees or repairs.
+    for part in &parts {
+        if let Some(violation) = settings.name_violation(part)? {
+            return Err(NewError::InvalidName {
+                part: (*part).to_owned(),
+                violation,
+            });
+        }
+    }
+    let folder = RelativePath::new(folder.as_str())
+        .expect("a path whose every name the policy takes should hold no NUL");
+    for end in 1..=parts.len() {
+        let crossed = parts[..end].join("/");
+        if fs::symlink_metadata(root.join(&crossed))
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Err(NewError::Symlink { crossed });
+        }
+    }
+    if let Some(pattern) = listing.excluded_by(folder.as_str().as_bytes())? {
+        return Err(NewError::Excluded {
+            pattern: pattern.to_owned(),
+        });
+    }
+    // Probe the fence for the target itself, which may not exist yet, so no
+    // listing names it.
+    let fence =
+        git::probe_gitignore_fence(listing.git(), &root, folder.as_str().as_bytes(), context)?;
+    if fence.unavailable {
+        notices.push(Notice::GitFenceUnavailable);
+    }
+    if fence.fenced {
+        return Err(NewError::Gitignored);
+    }
+    let absolute = root.join(folder.as_str());
+    if fs::metadata(&absolute).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(NewError::FileStands {
+            name: name.to_owned(),
+        });
+    }
+    // Each level holds its own authored index, so the parent must be an
+    // indexed folder already: the sweep below would give a missing index
+    // the placeholder, and never sweeps above its scope.
+    let parent = &parts[..parts.len() - 1];
+    let scope = RelativePath::new(parent.join("/"))
+        .expect("the parent of a path below a root should be one too");
+    let parent_path = root.join(scope.as_str());
+    if !fs::metadata(&parent_path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(NewError::NoParent {
+            parent: shown(&scope),
+        });
+    }
+    if !scope.is_root()
+        && !fs::metadata(parent_path.join(INDEX)).is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err(NewError::ParentNotIndexed {
+            parent: shown(&scope),
+        });
+    }
+    let index = RelativePath::new(format!("{folder}/{INDEX}"))
+        .expect("the index of a folder below a root should be a path below it");
+    if fs::metadata(root.join(index.as_str())).is_ok() {
+        return Err(NewError::IndexExists { index });
+    }
+    // Render the index before anything is written, so authored input that
+    // holds a conflict marker, which the sweep would refuse, is caught here.
+    let policy = settings.timestamp().map_err(NewError::Settings)?;
+    let now = clock::utc_now(policy, pinned);
+    let display = name::entry_name(&root, &folder);
+    let frontmatter = wiki_format::build_frontmatter(&display, &now, &now, desc);
+    let text = wiki_format::render_index(&display, &frontmatter, &[], content, DELIMITER);
+    if !conflict::conflict_marker_lines(&text).is_empty() {
+        return Err(NewError::AuthoredConflict);
+    }
+    preflight(listing, settings, &scope, now, context, notices)?;
+    Ok(Draft {
+        root,
+        folder,
+        index,
+        text,
+        scope,
+    })
+}
+
+/// Makes the sweep's refusals against the scope `scope` before anything is
+/// written, as v1's `new` does, and pushes each notice onto `notices` as it
+/// is emitted: the legacy layout, a settings file git still holds, a wiki of
+/// its own that the walk of the scope reaches, a name that is not UTF-8
+/// anywhere in the wiki where the scope is a folder below the root (D4),
+/// and a file that holds a conflict marker, as a plan under the stamp `now`
+/// finds it. The plan is thrown away, its notices with it.
+fn preflight(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    scope: &RelativePath,
+    now: String,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<(), NewError> {
+    let root = listing.root().to_path_buf();
+    sweep::refuse_legacy_layout(&root)?;
+    sweep::refuse_lost_settings(listing.git(), &root, context)?;
+    // One walk of the scope serves the refusal of a wiki of its own and the
+    // plan.
+    let Run {
+        result,
+        notices: walked,
+    } = context.time(|| Stage::Walk, || listing.walk(scope, context));
+    notices.extend(walked);
+    let tree = result?;
+    name::refuse_enclosed_wiki(&root, &tree)?;
+    // Refuse a name that is not UTF-8 anywhere in the wiki, which a walk of
+    // a folder below the root does not reach (D4).
+    if !scope.is_root() {
+        context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
+    }
+    let titles_required = settings.titles_required().map_err(NewError::Settings)?;
+    let Run {
+        result,
+        notices: emitted,
+    } = context.time(
+        || Stage::Read,
+        || {
+            plan::plan(
+                listing,
+                settings,
+                tree,
+                now,
+                titles_required,
+                &Listed::default(),
+                context,
+            )
+        },
+    );
+    notices.extend(emitted);
+    let plan = result?;
+    conflict::refuse_conflicted(plan.conflicted())?;
+    Ok(())
+}
+
+/// Returns the target `name` names below the wiki's root `root`, as v1
+/// reads it from the text alone, `os.path.normpath` of `pathlib`'s join:
+/// the path below the root, its names joined by `/`.
+///
+/// # Errors
+///
+/// Returns [`NewError::RootIndex`] for the root itself, and
+/// [`NewError::OutsideRoot`] for a path outside it.
+fn target(root: &Path, name: &str) -> Result<String, NewError> {
+    let joined = link::joined(root, name);
+    if joined == root {
+        return Err(NewError::RootIndex);
+    }
+    if !name::inside_root(root, &joined) {
+        return Err(NewError::OutsideRoot {
+            name: name.to_owned(),
+        });
+    }
+    // NOTE: Every name past the root's comes from `name`, which is text, so
+    // the path below the root is text too.
+    let relative = name::relpath(root, &joined)
+        .to_str()
+        .expect("the names a text adds to a root should be text");
+    Ok(relative.to_owned())
+}
+
+/// Refuses the target whose names below the wiki's root `root` are `parts`
+/// where a folder above it, below the root, declares a wiki of its own, as
+/// v1's `_refuse_enclosing_wiki` does, the nearest folder first.
+///
+/// The names are not checked yet, so a name that holds a NUL, which no
+/// file system path can, reads as no folder that declares one.
+///
+/// # Errors
+///
+/// Returns [`RefuseNestedWikiError::InsideWiki`], which names the nearest
+/// such folder.
+fn refuse_enclosing_wiki(root: &Path, parts: &[&str]) -> Result<(), RefuseNestedWikiError> {
+    for end in (1..parts.len()).rev() {
+        let path = root.join(parts[..end].join("/"));
+        if fs::metadata(path.join(SETTINGS)).is_ok_and(|metadata| metadata.is_file()) {
+            return Err(RefuseNestedWikiError::InsideWiki { path });
+        }
+    }
+    Ok(())
+}
+
+/// Returns the folder `scope` below the root as v1 names it in a refusal,
+/// `pathlib`'s `as_posix`: `.` for the root itself.
+fn shown(scope: &RelativePath) -> String {
+    path::PurePath::new(scope.as_str()).as_str().to_owned()
+}

@@ -346,6 +346,27 @@ impl<'a> Listing<'a> {
         Run { result, notices }
     }
 
+    /// Refuses a wiki that manages a name that is not UTF-8 anywhere below
+    /// its root (D4), for a write whose own walk covers one folder: a walk
+    /// of the whole tree as it stands, on a listing of its own. Its other
+    /// failures and its notices are dropped, so the run meets them where v1
+    /// does.
+    ///
+    /// A name made after this walk is met only by the next walk of the whole
+    /// wiki, which may come after the run has written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::NotUtf8`] for the first such name in the walk's
+    /// order, and [`WalkError::Interrupted`] where `context` asks the run to
+    /// stop.
+    pub(crate) fn refuse_not_utf8(&self, context: Context<'_>) -> Result<(), WalkError> {
+        match self.relisted().walk(&RelativePath::root(), context).result {
+            Err(error @ (WalkError::NotUtf8 { .. } | WalkError::Interrupted(_))) => Err(error),
+            Ok(_) | Err(_) => Ok(()),
+        }
+    }
+
     /// Returns the paths the fence holds, as v1's `_gitignore_fence` does,
     /// and asks git for them if no walk has.
     ///

@@ -2,9 +2,10 @@
 //! each form of the notices, the files a write changes or a check would
 //! change and the exit code; a run that SIGINT or SIGTERM stops while `git
 //! status` is still running or while the files are written; a stream closed
-//! once the files are written; a write that fails after others; and names
-//! written as UTF-8 under any locale. Every test of v1's also runs against
-//! the binary through the parity harness.
+//! once the files are written; a write that fails after others; names
+//! written as UTF-8 under any locale; and a name that is not UTF-8 outside
+//! the folder a write names, refused before it writes. Every test of v1's
+//! also runs against the binary through the parity harness.
 
 use std::fs;
 use std::io;
@@ -354,6 +355,36 @@ fn a_write_writes_names_as_utf8_under_any_locale() -> TestResult {
     assert!(
         fs::read_to_string(root.join("notes/_index.md"))?.contains("[[notes/caf\u{e9}|caf\u{e9}]]")
     );
+    Ok(())
+}
+
+/// Checks that a write of one folder refuses a name that is not UTF-8
+/// outside the folder, with exit 2 and a message that names it, before it
+/// writes anything, though its walk of the folder does not reach the name
+/// (D4).
+#[cfg(target_os = "linux")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads those the run leaves"
+)]
+fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestResult {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    fs::create_dir(root.join("other"))?;
+    fs::write(root.join(OsStr::from_bytes(b"other/\xff.md")), "Text.\n")?;
+    let path = root.display().to_string();
+    assert_snapshot!(sandbox.run(&["update", "notes", "--path", &path])?, @r"
+    ------- stderr -------
+    Error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    [exit status: 2]
+    ");
+    assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, NOTES);
+    assert_eq!(fs::read_to_string(root.join("notes/beta.md"))?, "Text.\n");
+    assert!(!root.join(".wiki/cache").exists());
     Ok(())
 }
 
