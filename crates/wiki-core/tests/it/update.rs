@@ -982,9 +982,10 @@ fn a_restored_settings_file_and_its_notice_outlast_a_failed_run() -> TestResult 
 }
 
 /// Checks that a settings file the file system cannot reach is not
-/// restored, and fails the write in v1's words; that one whose folder
-/// cannot be made fails it with the error of the folder, as Python words
-/// it; and that a missing one is restored once.
+/// restored, and fails the write in v1's words; that one that cannot be
+/// written fails it, and so does one whose folder cannot be made, with the
+/// error of the folder, as Python words it; that a run asked to stop
+/// writes none; and that a missing one is restored once.
 #[test]
 fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
@@ -999,6 +1000,14 @@ fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
         Err("Cannot read .wiki/settings.json (Permission denied).".to_owned())
     );
 
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500))?;
+    let written = sweep::ensure_settings(&sandbox.git, &sandbox.root, context);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    assert!(
+        matches!(written, Err(SweepError::SettingsWrite(_))),
+        "{written:?}"
+    );
+
     fs::remove_dir(&folder)?;
     unix::fs::symlink(sandbox.path("nowhere"), &folder)?;
     let made = sweep::ensure_settings(&sandbox.git, &sandbox.root, context);
@@ -1007,6 +1016,12 @@ fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
         Err(format!("[Errno 17] File exists: '{}'", folder.display()))
     );
     fs::remove_file(&folder)?;
+    let stopped = sweep::ensure_settings(&sandbox.git, &sandbox.root, Context::new(&STOPPED));
+    assert!(
+        matches!(stopped, Err(SweepError::Interrupted(_))),
+        "{stopped:?}"
+    );
+    assert!(!folder.join("settings.json").exists());
     assert!(matches!(
         sweep::ensure_settings(&sandbox.git, &sandbox.root, context),
         Ok(Some(Notice::SettingsRestore { .. }))
@@ -1101,5 +1116,35 @@ fn a_write_restores_a_root_gone_before_its_walk() -> TestResult {
         "{}\n"
     );
     assert!(fs::read_to_string(sandbox.path("_index.md"))?.starts_with("---\nname: wiki\n"));
+    Ok(())
+}
+
+/// Checks that a refresh of the counts that fails after the writes fails
+/// the write in v1's words and keeps the files it wrote: the cache holds an
+/// integer of more digits than Python reads.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_refresh_that_fails_keeps_the_writes_before_it() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let cache = sandbox.path(counts::CACHE);
+    fs::create_dir_all(&cache)?;
+    fs::write(
+        cache.join(counts::COUNTS),
+        format!("{{\"x\": {}}}\n", "1".repeat(5_000)),
+    )?;
+    fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
+    let Run { result, notices } = sandbox.write("");
+    assert!(matches!(result, Err(UpdateError::Counts(_))), "{result:?}");
+    assert!(
+        lines(&notices)
+            .iter()
+            .any(|line| line.starts_with("Adopted bare page: notes/bare.md")),
+        "{:?}",
+        lines(&notices)
+    );
+    assert!(fs::read_to_string(sandbox.path("notes/bare.md"))?.starts_with("---\n"));
     Ok(())
 }

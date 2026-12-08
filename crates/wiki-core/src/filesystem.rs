@@ -167,37 +167,27 @@ pub fn write_atomic(
 /// folder after the attempt, such as one in a folder this process cannot
 /// write or whose name a file holds.
 pub fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
-    let failed = |error: io::Error| -> Result<(), MakeFoldersError> {
-        if fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) {
-            return Ok(());
+    let made = match (fs::create_dir(folder), folder.parent()) {
+        (Err(error), Some(parent)) if error.kind() == io::ErrorKind::NotFound => {
+            make_folders(parent)?;
+            fs::create_dir(folder)
         }
-        Err(MakeFoldersError {
+        (made, _) => made,
+    };
+    match made {
+        Ok(()) => Ok(()),
+        // Python's second `mkdir` of the folder makes none above it, so a
+        // folder above it that is gone again fails it, whatever is there.
+        Err(error)
+            if (error.kind() != io::ErrorKind::NotFound)
+                && fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(MakeFoldersError {
             path: folder.to_path_buf(),
             error,
-        })
-    };
-    match fs::create_dir(folder) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let Some(parent) = folder.parent().filter(|parent| *parent != folder) else {
-                return Err(MakeFoldersError {
-                    path: folder.to_path_buf(),
-                    error,
-                });
-            };
-            make_folders(parent)?;
-            // Python's second `mkdir` of the folder makes none above it, so
-            // a folder above it that is gone again fails it.
-            match fs::create_dir(folder) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Err(MakeFoldersError {
-                    path: folder.to_path_buf(),
-                    error,
-                }),
-                Err(error) => failed(error),
-            }
-        }
-        Err(error) => failed(error),
+        }),
     }
 }
 
