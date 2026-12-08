@@ -8,6 +8,7 @@ mod interrupt;
 mod lint;
 mod map;
 mod matching;
+mod new;
 mod probe;
 mod read;
 mod skills;

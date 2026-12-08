@@ -23,6 +23,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
       read     Return content for a named wiki entry.
       match    Match wiki content lines against a regex pattern.
       update   Update wiki files.
+      new      Create an indexed folder with an authored desc and content.
       lint     Check wiki health.
       map      Print a compact tree overview of the wiki.
 
@@ -181,6 +182,30 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
           --count
               Print one line per narration category: its count, or a lone skip (the default).
+
+      -h, --help
+              Show this message and exit.
+    ");
+    assert_snapshot!(sandbox.run(&["new", "--help"])?, @"
+    Create an indexed folder with an authored desc and content.
+
+    The generator for deliberate index creation: it refuses to emit without both inputs, since descriptions and content are authored, never auto-stubbed -- a mechanically generated adoption lands lint-complete instead of hiding a hand-fill step. Creates the folder when missing (an existing folder of raw files is the expected shape; the parent must already be indexed), writes its _index.md carrying the desc and content, and runs a scoped update on the parent folder so the new row -- desc included -- wires in the same pass. The sweep covers the parent's whole subtree (the entire wiki for a top-level folder), so pending maintenance in that scope -- adoptions, prunes -- lands in the same run.
+
+    Usage: wiki new [OPTIONS] --desc <DESC> --content <CONTENT> <NAME>
+
+    Arguments:
+      <NAME>
+              Folder to create and index (relative path below the wiki root).
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+
+          --desc <DESC>
+              Authored description for the index frontmatter.
+
+          --content <CONTENT>
+              Authored content for the section below the *** delimiter.
 
       -h, --help
               Show this message and exit.

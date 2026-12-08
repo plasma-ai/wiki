@@ -16,6 +16,10 @@ use wiki_core::notice::Notice;
 /// is counted, which says how to list what the count stands for.
 pub(crate) const POINTER: &str = "Run with --full to list each line.";
 
+/// The line that closes the condensed sweep of `new`, which takes no
+/// `--full`, where a kind that changes no file is counted.
+pub(crate) const CHECK_POINTER: &str = "Run `wiki update --check --full` to list each line.";
+
 /// The line that closes `lint`'s condensed notes where a kind is counted.
 const NOTE_POINTER: &str = "Run with --full to list each note.";
 
@@ -48,8 +52,15 @@ struct Counted<'a, R> {
 
 /// Returns the lines `notices`, each in the order it was emitted, print as
 /// once condensed, as v1's `_condense` gives them with `pointer` as the
-/// closing line, in a check where `check` is set.
-pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<String> {
+/// closing line, in a check where `check` is set. A count line of a kind
+/// whose notices `unlisted` holds draws no closing line: the pointer's
+/// command never lists such a notice.
+pub(crate) fn condense(
+    notices: &[Notice],
+    pointer: &str,
+    unlisted: impl Fn(&Notice) -> bool,
+    check: bool,
+) -> Vec<String> {
     // Count each kind and remember where its first notice stood.
     let mut counted: Vec<Counted<'_, Row>> = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
@@ -101,7 +112,7 @@ pub(crate) fn condense(notices: &[Notice], pointer: &str, check: bool) -> Vec<St
             }
             Row::Note(_) if count == 1 => first.description(),
             Row::Note(many) => {
-                pointed = true;
+                pointed |= !unlisted(first);
                 many.replace("{n}", &count.to_string())
             }
         };
@@ -335,6 +346,11 @@ mod tests {
 
     use super::*;
 
+    /// Holds no notice unlisted: the pointer's command lists every one.
+    fn all_listed(_: &Notice) -> bool {
+        false
+    }
+
     /// Returns a notice that a check prunes the row `target` from the root's
     /// index.
     fn prune(target: &str) -> Notice {
@@ -369,7 +385,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            condense(&notices, POINTER, true),
+            condense(&notices, POINTER, all_listed, true),
             [
                 Notice::GitFenceUnavailable.description(),
                 "Would prune 2 broken links".to_owned(),
@@ -378,7 +394,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            condense(&notices[1..2], POINTER, false),
+            condense(&notices[1..2], POINTER, all_listed, false),
             ["Pruned 1 broken link"]
         );
     }
@@ -389,11 +405,35 @@ mod tests {
     fn repeated_notes_are_counted_and_the_pointer_closes_the_run() {
         let notices = [skip("a b.md"), prune("x"), skip("c d.md")];
         assert_eq!(
-            condense(&notices, POINTER, true),
+            condense(&notices, POINTER, all_listed, true),
             [
                 "Skipped 2 invalid names",
                 "Would prune 1 broken link",
                 POINTER
+            ]
+        );
+    }
+
+    /// Checks that a count line of a kind the pointer's command never lists
+    /// draws no closing line, and that another counted kind still does.
+    #[test]
+    fn an_unlisted_kind_draws_no_pointer() {
+        let skipped = || Notice::WriteSkip {
+            path: "a.md".to_owned(),
+        };
+        let unlisted = |notice: &Notice| matches!(notice, Notice::WriteSkip { .. });
+        let notices = [skipped(), skipped()];
+        assert_eq!(
+            condense(&notices, CHECK_POINTER, unlisted, false),
+            ["Skipped 2 concurrently-edited files (re-run `wiki update`)"]
+        );
+        let notices = [skipped(), skip("a b.md"), skipped(), skip("c d.md")];
+        assert_eq!(
+            condense(&notices, CHECK_POINTER, unlisted, false),
+            [
+                "Skipped 2 concurrently-edited files (re-run `wiki update`)",
+                "Skipped 2 invalid names",
+                CHECK_POINTER,
             ]
         );
     }
@@ -491,7 +531,7 @@ mod tests {
         for (notice, checked, written) in cases {
             let notices = [notice.clone(), notice];
             for (check, line) in [(true, checked), (false, written)] {
-                let lines = condense(&notices, POINTER, check);
+                let lines = condense(&notices, POINTER, all_listed, check);
                 assert_eq!(lines.first().map(String::as_str), Some(line));
             }
         }

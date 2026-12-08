@@ -23,6 +23,7 @@ use crate::app::install;
 use crate::app::lint;
 use crate::app::map;
 use crate::app::matching;
+use crate::app::new;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -173,6 +174,7 @@ pub(crate) enum Command {
     Read(read::ReadArgs),
     Match(matching::MatchArgs),
     Update(update::UpdateArgs),
+    New(new::NewArgs),
     Lint(lint::LintArgs),
     Map(map::MapArgs),
     #[command(name = "_probe", hide = true)]
@@ -188,6 +190,7 @@ impl Command {
             | Self::Read(_)
             | Self::Match(_)
             | Self::Update(_)
+            | Self::New(_)
             | Self::Lint(_)
             | Self::Map(_) => true,
             Self::Probe(_) => false,
@@ -207,6 +210,7 @@ impl Command {
             Self::Read(args) => read::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),
             Self::Update(args) => update::run(output, args, config, interrupt, context),
+            Self::New(args) => new::run(output, args, config, interrupt, context),
             Self::Lint(args) => lint::run(output, args, config, interrupt, context),
             Self::Map(args) => map::run(output, args, config, context),
             Self::Probe(args) => probe::run(output, args, config, context),
