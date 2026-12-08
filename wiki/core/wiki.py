@@ -77,6 +77,11 @@ _PINNED_YEARS = (1001, 9998)
 # offset or a percent sign, alike on every platform
 _STAMP_DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
 
+# the longest timestamp.format, in characters: far above any real format, and
+# far below the length at which a regex engine's size limit refuses the
+# pattern a stamp is read back with
+_STAMP_FORMAT_MAX = 1_024
+
 # what opens on a digit: a parser takes two digits straight after %z for the
 # offset's seconds wherever the rest still parses, so none of these follows it
 _STAMP_DIGITS = ('%Y', '%m', '%d', '%H', '%M', '%S', *'0123456789')
@@ -449,6 +454,11 @@ class Wiki:
             raise ValueError(
                 f'timestamp.format must be a string, got'
                 f' {_as_json(format)} in {WIKI_SETTINGS}.'
+            )
+        if len(format) > _STAMP_FORMAT_MAX:
+            raise ValueError(
+                f'timestamp.format must be {_STAMP_FORMAT_MAX} characters or fewer,'
+                f' got {_as_json(format)} in {WIKI_SETTINGS}.'
             )
         # a blank or multi-line value would corrupt the YAML frontmatter -- reject
         # an empty/whitespace format and literal line breaks, the only ways

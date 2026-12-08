@@ -44,6 +44,7 @@ __all__ = [
     'test_timestamp_zone_swaps_default_z_for_offset',
     'test_timestamp_format_rejects_blank_or_multiline',
     'test_timestamp_format_rejects_a_nul_character',
+    'test_timestamp_format_rejects_a_format_past_its_length_limit',
     'test_timestamp_format_stamps_parse_back',
     'test_timestamp_format_rejects_an_unsupported_directive',
     'test_timestamp_format_rejects_a_digit_after_the_offset',
@@ -756,6 +757,49 @@ def test_timestamp_format_rejects_a_nul_character(
             operation()
         assert str(excinfo.value) == message
     assert (tmp_path / 'page.md').read_text(encoding='utf-8') == 'Body.\n'
+
+
+@pytest.mark.parametrize(
+    argnames=('format', 'refused'),
+    argvalues=[
+        ('%Y' + 'x' * 1_022, False),
+        ('\N{GRINNING FACE}' * 1_024, False),
+        ('%Y' + 'x' * 1_023, True),
+        ('\N{GRINNING FACE}' * 1_025, True),
+        ('%Y\n' * 342, True),
+    ],
+    ids=[
+        'at-the-limit',
+        'at-the-limit-in-characters-past-one-byte',
+        'past-the-limit',
+        'past-the-limit-in-characters-past-one-byte',
+        'past-the-limit-and-multi-line',
+    ],
+)
+def test_timestamp_format_rejects_a_format_past_its_length_limit(
+    tmp_path: pathlib.Path,
+    format: str,
+    refused: bool,
+) -> None:
+    """A ``timestamp.format`` longer than 1,024 characters is a settings error.
+
+    The length is counted in characters, whatever bytes each takes, and
+    is checked before any other rule of the format, so a long format
+    that also breaks another rule is refused for its length.
+    """
+    _make_wiki(tmp_path, folders={'core': ['design']})
+    path = tmp_path / '.wiki' / 'settings.json'
+    path.write_text(json.dumps({'timestamp': {'format': format}}), encoding='utf-8')
+    if not refused:
+        assert Wiki(tmp_path)._utc_now()
+        return
+    message = (
+        'timestamp.format must be 1024 characters or fewer, got'
+        f' {json.dumps(format)[:80]}... in .wiki/settings.json.'
+    )
+    with pytest.raises(ValueError) as excinfo:
+        Wiki(tmp_path).lint()
+    assert str(excinfo.value) == message
 
 
 @pytest.mark.parametrize(

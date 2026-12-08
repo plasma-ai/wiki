@@ -1220,6 +1220,11 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
             ' does not), got "%Y %Y"',
         ),
         (
+            {'timestamp': {'format': '%Y-%m-%d ' + 'x' * 1_016}},
+            'timestamp.format must be 1024 characters or fewer, got'
+            f' "%Y-%m-%d {"x" * 70}...',
+        ),
+        (
             {'map': {'desc_limit': 'ten'}},
             'map.desc_limit must be an int >= -1 or null, got "ten"',
         ),
@@ -1241,6 +1246,7 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
         'naming',
         'timestamp',
         'timestamp-format',
+        'timestamp-format-past-its-length-limit',
         'map',
         'titles',
         'lint',

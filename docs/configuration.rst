@@ -304,8 +304,15 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    ``%Y-%m-%dT%H:%M:%S%z`` — the stock default's literal ``Z`` asserts UTC,
    so the swap keeps the rendered offset honest. An authored format always
    passes through untouched (a literal ``Z`` alongside a non-UTC zone is the
-   author's own claim). Four rules are checked when the policy loads:
+   author's own claim). Five rules are checked when the policy loads, in
+   this order:
 
+   - The format is 1,024 characters long or shorter, counted in characters
+     whatever bytes each takes: far longer than any real format, and well
+     within what every reader of the stamps takes. A longer one is rejected
+     before any other rule is checked: ``timestamp.format must be 1024
+     characters or fewer, got "%Y-%m-%d xxx..." in .wiki/settings.json.``,
+     the value cut after 80 characters.
    - The format renders a single non-empty line: empty or whitespace-only
      values and literal line breaks are rejected. A NUL character is
      rejected too: a stamp that holds one never reads back.
