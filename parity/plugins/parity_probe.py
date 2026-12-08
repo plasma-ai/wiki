@@ -73,6 +73,8 @@ __all__ = []
 
 # the function that cuts the frontmatter block from the lines of a file
 _EXTRACT = 'extract_frontmatter'
+# the file the write of one file of a plan writes, at its wiki's root
+_PAGE = 'page.md'
 # the check that a repair breaks a block, and the block a new page's block is
 # checked against: the empty one, of a page that has none
 _CHECK = 'repair_breaks_frontmatter'
@@ -1359,6 +1361,58 @@ def last_write_stamped(
         shutil.rmtree(root)
 
 
+def apply_plan(
+    baseline: Optional[str],
+    planned: str,
+    disk: Optional[str],
+    now: str,
+) -> list[Any]:
+    """Return what v1's ``_apply_plan`` makes of one file whose plan read ``baseline`` and planned ``planned``.
+
+    The file is ``page.md`` at the root of a wiki of its own, which is
+    removed once v1 has written it. When the writer comes to it the file
+    holds ``disk``, as its bytes in UTF-8, carriage returns and all, or is
+    not there where ``disk`` is ``None``; ``baseline`` is ``None`` for a
+    file the plan found not there. ``now`` is the stamp of the write. The
+    value lists the text the file then holds, or ``None`` where there is no
+    file; whether v1 wrote it; each notice v1 emits as its kind and its
+    line; the permission bits of the file, or ``None``; and how many names
+    its folder holds beside it, a temporary file a write left among them.
+
+    Raises:
+        IndexError: If v1's restamp meets a field whose first line holds no
+            colon.
+
+    """
+    # NOTE: v1 is a package of v1's sides, and the harness's own interpreter
+    #   collects this module for its doctests without it
+    engine = importlib.import_module('wiki.core.wiki')
+    root = tempfile.mkdtemp()
+    try:
+        wiki = engine.Wiki(root)
+        notices: list[list[str]] = []
+
+        def noticed(event: Any, **fields: Any) -> Any:
+            kind = event.name.removesuffix('_EVENT').lower()
+            notices.append([kind, event.description])
+            return event
+
+        wiki.on_notice = noticed
+        path = wiki._root / _PAGE
+        if disk is not None:
+            path.write_bytes(disk.encode())
+        written = wiki._apply_plan({path: planned}, {path: baseline}, now)
+        held = None
+        mode = None
+        if path.exists():
+            held = path.read_bytes().decode()
+            mode = path.stat().st_mode & 0o777
+        beside = sum(1 for entry in path.parent.iterdir() if entry.name != _PAGE)
+        return [held, bool(written), notices, mode, beside]
+    finally:
+        shutil.rmtree(root)
+
+
 def lint_file(
     text: str,
     path: str,
@@ -1584,6 +1638,7 @@ OWN: Mapping[str, Callable[..., Any]] = {
     'stamp_instant': stamp_instant,
     'settle_stamps': settle_stamps,
     'last_write_stamped': last_write_stamped,
+    'apply_plan': apply_plan,
     'lint_file': lint_file,
     'lint_stale_links': lint_stale_links,
 }

@@ -1766,6 +1766,75 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
             assert case['after'] == case['before']
 
 
+def _applied(
+    generator: random.Random, given: dict[str, str]
+) -> tuple[list[inputs.Asked], dict[str, Any]]:
+    """Return what one draw of a write of one file asks v1, and the case it draws, with v1's plan of a page standing as the page with a line put below it."""
+    known = {'baseline': (), 'planned': (), 'disk': (), 'now': ()}
+    drawing = inputs.applied(generator, known, given)
+    asked = []
+    sent = None
+    while True:
+        try:
+            question = drawing.send(sent)
+        except StopIteration as stop:
+            return asked, stop.value
+        asked.append(question)
+        sent = {'returned': ['now', f'{question.args["text"]}planned\n', [], []]}
+
+
+def test_a_write_of_one_file_meets_each_state_of_the_file() -> None:
+    """A write of one file draws one sequence from one seed, and the file it meets holds each text a writer tells apart.
+
+    A page a pool gives is the planned text, and the text read and the text
+    the file holds are the page with its stamp cut to its key. A drawn case
+    plans v1's plan of the text read, or reads a changed copy of the planned
+    text, the text itself or no file; neither holds a carriage return. The
+    file holds the text read, the planned text, either with carriage
+    returns, another text or nothing.
+    """
+    runs = []
+    for seed in ('1/f', '1/f', '2/f'):
+        generator = random.Random(seed)
+        runs.append([_applied(generator, {}) for _ in range(200)])
+    assert runs[0] == runs[1]
+    assert runs[0] != runs[2]
+    page = '---\nname: a\nupdated: 2026-01-02T03:04:05Z\n---\n\nupdated: kept\n'
+    generator = random.Random('1/f')
+    asked, case = _applied(generator, {'planned': page})
+    read = '---\nname: a\nupdated:\n---\n\nupdated: kept\n'
+    assert asked == []
+    assert [case['baseline'], case['planned'], case['disk']] == [read, page, read]
+    forms = collections.Counter()
+    for _ in range(_DRAWS):
+        asked, case = _applied(generator, {})
+        assert list(case) == ['baseline', 'planned', 'disk', 'now']
+        baseline, planned, disk = case['baseline'], case['planned'], case['disk']
+        assert '\r' not in (baseline or '') + planned
+        if asked:
+            assert [question.name for question in asked] == ['plan_page']
+            assert planned == f'{baseline}planned\n'
+            forms['planned by v1'] += 1
+        forms['no file read' if baseline is None else 'a file read'] += 1
+        if disk is None:
+            forms['no file'] += 1
+        elif disk == baseline:
+            forms['as read'] += 1
+        elif disk == planned:
+            forms['as planned'] += 1
+        elif (disk == baseline.replace('\n', '\r\n')) if baseline else False:
+            forms['as read with carriage returns'] += 1
+        elif disk == planned.replace('\n', '\r\n'):
+            forms['as planned with carriage returns'] += 1
+        else:
+            forms['another'] += 1
+    assert set(forms) == {
+        'planned by v1', 'no file read', 'a file read', 'no file', 'as read',
+        'as planned', 'as read with carriage returns',
+        'as planned with carriage returns', 'another',
+    }  # fmt: skip
+
+
 def test_swallowed_quote_opens_where_a_value_starts() -> None:
     """A swallowing quote opens the value of a key line and closes at the end of a later line, or never.
 

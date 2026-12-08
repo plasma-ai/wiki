@@ -4111,6 +4111,30 @@ turns on something its arguments do not hold shows as a difference.
   inside the years a file system holds; its nanoseconds are most often ones a
   read to the microsecond rounds at an edge.
 
+- **Write.** v1's writer of a plan, run on one file, stands behind `apply_plan`,
+  which takes `baseline`, the text the plan read of the file or null for none;
+  `planned`, the text the plan would write; `disk`, the text the file holds when
+  the writer comes to it, or null for no file; and `now`, the stamp of a write.
+  Each side writes `disk` as the bytes of `page.md` at a wiki's root of its own,
+  carriage returns and all, which it removes once the file is written, and hands
+  the writer that one file: v1's `_apply_plan` with the file alone in its
+  overlay and its baseline, and the engine's write of one file, whose plan hands
+  it only a file it changes (D8). It returns the text the file then holds, or
+  null; whether it was written; each notice as its kind and its line; the file's
+  permission bits, or null; and how many names its folder holds beside it, a
+  temporary file a write left among them. A restamp that meets a key line with
+  no colon fails with v1's `IndexError`. The row draws a case whole. `planned`
+  takes every block of the corpora, and every page where the run reads them,
+  with `baseline` and `disk` the text itself with its first line that opens with
+  `updated:` cut to the key, so each is written and stamped. A drawn case most
+  often draws `baseline` as a page `plan_page` takes, and `planned` as v1's
+  `plan_page` plans it, which the reference side is asked for; else `planned` is
+  drawn so, and `baseline` is a changed copy of it, the text itself or null.
+  Neither holds a carriage return, as a read with universal newlines leaves
+  none. `disk` is `baseline`, now and then with each newline a carriage return
+  and a newline, `planned`, so too, a changed copy of either, or null; `now` is
+  drawn as a writer's stamp is.
+
 - **File checks.** v1's checks of one file stand behind `lint_file`, which takes
   `text`, the text of a file; `path`, where the file is below a wiki's root, an
   index where its name is `_index.md` and a page otherwise; `planned`, the text
