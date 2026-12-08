@@ -81,29 +81,67 @@ fn a_write_to_a_link_replaces_the_link_with_a_plain_file() -> TestResult {
 
 /// Checks that a write that fails leaves the file as it was and no
 /// temporary file, as v1's `test_write_atomic_failure_discards_temp` and
-/// `test_write_atomic_unencodable_discards_temp` hold: one whose rename
-/// fails, over a folder that holds a file, and one that fails after its
-/// temporary file is written, at a link that leads to itself.
-#[test_case(Fault::Folder; "the rename fails")]
+/// `test_write_atomic_unencodable_discards_temp` hold, and that the failure
+/// reads as Python's `OSError` of the step that failed: one whose temporary
+/// file cannot be made, in a folder that takes no new file, which names the
+/// temporary file; one that fails after its temporary file is written, at a
+/// link that leads to itself, which names the file; and one whose rename
+/// fails, over a folder that holds a file, which names both.
+#[test_case(Fault::ReadOnly; "the temporary file cannot be made")]
 #[test_case(Fault::Loop; "the file cannot be asked for its mode")]
+#[test_case(Fault::Folder; "the rename fails")]
 fn a_write_that_fails_leaves_no_temp_file(fault: Fault) -> TestResult {
-    let folder = TempDir::new()?;
-    let target = folder.path().join("page.md");
+    let guard = TempDir::new()?;
+    let folder = guard.path();
+    let target = folder.join("page.md");
     match fault {
+        Fault::ReadOnly => fs::set_permissions(folder, fs::Permissions::from_mode(0o555))?,
+        Fault::Loop => unix::fs::symlink("page.md", &target)?,
         Fault::Folder => {
             fs::create_dir(&target)?;
             File::create(target.join("kept"))?;
         }
-        Fault::Loop => unix::fs::symlink("page.md", &target)?,
     }
-    let before = names(folder.path())?;
+    let before = names(folder)?;
 
     let written = filesystem::write_atomic(&target, b"updated\n", support::running());
-    assert!(
-        matches!(written, Err(WriteAtomicError::Os { ref path, .. }) if *path == target),
-        "{written:?}"
-    );
-    assert_eq!(names(folder.path())?, before);
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755))?;
+    let failure = written.expect_err("the write should fail");
+    let message = failure.to_string();
+    let staged = format!("'{}/.page.md.", folder.display());
+    let file = format!("'{}'", target.display());
+    match fault {
+        Fault::ReadOnly => {
+            assert!(
+                matches!(failure, WriteAtomicError::Os { .. }),
+                "{failure:?}"
+            );
+            let named = message
+                .strip_prefix("[Errno 13] Permission denied: ")
+                .and_then(|named| named.strip_prefix(staged.as_str()));
+            assert_eq!(named.map(str::len), Some("12345678'".len()), "{message}");
+        }
+        Fault::Loop => {
+            assert!(
+                matches!(failure, WriteAtomicError::Os { ref path, .. } if *path == target),
+                "{failure:?}"
+            );
+            let named = format!("] Too many levels of symbolic links: {file}");
+            assert!(message.ends_with(&named), "{message}");
+        }
+        Fault::Folder => {
+            assert!(
+                matches!(failure, WriteAtomicError::Replace { ref to, .. } if *to == target),
+                "{failure:?}"
+            );
+            let named = message
+                .strip_prefix("[Errno 21] Is a directory: ")
+                .and_then(|named| named.strip_prefix(staged.as_str()))
+                .and_then(|named| named.strip_suffix(format!("' -> {file}").as_str()));
+            assert_eq!(named.map(str::len), Some("12345678".len()), "{message}");
+        }
+    }
+    assert_eq!(names(folder)?, before);
     Ok(())
 }
 
@@ -128,10 +166,12 @@ fn an_interrupted_write_leaves_no_temp_file() -> TestResult {
 /// How a write is made to fail.
 #[derive(Debug, Clone, Copy)]
 enum Fault {
-    /// The file's path holds a folder that holds a file.
-    Folder,
+    /// The file's folder takes no new file.
+    ReadOnly,
     /// The file's path holds a link that leads to itself.
     Loop,
+    /// The file's path holds a folder that holds a file.
+    Folder,
 }
 
 /// Returns the names in `folder`, sorted.

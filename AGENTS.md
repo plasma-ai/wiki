@@ -1333,13 +1333,23 @@ full-text table, so a binary whose C code does not work leaves none.
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
   by, the target's mode kept or a new file's taken, then a rename. The temporary
-  file is a guard that removes itself on every path that leaves before the
-  rename, an interrupt among them. Nothing is synced, as v1 syncs nothing, and a
-  target that is a link becomes a plain file with the mode of the file the link
-  led to, as v1's `os.replace` leaves it. `clippy.toml` disallows
-  `std::fs::write`; a seed or test function that writes a file of its own tree
-  carries an `#[expect]`. `test_case` keeps no attribute but `allow` on the body
-  of the function it expands, so there each write carries the `#[expect]`.
+  file is written under mode 0600, less the umask, as Python's `mkstemp` makes
+  it, and takes its last mode once it holds the bytes, so no other user reads a
+  file's new text before the file has the mode it keeps. It is a guard that
+  removes itself on every path that leaves before the rename, an interrupt among
+  them. Nothing is synced, as v1 syncs nothing, and a target that is a link
+  becomes a plain file with the mode of the file the link led to, as v1's
+  `os.replace` leaves it. A failure reads as Python's `OSError` of the step that
+  failed (`WriteAtomicError`): with the temporary file where it cannot be made
+  or given its mode, with the target where that cannot be asked for its mode,
+  with no file where the bytes cannot be written, and with both where the rename
+  fails. The function opens the temporary file itself (`Builder::make_in`),
+  since `tempfile`'s own open wraps the error and loses its number. The random
+  part of the name is `tempfile`'s, of Python's length and not its alphabet.
+  `clippy.toml` disallows `std::fs::write`; a seed or test function that writes
+  a file of its own tree carries an `#[expect]`. `test_case` keeps no attribute
+  but `allow` on the body of the function it expands, so there each write
+  carries the `#[expect]`.
 - **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
   counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
   `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as
