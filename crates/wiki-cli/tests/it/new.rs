@@ -1,17 +1,33 @@
 //! Tests for `new` that v1's tests do not hold: the order of the checks of
-//! its arguments, and the form of the notices of its sweep before the index
-//! it made or its refusal. Every test of v1's also runs against the binary
-//! through the parity harness.
+//! its arguments; the form of the notices of its sweep before the index it
+//! made or its refusal, and the line that closes them; and a run that SIGINT
+//! or SIGTERM stops once the index is written. Every test of v1's also runs
+//! against the binary through the parity harness.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::thread;
+use std::time::Instant;
 
 use insta::assert_snapshot;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::signal;
+
+/// The count of folders of the wiki whose sweep a signal stops.
+const FOLDERS: usize = 20;
+
+/// The count of bare pages in each of its folders: enough that the sweep
+/// outlasts the wait for the index and the signal's arrival.
+const PAGES: usize = 60;
+
+/// The text of each of its pages.
+const BARE: &str = "Text.\n";
 
 /// Checks that the arguments are checked in v1's order before the wiki is
 /// found: an empty `--path`, then the name, `--desc` and `--content`, each
@@ -98,6 +114,111 @@ fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
     Ok(())
 }
 
+/// Checks that a kind of notice that changes no file, counted, closes the
+/// notices with the line that names the check that lists each, as v1's
+/// `new` words it: `new` takes no `--full`.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the pages of the wiki it builds"
+)]
+fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    for page in ["a|b.md", "c|d.md"] {
+        fs::write(root.join("notes").join(page), "Text.\n")?;
+    }
+    let path = root.display().to_string();
+    let args = [
+        "new",
+        "notes/fresh",
+        "--desc",
+        "A fresh folder.",
+        "--content",
+        "Its content.",
+        "--path",
+        &path,
+    ];
+    assert_snapshot!(sandbox.run(&args)?, @"
+    Created notes/fresh/_index.md.
+    ------- stderr -------
+    Adopted 4 bare pages (frontmatter added)
+    Created 1 new index (fill in its desc)
+    Added 5 new links
+    Skipped 2 invalid names
+    Pruned 1 broken link
+    Recreated .wiki/cache/ (derived counts cache)
+    Run `wiki update --check --full` to list each line.
+    ");
+    Ok(())
+}
+
+/// Checks that a signal once the index is written stops the sweep, the
+/// index left whole and no temporary file left: after SIGINT the run prints
+/// the notices it holds and `Interrupted.` and exits 130, and SIGTERM ends it
+/// by the signal with nothing but the clock's notice on stderr. Nothing
+/// reaches stdout.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test builds a tree and reads the index the run wrote"
+)]
+fn a_signal_in_the_sweep_leaves_the_index_written() -> TestResult {
+    for (name, code, killed) in [
+        ("INT", Some(130), None),
+        ("TERM", None, Some(signal::SIGTERM)),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let root = many_pages(&sandbox)?;
+        let index = root.join("fresh/_index.md");
+        let mut command = sandbox.command(&[
+            "new",
+            "fresh",
+            "--desc",
+            "A fresh folder.",
+            "--content",
+            "Its content.",
+            "--path",
+            &root.display().to_string(),
+        ]);
+        command
+            .env("WIKI_FREEZE_TIME", "2026-03-04T05:06:07Z")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let begun = Instant::now();
+        let child = command.spawn()?;
+        while !index.exists() {
+            anyhow::ensure!(
+                begun.elapsed() < signal::DEADLINE,
+                "the index should be written"
+            );
+            thread::sleep(signal::POLL);
+        }
+        signal::send(&child, name)?;
+        let output = child.wait_with_output()?;
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), killed, "{name}");
+        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
+        let stderr = String::from_utf8(output.stderr)?;
+        let ending = if code.is_some() {
+            "Interrupted.\n"
+        } else {
+            "the clock.\n"
+        };
+        assert!(stderr.ends_with(ending), "{name}: {stderr}");
+        assert!(
+            fs::read_to_string(&index)?.ends_with("***\n\nIts content.\n"),
+            "{name}"
+        );
+        let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"."))
+            .collect();
+        assert!(temporary.is_empty(), "{name}: {temporary:?}");
+    }
+    Ok(())
+}
+
 /// Makes a declared wiki at `w` in the sandbox's working folder, whose
 /// folder `notes` holds a row to a page that is gone and none to its bare
 /// page, and whose folder `notes/raw` holds a bare page and a file and no
@@ -122,5 +243,30 @@ fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     fs::write(root.join("notes/alpha.md"), "# Alpha\n\nText.\n")?;
     fs::write(root.join("notes/raw/main.py"), "print(0)\n")?;
     fs::write(root.join("notes/raw/bare.md"), "Bare.\n")?;
+    Ok(root)
+}
+
+/// Makes a declared wiki at `w` in the sandbox's working folder, whose
+/// [`FOLDERS`] folders each hold [`PAGES`] bare pages and no index, and
+/// returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn many_pages(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+    )?;
+    for folder in 0..FOLDERS {
+        let folder = root.join(format!("f{folder:02}"));
+        fs::create_dir(&folder)?;
+        for page in 0..PAGES {
+            fs::write(folder.join(format!("p{page:03}.md")), BARE)?;
+        }
+    }
     Ok(root)
 }

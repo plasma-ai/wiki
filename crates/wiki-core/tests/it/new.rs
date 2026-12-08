@@ -288,8 +288,13 @@ fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a tree that trips two of `new`'s refusals is refused for the
-/// one v1 checks first, and that nothing is written.
+/// Checks that each refusal of the target names its cause in v1's words,
+/// that a tree that trips two of `new`'s refusals is refused for the one v1
+/// checks first, and that nothing is written.
+#[test_case("plain", ".", "D.", "C.", "The root index belongs to `wiki init`." ; "the root")]
+#[test_case("plain", "../x", "D.", "C.", "Path is outside wiki root: '../x'" ; "outside the root")]
+#[test_case("plain", "notes/alpha.md", "D.", "C.", "A file already stands at: 'notes/alpha.md'" ; "a file")]
+#[test_case("plain", "missing/x", "D.", "C.", "Parent folder does not exist: 'missing'; create it first (each level carries its own index)." ; "a missing parent")]
 #[test_case("plain", "../x", "", "C.", "A desc is required (descriptions are authored, never stubbed)." ; "a blank desc before the target")]
 #[test_case("plain", ".", "D.", "...", "Content is required (the section below *** is authored, never stubbed)." ; "the placeholder before the root")]
 #[test_case("inner wiki", "notes/inner/bad#", "D.", "C.", "Path is inside the wiki at: [ROOT]/notes/inner; nested wikis are not supported." ; "a wiki above before a name")]
@@ -323,6 +328,79 @@ fn the_first_refusal_in_v1s_order_is_named(
     );
     assert!(!sandbox.path("notes/new").exists());
     assert!(!sandbox.path("notes/raw/_index.md").exists());
+    Ok(())
+}
+
+/// Checks that a failure after the checks of the target ends the run in
+/// v1's words, with the index written only where the failure comes after
+/// its write: a folder of the parent's scope that the walk cannot list, a
+/// page the pre-flight's plan cannot read, a parent the folder cannot be
+/// made in, a folder the index cannot be written in, and a settings file
+/// the sweep cannot restore.
+#[test_case("locked folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/locked'", false ; "the walk")]
+#[test_case("locked page", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/alpha.md'", false ; "the plan")]
+#[test_case("locked parent", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/x'", false ; "the folder")]
+#[test_case("locked folder of raw files", "notes/raw", "[Errno 13] Permission denied: '[ROOT]/notes/raw/._index.md.", false ; "the index")]
+#[test_case("locked settings folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/.wiki/.settings.json.", true ; "the sweep")]
+fn a_failure_after_the_checks_is_v1s(
+    setup: &str,
+    name: &str,
+    failure: &str,
+    written: bool,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    // A folder or a page that cannot be read at all, or a folder that can
+    // be read and not written.
+    let (locked, mode) = match setup {
+        "locked folder" => {
+            fs::create_dir(sandbox.path("notes/locked"))?;
+            (sandbox.path("notes/locked"), 0o000)
+        }
+        "locked page" => (sandbox.path("notes/alpha.md"), 0o000),
+        "locked parent" => (sandbox.path("notes"), 0o555),
+        "locked folder of raw files" => (sandbox.path("notes/raw"), 0o555),
+        "locked settings folder" => {
+            fs::remove_file(sandbox.path(".wiki/settings.json"))?;
+            (sandbox.path(".wiki"), 0o555)
+        }
+        _ => anyhow::bail!("no tree {setup:?}"),
+    };
+    let open = fs::metadata(&locked)?.permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(mode))?;
+    let Run { result, .. } = sandbox.create(name, "The folder.", "Its content.");
+    fs::set_permissions(&locked, open)?;
+    let failed = result
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("{setup:?} should fail"))?
+        .to_string()
+        .replace(&sandbox.root.display().to_string(), "[ROOT]");
+    assert!(failed.starts_with(failure), "{failed}");
+    let index = sandbox.path(name).join("_index.md");
+    assert_eq!(index.exists(), written, "{setup:?}");
+    Ok(())
+}
+
+/// Checks that a fence git cannot draw inside a repository is noted where
+/// the target is probed and again where the walk draws the fence, as v1
+/// notes it, and that the run goes on unfenced.
+#[test]
+fn a_fence_git_cannot_draw_is_noted_by_the_probe_and_by_the_walk() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    let broken = sandbox.stand_in(&format!("core.excludesFile={}", "/dev/null"), "exit 128")?;
+    let Run { result, notices } = sandbox.create_with(
+        "notes/x",
+        "The folder.",
+        "Its content.",
+        &broken,
+        Some(PINNED),
+    );
+    assert_eq!(result?.as_str(), "notes/x/_index.md");
+    assert_eq!(
+        kinds(&notices[..2]),
+        ["git_fence_unavailable", "git_fence_unavailable"]
+    );
+    assert!(!kinds(&notices[2..]).contains(&"git_fence_unavailable"));
     Ok(())
 }
 
