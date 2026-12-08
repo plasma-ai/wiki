@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from typing import Any
 
 import typer
@@ -49,6 +51,20 @@ def cli(**kwargs: Any) -> None:
         # a usage error that meets stderr's closed pipe ends the run with 1,
         # as typer ends one whose other lines meet it
         raise SystemExit(1) from None
+    except OSError:
+        # help or the version that stdout refuses (typer handles only a closed
+        # pipe) ends the run with 1 too: a stream that refused the text still
+        # holds it, so it refuses it again, and the null device takes it so
+        # the interpreter's flush at exit stays quiet
+        if sys.stdout is not None:
+            try:
+                sys.stdout.flush()
+            except OSError:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+                raise SystemExit(1) from None
+        raise
 
 
 if __name__ == '__main__':

@@ -363,8 +363,10 @@ may include breaking changes, each listed under a Breaking heading.
   Before, Python failed again to write the output it still held as it exited: it
   printed `Exception ignored while flushing sys.stdout` and the error once more,
   and the exit code was 120. A reader that closes the pipe early, as `| head`
-  does, still ends the command with exit 0, and `--help` and `--version` are
-  unchanged.
+  does, still ends the command with exit 0. `--help`, a command's `--help` and
+  `--version` that stdout cannot take exit 1 with nothing on stderr, as they do
+  when a reader closes the pipe. Before, they printed a Python traceback and
+  exited 120.
 - A stderr that takes no write no longer stops a command, which does its work
   and writes its stdout as with stderr open. Where a reader closed stderr's
   pipe, the command runs to its end and exits 0, as with a closed stdout. A

@@ -7,6 +7,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+from typing import Optional
 
 import pytest
 
@@ -19,6 +20,7 @@ __all__ = [
     'test_not_found_message_is_clean',
     'test_broken_pipe_is_quiet',
     'test_stdout_that_cannot_take_the_output_fails_on_one_line',
+    'test_help_that_stdout_cannot_take_exits_1_silently',
     'test_error_with_stdout_closed_fails_on_one_line',
     'test_closed_stderr_never_stops_a_command',
 ]
@@ -96,24 +98,7 @@ def test_stdout_that_cannot_take_the_output_fails_on_one_line(
     """
     root = tmp_path / 'wiki'
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
-    held = None
-    if target == 'read-only':
-        (tmp_path / 'out').touch()
-        stdout = os.open(tmp_path / 'out', os.O_RDONLY)
-    elif target == 'full-pipe':
-        # a pipe stays open at its read end and full to the last byte, so its
-        # first write would block
-        held, stdout = os.pipe()
-        os.set_blocking(stdout, False)
-        for size in (4096, 1):
-            try:
-                while True:
-                    os.write(stdout, b'x' * size)
-            except BlockingIOError:
-                pass
-    else:
-        stdout = os.open('/dev/full', os.O_WRONLY)
-
+    held, stdout = _stdout_that_refuses(tmp_path, target)
     try:
         result = subprocess.run(
             [WIKI, 'map', '--path', str(root)],
@@ -128,6 +113,53 @@ def test_stdout_that_cannot_take_the_output_fails_on_one_line(
             os.close(held)
     assert result.returncode == 2, result.stderr
     assert result.stderr == f'Error: [Errno {code}] {reason}\n'
+
+
+@pytest.mark.parametrize(
+    argnames='target',
+    argvalues=[
+        'read-only',
+        'full-pipe',
+        pytest.param(
+            'full-device',
+            marks=pytest.mark.skipif(
+                not os.path.exists('/dev/full'),
+                reason='needs /dev/full',
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    argnames='args',
+    argvalues=[('--version',), ('--help',), ('read', '--help')],
+    ids=['version', 'help', 'command-help'],
+)
+def test_help_that_stdout_cannot_take_exits_1_silently(
+    tmp_path: pathlib.Path,
+    target: str,
+    args: tuple[str, ...],
+) -> None:
+    """Help or the version that stdout refuses ends the run with exit 1 and no output.
+
+    The run ends as it does when a reader closes stdout's pipe: the text
+    the stream still holds is dropped, so the interpreter neither prints
+    a traceback nor fails its own flush at exit.
+    """
+    held, stdout = _stdout_that_refuses(tmp_path, target)
+    try:
+        result = subprocess.run(
+            [WIKI, *args],
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=_env(),
+        )
+    finally:
+        os.close(stdout)
+        if held is not None:
+            os.close(held)
+    assert result.returncode == 1, result.stderr
+    assert result.stderr == ''
 
 
 def test_error_with_stdout_closed_fails_on_one_line(tmp_path: pathlib.Path) -> None:
@@ -262,3 +294,35 @@ def test_closed_stderr_never_stops_a_command(
     assert result.stdout == opened.stdout
     if args[:1] == ('update',) and '--check' not in args:
         assert '[[page|page]]' in (root / '_index.md').read_text(encoding='utf-8')
+
+
+# ------ helpers
+
+
+def _stdout_that_refuses(
+    tmp_path: pathlib.Path,
+    target: str,
+) -> tuple[Optional[int], int]:
+    """Open a descriptor that refuses a write, to hand a run as stdout.
+
+    ``target`` names the refusal: ``read-only``, a file open for reading;
+    ``full-pipe``, a non-blocking pipe full to the last byte, whose read
+    end is returned first, to hold it open; ``full-device``,
+    ``/dev/full``. The caller closes both descriptors.
+    """
+    if target == 'read-only':
+        (tmp_path / 'out').touch()
+        return None, os.open(tmp_path / 'out', os.O_RDONLY)
+    if target == 'full-pipe':
+        # a pipe stays open at its read end and full to the last byte, so its
+        # first write would block
+        held, stdout = os.pipe()
+        os.set_blocking(stdout, False)
+        for size in (4096, 1):
+            try:
+                while True:
+                    os.write(stdout, b'x' * size)
+            except BlockingIOError:
+                pass
+        return held, stdout
+    return None, os.open('/dev/full', os.O_WRONLY)
