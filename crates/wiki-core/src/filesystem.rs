@@ -1,7 +1,7 @@
 //! The one way the engine writes a file of a wiki: whole or not at all, as
 //! v1's `wiki.util.filesystem.write_atomic` writes one; and the folders such
-//! a file needs, made as Python's `Path.mkdir` makes them with `parents` and
-//! `exist_ok` set.
+//! a file needs, made as Python's `Path.mkdir` makes them with `exist_ok`
+//! set, with or without `parents`.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -80,9 +80,9 @@ pub enum WriteAtomicError {
     Interrupted(#[from] Interrupted),
 }
 
-/// The failure of `make_folders`, as Python's `OSError` of the `mkdir`
-/// that fails words it: with the folder it names, which may be one above
-/// the folder asked for.
+/// The failure of `make_folders` and `make_folder`, as Python's `OSError`
+/// of the `mkdir` that fails words it: with the folder it names, which may
+/// be one above the folder asked for.
 #[derive(Debug, thiserror::Error)]
 #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
 pub struct MakeFoldersError {
@@ -180,6 +180,34 @@ pub(crate) fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
         // folder above it that is gone again fails it, whatever is there.
         Err(error)
             if (error.kind() != io::ErrorKind::NotFound)
+                && fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(MakeFoldersError {
+            path: folder.to_path_buf(),
+            error,
+        }),
+    }
+}
+
+/// Makes the folder `folder`, as Python's `Path.mkdir` with `exist_ok` set
+/// and `parents` not set makes it: a folder that is there, or that another
+/// process makes meanwhile, is no failure, and a folder above it that is
+/// missing is.
+///
+/// # Errors
+///
+/// Returns [`MakeFoldersError`] where the folder cannot be made and is no
+/// folder after the attempt, such as one whose name a file holds or whose
+/// parent is gone.
+pub(crate) fn make_folder(folder: &Path) -> Result<(), MakeFoldersError> {
+    match fs::create_dir(folder) {
+        Ok(()) => Ok(()),
+        // Python passes over only the failure that says the name is taken,
+        // and only where a folder takes it.
+        Err(error)
+            if (error.kind() == io::ErrorKind::AlreadyExists)
                 && fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) =>
         {
             Ok(())

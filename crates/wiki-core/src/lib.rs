@@ -25,6 +25,7 @@ pub mod map;
 pub mod marker;
 pub mod matching;
 pub mod name;
+pub mod new;
 pub mod notice;
 pub mod parallel;
 mod path_error;

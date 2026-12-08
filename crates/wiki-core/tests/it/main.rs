@@ -16,6 +16,7 @@ mod lint_wiki;
 mod map;
 mod matching;
 mod name;
+mod new;
 mod notice;
 mod parallel;
 mod plan;
