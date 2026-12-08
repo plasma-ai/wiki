@@ -357,6 +357,14 @@ may include breaking changes, each listed under a Breaking heading.
   with no zone file is. Before, a command stopped with Python's own error:
   `Is a directory` for a folder on Python 3.11 and 3.12, and
   `File name too long` for a long name wherever `tzdata` is installed.
+- When stdout cannot take a command's output (a full device, a file descriptor
+  open only for reading, a full non-blocking pipe), the command exits 2 after
+  its one `Error:` line, such as `Error: [Errno 28] No space left on device`.
+  Before, Python failed again to write the output it still held as it exited: it
+  printed `Exception ignored while flushing sys.stdout` and the error once more,
+  and the exit code was 120. A reader that closes the pipe early, as `| head`
+  does, still ends the command with exit 0, and `--help` and `--version` are
+  unchanged.
 
 ## [1.10.0] - 2026-11-27
 

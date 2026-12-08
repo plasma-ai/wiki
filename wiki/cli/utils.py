@@ -116,10 +116,12 @@ def command(
     A command error prints ``Error: <message>`` on stderr and exits 2,
     beside typer's own usage errors, so exit 1 is left to mean exactly
     the command's own nonzero outcome and a script gating on one can
-    never read a failed run as the other. A command run under a set
-    ``WIKI_FREEZE_TIME`` opens stderr with one fixed line; an invalid
-    value is a command error, raised before the command does anything.
-    A private command never reads the variable.
+    never read a failed run as the other. A failed write to stdout is a
+    command error too, apart from a reader closing the pipe, which ends
+    the run with 0. A command run under a set ``WIKI_FREEZE_TIME`` opens
+    stderr with one fixed line; an invalid value is a command error,
+    raised before the command does anything. A private command never
+    reads the variable.
     """
 
     def decorator(f: Callable, /) -> Callable:
@@ -148,6 +150,17 @@ def command(
                 os.dup2(devnull, sys.stdout.fileno())
                 raise SystemExit(0) from None
             except Exception as e:
+                # a stdout that cannot take what it holds (a full device, a
+                # descriptor not open for writing, a full non-blocking pipe)
+                # fails again at the interpreter's exit flush, which reports
+                # it after the error line and exits 120: point it at devnull;
+                # a stdout closed at startup is None, with nothing to flush
+                if sys.stdout is not None:
+                    try:
+                        sys.stdout.flush()
+                    except OSError:
+                        devnull = os.open(os.devnull, os.O_WRONLY)
+                        os.dup2(devnull, sys.stdout.fileno())
                 error = type(e).__name__ if private else 'Error'
                 typer.echo(f'{error}: {e}', err=True)
                 raise SystemExit(2) from None
