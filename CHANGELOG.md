@@ -365,6 +365,15 @@ may include breaking changes, each listed under a Breaking heading.
   and the exit code was 120. A reader that closes the pipe early, as `| head`
   does, still ends the command with exit 0, and `--help` and `--version` are
   unchanged.
+- A page's words are counted again where `.wiki/cache/word_counts.json` holds a
+  count for it below 0 or above the file's size in bytes, which no run writes,
+  since a word takes a byte at least. Before, `wiki map` showed that count. A
+  cache file that holds a lone surrogate escape, such as `"\ud800"`, or that is
+  nested more than 512 levels deep holds no entry, as one that is not JSON does,
+  so every page is counted again. Before, the first was read for its other
+  entries, and the second was read or, nested past the interpreter's stack,
+  stopped a command that reads the counts, such as `wiki map`, with Python's
+  error.
 
 ## [1.10.0] - 2026-11-27
 

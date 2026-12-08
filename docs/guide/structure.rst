@@ -220,11 +220,15 @@ the region the ``wiki read`` slice options select and ``wiki match`` scans
 (an unsliced read also returns the frontmatter).
 
 The cache maintains itself: entries whose mtime or size no longer match are
-recomputed lazily, a corrupt cache is discarded and rebuilt, and a failed
-cache write never fails a command. The cache directory carries its own
-``.gitignore`` (containing ``*``) so it never needs host-repo ignore
-configuration, and it can be deleted at any time — the worst case is a full
-recompute on the next run.
+recomputed lazily, and so is an entry whose count its file cannot hold (below
+zero, or more words than the file has bytes). A corrupt cache is discarded
+and rebuilt, one nested more than 512 levels deep or holding a lone surrogate
+escape included, and a failed cache write never fails a command. The one
+cache that stops a command holds an integer of more digits than Python reads
+(4,300 by default), and the command fails with Python's error. The cache
+directory carries its own ``.gitignore`` (containing ``*``) so it never needs
+host-repo ignore configuration, and it can be deleted at any time — the worst
+case is a full recompute on the next run.
 
 ``wiki search`` keeps a second derived store beside the counts,
 ``.wiki/cache/search.db``, on the same contract: each search refreshes the

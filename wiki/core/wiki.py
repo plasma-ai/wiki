@@ -4857,9 +4857,14 @@ class Wiki:
         Reads ``.wiki/cache/word_counts.json`` under the wiki root, recomputes
         entries whose cached mtime/size no longer match the file's, drops
         entries for files that are gone, and rewrites the cache when anything
-        changed. A corrupt or unreadable cache is discarded and fully
-        recomputed, and a failed cache write is swallowed -- the cache can
-        never break a command, the worst case is a full recompute.
+        changed. An entry whose count no file of its size can hold (below
+        0, or more words than bytes) is recomputed too. A corrupt or
+        unreadable cache, one nested past the bound or holding a lone
+        surrogate included (see :func:`wiki.util.json.bounded_loads`), is
+        discarded and fully recomputed, and a failed cache write is
+        swallowed. Only a cache holding an integer past the interpreter's
+        digit limit breaks a command, with the ``ValueError`` its parse
+        raises.
         ``update`` calls this after writing, so the cache tracks the tree.
 
         Args:
@@ -4884,7 +4889,8 @@ class Wiki:
         # load the existing cache, tolerating absence or corruption
         cache_path = self._root / WIKI_CACHE / 'word_counts.json'
         try:
-            cached = json.loads(cache_path.read_text(encoding='utf-8'))
+            text = cache_path.read_text(encoding='utf-8')
+            cached = wiki.util.json.bounded_loads(text)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             cached = {}
         if not isinstance(cached, dict):
@@ -4939,6 +4945,11 @@ class Wiki:
                     same_size = entry.get('size') == stat.st_size
                     counted = isinstance(count, int) and not isinstance(count, bool)
                     fresh = same_mtime and same_size and counted
+                    if fresh:
+                        # a word takes a byte at least, so no file holds more
+                        # words than bytes: a count outside that range is one
+                        # no run wrote
+                        fresh = 0 <= count <= stat.st_size
                 if not fresh:
                     # an undecodable page has no countable body; one vanishing
                     # before the read (a concurrent delete) drops out of the
