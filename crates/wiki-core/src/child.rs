@@ -85,7 +85,9 @@ pub enum RunChildError {
         /// The operating system's error.
         error: io::Error,
     },
-    /// A pipe to or from the child, or the wait for it, failed.
+    /// The start of the child failed before its search ran, at the fork or
+    /// at a pipe; or a pipe to or from the child, or the wait for it,
+    /// failed.
     #[error("{}", codec::os_error_text(.0))]
     Io(io::Error),
     /// The run was asked to stop while the child ran. The child is stopped
@@ -112,7 +114,7 @@ pub enum RunChildError {
 /// # Errors
 ///
 /// Returns [`RunChildError::Spawn`] where the program cannot be started,
-/// [`RunChildError::Io`] where a pipe or the wait fails, and
+/// [`RunChildError::Io`] where the fork, a pipe or the wait fails, and
 /// [`RunChildError::Interrupted`] where `context` asks the run to stop
 /// while the child runs, whatever the status the child ends with.
 #[expect(
@@ -131,11 +133,10 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     } else {
         Stdio::null()
     };
-    let spawn_error = |error| RunChildError::Spawn {
+    let exec = Exec::new(program, args, env).map_err(|error| RunChildError::Spawn {
         program: program.to_owned(),
         error,
-    };
-    let exec = Exec::new(program, args, env).map_err(spawn_error)?;
+    })?;
     // NOTE: The child runs the search itself and never returns from it, so
     // the program std is given is never run, and the arguments and the
     // environment are the search's alone.
@@ -145,7 +146,9 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     search_in_child(&mut command, exec);
-    let mut child = command.spawn().map_err(spawn_error)?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| spawn_failure(program, error))?;
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
@@ -198,7 +201,8 @@ pub(crate) fn run<A: AsRef<OsStr>>(
 /// Makes the child of `command` run Python's search of `exec`'s
 /// candidates, in place of std's run of its program.
 ///
-/// std hands back the failure the search returns as the error of the spawn.
+/// std hands back the failure the search returns as the error of the spawn,
+/// beside its own failures to start the child.
 #[expect(
     unsafe_code,
     reason = "only an `execve` of each candidate in the child searches as Python does; see AGENTS.md, Rust Workspace"
@@ -359,6 +363,10 @@ impl Exec {
     /// search keeps where none starts: the first that is neither a missing
     /// file nor a part of the path that is no folder, or else the last.
     ///
+    /// The failure's number is negated, which marks it as the search's
+    /// beside std's own failures to start the child, as [`spawn_failure`]
+    /// reads it.
+    ///
     /// It allocates nothing, so a child of a fork may run it. A candidate
     /// that starts replaces the process and never returns.
     #[expect(
@@ -366,17 +374,19 @@ impl Exec {
         reason = "only an `execve` of each candidate searches as Python does; see AGENTS.md, Rust Workspace"
     )]
     fn search(&self) -> io::Error {
-        let mut failure = io::Error::from_raw_os_error(libc::ENOENT);
+        let mut errno = libc::ENOENT;
         for candidate in &self.candidates {
             // SAFETY: the path and each string of the two arrays are C
             // strings, and each array ends in a null pointer, all owned by
             // `self`, which outlives the call.
             unsafe { libc::execve(candidate.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr()) };
-            if matches!(failure.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
-                failure = io::Error::last_os_error();
+            if matches!(errno, libc::ENOENT | libc::ENOTDIR) {
+                errno = io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::EINVAL);
             }
         }
-        failure
+        io::Error::from_raw_os_error(-errno)
     }
 }
 
@@ -415,6 +425,21 @@ impl CStrings {
     }
 }
 
+/// Returns the failure of a run whose spawn failed with `error`.
+///
+/// Only the search's failure, which [`Exec::search`] marks by a negated
+/// number, names the program, as Python names it only where the exec
+/// fails: a fork or a pipe that fails names no file.
+fn spawn_failure(program: &str, error: io::Error) -> RunChildError {
+    match error.raw_os_error() {
+        Some(marked) if marked < 0 => RunChildError::Spawn {
+            program: program.to_owned(),
+            error: io::Error::from_raw_os_error(-marked),
+        },
+        _ => RunChildError::Io(error),
+    }
+}
+
 /// Returns the text Python gives the `OSError` of a program that cannot be
 /// started: `[Errno 2] No such file or directory: 'git'`.
 fn spawn_text(program: &str, error: &io::Error) -> String {
@@ -432,18 +457,43 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::AtomicBool;
 
     use test_case::test_case;
 
     use super::*;
 
+    /// Checks that the search tries the program in each entry of the
+    /// `PATH` as Python's `subprocess` does: in `os.defpath` where the
+    /// environment has no `PATH`, and as the bare name, in the working
+    /// folder, for an empty entry.
+    #[test_case(None, &[c"/bin/git", c"/usr/bin/git"]; "no path")]
+    #[test_case(Some(""), &[c"git"]; "an empty path")]
+    #[test_case(Some(":/a::/b/:"), &[c"git", c"/a/git", c"git", c"/b/git", c"git"]; "empty entries")]
+    fn the_search_tries_each_entry_as_python_joins_it(
+        path: Option<&str>,
+        expected: &[&CStr],
+    ) -> anyhow::Result<()> {
+        let env = path
+            .map(|path| (OsString::from("PATH"), OsString::from(path)))
+            .into_iter()
+            .chain([(OsString::from("NAME"), OsString::from("value"))])
+            .collect::<Vec<_>>();
+
+        let exec = Exec::new("git", &["--version"], &env)?;
+        let candidates: Vec<&CStr> = exec.candidates.iter().map(CString::as_c_str).collect();
+        assert_eq!(candidates, expected);
+        Ok(())
+    }
+
     /// Checks that a search none of whose candidates starts keeps Python's
     /// failure: the first that is neither a missing file nor a part of the
-    /// path that is no folder, or else the last. A run searches in a forked
-    /// child, whose lines no coverage counts, so the test searches in its
-    /// own process.
+    /// path that is no folder, or else the last, its number negated as the
+    /// search's mark. A run searches in a forked child, whose lines no
+    /// coverage counts, so the test searches in its own process.
     #[test_case(&["nowhere", "file", "noshebang", "nowhere"], libc::ENOEXEC; "the first other failure")]
     #[test_case(&["noshebang", "noexec"], libc::ENOEXEC; "the first of two")]
     #[test_case(&["nowhere", "file"], libc::ENOTDIR; "the last of the missing")]
@@ -471,8 +521,20 @@ mod tests {
             .join(OsStr::new(":"));
         let exec = Exec::new("git", &["--version"], &[(OsString::from("PATH"), path)])?;
 
-        assert_eq!(exec.search().raw_os_error(), Some(expected));
+        assert_eq!(exec.search().raw_os_error(), Some(-expected));
         Ok(())
+    }
+
+    /// Checks that only the search's failure, marked by a negated number,
+    /// names the program, as Python names it only where the exec fails: a
+    /// fork or a pipe that fails at the start, which no test can cause in a
+    /// real spawn, names no file.
+    #[test_case(-libc::EMFILE, "[Errno 24] Too many open files: 'git'"; "the search's failure")]
+    #[test_case(libc::EMFILE, "[Errno 24] Too many open files"; "a failure of the start")]
+    fn only_the_searchs_failure_names_the_program(errno: i32, expected: &str) {
+        let failed = spawn_failure("git", io::Error::from_raw_os_error(errno));
+
+        assert_eq!(failed.to_string(), expected);
     }
 
     /// Checks that a NUL byte in a path of the search, an argument or a
@@ -486,11 +548,12 @@ mod tests {
             (OsString::from("PATH"), OsString::from(path)),
             (OsString::from("NAME"), OsString::from(value)),
         ];
+        let interrupted = AtomicBool::new(false);
 
-        let failed = Exec::new("git", &[arg], &env).err();
-        assert_eq!(
-            failed.map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidInput)
-        );
+        let failed = run("git", &[arg], &env, None, Context::new(&interrupted)).err();
+        assert!(matches!(
+            failed,
+            Some(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::InvalidInput
+        ));
     }
 }

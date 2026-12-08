@@ -191,7 +191,9 @@ fn optional_lock_setting_reaches_git(optional_locks: Option<&str>) -> TestResult
 
 /// Checks that the fence's probe runs git with v1's arguments, writes each
 /// candidate as `./<path>` and a NUL, and hands git the run's environment
-/// less every variable of git but the two that restrict it.
+/// alone, less every variable of git but the two that restrict it: git sees
+/// only those and what the stand-in's shell sets itself, never a variable
+/// of the test's own process.
 #[test]
 fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -253,19 +255,21 @@ fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestRes
         .split('\n')
         .filter_map(|line| line.split_once('=').map(|(name, _)| name))
         .collect();
-    let given: BTreeSet<&str> = vars.iter().map(|(name, _)| *name).collect();
-    let passed: Vec<&str> = names.intersection(&given).copied().collect();
+    let shell = BTreeSet::from(["OLDPWD", "PWD", "SHLVL", "_"]);
+    let passed: Vec<&str> = names.difference(&shell).copied().collect();
     assert_eq!(
         passed,
         [
             "GITLESS",
             "GIT_CEILING_DIRECTORIES",
             "GIT_OPTIONAL_LOCKS",
+            "HOME",
             "KEPT",
+            "PATH",
+            "XDG_CONFIG_HOME",
             "git_dir"
         ]
     );
-    assert!(names.contains("HOME") && names.contains("PATH"));
     Ok(())
 }
 
@@ -685,6 +689,20 @@ fn a_search_of_the_path_ends_as_pythons_does(entries: &[&str], expected: Search)
         (Err(error), Search::Fails(expected)) => assert_eq!(error.to_string(), expected),
         (ran, _) => anyhow::bail!("{ran:?}"),
     }
+    Ok(())
+}
+
+/// Checks that a name the run's environment holds twice reaches git with
+/// its first value, as Python's `os.environ` keeps it.
+#[test]
+fn a_name_held_twice_reaches_git_with_its_first_value() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let record = sandbox.path("record");
+    let script = format!("printf '%s' \"$TWICE\" > '{}'\n", record.display());
+    let git = sandbox.stand_in(&script, &[("TWICE", "first"), ("TWICE", "second")])?;
+
+    succeed(&git, &sandbox.top, &["status"])?;
+    assert_eq!(fs::read(&record)?, b"first");
     Ok(())
 }
 

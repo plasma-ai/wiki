@@ -980,14 +980,15 @@ full-text table, so a binary whose C code does not work leaves none.
   prints each cause would print the cause twice.
 - **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
   v1's scrub of the environment: every `GIT_*` variable is dropped but
-  `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git. A
-  missing git is no error: `Git::run` and `Git::read` answer `None`, as v1's
-  `_git` does. Where the subprocess convention has a helper set the child's
-  working folder and judge its status, `Git::run` hands the folder to git as
-  `-C` and leaves the status to its caller, as v1 does: a folder that is gone is
-  then git's own failure and not a failed start, which would read as a missing
-  git, and the fence reads exit 1 as an answer. The fence is one
-  `git check-ignore` over the walk's whole listing, as raw bytes
+  `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git,
+  and a name the environment holds twice keeps its first value, as Python's
+  `os.environ` does. A missing git is no error: `Git::run` and `Git::read`
+  answer `None`, as v1's `_git` does. Where the subprocess convention has a
+  helper set the child's working folder and judge its status, `Git::run` hands
+  the folder to git as `-C` and leaves the status to its caller, as v1 does: a
+  folder that is gone is then git's own failure and not a failed start, which
+  would read as a missing git, and the fence reads exit 1 as an answer. The
+  fence is one `git check-ignore` over the walk's whole listing, as raw bytes
   (`git::gitignore_matches`); its answer is data, and the caller reports
   `IgnoreProbe::Unavailable` as `git_fence_unavailable`. Whether a repository
   encloses the root is read from the file system alone (`git::in_repository`),
@@ -1050,10 +1051,13 @@ full-text table, so a binary whose C code does not work leaves none.
   and reports another entry's error than Python's, and on macOS a spawn of each
   candidate's path in turn still runs such a file through `sh`. The closure
   allocates nothing and passes its own environment, and `pre_exec` makes std
-  fork where it would otherwise call `posix_spawn`. Miri runs no child process,
-  so the `miri` job leaves `wiki-core` out; the git tests run the search over
-  each kind of entry, and a unit test runs `Exec::search` in the test's own
-  process over candidates none of which starts, so coverage sees its lines.
+  fork where it would otherwise call `posix_spawn`. The search returns its
+  failure with the number negated, so `run` tells it from std's own failures to
+  start the child, which name no program, as Python's fork and pipe failures
+  name no file. Miri runs no child process, so the `miri` job leaves `wiki-core`
+  out; the git tests run the search over each kind of entry, and a unit test
+  runs `Exec::search` in the test's own process over candidates none of which
+  starts, so coverage sees its lines.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does
