@@ -288,8 +288,10 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    (UTC). An unknown zone name is rejected when the policy loads, and so is a
    zone whose file cannot write stamps: one that cannot be read, one with no
    TZif data, one cut short or otherwise malformed, one with an offset of a
-   day or more from UTC, and one Python's ``zoneinfo`` reads otherwise than
-   RFC 8536 specifies. The error names the reason. No zone of the current
+   day or more from UTC, one in which a local time is both skipped and
+   repeated, such as a clock set forward an hour and back a second later,
+   and one Python's ``zoneinfo`` reads otherwise than RFC 8536 specifies.
+   The error names the reason. No zone of the current
    IANA data is refused, as the ``tzdata`` package holds it or as ``zic``
    builds it in full. Two that ``zic`` builds otherwise are, since
    ``zoneinfo`` writes some stamps from them with the wrong time: a zone
