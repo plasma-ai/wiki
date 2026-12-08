@@ -1,10 +1,12 @@
 //! Domain library for `wiki`.
 
-// The two unsafe items, each under its own `#[expect]`, run Python's search
-// of the `PATH` in a child process (`child::search_in_child` and
-// `child::Exec::search`).
+// The three unsafe items, each under its own `#[expect]`: two run Python's
+// search of the `PATH` in a child process (`child::search_in_child` and
+// `child::Exec::search`), and one closes a written file and reports the
+// close's failure (`filesystem::close`).
 #![deny(unsafe_code)]
 
+pub mod apply;
 pub mod asset;
 pub mod child;
 pub mod clock;

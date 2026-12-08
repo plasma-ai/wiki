@@ -23,6 +23,7 @@ use crate::app::probe::request::InvalidRequestError;
 use crate::app::probe::request::Request;
 use crate::config::Config;
 
+mod apply;
 mod cli;
 mod format;
 mod glob;
@@ -279,6 +280,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(link::ENTRIES)
         .chain(plan::ENTRIES)
         .chain(stamp::ENTRIES)
+        .chain(apply::ENTRIES)
         .chain(lint::ENTRIES)
 }
 

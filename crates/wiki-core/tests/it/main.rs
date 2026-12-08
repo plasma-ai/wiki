@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod apply;
 mod asset;
 mod conflict;
 mod filesystem;

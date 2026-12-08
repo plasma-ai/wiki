@@ -514,6 +514,12 @@ _PAGE_PATH_NAMES = (
 )  # fmt: skip
 _PAGE_SUFFIXES = ('.md', '.md', '.md', '.md', '.md', '.md.md', '.txt', '.MD', '')
 _PAGE_FOLDERS = 2
+# the path of the page a planner plans for a write of one file; and the line
+# of the stamp a page of a corpus is read with in place of its own, its key
+# alone, so the write stamps the page
+_PAGE_FILE = 'page.md'
+_STAMP_LINE = re.compile(r'^updated:[^\n]*', re.MULTILINE)
+_STAMP_KEY = 'updated:'
 # the lines of a merge conflict, git's markers in their sizes, and lines
 # only shaped like one; and the merge driver's hint line, whole, ending a line
 # and cut short of its end
@@ -915,6 +921,15 @@ _STAMP_FIELD_BELOW = (
     '  more\n', 'x"\n',
 )  # fmt: skip
 _STAMP_FIELD_LINES = 3
+# the fields of a page whose `updated` value holds what its stamp drops: an
+# anchor an earlier field states with the alias of it, which pins the fields
+# to the order they are written in, and the quotes and brackets it opens and
+# leaves open, which keep a blank line below it as content
+_PINNED_FIELDS = ('name: page', 'desc: A page.', 'extra: 1')
+_PINNED_ANCHORS = (
+    ('created: &when 2025-01-01T00:00:00Z', '*when'), ('title: &t Page', '*t'),
+)  # fmt: skip
+_PINNED_OPENINGS = ('"2025', "'2025", '[2025', '{a: 1')
 # the fields a repair reads in the spellings it tells apart: a name it writes
 # again, plain with a tail comment and comment lines below it, a block scalar
 # with comment lines inside and at column 0, quoted over lines, behind node
@@ -3955,6 +3970,77 @@ def lint_format(generator: random.Random, known: Sequence[Any]) -> str:
     return policy_format(generator, known)
 
 
+def applied(
+    generator: random.Random,
+    known: Mapping[str, Sequence[Any]],
+    given: Mapping[str, Any],
+) -> Generator[Asked, Mapping[str, Any], dict[str, Any]]:
+    """Draw one file of a plan as its writer meets it: the text the plan read, the text it planned, the text the file holds by the write, and the stamp.
+
+    A ``planned`` text that is given, a block or a page of a corpus, is
+    planned of a file that holds it with its first line that opens with
+    ``updated:`` cut to the key, as the plan read it and by the write, so
+    the write stamps the page's own block. A drawn case most often draws
+    the text read as a page a planner meets is, and plans what v1's planner
+    of a page plans of it, which v1 is asked for; else it draws the planned
+    text so, and reads a changed copy of it, the text itself, or no file,
+    one a write makes. A planned text so drawn is now and then a page whose
+    ``updated`` value holds what its stamp drops, an alias that pins the
+    order of the fields or a quote or a bracket left open over a blank
+    line, so the order of the stamp and the steps after it shows. A text a
+    plan read or planned holds no carriage return, as a read with universal
+    newlines leaves none. The file holds by the write the text read, now
+    and then with carriage returns, the planned text, so too, a changed copy
+    of either, or nothing. The stamp is drawn as a writer's is.
+    """
+    stamp = now(generator, known['now'])
+    page = given.get('planned')
+    if page is not None:
+        read = _STAMP_LINE.sub(_STAMP_KEY, page, count=1)
+        return {'baseline': read, 'planned': page, 'disk': read, 'now': stamp}
+    planned = None
+    if generator.random() < 0.5:
+        baseline = _read(planned_page(generator, known['baseline']))
+        args = {
+            'text': baseline,
+            'path': _PAGE_FILE,
+            'instant': generator.choice(_PROBE_INSTANTS),
+            'format': _DEFAULT_FORMAT,
+            'zone': None,
+            'titles_required': generator.random() < 0.2,
+        }
+        answer = yield Asked(name='plan_page', args=args)
+        returned = answer.get('returned')
+        if isinstance(returned, list):
+            planned = returned[1]
+    if planned is None:
+        if generator.random() < 0.3:
+            planned = _pinned(generator)
+        else:
+            planned = _read(planned_page(generator, known['planned']))
+        drawn = generator.random()
+        if drawn < 0.15:
+            baseline = None
+        elif drawn < 0.35:
+            baseline = planned
+        else:
+            baseline = _read(_changed(generator, [planned], breaks=True))
+    drawn = generator.random()
+    if drawn < 0.4:
+        disk = baseline
+    elif drawn < 0.5:
+        disk = None if baseline is None else baseline.replace(_NEWLINE, '\r\n')
+    elif drawn < 0.65:
+        disk = planned
+    elif drawn < 0.7:
+        disk = planned.replace(_NEWLINE, '\r\n')
+    elif drawn < 0.9:
+        disk = _changed(generator, [baseline or planned], breaks=True)
+    else:
+        disk = None
+    return {'baseline': baseline, 'planned': planned, 'disk': disk, 'now': stamp}
+
+
 #: a text on one line, a text of several, and a text of combining marks
 LINE = Kind(name='line', draw=line)
 TEXT = Kind(name='text', draw=text)
@@ -4073,6 +4159,11 @@ PINNED = Kind(name='pinned instant', draw=pinned_instant, beside='zone')
 #: an instant ``WIKI_FREEZE_TIME`` may pin, for a run under the zone its
 #: wiki's settings name, which no draw knows
 RUN_INSTANT = Kind(name='run instant', draw=pinned_instant)
+#: what the writer of one file of a plan meets: the text the plan read, and
+#: the text the file holds by the write, or none, which a joint row draws
+#: beside the planned text, a page a planner meets
+BASELINE = Kind(name='baseline', draw=planned_page)
+ON_DISK = Kind(name='on disk', draw=planned_page)
 PLAN_ZONE = Kind(
     name='plan zone',
     draw=plan_zone,
@@ -4467,6 +4558,15 @@ PARAMETERS: Mapping[str, Mapping[str, Kind]] = {
         'format': POLICY_FORMAT,
         'zone': PLAN_ZONE,
     },
+    'apply_plan': Joint(
+        kinds={
+            'baseline': BASELINE,
+            'planned': PLANNED_PAGE,
+            'disk': ON_DISK,
+            'now': NOW,
+        },
+        draw=applied,
+    ),
     'lint_file': {
         'text': LINTED_FILE,
         'path': LINTED_PATH,
@@ -5369,6 +5469,33 @@ def _char(generator: random.Random) -> str:
     if point >= _SURROGATES.start:
         point += len(_SURROGATES)
     return chr(point)
+
+
+def _pinned(generator: random.Random) -> str:
+    """Draw a page whose ``updated`` value holds what its stamp drops.
+
+    The value is an alias of an anchor a field above it states, which keeps
+    the fields in the order they are written in, or a quote or a bracket it
+    opens and leaves open over a blank line below it, which keeps the line
+    as content. The other fields fall in any order around it.
+    """
+    lines = list(_PINNED_FIELDS)
+    generator.shuffle(lines)
+    if generator.random() < 0.5:
+        anchor, alias = generator.choice(_PINNED_ANCHORS)
+        lines.insert(generator.randint(0, len(lines)), anchor)
+        at = generator.randint(lines.index(anchor) + 1, len(lines))
+        lines.insert(at, f'updated: {alias}')
+    else:
+        at = generator.randint(0, len(lines))
+        lines.insert(at, f'updated: {generator.choice(_PINNED_OPENINGS)}')
+        lines.insert(generator.randint(at + 1, len(lines)), '')
+    return _NEWLINE.join(['---', *lines, '---', '', '# page', ''])
+
+
+def _read(text: str) -> str:
+    """Return ``text`` as a read with universal newlines leaves it: each carriage return, alone or before a newline, a newline."""
+    return text.replace('\r\n', _NEWLINE).replace('\r', _NEWLINE)
 
 
 def _changed(generator: random.Random, known: Sequence[Any], *, breaks: bool) -> str:
