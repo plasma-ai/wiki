@@ -4126,14 +4126,17 @@ turns on something its arguments do not hold shows as a difference.
   no colon fails with v1's `IndexError`. The row draws a case whole. `planned`
   takes every block of the corpora, and every page where the run reads them,
   with `baseline` and `disk` the text itself with its first line that opens with
-  `updated:` cut to the key, so each is written and stamped. A drawn case most
-  often draws `baseline` as a page `plan_page` takes, and `planned` as v1's
-  `plan_page` plans it, which the reference side is asked for; else `planned` is
-  drawn so, and `baseline` is a changed copy of it, the text itself or null.
-  Neither holds a carriage return, as a read with universal newlines leaves
-  none. `disk` is `baseline`, now and then with each newline a carriage return
-  and a newline, `planned`, so too, a changed copy of either, or null; `now` is
-  drawn as a writer's stamp is.
+  `updated:` cut to the key, so each that holds such a line is written and
+  stamped, and any other is left as it is. A drawn case most often draws
+  `baseline` as a page `plan_page` takes, and `planned` as v1's `plan_page`
+  plans it, which the reference side is asked for; else `planned` is drawn so,
+  or now and then as a page whose `updated` value is an alias of an anchor above
+  it or a quote or a bracket left open over a blank line, which the stamp drops
+  before the block is put in order and its blank lines stripped, and `baseline`
+  is a changed copy of it, the text itself or null. Neither holds a carriage
+  return, as a read with universal newlines leaves none. `disk` is `baseline`,
+  now and then with each newline a carriage return and a newline, `planned`, so
+  too, a changed copy of either, or null; `now` is drawn as a writer's stamp is.
 
 - **File checks.** v1's checks of one file stand behind `lint_file`, which takes
   `text`, the text of a file; `path`, where the file is below a wiki's root, an

@@ -921,6 +921,15 @@ _STAMP_FIELD_BELOW = (
     '  more\n', 'x"\n',
 )  # fmt: skip
 _STAMP_FIELD_LINES = 3
+# the fields of a page whose `updated` value holds what its stamp drops: an
+# anchor an earlier field states with the alias of it, which pins the fields
+# to the order they are written in, and the quotes and brackets it opens and
+# leaves open, which keep a blank line below it as content
+_PINNED_FIELDS = ('name: page', 'desc: A page.', 'extra: 1')
+_PINNED_ANCHORS = (
+    ('created: &when 2025-01-01T00:00:00Z', '*when'), ('title: &t Page', '*t'),
+)  # fmt: skip
+_PINNED_OPENINGS = ('"2025', "'2025", '[2025', '{a: 1')
 # the fields a repair reads in the spellings it tells apart: a name it writes
 # again, plain with a tail comment and comment lines below it, a block scalar
 # with comment lines inside and at column 0, quoted over lines, behind node
@@ -3975,10 +3984,14 @@ def applied(
     the text read as a page a planner meets is, and plans what v1's planner
     of a page plans of it, which v1 is asked for; else it draws the planned
     text so, and reads a changed copy of it, the text itself, or no file,
-    one a write makes. A text a plan read or planned holds no carriage
-    return, as a read with universal newlines leaves none. The file holds by the write the text read, now and
-    then with carriage returns, the planned text, so too, a changed copy of
-    either, or nothing. The stamp is drawn as a writer's is.
+    one a write makes. A planned text so drawn is now and then a page whose
+    ``updated`` value holds what its stamp drops, an alias that pins the
+    order of the fields or a quote or a bracket left open over a blank
+    line, so the order of the stamp and the steps after it shows. A text a
+    plan read or planned holds no carriage return, as a read with universal
+    newlines leaves none. The file holds by the write the text read, now
+    and then with carriage returns, the planned text, so too, a changed copy
+    of either, or nothing. The stamp is drawn as a writer's is.
     """
     stamp = now(generator, known['now'])
     page = given.get('planned')
@@ -4001,7 +4014,10 @@ def applied(
         if isinstance(returned, list):
             planned = returned[1]
     if planned is None:
-        planned = _read(planned_page(generator, known['planned']))
+        if generator.random() < 0.3:
+            planned = _pinned(generator)
+        else:
+            planned = _read(planned_page(generator, known['planned']))
         drawn = generator.random()
         if drawn < 0.15:
             baseline = None
@@ -5453,6 +5469,28 @@ def _char(generator: random.Random) -> str:
     if point >= _SURROGATES.start:
         point += len(_SURROGATES)
     return chr(point)
+
+
+def _pinned(generator: random.Random) -> str:
+    """Draw a page whose ``updated`` value holds what its stamp drops.
+
+    The value is an alias of an anchor a field above it states, which keeps
+    the fields in the order they are written in, or a quote or a bracket it
+    opens and leaves open over a blank line below it, which keeps the line
+    as content. The other fields fall in any order around it.
+    """
+    lines = list(_PINNED_FIELDS)
+    generator.shuffle(lines)
+    if generator.random() < 0.5:
+        anchor, alias = generator.choice(_PINNED_ANCHORS)
+        lines.insert(generator.randint(0, len(lines)), anchor)
+        at = generator.randint(lines.index(anchor) + 1, len(lines))
+        lines.insert(at, f'updated: {alias}')
+    else:
+        at = generator.randint(0, len(lines))
+        lines.insert(at, f'updated: {generator.choice(_PINNED_OPENINGS)}')
+        lines.insert(generator.randint(at + 1, len(lines)), '')
+    return _NEWLINE.join(['---', *lines, '---', '', '# page', ''])
 
 
 def _read(text: str) -> str:

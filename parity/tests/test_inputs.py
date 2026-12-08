@@ -1792,7 +1792,9 @@ def test_a_write_of_one_file_meets_each_state_of_the_file() -> None:
     plans v1's plan of the text read, or reads a changed copy of the planned
     text, the text itself or no file; neither holds a carriage return. The
     file holds the text read, the planned text, either with carriage
-    returns, another text or nothing.
+    returns, another text or nothing. A planned text a write meets over the
+    text read now and then holds an ``updated`` value its stamp drops: an
+    alias, or a quote or a bracket left open over a blank line.
     """
     runs = []
     for seed in ('1/f', '1/f', '2/f'):
@@ -1829,10 +1831,16 @@ def test_a_write_of_one_file_meets_each_state_of_the_file() -> None:
             forms['as planned with carriage returns'] += 1
         else:
             forms['another'] += 1
+        if (disk == baseline) and (baseline != planned):
+            if re.search(r'^updated: \*', planned, re.MULTILINE):
+                forms['an alias stamped'] += 1
+            if re.search(r'^updated: ["\'[{].*\n(?:.+\n)*\n', planned, re.MULTILINE):
+                forms['an open value over a blank line stamped'] += 1
     met = {
         'planned by v1', 'no file read', 'a file read', 'no file', 'as read',
         'as planned', 'as read with carriage returns',
-        'as planned with carriage returns', 'another',
+        'as planned with carriage returns', 'another', 'an alias stamped',
+        'an open value over a blank line stamped',
     }  # fmt: skip
     assert set(forms) == met
 
