@@ -5,7 +5,8 @@ and the sides are v1 from the oracle checkout. The wikis are the example
 wiki with a page whose row in the root index is longer than the formatter's
 width, and a page whose body is: one committed as ``update`` leaves it, and
 one committed as the hook leaves it. A third adds a page whose first heading
-is underlined, which the formatter rewrites to a ``#`` heading.
+is underlined, one whose ``#`` is followed by a tab and one underlined in a
+list item, which the formatter rewrites to ``#`` headings.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ __all__ = [
     'test_formatter_is_the_repository_hook',
     'test_formatter_takes_every_markdown_file_outside_dot_folders',
     'test_wiki_of_v1_is_a_fixed_point_of_the_formatter',
-    'test_v1_overwrites_the_heading_the_formatter_makes_of_an_underlined_one',
+    'test_v1_retitles_the_heading_the_formatter_makes_of_an_underlined_one',
     'test_each_rule_reports_the_run_that_breaks_it',
     'test_control_reports_an_update_that_undoes_the_formatter',
     'test_mdformat_command_holds_v1_and_runs_the_control',
@@ -70,8 +71,34 @@ Underlined Heading
 
 A page whose heading the formatter rewrites.
 """
+# a page whose first heading has a tab after its `#`, and whose text is not the
+# page's name: the formatter rewrites it to a `#` heading with a space
+_TABBED = """\
+---
+desc: A page whose heading has a tab.
+---
+
+#\tTabbed Heading
+
+A page whose heading the formatter rewrites.
+"""
+# a page whose first heading is underlined in a list item: the formatter
+# rewrites it to a `#` heading three spaces in, which v1 reads as the page's
+_LISTED = """\
+---
+desc: A page whose heading is in a list.
+---
+
+1. An item.
+
+   Listed Heading
+   ==============
+
+A page whose heading the formatter rewrites.
+"""
 # a side that runs v1 and changes what the variable `DOCTOR` names in one
-# command on a wiki: `exit` sets the exit code to 1, a file name gets a line
+# command on a wiki: `exit` sets the exit code to 1, a file name gets a line,
+# and a file name with `=` and a line gets that line over its first `#` heading
 _DOCTORED = """
 import os, subprocess, sys
 args = sys.argv[1:]
@@ -86,8 +113,18 @@ if command == target.split(','):
         code = 1
     else:
         root = args[args.index('--path') + 1]
-        with open(os.path.join(root, action), 'a', encoding='utf-8') as handle:
-            handle.write('A line the side adds.' + chr(10))
+        name, _, heading = action.partition('=')
+        path = os.path.join(root, name)
+        if heading:
+            with open(path, encoding='utf-8') as handle:
+                lines = handle.read().split(chr(10))
+            at = next(at for at, line in enumerate(lines) if line.startswith('# '))
+            lines[at] = heading
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(chr(10).join(lines))
+        else:
+            with open(path, 'a', encoding='utf-8') as handle:
+                handle.write('A line the side adds.' + chr(10))
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(result.stderr)
 sys.exit(code)
@@ -137,9 +174,14 @@ def underlined(
     tmp_path_factory: pytest.TempPathFactory,
     engine: side.Side,
 ) -> runner.Corpus:
-    """Return a committed wiki as ``update`` leaves it, with an underlined heading."""
+    """Return a committed wiki as ``update`` leaves it, with headings v1 skips."""
     folder = tmp_path_factory.mktemp('underlined')
-    return _wiki(folder, engine, pages={'underlined.md': _UNDERLINED})
+    pages = {
+        'underlined.md': _UNDERLINED,
+        'tabbed.md': _TABBED,
+        'listed.md': _LISTED,
+    }
+    return _wiki(folder, engine, pages=pages)
 
 
 def test_formatter_is_the_repository_hook() -> None:
@@ -243,19 +285,20 @@ def test_wiki_of_v1_is_a_fixed_point_of_the_formatter(
 
 
 @_needs_git
-def test_v1_overwrites_the_heading_the_formatter_makes_of_an_underlined_one(
+def test_v1_retitles_the_heading_the_formatter_makes_of_an_underlined_one(
     tmp_path: pathlib.Path,
     engine: side.Side,
     formatter: mdformat.Formatter,
     underlined: runner.Corpus,
 ) -> None:
-    """v1 rewrites the ``#`` heading the formatter makes of an underlined one.
+    """v1 rewrites the ``#`` heading the formatter makes, which the result lists apart.
 
-    v1 reads no underlined heading as the page's heading, so ``update``
-    leaves the page alone. The formatter rewrites the heading to a ``#``
-    line, which v1 then reads, and ``update --full`` replaces its text with
-    the page's name: a write past the stamp, on a line it does not add or
-    remove, to a file only the formatter changed. Every run of v1 shows it.
+    v1 reads neither an underlined heading nor one with a tab after its
+    ``#`` as the page's heading, so ``update`` leaves the three pages
+    alone. The formatter rewrites each to a ``#`` line, in a list item three
+    spaces in, which v1 then reads, and ``update --full`` replaces the line
+    with the page's name. Every run of v1 shows it on the three pages, as
+    ``retitled``, and the run passes.
     """
     trial = mdformat.run(
         corpus=underlined,
@@ -265,12 +308,10 @@ def test_v1_overwrites_the_heading_the_formatter_makes_of_an_underlined_one(
         now=_LATER,
         second=False,
     )
-    assert not trial.result.differences
-    found = set()
+    assert not trial.failed, (trial.result.differences, trial.findings)
     for stage in ('fixed', 'unindexed fixed'):
-        for run in trial.runs[stage]:
-            found.add(mdformat.Finding('overwritten', stage, run, 'underlined.md'))
-    assert set(trial.findings) == found
+        for row in trial.runs[stage].values():
+            assert row['retitled'] == ['listed.md', 'tabbed.md', 'underlined.md']
 
 
 @_needs_git
@@ -280,6 +321,7 @@ def test_v1_overwrites_the_heading_the_formatter_makes_of_an_underlined_one(
         ('hooked', 'exit:update,--check,--full', ('unchecked', '')),
         ('hooked', 'world.md:update,--full', ('unformatted', 'world.md')),
         ('written', 'prose.md:update,--full', ('overwritten', 'prose.md')),
+        ('written', 'prose.md=# Other:update,--full', ('overwritten', 'prose.md')),
         ('hooked', 'exit:update,--check', ('unsettled', '')),
     ],
 )
@@ -298,7 +340,8 @@ def test_each_rule_reports_the_run_that_breaks_it(
     no file, a write to a file the formatter left alone, a write past the
     stamp to a file only the formatter changed, and a last ``update
     --check`` that reports work each show on every run of the doctored
-    side, on both trees, and on no run of v1.
+    side, on both trees, and on no run of v1. A write over a heading the
+    formatter did not make is no ``retitled`` one.
     """
     corpus = request.getfixturevalue(wiki)
     one, two = selfcheck._seeded(engine)
