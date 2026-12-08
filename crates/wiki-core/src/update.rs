@@ -7,7 +7,9 @@
 //! scope resolves; the run refuses a scope inside a wiki of its
 //! own, a wiki of the legacy layout and a settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
-//! a walk that reaches a wiki of its own is refused. A writing run then
+//! a walk that reaches a wiki of its own is refused. A writing run of one
+//! folder then refuses a name that is not UTF-8 anywhere in the wiki, which
+//! the refresh would meet only after the writes (D4). A writing run then
 //! restores a missing settings file, and walks the scope again where the
 //! first walk found no folder, since the restore may have made the root.
 //! The plan is made, a file that holds a conflict marker refused, and a
@@ -472,6 +474,12 @@ fn planned(
         (walked, status)
     });
     let mut tree = walked?;
+    // Refuse a name that is not UTF-8 anywhere in the wiki before a write of
+    // one folder writes, since the refresh of the counts walks the whole
+    // wiki only after the writes (D4).
+    if mode == Mode::Write && !scope.is_root() {
+        context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
+    }
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
     if mode == Mode::Write {

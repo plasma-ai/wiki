@@ -99,7 +99,9 @@ tests = [
 scope = """
 A managed file or folder name that is not valid UTF-8 is refused with exit 2 \
 before any write, naming the path. So is a non-UTF-8 name that only an \
-exclude pattern would remove. Linux only.\
+exclude pattern would remove. A write of one folder walks the whole wiki for \
+such a name before it writes; one made after that walk is refused by the \
+counts refresh, once the writes are made. Linux only.\
 """
 reason = """
 v1 drops a managed entry's index row but still walks it, and writes its \
@@ -113,6 +115,8 @@ tests = [
     "wiki-core::it walk::not_utf8::a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does",
     "wiki-core::it name::not_utf8::a_name_a_link_leads_to_that_is_not_utf8",
     "wiki-cli::it read::a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss",
+    "wiki-cli::it update::a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it",
+    "wiki-cli::it new::a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write",
 ]
 
 [D5]

@@ -1349,7 +1349,10 @@ full-text table, so a binary whose C code does not work leaves none.
   `os.path.normpath` of `pathlib`'s join), makes the target's refusals, renders
   the index under the clock's first read, and makes the sweep's refusals against
   the parent's scope with a plan it throws away, the plan's notices with it and
-  the walk's and the fence's kept. `new::write_index` makes the folder without
+  the walk's and the fence's kept. For a parent below the root it also walks the
+  whole wiki for a name that is not UTF-8 (`Listing::refuse_not_utf8`, D4), as
+  `update` does before a write of one folder, since the counts refresh walks the
+  whole wiki only after the writes. `new::write_index` makes the folder without
   its parents (`filesystem::make_folder`) and writes the index.
   `update::write_warned` then sweeps the scope on a fresh listing that keeps the
   fence: it reads the clock again and says no settings warning. A cause that

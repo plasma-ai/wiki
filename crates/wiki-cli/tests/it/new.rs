@@ -1,8 +1,9 @@
 //! Tests for `new` that v1's tests do not hold: the order of the checks of
 //! its arguments; the form of the notices of its sweep before the index it
-//! made or its refusal, and the line that closes them; and a run that SIGINT
-//! or SIGTERM stops once the index is written. Every test of v1's also runs
-//! against the binary through the parity harness.
+//! made or its refusal, and the line that closes them; a run that SIGINT or
+//! SIGTERM stops once the index is written; and a name that is not UTF-8
+//! outside the parent, refused before the write. Every test of v1's also
+//! runs against the binary through the parity harness.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -216,6 +217,43 @@ fn a_signal_in_the_sweep_leaves_the_index_written() -> TestResult {
             .collect();
         assert!(temporary.is_empty(), "{name}: {temporary:?}");
     }
+    Ok(())
+}
+
+/// Checks that a folder below another refuses a name that is not UTF-8
+/// outside its parent, with exit 2 and a message that names it, before the
+/// index is written, though the walk of the parent does not reach the name
+/// (D4).
+#[cfg(target_os = "linux")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads those the run leaves"
+)]
+fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    fs::create_dir(root.join("other"))?;
+    fs::write(root.join(OsStr::from_bytes(b"other/\xff.md")), "Text.\n")?;
+    let parent = fs::read_to_string(root.join("notes/_index.md"))?;
+    let path = root.display().to_string();
+    let args = [
+        "new",
+        "notes/fresh",
+        "--desc",
+        "A fresh folder.",
+        "--content",
+        "Its content.",
+        "--path",
+        &path,
+    ];
+    assert_snapshot!(sandbox.run(&args)?, @r"
+    ------- stderr -------
+    Error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    [exit status: 2]
+    ");
+    assert!(!root.join("notes/fresh").exists());
+    assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, parent);
     Ok(())
 }
 
