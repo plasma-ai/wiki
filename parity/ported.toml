@@ -8,4 +8,4 @@ commands = ["--version", "lint", "map", "match", "read", "update --check"]
 # the crates whose port is complete, as Rust paths name them: under
 # `probe --every` a function or a pattern of the format map, or a routed test,
 # that waits on one of them is a finding, and those of the others wait
-crates = ["wiki_yaml", "wiki_pytext", "wiki_format"]
+crates = ["wiki_yaml", "wiki_pytext", "wiki_format", "wiki_cli"]
