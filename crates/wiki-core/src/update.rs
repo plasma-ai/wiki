@@ -13,12 +13,12 @@
 //! file edited since its stamp stamped again; then the plan's notices are
 //! said. A check lists the files that would change. A write writes them
 //! ([`apply::apply`]) and then refreshes the word counts of the whole wiki
-//! ([`counts::load_counts`]): from the run's own walk where the scope is the
-//! whole wiki, and else from a walk of the tree as it then stands. The
-//! refresh says where it made the cache folder again.
+//! ([`refresh`]): from the run's own walk where the scope is the whole
+//! wiki, and else from a walk of the tree as it then stands. The refresh
+//! says where it made the cache folder again.
 //!
-//! A file would change where the plan's text of it is not the text it
-//! read, or where its bytes hold a carriage return. v1 reads each file again to
+//! A file would change where the plan's text of it is not the text it read,
+//! or where its bytes hold a carriage return. v1 reads each file again to
 //! tell; the engine reads none again and reports what the plan's one read
 //! found, so what it says of a file another process changes after the plan
 //! is an outcome under a concurrent edit (D8).
@@ -48,6 +48,7 @@ use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::counts;
+use crate::counts::Counts;
 use crate::counts::CountsError;
 use crate::edited;
 use crate::edited::EditedError;
@@ -269,6 +270,46 @@ pub fn check(
     Run { result, notices }
 }
 
+/// Refreshes the word counts of the whole wiki `listing` lists once a
+/// write's files are written, as v1's `update` does, and returns them:
+/// from `walked`, the run's own walk, where the run's scope is the whole
+/// wiki, and else from a walk of the tree as it then stands, since only a
+/// walk of the whole wiki has listed every file. Each step is
+/// [`counts::load_counts`]'s.
+///
+/// It says where it made the cache folder again, unless the root is no
+/// plain folder by then: a refresh through a root replaced since the walk
+/// makes nothing.
+///
+/// # Errors
+///
+/// Returns the failure of [`counts::load_counts`]. The notices of its walk
+/// stay in the [`Run`].
+pub fn refresh(
+    listing: &mut Listing<'_>,
+    walked: Option<&Tree>,
+    context: Context<'_>,
+) -> Run<Counts, CountsError> {
+    let root = listing.root().to_path_buf();
+    let recreated = fs::metadata(root.join(counts::CACHE)).is_err();
+    let Run {
+        result,
+        mut notices,
+    } = match walked {
+        Some(tree) => counts::load_counts(listing, Some(tree), context),
+        None => counts::load_counts(&mut listing.relisted(), None, context),
+    };
+    // A refresh that found the root replaced since the walk made nothing,
+    // so the notice waits on a root that still stands.
+    let standing = fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir());
+    if result.is_ok() && recreated && standing {
+        notices.push(Notice::CacheRestore {
+            path: counts::CACHE.to_owned(),
+        });
+    }
+    Run { result, notices }
+}
+
 /// Writes the scope as [`write()`] does, and pushes each notice onto
 /// `notices` as it is emitted.
 fn written(
@@ -296,25 +337,12 @@ fn written(
     notices.extend(applied);
     let written = result?;
     drop(plan);
-    // Refresh the counts of the whole wiki, which only a walk of the whole
-    // wiki has listed, and say where the cache folder is made again.
-    let recreated = fs::metadata(root.join(counts::CACHE)).is_err();
     let Run {
         result,
         notices: counted,
-    } = match &walked {
-        Some(tree) => counts::load_counts(listing, Some(tree), context),
-        None => counts::load_counts(&mut listing.relisted(), None, context),
-    };
+    } = refresh(listing, walked.as_ref(), context);
     notices.extend(counted);
     result?;
-    // A refresh that found the root replaced since the walk made nothing,
-    // so the notice waits on a root that still stands.
-    if recreated && fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir()) {
-        notices.push(Notice::CacheRestore {
-            path: counts::CACHE.to_owned(),
-        });
-    }
     Ok(written)
 }
 
@@ -474,4 +502,54 @@ fn walk(
     }
     name::refuse_enclosed_wiki(root, &tree)?;
     Ok(tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::git::Git;
+    use crate::walk::PatternSource;
+
+    /// Checks that a write of the whole wiki hands the refresh of the
+    /// counts the walk it planned from, and that a write of one folder and
+    /// a check hand none, so a write of one folder walks the whole wiki
+    /// again.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test resolves a temporary directory it has just made, and writes the settings file of its wiki"
+    )]
+    fn only_a_write_of_the_whole_wiki_keeps_its_walk() -> anyhow::Result<()> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("wiki");
+        fs::create_dir_all(root.join(".wiki"))?;
+        fs::create_dir_all(root.join("notes"))?;
+        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+        let settings = Settings::new(root.clone(), Vec::new());
+        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+        let listing = || Listing::new(root.clone(), PatternSource::Settings(&settings), &git);
+        let walked = |name: &str, mode: Mode| -> anyhow::Result<Option<Tree>> {
+            let mut notices = Vec::new();
+            let Planned { walked, .. } = planned(
+                &mut listing(),
+                &settings,
+                name,
+                None,
+                mode,
+                Context::new(&RUNNING),
+                &mut notices,
+            )?;
+            Ok(walked)
+        };
+        let tree = listing()
+            .walk(&RelativePath::root(), Context::new(&RUNNING))
+            .result?;
+        assert_eq!(walked("", Mode::Write)?, Some(tree));
+        assert_eq!(walked("notes", Mode::Write)?, None);
+        assert_eq!(walked("", Mode::Check)?, None);
+        Ok(())
+    }
 }

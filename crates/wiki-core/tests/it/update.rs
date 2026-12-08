@@ -10,6 +10,7 @@
 //! wrongly or not at all; and the order in which the run's failures,
 //! notices and writes come.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::fs::FileTimes;
@@ -314,6 +315,23 @@ fn changed(plan: &Plan) -> Vec<&str> {
 /// Returns the lines of `notices`.
 fn lines(notices: &[Notice]) -> Vec<String> {
     notices.iter().map(Notice::description).collect()
+}
+
+/// Reads every file below `root`, by its path below `root`.
+fn files_below(root: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.strip_prefix(root)?.to_path_buf(), fs::read(&path)?);
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Edits the content of the page at `path` and dates its last write
@@ -905,7 +923,8 @@ fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
 /// the counts are refreshed from the run's own walk, drops out of the cache
 /// as a deleted folder would, and that the next run counts it again: the
 /// stages of a write run in turn, and the folder is stripped of its
-/// permissions between the writer and the refresh.
+/// permissions between the writer and the refresh, which makes no cache
+/// folder again.
 #[test_case(&[("core", &["design"]), ("core/sub", &["deep"]), ("other", &["alpha"])] ; "leaf")]
 #[test_case(&[("core", &["design"]), ("core/sub", &["deep"]), ("core/sub/leaf", &["tip"])] ; "nested")]
 fn update_counts_skip_folder_unreadable_before_refresh(folders: &[(&str, &[&str])]) -> TestResult {
@@ -922,20 +941,84 @@ fn update_counts_skip_folder_unreadable_before_refresh(folders: &[(&str, &[&str]
     assert!(written.is_empty());
     let sub = sandbox.path("core/sub");
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o000))?;
-    let refreshed = counts::load_counts(
+    let Run { result, notices } = update::refresh(
         &mut sandbox.listing(&settings),
         Some(&tree),
         support::running(),
-    )
-    .result;
+    );
     let cache = sandbox.cache();
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o700))?;
-    assert_eq!(refreshed?, counted);
+    assert_eq!(result?, counted);
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
     let cache = cache?;
     assert!(!cache.contains("core/sub/"), "{cache}");
 
     assert!(sandbox.write("").result?.is_empty());
     assert_eq!(sandbox.cache()?, converged);
+    Ok(())
+}
+
+/// Checks that a root replaced by a file or a link to another wiki after
+/// the walk, before the plan, is never planned, written or counted through:
+/// the stages of a write run in turn, and none writes a file or says a
+/// thing. The other wiki's files stay as they were: a cache it lacks is not
+/// made through the link, and one it holds is not emptied. A later write
+/// through the link writes nothing either.
+#[test_case("file", false ; "file")]
+#[test_case("symlink", false ; "symlink_bare")]
+#[test_case("symlink", true ; "symlink_cached")]
+fn update_survives_root_replaced_after_walk(replacement: &str, linked_cache: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let other = Sandbox::new(&[("notes", &["alpha"])])?;
+    if linked_cache {
+        assert!(other.write("").result?.is_empty());
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a bare page into the other wiki"
+    )]
+    fs::write(other.path("notes/alpha.md"), "# alpha\n\nraw\n")?;
+    let before = files_below(&other.root)?;
+    assert_eq!(
+        before.contains_key(Path::new(counts::CACHE).join(counts::COUNTS).as_path()),
+        linked_cache
+    );
+    let tree = sandbox.walk()?;
+    fs::remove_dir_all(&sandbox.root)?;
+    if replacement == "file" {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test writes the file that takes the root's place"
+        )]
+        fs::write(&sandbox.root, "raw\n")?;
+    } else {
+        unix::fs::symlink(&other.root, &sandbox.root)?;
+    }
+    let plan = sandbox.plan(tree.clone())?;
+    assert!(changed(&plan).is_empty());
+    assert!(plan.notices().is_empty(), "{:?}", lines(plan.notices()));
+    let written = apply::apply(&sandbox.root, &plan, support::running()).result?;
+    assert!(written.is_empty());
+    let settings = sandbox.settings();
+    let Run { result, notices } = update::refresh(
+        &mut sandbox.listing(&settings),
+        Some(&tree),
+        support::running(),
+    );
+    assert!(result?.is_empty());
+    assert!(notices.is_empty(), "{:?}", lines(&notices));
+    assert_eq!(files_below(&other.root)?, before);
+
+    // A file in the root's place stays; a link is written through no more
+    // by a later write.
+    if replacement == "file" {
+        assert_eq!(fs::read(&sandbox.root)?, b"raw\n");
+    } else {
+        let Run { result, notices } = sandbox.write("");
+        assert!(result?.is_empty());
+        assert!(notices.is_empty(), "{:?}", lines(&notices));
+        assert_eq!(files_below(&other.root)?, before);
+    }
     Ok(())
 }
 
