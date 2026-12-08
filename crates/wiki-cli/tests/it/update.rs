@@ -198,39 +198,46 @@ fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
 /// Checks that a stream closed by the time the files are written ends the
 /// run with exit 0 once the files are written: a closed stdout after the
 /// notices, and a closed stderr before the count, which then never prints.
+/// Under `--full` too the files are written before the closed stderr is met,
+/// where v1 meets it at the first notice it streams and writes none (D21).
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test reads the files the run wrote"
 )]
 fn a_stream_closed_after_the_writes_ends_the_run_silently() -> TestResult {
-    for stream in ["stdout", "stderr"] {
+    let condensed = "Adopted 2 bare pages (frontmatter added)\nPruned 1 broken link\nAdded 2 new links\nRecreated .wiki/cache/ (derived counts cache)\n";
+    for (closed, full, shown) in [
+        ("stdout", false, condensed),
+        ("stderr", false, ""),
+        ("stderr", true, ""),
+    ] {
         let sandbox = Sandbox::new()?;
         let root = wiki(&sandbox)?;
         let (reader, writer) = io::pipe()?;
         drop(reader);
-        let mut command = sandbox.command(&["update", "--path", &root.display().to_string()]);
-        if stream == "stdout" {
+        let path = root.display().to_string();
+        let mut args = vec!["update", "--path", &path];
+        if full {
+            args.push("--full");
+        }
+        let mut command = sandbox.command(&args);
+        if closed == "stdout" {
             command.stdout(writer).stderr(Stdio::piped());
         } else {
             command.stderr(writer).stdout(Stdio::piped());
         }
         let output = command.output()?;
-        assert_eq!(output.status.code(), Some(0), "{stream}");
-        let shown = String::from_utf8(if stream == "stdout" {
+        assert_eq!(output.status.code(), Some(0), "{closed} {full}");
+        let open = if closed == "stdout" {
             output.stderr
         } else {
             output.stdout
-        })?;
-        let expected = if stream == "stdout" {
-            "Adopted 2 bare pages (frontmatter added)\nPruned 1 broken link\nAdded 2 new links\nRecreated .wiki/cache/ (derived counts cache)\n"
-        } else {
-            ""
         };
-        assert_eq!(shown, expected, "{stream}");
+        assert_eq!(String::from_utf8(open)?, shown, "{closed} {full}");
         assert!(
             fs::read_to_string(root.join("notes/beta.md"))?.starts_with("---\n"),
-            "{stream}"
+            "{closed} {full}"
         );
     }
     Ok(())

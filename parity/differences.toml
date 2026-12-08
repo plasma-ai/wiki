@@ -390,3 +390,26 @@ status = "approved"
 question = [22, 46]
 check = "classifier"
 tests = []
+
+[D21]
+scope = """
+`update --full` with stderr closed. v1 streams each notice as it is \
+emitted, meets the closed stream at the first, before the writes, and ends \
+there: a settings file it restored stays, and no file of the plan is \
+written. The engine prints a run's notices once the run ends, so it writes \
+every file of the plan first and then meets the closed stream. Neither \
+prints a line. Without `--full` both write first, since v1 holds the \
+condensed notices until the command ends.\
+"""
+reason = """
+The engine's runs return their notices with their outcome, and printing \
+each as it is emitted would carry the command's stream into every step of \
+the engine. A reader that closed stderr asked for no notice, and the writes \
+are what the command was asked to make.\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-cli::it update::a_stream_closed_after_the_writes_ends_the_run_silently",
+]
