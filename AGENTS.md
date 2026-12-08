@@ -32,8 +32,9 @@ the git merge driver) are plain folders: the binary embeds the skill and the
 Obsidian files, and the plugin manifests point at the skill. The engine is a
 port of v1, the Python tool at the commit `parity/oracle.toml` names. v1's
 commands arrive one at a time, and `parity/ported.toml` lists the ones the
-binary has, with the crates whose port is complete; beside them the binary holds
-`install` and the hidden `_probe`.
+binary has, with the crates whose rows of the format map and routed tests the
+engine answers for in full; beside them the binary holds `install` and the
+hidden `_probe`.
 
 The workspace has five crates, each the home of one piece of the port.
 Dependencies point one way, up the list below: the first two crates know nothing
