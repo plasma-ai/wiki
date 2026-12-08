@@ -1029,18 +1029,18 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`, and three functions besides.** The template's lint
+- **One crate holds `unsafe`, and four functions besides.** The template's lint
   table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
   manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
   interface is C's. The library of `wiki-core` declares `#![deny(unsafe_code)]`
-  for two functions and that of `wiki-cli` for one, and every other crate root
+  for three functions and that of `wiki-cli` for one, and every other crate root
   declares `#![forbid(unsafe_code)]` (the library and test binary of
   `wiki-format` and `wiki-pytext`, the test binaries and build script of
   `wiki-core`, the binary, the test binary and the build script of `wiki-cli`,
   the test binary of `wiki-yaml` and both fuzz targets), so none of them can
   take an exception. In `wiki-yaml`, `src/reader.rs` holds every unsafe item,
   each under `#[expect(unsafe_code, reason = "...")]`, and each `unsafe` block
-  holds one operation under a `// SAFETY:` comment; the three functions take the
+  holds one operation under a `// SAFETY:` comment; the four functions take the
   same form. `wiki-cli`'s `interrupt::ignored` reads the action a signal holds
   through `libc`'s `sigaction`, since no crate of the lock file reads it safely,
   so a signal the process inherited as ignored stays ignored, as v1 leaves it.
@@ -1057,7 +1057,11 @@ full-text table, so a binary whose C code does not work leaves none.
   name no file. Miri runs no child process, so the `miri` job leaves `wiki-core`
   out; the git tests run the search over each kind of entry, and a unit test
   runs `Exec::search` in the test's own process over candidates none of which
-  starts, so coverage sees its lines.
+  starts, so coverage sees its lines. `wiki-core`'s `filesystem::close` closes
+  the temporary file of a write through `libc`'s `close`, since std's drop of a
+  file passes over the failure a close reports, which a network file system may
+  report in place of a failed write, and v1 fails such a write before its
+  rename.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does
@@ -1333,23 +1337,28 @@ full-text table, so a binary whose C code does not work leaves none.
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
   by, the target's mode kept or a new file's taken, then a rename. The temporary
-  file is written under mode 0600, less the umask, as Python's `mkstemp` makes
-  it, and takes its last mode once it holds the bytes, so no other user reads a
-  file's new text before the file has the mode it keeps. It is a guard that
-  removes itself on every path that leaves before the rename, an interrupt among
-  them. Nothing is synced, as v1 syncs nothing, and a target that is a link
-  becomes a plain file with the mode of the file the link led to, as v1's
-  `os.replace` leaves it. A failure reads as Python's `OSError` of the step that
-  failed (`WriteAtomicError`): with the temporary file where it cannot be made
-  or given its mode, with the target where that cannot be asked for its mode,
-  with no file where the bytes cannot be written, and with both where the rename
-  fails. The function opens the temporary file itself (`Builder::make_in`),
-  since `tempfile`'s own open wraps the error and loses its number. The random
-  part of the name is `tempfile`'s, of Python's length and not its alphabet.
-  `clippy.toml` disallows `std::fs::write`; a seed or test function that writes
-  a file of its own tree carries an `#[expect]`. `test_case` keeps no attribute
-  but `allow` on the body of the function it expands, so there each write
-  carries the `#[expect]`.
+  file of a target that is there is made under mode 0600, less the umask, as
+  Python's `mkstemp` makes it, and takes its last mode once it holds the bytes
+  and is closed, so no other user reads a file's new text before the file has
+  the mode it keeps; that of a new file is made under a new file's mode, the
+  mode it keeps. A target that goes between the look that chose the mode and the
+  write takes a new file's mode, read from a file made to be asked and then
+  removed. The close is checked before the rename, as v1 closes the file before
+  it, so a failure reported only at the close leaves the target as it was. It is
+  a guard that removes itself on every path that leaves before the rename, an
+  interrupt among them. Nothing is synced, as v1 syncs nothing, and a target
+  that is a link becomes a plain file with the mode of the file the link led to,
+  as v1's `os.replace` leaves it. A failure reads as Python's `OSError` of the
+  step that failed (`WriteAtomicError`): with the temporary file where it cannot
+  be made or given its mode, with the target where that cannot be asked for its
+  mode, with no file where the bytes cannot be written or the file closed, and
+  with both where the rename fails. The function opens the temporary file itself
+  (`Builder::make_in`), since `tempfile`'s own open wraps the error and loses
+  its number. The random part of the name is `tempfile`'s, of Python's length
+  and not its alphabet. `clippy.toml` disallows `std::fs::write`; a seed or test
+  function that writes a file of its own tree carries an `#[expect]`.
+  `test_case` keeps no attribute but `allow` on the body of the function it
+  expands, so there each write carries the `#[expect]`.
 - **The writer reads again only the files it writes, and writes them one at a
   time.** `wiki_core::apply::apply` is v1's `_apply_plan` over
   `Plan::changes()`, in v1's order, and `apply::write_file` is one turn of it. A
