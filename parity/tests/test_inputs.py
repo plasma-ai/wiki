@@ -1767,7 +1767,8 @@ def test_repair_meets_each_form_of_a_written_block() -> None:
 
 
 def _applied(
-    generator: random.Random, given: dict[str, str]
+    generator: random.Random,
+    given: dict[str, str],
 ) -> tuple[list[inputs.Asked], dict[str, Any]]:
     """Return what one draw of a write of one file asks v1, and the case it draws, with v1's plan of a page standing as the page with a line put below it."""
     known = {'baseline': (), 'planned': (), 'disk': (), 'now': ()}
@@ -1828,11 +1829,12 @@ def test_a_write_of_one_file_meets_each_state_of_the_file() -> None:
             forms['as planned with carriage returns'] += 1
         else:
             forms['another'] += 1
-    assert set(forms) == {
+    met = {
         'planned by v1', 'no file read', 'a file read', 'no file', 'as read',
         'as planned', 'as read with carriage returns',
         'as planned with carriage returns', 'another',
     }  # fmt: skip
+    assert set(forms) == met
 
 
 def test_swallowed_quote_opens_where_a_value_starts() -> None:
