@@ -2031,8 +2031,10 @@ caller's streams, signals and exit code are the side's own.
 
 `parity/ported.toml` lists the ported commands: the calls a second engine takes.
 Each porting change adds its commands to the list. The file also lists the
-crates whose port is complete, which the function differential reads (Function
-Differential, Listing).
+crates the engine answers for in full: every function and pattern of the format
+map on a path of the crate, and every test routed to the probe on it. The
+function differential reads them (Function Differential, Listing). A listed
+crate's commands may still be ported in part, as the command list says.
 
 ```toml
 commands = ["read", "--version", "update --check"]
@@ -4210,9 +4212,10 @@ turns on something its arguments do not hold shows as a difference.
   not answer for is a finding (`routed`). The run prints how many wait and on
   which crates. Under `--every` a name that waits on a crate
   `parity/ported.toml` lists is an `unported` finding: a crate is listed once
-  its port is complete, so a name of it that waits is one the port left out,
-  while the names of a crate still being ported wait. A list of every member of
-  the workspace holds the engine to the whole map, as a release asks.
+  the engine answers for every name of the format map on its paths and every
+  test routed to the probe on it, so a name of it that waits is one the port
+  left out, while the names of a crate not yet listed wait. A list of every
+  member of the workspace holds the engine to the whole map, as a release asks.
 
 - **Suite cases.** The run records v1's format tests (Replay, Format Calls) and
   binds every call of a function the second side answers for by v1's own
