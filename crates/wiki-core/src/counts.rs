@@ -10,9 +10,12 @@
 //!
 //! A refresh is three stages, each a function a test can run by itself:
 //! [`survey`] walks the wiki and asks each Markdown file for its mtime and
-//! size, [`count`] reads the files whose entry is stale, and [`store`]
-//! writes the cache where an entry changed. [`load_counts`] runs them in
-//! that order.
+//! size, or [`survey_walk`] asks the files of a walk already made, [`count`]
+//! reads the files whose entry is stale, and [`store`] writes the cache
+//! where an entry changed. [`load_counts`] runs them in that order. Every
+//! file is asked for its mtime and size before any is read, so a file that
+//! changes between the two is cached with its old mtime and counted again
+//! by the next run, never cached with a new mtime and an old count.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -46,6 +49,7 @@ use crate::timing::Stage;
 use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Listing;
+use crate::walk::Tree;
 use crate::walk::WalkError;
 
 /// The folder of a wiki's caches, below its root, v1's `WIKI_CACHE`.
@@ -140,8 +144,11 @@ impl Counted {
 /// is fresh, and from the file where it is stale, with the cache written
 /// again where an entry changed.
 ///
-/// A root that is a link has nothing of its own to count, and the cache is
-/// left as it was: the folder it leads to is another tree's.
+/// The files are those of `walked`, a walk of the whole wiki that a run has
+/// made already, each folder judged again ([`survey_walk`]); else those a
+/// walk of `listing` from the root finds ([`survey`]). A root that is a
+/// link has nothing of its own to count, and the cache is left as it was:
+/// the folder it leads to is another tree's.
 ///
 /// # Errors
 ///
@@ -149,7 +156,11 @@ impl Counted {
 /// [`CountsError::Interrupted`] where `context` asks the run to stop. A
 /// failed write of the cache is no error. The notices of the walk stay in
 /// the [`Run`].
-pub fn load_counts(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Counts, CountsError> {
+pub fn load_counts(
+    listing: &mut Listing<'_>,
+    walked: Option<&Tree>,
+    context: Context<'_>,
+) -> Run<Counts, CountsError> {
     let mut notices = Vec::new();
     let result = (|| {
         let root = listing.root().to_path_buf();
@@ -157,12 +168,21 @@ pub fn load_counts(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Count
             return Ok(Counts::new());
         }
         let cache = read_cache(&root)?;
-        let Run {
-            result,
-            notices: walked,
-        } = context.time(|| Stage::Walk, || survey(listing, context));
-        notices.extend(walked);
-        let counted = context.time(|| Stage::Read, || count(&root, result?, &cache, context))?;
+        let surveyed = context.time(
+            || Stage::Walk,
+            || match walked {
+                Some(tree) => survey_walk(&root, tree, context),
+                None => {
+                    let Run {
+                        result,
+                        notices: walked,
+                    } = survey(listing, context);
+                    notices.extend(walked);
+                    result
+                }
+            },
+        )?;
+        let counted = context.time(|| Stage::Read, || count(&root, surveyed, &cache, context))?;
         context.time(|| Stage::Output, || store(&root, &cache, &counted, context))?;
         Ok(counted.counts)
     })();
@@ -202,15 +222,11 @@ pub fn read_cache(root: &Path) -> Result<Cache, CountsError> {
 }
 
 /// Walks the wiki `listing` lists from its root, as v1's `_load_counts`
-/// walks it, and asks each Markdown file it reaches for its mtime and size:
-/// each folder's index, read through a link as a plan reads it, and then
-/// its pages, less a page that has become a link since the walk.
+/// walks it, and asks each Markdown file it reaches for its mtime and size,
+/// as [`survey_walk`] asks those of a walk.
 ///
-/// A folder that is gone, or has become a link or a file since its listing,
-/// is passed by with every folder below it, and so is a file that is gone
-/// or is no file. A folder the walk cannot list ends the walk there, and
-/// the survey holds the failure, which v1 meets once it has counted the
-/// files before it.
+/// A folder the walk cannot list ends the walk there, and the survey holds
+/// the failure, which v1 meets once it has counted the files before it.
 ///
 /// # Errors
 ///
@@ -219,9 +235,8 @@ pub fn read_cache(root: &Path) -> Result<Cache, CountsError> {
 pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, CountsError> {
     let mut notices = Vec::new();
     let root = listing.root().to_path_buf();
-    let mut candidates = Vec::new();
+    let mut candidates = Candidates::default();
     let mut stopped = None;
-    let mut dropped: HashSet<String> = HashSet::new();
     let mut stack = vec![RelativePath::root()];
     while let Some(folder) = stack.pop() {
         let Run {
@@ -246,41 +261,34 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
             continue;
         };
         stack.extend(found.folders.iter().rev().cloned());
-        // A folder swapped for a link or a file since its listing is
-        // dropped, with what the walk found below it.
-        let above = walk::parent(folder.as_str().as_bytes());
-        let above = str::from_utf8(above).expect("the folder of a walked path should be text");
-        let plain = fs::symlink_metadata(root.join(folder.as_str()))
-            .is_ok_and(|metadata| metadata.is_dir());
-        if (!folder.is_root() && dropped.contains(above)) || !plain {
-            dropped.insert(folder.as_str().to_owned());
-            continue;
-        }
-        let index = if folder.is_root() {
-            INDEX.to_owned()
-        } else {
-            format!("{folder}/{INDEX}")
-        };
-        candidates.push((RelativePath::walked(index), true));
-        candidates.extend(
-            found
-                .files
-                .into_iter()
-                .filter(|file| PurePath::new(file.as_str()).suffix() == ".md")
-                .map(|file| (file, false)),
-        );
+        candidates.push(&root, &found.path, found.files);
     }
-    let asked = parallel::map(&candidates, context, |(path, index)| {
-        Ok::<_, Interrupted>(surveyed(&root, path, *index))
-    });
-    let result = match asked {
-        Ok(files) => Ok(Survey {
-            files: files.into_iter().flatten().collect(),
-            stopped,
-        }),
-        Err(interrupted) => Err(interrupted.into()),
-    };
+    let result = candidates.ask(&root, stopped, context);
     Run { result, notices }
+}
+
+/// Asks each Markdown file of `tree`, a walk of the whole wiki at `root`,
+/// for its mtime and size, as v1's `_load_counts` asks those of the walk a
+/// writing `update` hands it: each folder's index, read through a link as
+/// a plan reads it, and then its pages, less a page that has become a link
+/// since the walk.
+///
+/// Each folder is judged again: one that is gone, or has become a link or a
+/// file since the walk, is passed by with every folder below it, and so is
+/// a file that is gone or is no file. A folder that can no longer be
+/// searched holds no file the survey can ask.
+///
+/// # Errors
+///
+/// Returns [`CountsError::Interrupted`] where `context` asks the run to
+/// stop.
+pub fn survey_walk(root: &Path, tree: &Tree, context: Context<'_>) -> Result<Survey, CountsError> {
+    let mut candidates = Candidates::default();
+    for folder in &tree.folders {
+        context.check_interrupt()?;
+        candidates.push(root, &folder.path, folder.files.iter().cloned());
+    }
+    candidates.ask(root, None, context)
 }
 
 /// Returns the count of each file of `survey` in the wiki at `root`, as v1
@@ -444,6 +452,68 @@ impl Cache {
             _ => None,
         };
         words.filter(|&words| same_mtime && same_size && (words <= file.size))
+    }
+}
+
+/// The files a survey asks, in the walk's order, and the folders it has
+/// dropped so far.
+#[derive(Default)]
+struct Candidates {
+    /// Each file, and whether it is a folder's index.
+    files: Vec<(RelativePath, bool)>,
+    /// The folders dropped, with every folder below them.
+    dropped: HashSet<String>,
+}
+
+impl Candidates {
+    /// Adds the index of `folder`, a walked folder of the wiki at `root`,
+    /// and those of its `files` whose suffix is `.md`, where the folder
+    /// still stands: a folder swapped for a link or a file since its
+    /// listing is dropped, with what the walk found below it.
+    fn push(
+        &mut self,
+        root: &Path,
+        folder: &RelativePath,
+        files: impl IntoIterator<Item = RelativePath>,
+    ) {
+        let above = walk::parent(folder.as_str().as_bytes());
+        let above = str::from_utf8(above).expect("the folder of a walked path should be text");
+        let plain = fs::symlink_metadata(root.join(folder.as_str()))
+            .is_ok_and(|metadata| metadata.is_dir());
+        if (!folder.is_root() && self.dropped.contains(above)) || !plain {
+            self.dropped.insert(folder.as_str().to_owned());
+            return;
+        }
+        let index = if folder.is_root() {
+            INDEX.to_owned()
+        } else {
+            format!("{folder}/{INDEX}")
+        };
+        self.files.push((RelativePath::walked(index), true));
+        self.files.extend(
+            files
+                .into_iter()
+                .filter(|file| PurePath::new(file.as_str()).suffix() == ".md")
+                .map(|file| (file, false)),
+        );
+    }
+
+    /// Asks each file below `root` for its mtime and size, and returns the
+    /// survey of those that are files, which holds `stopped`, the failure
+    /// that ended the walk, if one did.
+    fn ask(
+        self,
+        root: &Path,
+        stopped: Option<WalkError>,
+        context: Context<'_>,
+    ) -> Result<Survey, CountsError> {
+        let asked = parallel::map(&self.files, context, |(path, index)| {
+            Ok::<_, Interrupted>(surveyed(root, path, *index))
+        })?;
+        Ok(Survey {
+            files: asked.into_iter().flatten().collect(),
+            stopped,
+        })
     }
 }
 
