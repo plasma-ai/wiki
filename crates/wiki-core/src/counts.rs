@@ -275,8 +275,8 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
 ///
 /// Each folder is judged again: one that is gone, or has become a link or a
 /// file since the walk, is passed by with every folder below it, and so is
-/// a file that is gone or is no file. A folder that can no longer be
-/// searched holds no file the survey can ask.
+/// a file that is gone or is no file. A folder that cannot be searched by
+/// then holds no file the survey can ask.
 ///
 /// # Errors
 ///
