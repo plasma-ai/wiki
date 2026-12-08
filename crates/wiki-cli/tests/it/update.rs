@@ -18,6 +18,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use insta::assert_snapshot;
+use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
@@ -44,25 +45,26 @@ const NOTES: &str = "---\nname: notes\ndesc: The notes.\n---\n\n# notes\n\n[[_in
 /// Checks that the options are checked in v1's order before the wiki is
 /// found, in a write and in a check: an empty `--path`, then `--full` with
 /// `--count`.
-#[test]
-fn the_options_are_checked_in_v1s_order() -> TestResult {
+#[test_case(&[] ; "write")]
+#[test_case(&["--check"] ; "check")]
+fn the_options_are_checked_in_v1s_order(mode: &[&str]) -> TestResult {
     let sandbox = Sandbox::new()?;
-    for check in [&[][..], &["--check"]] {
-        let run = |args: &[&str]| {
-            let mut argv = vec!["update"];
-            argv.extend(check);
-            argv.extend(args);
-            sandbox.run(&argv)
-        };
-        assert_eq!(
-            run(&["--path", "", "--full", "--count"])?.to_string(),
-            "------- stderr -------\nError: Invalid value: --path must not be empty.\n[exit status: 2]\n"
-        );
-        assert_eq!(
-            run(&["--count", "--full", "--path", "nowhere"])?.to_string(),
-            "------- stderr -------\nError: Invalid value: --full and --count are mutually exclusive.\n[exit status: 2]\n"
-        );
-    }
+    let run = |args: &[&str]| {
+        let mut argv = vec!["update"];
+        argv.extend(mode);
+        argv.extend(args);
+        sandbox.run(&argv)
+    };
+    assert_snapshot!(run(&["--path", "", "--full", "--count"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --path must not be empty.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["--count", "--full", "--path", "nowhere"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --full and --count are mutually exclusive.
+    [exit status: 2]
+    ");
     Ok(())
 }
 

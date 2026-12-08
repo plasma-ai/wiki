@@ -80,7 +80,7 @@ pub enum WriteAtomicError {
     Interrupted(#[from] Interrupted),
 }
 
-/// The failure of [`make_folders`], as Python's `OSError` of the `mkdir`
+/// The failure of `make_folders`, as Python's `OSError` of the `mkdir`
 /// that fails words it: with the folder it names, which may be one above
 /// the folder asked for.
 #[derive(Debug, thiserror::Error)]
@@ -166,7 +166,7 @@ pub fn write_atomic(
 /// Returns [`MakeFoldersError`] where a folder cannot be made and is no
 /// folder after the attempt, such as one in a folder this process cannot
 /// write or whose name a file holds.
-pub fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
+pub(crate) fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
     let made = match (fs::create_dir(folder), folder.parent()) {
         (Err(error), Some(parent)) if error.kind() == io::ErrorKind::NotFound => {
             make_folders(parent)?;

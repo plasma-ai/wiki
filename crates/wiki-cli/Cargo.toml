@@ -29,6 +29,7 @@ wiki-yaml.workspace = true
 anyhow.workspace = true
 insta.workspace = true
 tempfile.workspace = true
+test-case.workspace = true
 
 # The seeded files that wiki's own command line leaves out of the module trees,
 # kept unchanged so a change to the template still applies to them; the two
