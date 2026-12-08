@@ -1,5 +1,7 @@
 //! The one way the engine writes a file of a wiki: whole or not at all, as
-//! v1's `wiki.util.filesystem.write_atomic` writes one.
+//! v1's `wiki.util.filesystem.write_atomic` writes one; and the folders such
+//! a file needs, made as Python's `Path.mkdir` makes them with `parents` and
+//! `exist_ok` set.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -78,6 +80,18 @@ pub enum WriteAtomicError {
     Interrupted(#[from] Interrupted),
 }
 
+/// The failure of [`make_folders`], as Python's `OSError` of the `mkdir`
+/// that fails words it: with the folder it names, which may be one above
+/// the folder asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+pub struct MakeFoldersError {
+    /// The folder whose making failed.
+    pub path: PathBuf,
+    /// The error of the `mkdir`.
+    pub error: io::Error,
+}
+
 /// Writes `bytes` to the file `path` as v1's `write_atomic` does: to a
 /// temporary file in the same folder, which then takes the file's place, so
 /// a reader sees the old file or the new one and never a part of either.
@@ -136,6 +150,55 @@ pub fn write_atomic(
             error: failed.error,
         })?;
     Ok(())
+}
+
+/// Makes the folder `folder` and every folder above it that is missing, as
+/// Python's `Path.mkdir` with `parents` and `exist_ok` set makes them: a
+/// folder that is there, or that another process makes meanwhile, is no
+/// failure.
+///
+/// The folder is made first, and only where a folder above it is missing
+/// is that one made, and then the folder again, so the failure names the
+/// folder whose making failed, as Python names it.
+///
+/// # Errors
+///
+/// Returns [`MakeFoldersError`] where a folder cannot be made and is no
+/// folder after the attempt, such as one in a folder this process cannot
+/// write or whose name a file holds.
+pub fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
+    let failed = |error: io::Error| -> Result<(), MakeFoldersError> {
+        if fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) {
+            return Ok(());
+        }
+        Err(MakeFoldersError {
+            path: folder.to_path_buf(),
+            error,
+        })
+    };
+    match fs::create_dir(folder) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let Some(parent) = folder.parent().filter(|parent| *parent != folder) else {
+                return Err(MakeFoldersError {
+                    path: folder.to_path_buf(),
+                    error,
+                });
+            };
+            make_folders(parent)?;
+            // Python's second `mkdir` of the folder makes none above it, so
+            // a folder above it that is gone again fails it.
+            match fs::create_dir(folder) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Err(MakeFoldersError {
+                    path: folder.to_path_buf(),
+                    error,
+                }),
+                Err(error) => failed(error),
+            }
+        }
+        Err(error) => failed(error),
+    }
 }
 
 /// Makes the temporary file of a write to the file `path` in its folder

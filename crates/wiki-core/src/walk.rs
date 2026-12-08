@@ -281,6 +281,22 @@ impl<'a> Listing<'a> {
         self
     }
 
+    /// Returns a listing of the same wiki that has listed no folder yet, for
+    /// a pass that must find the tree as it stands by then, as v1 lists a
+    /// folder again for each pass. The fence and what it says of the wiki
+    /// are kept, since v1 asks git for them once a run.
+    pub(crate) fn relisted(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            patterns: self.patterns,
+            git: self.git,
+            folders: HashMap::new(),
+            fence: self.fence.clone(),
+            ignored: self.ignored,
+            fence_asked: false,
+        }
+    }
+
     /// Returns the wiki's root, resolved.
     pub fn root(&self) -> &Path {
         &self.root

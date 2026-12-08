@@ -1,15 +1,20 @@
-//! Tests for `update --check` that v1's tests do not hold: the flag the
-//! parser requires until the engine writes, the order of the checks, each
-//! form of the notices, the files that would change and the exit code, and
-//! a run that SIGINT or SIGTERM stops while `git status` is still running.
-//! Every test of v1's also runs against the binary through the parity
-//! harness.
+//! Tests for `update` that v1's tests do not hold: the order of the checks,
+//! each form of the notices, the files a write changes or a check would
+//! change and the exit code; a run that SIGINT or SIGTERM stops while `git
+//! status` is still running or while the files are written; a stream closed
+//! once the files are written; a write that fails after others; and names
+//! written as UTF-8 under any locale. Every test of v1's also runs against
+//! the binary through the parity harness.
 
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
+use std::time::Duration;
 use std::time::Instant;
 
 use insta::assert_snapshot;
@@ -19,43 +24,54 @@ use crate::support::TestResult;
 use crate::support::git;
 use crate::support::signal;
 
+/// The instant the runs that are compared are stamped at.
+const FROZEN: &str = "2026-03-04T05:06:07Z";
+
+/// The count of folders of the wiki whose writes a signal stops.
+const FOLDERS: usize = 20;
+
+/// The count of bare pages in each of its folders: enough that the writes
+/// outlast the wait for the first of them and the signal's arrival.
+const PAGES: usize = 60;
+
+/// The text of each of its pages.
+const BARE: &str = "Text.\n";
+
 /// The index of a folder with a row to a page that is gone and with none to
 /// the pages it holds.
 const NOTES: &str = "---\nname: notes\ndesc: The notes.\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/gone|gone]]: Gone.\n\n***\n";
 
-/// Checks that a command line without `--check` is a usage error, so plain
-/// `update` never runs as a check, and that the options are checked in
-/// v1's order before the wiki is found: an empty `--path`, then `--full`
-/// with `--count`.
+/// Checks that the options are checked in v1's order before the wiki is
+/// found, in a write and in a check: an empty `--path`, then `--full` with
+/// `--count`.
 #[test]
-fn check_is_required_and_the_options_are_checked_in_v1s_order() -> TestResult {
+fn the_options_are_checked_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let plain = sandbox.run(&["update", "--path", "nowhere"])?;
-    assert_eq!(plain.status.code(), Some(2));
-    assert_eq!(plain.stdout, "");
-    assert!(plain.stderr.contains("--check"), "{}", plain.stderr);
-    assert_snapshot!(sandbox.run(&["update", "--check", "--path", "", "--full", "--count"])?, @"
-    ------- stderr -------
-    Error: Invalid value: --path must not be empty.
-    [exit status: 2]
-    ");
-    assert_snapshot!(sandbox.run(&["update", "--check", "--count", "--full", "--path", "nowhere"])?, @"
-    ------- stderr -------
-    Error: Invalid value: --full and --count are mutually exclusive.
-    [exit status: 2]
-    ");
+    for check in [&[][..], &["--check"]] {
+        let run = |args: &[&str]| {
+            let mut argv = vec!["update"];
+            argv.extend(check);
+            argv.extend(args);
+            sandbox.run(&argv)
+        };
+        assert_eq!(
+            run(&["--path", "", "--full", "--count"])?.to_string(),
+            "------- stderr -------\nError: Invalid value: --path must not be empty.\n[exit status: 2]\n"
+        );
+        assert_eq!(
+            run(&["--count", "--full", "--path", "nowhere"])?.to_string(),
+            "------- stderr -------\nError: Invalid value: --full and --count are mutually exclusive.\n[exit status: 2]\n"
+        );
+    }
     Ok(())
 }
 
 /// Checks the files a check would change and its exit code 1, with the
 /// notices condensed by default and with `--count`, and each worded as
-/// pending under `--full`; then, once the files are as planned, that
-/// nothing would change and the check exits 0.
+/// pending under `--full`; then that a write writes them, with the notices
+/// worded as done, and that a check and a second write find nothing to
+/// change and exit 0.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_check_lists_what_would_change_with_its_notices_in_each_form() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -95,28 +111,240 @@ fn a_check_lists_what_would_change_with_its_notices_in_each_form() -> TestResult
     [exit status: 1]
     ");
 
-    // The texts v1's update writes.
-    for (file, text) in [
-        (
-            "_index.md",
-            "---\nname: w\ndesc: A wiki.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# w\n\n[[notes/_index|notes/]]: The notes.\n\n***\n",
-        ),
-        (
-            "notes/_index.md",
-            "---\nname: notes\ndesc: The notes.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/alpha|alpha]]: ...\n\n[[notes/beta|beta]]: ...\n\n***\n",
-        ),
-        (
-            "notes/alpha.md",
-            "---\nname: notes/alpha\ntitle: Alpha\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# Alpha\n\nText.\n",
-        ),
-        (
-            "notes/beta.md",
-            "---\nname: notes/beta\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# notes/beta\n\nText.\n",
-        ),
-    ] {
-        fs::write(root.join(file), text)?;
-    }
+    assert_snapshot!(sandbox.run(&["update", "--path", &path])?, @"
+    Updated 4 files.
+    ------- stderr -------
+    Adopted 2 bare pages (frontmatter added)
+    Pruned 1 broken link
+    Added 2 new links
+    Recreated .wiki/cache/ (derived counts cache)
+    ");
     assert_snapshot!(check(&[])?, @"Nothing to update.");
+    assert_snapshot!(sandbox.run(&["update", "--path", &path])?, @"Nothing to update.");
+    Ok(())
+}
+
+/// Checks that a write under `--full` prints each notice as its description
+/// words it, a change as done, with the count of the files it wrote.
+#[test]
+fn a_write_prints_each_notice_under_full() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    assert_snapshot!(sandbox.run(&["update", "--full", "--path", &path])?, @"
+    Updated 4 files.
+    ------- stderr -------
+    Adopted bare page: notes/alpha.md (frontmatter added; title: seeded from its H1)
+    Adopted bare page: notes/beta.md (frontmatter added)
+    Pruned link: [[notes/gone|gone]] from notes/_index.md
+    New link: [[notes/alpha|alpha]] in notes/_index.md
+    New link: [[notes/beta|beta]] in notes/_index.md
+    Recreated .wiki/cache/ (derived counts cache)
+    ");
+    Ok(())
+}
+
+/// Checks that a write that fails at one file keeps the files written
+/// before it, leaves no temporary file, and prints the run's notices before
+/// its error: the root's index cannot be written in a root that cannot be
+/// written, after the pages and the folder's index are.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the files the run wrote"
+)]
+fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    fs::remove_file(root.join(".wiki/settings.json"))?;
+    let index = fs::read_to_string(root.join("_index.md"))?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o555))?;
+    let output = sandbox.run(&["update", "--path", &path]);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
+    let output = output?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stdout, "");
+    let (notices, error) = output
+        .stderr
+        .split_once("Error: ")
+        .ok_or_else(|| anyhow::anyhow!("no error: {}", output.stderr))?;
+    assert!(
+        notices.ends_with(
+            "Restored missing .wiki/settings.json ({} -- all defaults)\nAdopted 2 bare pages (frontmatter added)\nPruned 1 broken link\nAdded 2 new links\n"
+        ),
+        "{notices}"
+    );
+    assert!(
+        error.starts_with("[Errno 13] Permission denied: '[ROOT]/work/w/._index.md."),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".wiki/settings.json"))?,
+        "{}\n"
+    );
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, index);
+    for page in ["notes/alpha.md", "notes/beta.md", "notes/_index.md"] {
+        assert!(
+            fs::read_to_string(root.join(page))?.contains("\nupdated: "),
+            "{page}"
+        );
+    }
+    assert_eq!(temporary_files(&root)?, Vec::<PathBuf>::new());
+    assert!(!root.join(".wiki/cache").exists());
+    Ok(())
+}
+
+/// Checks that a stream closed by the time the files are written ends the
+/// run with exit 0 once the files are written: a closed stdout after the
+/// notices, and a closed stderr before the count, which then never prints.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the files the run wrote"
+)]
+fn a_stream_closed_after_the_writes_ends_the_run_silently() -> TestResult {
+    for stream in ["stdout", "stderr"] {
+        let sandbox = Sandbox::new()?;
+        let root = wiki(&sandbox)?;
+        let (reader, writer) = io::pipe()?;
+        drop(reader);
+        let mut command = sandbox.command(&["update", "--path", &root.display().to_string()]);
+        if stream == "stdout" {
+            command.stdout(writer).stderr(Stdio::piped());
+        } else {
+            command.stderr(writer).stdout(Stdio::piped());
+        }
+        let output = command.output()?;
+        assert_eq!(output.status.code(), Some(0), "{stream}");
+        let shown = String::from_utf8(if stream == "stdout" {
+            output.stderr
+        } else {
+            output.stdout
+        })?;
+        let expected = if stream == "stdout" {
+            "Adopted 2 bare pages (frontmatter added)\nPruned 1 broken link\nAdded 2 new links\nRecreated .wiki/cache/ (derived counts cache)\n"
+        } else {
+            ""
+        };
+        assert_eq!(shown, expected, "{stream}");
+        assert!(
+            fs::read_to_string(root.join("notes/beta.md"))?.starts_with("---\n"),
+            "{stream}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a signal while the files are written stops the run between
+/// two files, every file whole, either as it was or as the run writes it,
+/// with no temporary file left: after SIGINT the run prints the notices it
+/// holds and `Interrupted.` and exits 130, and SIGTERM ends it by the signal
+/// with nothing but the clock's notice on stderr. Nothing reaches stdout.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test builds a tree, copies it and reads the files the run wrote"
+)]
+fn a_signal_while_the_files_are_written_leaves_each_file_whole() -> TestResult {
+    for (name, code, signal) in [
+        ("INT", Some(130), None),
+        ("TERM", None, Some(signal::SIGTERM)),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let root = many_pages(&sandbox, "w")?;
+        let whole = many_pages(&sandbox, "whole")?;
+        let finished = sandbox
+            .command(&["update", "--path", &whole.display().to_string()])
+            .env("WIKI_FREEZE_TIME", FROZEN)
+            .output()?;
+        assert!(finished.status.success(), "{name}");
+        let folders: Vec<PathBuf> = (0..FOLDERS)
+            .map(|folder| root.join(format!("f{folder:02}")))
+            .collect();
+        let listed =
+            |folder: &PathBuf| fs::metadata(folder).and_then(|metadata| metadata.modified());
+        let before = folders.iter().map(listed).collect::<Result<Vec<_>, _>>()?;
+        let mut command = sandbox.command(&["update", "--path", &root.display().to_string()]);
+        command
+            .env("WIKI_FREEZE_TIME", FROZEN)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let begun = Instant::now();
+        let child = command.spawn()?;
+        // A folder's listing changes once the first file of it is written.
+        while folders.iter().map(listed).collect::<Result<Vec<_>, _>>()? == before {
+            anyhow::ensure!(
+                begun.elapsed() < signal::DEADLINE,
+                "the writes should start"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        signal::send(&child, name)?;
+        let output = child.wait_with_output()?;
+        assert_eq!(output.status.code(), code, "{name}");
+        assert_eq!(output.status.signal(), signal, "{name}");
+        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
+        let stderr = String::from_utf8(output.stderr)?;
+        let ending = if code.is_some() {
+            "Interrupted.\n"
+        } else {
+            "the clock.\n"
+        };
+        assert!(stderr.ends_with(ending), "{name}: {stderr}");
+        let mut written = 0;
+        let mut kept = 0;
+        for folder in 0..FOLDERS {
+            for page in 0..PAGES {
+                let relative = format!("f{folder:02}/p{page:03}.md");
+                let text = fs::read_to_string(root.join(&relative))?;
+                if text == BARE {
+                    kept += 1;
+                } else {
+                    assert_eq!(text, fs::read_to_string(whole.join(&relative))?, "{name}");
+                    written += 1;
+                }
+            }
+        }
+        assert!(
+            written > 0 && kept > 0,
+            "{name}: {written} written, {kept} kept"
+        );
+        assert_eq!(temporary_files(&root)?, Vec::<PathBuf>::new(), "{name}");
+    }
+    Ok(())
+}
+
+/// Checks that under a locale whose encoding is not UTF-8 a write writes
+/// the names it derives as UTF-8, and prints them so, where v1 on Linux
+/// decodes the file's name in the locale's encoding (D19).
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads those the run wrote"
+)]
+fn a_write_writes_names_as_utf8_under_any_locale() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    fs::write(root.join("notes/caf\u{e9}.md"), "Text.\n")?;
+    let mut command = sandbox.command(&["update", "--full", "--path", &root.display().to_string()]);
+    command
+        .env("LC_ALL", "en_US.ISO8859-1")
+        .env("PYTHONIOENCODING", "latin-1");
+    let output = sandbox.observe(command)?;
+    assert!(
+        output
+            .stderr
+            .contains("Adopted bare page: notes/caf\u{e9}.md (frontmatter added)\n"),
+        "{}",
+        output.stderr
+    );
+    assert!(
+        fs::read_to_string(root.join("notes/caf\u{e9}.md"))?.contains("\nname: notes/caf\u{e9}\n")
+    );
+    assert!(
+        fs::read_to_string(root.join("notes/_index.md"))?.contains("[[notes/caf\u{e9}|caf\u{e9}]]")
+    );
     Ok(())
 }
 
@@ -253,4 +481,50 @@ fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     fs::write(root.join("notes/alpha.md"), "# Alpha\n\nText.\n")?;
     fs::write(root.join("notes/beta.md"), "Text.\n")?;
     Ok(root)
+}
+
+/// Makes a declared wiki at `name` in the sandbox's working folder, whose
+/// [`FOLDERS`] folders each hold [`PAGES`] bare pages and no index, and
+/// returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn many_pages(sandbox: &Sandbox, name: &str) -> TestResult<PathBuf> {
+    let root = sandbox.work().join(name);
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+    )?;
+    for folder in 0..FOLDERS {
+        let folder = root.join(format!("f{folder:02}"));
+        fs::create_dir(&folder)?;
+        for page in 0..PAGES {
+            fs::write(folder.join(format!("p{page:03}.md")), BARE)?;
+        }
+    }
+    Ok(root)
+}
+
+/// Returns each file below `root` whose name opens with a dot, outside the
+/// `.wiki` folder: a temporary file a write left.
+fn temporary_files(root: &Path) -> TestResult<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                if entry.file_name() != ".wiki" {
+                    found.push(path);
+                }
+            } else if entry.file_type()?.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(found)
 }

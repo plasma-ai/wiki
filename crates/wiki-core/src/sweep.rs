@@ -2,7 +2,8 @@
 //! writes or checks and `lint`: the refusals of a wiki the sweep would run on
 //! defaults for, v1's `_refuse_legacy_layout` and `_refuse_lost_settings`,
 //! and the note of each indexed path this machine's git ignores, v1's
-//! `_warn_untrackable_rows`.
+//! `_warn_untrackable_rows`; and the restore of a missing settings file that
+//! a writing run makes after them, v1's `_ensure_settings`.
 //!
 //! The commands that only read, `read`, `search`, `match` and `map`, make
 //! none of these checks, so a wiki either refusal stops stays readable.
@@ -14,20 +15,28 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::str;
 
+use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::filesystem;
+use crate::filesystem::MakeFoldersError;
+use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
 use crate::notice::Notice;
+use crate::settings::CheckSettingsError;
 use crate::settings::SETTINGS;
 use crate::walk::INDEX;
 use crate::walk::Tree;
 
 /// The settings file of a wiki of the legacy layout, which no run reads.
 const LEGACY_SETTINGS: &str = "_config/settings.json";
+
+/// The text of a restored settings file: every setting at its default.
+const RESTORED_SETTINGS: &str = "{}\n";
 
 /// The arguments of the first probe of the untrackable check: the patterns
 /// of every ignore file, the user's own excludes file among them, for each
@@ -71,6 +80,16 @@ pub enum SweepError {
     /// Python's `int` words it: the line as Python's `repr` writes it.
     #[error("invalid literal for int() with base 10: {0}")]
     PatternLine(String),
+    /// The settings file cannot be reached for another reason than its
+    /// being missing, so a writing run restores nothing.
+    #[error(transparent)]
+    Settings(CheckSettingsError),
+    /// The folder of a missing settings file cannot be made.
+    #[error(transparent)]
+    SettingsFolder(MakeFoldersError),
+    /// A missing settings file cannot be written.
+    #[error(transparent)]
+    SettingsWrite(WriteAtomicError),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -126,6 +145,58 @@ pub fn refuse_lost_settings(
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// Restores the settings file of the wiki at `root` where it is missing, as
+/// v1's `_ensure_settings` does before a writing run reads its policy: as
+/// `{}` and a newline, every setting at its default, with the folder it
+/// needs, and returns the notice that says so. A file that is there is left
+/// as it is.
+///
+/// The refusals of a sweep come first again, since a run restores only a
+/// file that git does not hold. Only a path that holds nothing is a missing
+/// file: one the file system cannot reach for another reason fails the
+/// run, and the write never names the settings file.
+///
+/// # Errors
+///
+/// Returns the errors of [`refuse_legacy_layout`] and
+/// [`refuse_lost_settings`]; [`SweepError::Settings`] where the file cannot
+/// be reached, which says why as v1 does; [`SweepError::SettingsFolder`] and
+/// [`SweepError::SettingsWrite`] where its folder cannot be made or the file
+/// cannot be written; and [`SweepError::Interrupted`] where `context` asks
+/// the run to stop before the file is written.
+pub fn ensure_settings(
+    git: &Git,
+    root: &Path,
+    context: Context<'_>,
+) -> Result<Option<Notice>, SweepError> {
+    refuse_legacy_layout(root)?;
+    refuse_lost_settings(git, root, context)?;
+    let path = root.join(SETTINGS);
+    match fs::metadata(&path) {
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let folder = path
+                .parent()
+                .expect("the settings file should lie in a folder");
+            filesystem::make_folders(folder).map_err(SweepError::SettingsFolder)?;
+            filesystem::write_atomic(&path, RESTORED_SETTINGS.as_bytes(), context).map_err(
+                |error| match error {
+                    WriteAtomicError::Interrupted(interrupted) => interrupted.into(),
+                    error => SweepError::SettingsWrite(error),
+                },
+            )?;
+            Ok(Some(Notice::SettingsRestore {
+                path: SETTINGS.to_owned(),
+            }))
+        }
+        Err(error) => Err(SweepError::Settings(CheckSettingsError::Unreadable(
+            error
+                .raw_os_error()
+                .map_or_else(|| error.to_string(), codec::strerror),
+        ))),
     }
 }
 

@@ -6,7 +6,8 @@
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_counts_skip_folder_unreadable_before_refresh"]
 to = "rust"
-reason = "The test changes the tree between two steps of one call, through a function it patches. A command starts from the tree as it stood before the call and meets no change."
+target = "crates/wiki-core/tests/it/update.rs::update_counts_skip_folder_unreadable_before_refresh"
+reason = "The test strips a walked folder of its permissions once the writes are made, through a function it patches. The engine's test runs the stages of a write in turn and strips the folder between the writer and the refresh of the counts from the run's own walk."
 
 [[route]]
 tests = ["tests/test_core/test_plan.py::test_update_preserves_concurrent_edit"]

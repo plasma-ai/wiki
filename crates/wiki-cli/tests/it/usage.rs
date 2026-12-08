@@ -163,7 +163,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Rewrites whatever drifted from the generated form: index links, frontmatter fields, and CRLF line endings. Restores a missing .wiki/settings.json ({}) and prunes broken links, announcing each removal. Narrations condense to one count line per category by default, a lone skip keeping its own line, which names the file; --full prints every line. Exits 0 after a successful run; with --check, writes nothing and exits 1 when changes are pending, and a command error exits 2 -- so a gate reading --check's 1 as pending drift never reads a failed run as one. A missing .wiki/settings.json that git still holds is not restored: the command stops and says to restore it from git.
 
-    Usage: wiki update [OPTIONS] --check [NAME]
+    Usage: wiki update [OPTIONS] [NAME]
 
     Arguments:
       [NAME]

@@ -1313,26 +1313,34 @@ full-text table, so a binary whose C code does not work leaves none.
   learns from `compile` whether the engine runs the pattern before it prints a
   hint line: a refusal (D3) prints none, since the one line that refuses the
   pattern stands for v1's hint lines and its error.
-- **`update --check` runs v1's steps in v1's order, with `git status` beside the
-  walk.** `wiki_core::update::check` checks the settings and says their
-  warnings, resolves the scope, makes the refusals of `wiki_core::sweep` (the
-  legacy layout, a settings file git still holds) after the refusal of a scope
-  inside a wiki of its own, walks, notes inside a repository each path the
-  user's own excludes file ignores (`sweep::untrackable_rows`, the two probes of
-  1.10.0), refuses a walk that reaches a wiki of its own, plans, refuses
-  conflict markers (`conflict::refuse_conflicted`), restamps each file edited
-  since its stamp (`wiki_core::edited`) and lists the plan's changes. Nothing is
-  read again after the plan. `edited::status` runs on a scoped thread beside the
-  walk; its answer and its failure are judged after the conflict refusal, and
-  `git cat-file` reads HEAD's texts there. `--check` is required by the parser
-  until the engine writes, so plain `update` is a usage error and the harness
-  sends it to v1 (`update --check` in `parity/ported.toml`). The command
-  condenses the notices as v1's `_condense` does (`app::condense`), `--full`
-  words each change as pending (`condense::check_line`), and the notices print
-  before the files and before an error. After SIGTERM the condensed notices do
-  not print: v1 holds them until the command ends, and SIGTERM, which v1 does
-  not handle, ends it first. `lint` makes the same checks of a sweep, so
-  `wiki_core::sweep` is shared.
+- **`update` runs v1's steps in v1's order, with `git status` beside the walk.**
+  `wiki_core::update::write` and `update::check` share one body up to the plan's
+  changes: check the settings and say their warnings, resolve the scope, make
+  the refusals of `wiki_core::sweep` (the legacy layout, a settings file git
+  still holds) after the refusal of a scope inside a wiki of its own, walk, note
+  inside a repository each path the user's own excludes file ignores
+  (`sweep::untrackable_rows`, the two probes of 1.10.0), refuse a walk that
+  reaches a wiki of its own; a write then restores a missing settings file
+  (`sweep::ensure_settings`, which makes the two refusals again) and walks again
+  where the first walk found no folder; then plan, refuse conflict markers
+  (`conflict::refuse_conflicted`) and restamp each file edited since its stamp
+  (`wiki_core::edited`). A check lists the plan's changes, and nothing is read
+  again after the plan. A write writes them (`wiki_core::apply`) and refreshes
+  the counts cache (`counts::load_counts`): from the run's own walk, cloned
+  before the plan judges it, when the scope is the whole wiki, and from a fresh
+  listing that keeps the fence (`Listing::relisted`) for a scoped run; every
+  file is asked for its stat before any is read, and `cache_restore` follows
+  where `.wiki/cache` was missing and the root is still a plain folder.
+  `edited::status` runs on a scoped thread beside the walk; its answer and its
+  failure are judged after the conflict refusal, and `git cat-file` reads HEAD's
+  texts there. The command condenses the notices as v1's `_condense` does
+  (`app::condense`), worded for a write or for a check; `--full` prints each
+  notice's description, or words each change as pending in a check
+  (`condense::check_line`); and the notices print before the count or the files
+  and before an error, so a run that fails after a write still says what it
+  wrote. After SIGTERM the condensed notices do not print: v1 holds them until
+  the command ends, and SIGTERM, which v1 does not handle, ends it first. `lint`
+  makes the same checks of a sweep, so `wiki_core::sweep` is shared.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
@@ -1910,22 +1918,22 @@ checkout, unedited) and a short table of commands on a pseudo-terminal
 commands to the side `--engine` names and every other call to v1.
 `parity/ported.toml` is the list of ported commands, and a change that ports a
 command adds it there; an entry may name a command with the one flag a call must
-hold (`update --check`). The same list routes the cases of `matrix --engine`,
-`fixtures`, `perturb` and `merges`: the engine runs the cases an entry takes, v1
-runs every other case on the engine's own clone, and each run prints how many
-cases of each stage the engine took, with `not compared` for a stage in which it
-took none. The side named `rust` is built in (`parity/binary.py`): the release
-build of this checkout, held on every command to the version in `Cargo.toml` and
-to the commit of `HEAD`, and refused when it is older than a file cargo built it
-from, so build again after each edit and each commit. A run against a binary
-built over uncommitted changes prints and records the paths that differ from
-`HEAD`, and a gate refuses it. The tests' own assertions are the verdict; a
-skipped test and an expected failure are findings, and so is a call that does
-not leave the identity record of the side it went to. A test the routing table
-drops, which called the engine and fails, is excused and printed with its row's
-citation, so a test that holds v1's side of a registered difference (the help
-layout of D2, the hook of D6) is routed there. `parity/plugins/` holds only what
-the oracle's interpreter loads, so nothing else may be added to that folder.
+hold. The same list routes the cases of `matrix --engine`, `fixtures`, `perturb`
+and `merges`: the engine runs the cases an entry takes, v1 runs every other case
+on the engine's own clone, and each run prints how many cases of each stage the
+engine took, with `not compared` for a stage in which it took none. The side
+named `rust` is built in (`parity/binary.py`): the release build of this
+checkout, held on every command to the version in `Cargo.toml` and to the commit
+of `HEAD`, and refused when it is older than a file cargo built it from, so
+build again after each edit and each commit. A run against a binary built over
+uncommitted changes prints and records the paths that differ from `HEAD`, and a
+gate refuses it. The tests' own assertions are the verdict; a skipped test and
+an expected failure are findings, and so is a call that does not leave the
+identity record of the side it went to. A test the routing table drops, which
+called the engine and fails, is excused and printed with its row's citation, so
+a test that holds v1's side of a registered difference (the help layout of D2,
+the hook of D6) is routed there. `parity/plugins/` holds only what the oracle's
+interpreter loads, so nothing else may be added to that folder.
 
 `python -m parity argv` runs the argv table, `parity/argv.toml`, on v1 and on
 the side `--engine` names (`parity/argv.py`): command lines that put the parser
