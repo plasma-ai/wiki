@@ -13,6 +13,8 @@ on:
       - v2
   schedule:
     - cron: "0 6 * * 1"
+  # NOTE: unlike the template, a dispatch runs the advisories, so the nightly can reach a long-lived branch
+  workflow_dispatch:
 
 env:
   CARGO_BUILD_WARNINGS: deny
@@ -20,7 +22,7 @@ env:
 jobs:
   lint:
     name: lint
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -65,7 +67,7 @@ jobs:
           cargo shear --locked
   advisories:
     name: advisories
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
