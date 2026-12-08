@@ -4,9 +4,11 @@ The formatter is the repository's own hook, in a venv each module run makes,
 and the sides are v1 from the oracle checkout. The wikis are the example
 wiki with a page whose row in the root index is longer than the formatter's
 width, and a page whose body is: one committed as ``update`` leaves it, and
-one committed as the hook leaves it. A third adds a page whose first heading
-is underlined, one whose ``#`` is followed by a tab and one underlined in a
-list item, which the formatter rewrites to ``#`` headings.
+one committed as the hook leaves it. A third adds pages whose first heading
+the formatter rewrites to a ``#`` heading: one underlined, also with its text
+in a code block, one whose ``#`` is followed by a tab, one underlined in a list
+item, and display equations that hold a line of only ``=``, on a page with no
+heading, above the page's own and in a list item.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ __all__ = [
     'test_wiki_of_v1_is_a_fixed_point_of_the_formatter',
     'test_v1_retitles_the_heading_the_formatter_makes_of_an_underlined_one',
     'test_each_rule_reports_the_run_that_breaks_it',
+    'test_heading_the_formatter_respells_is_the_authors',
     'test_control_reports_an_update_that_undoes_the_formatter',
     'test_mdformat_command_holds_v1_and_runs_the_control',
     'test_mdformat_command_compares_v1_with_an_engine',
@@ -95,6 +98,68 @@ desc: A page whose heading is in a list.
    ==============
 
 A page whose heading the formatter rewrites.
+"""
+# a page whose first heading is underlined, with the same text as a `#` line in
+# a code block below, which v1 does not read as a heading
+_FENCED = """\
+---
+desc: A page whose code block holds its heading.
+---
+
+Fenced Heading
+==============
+
+```
+# Fenced Heading
+```
+"""
+# a display equation that holds a line of only `=`: the formatter reads the
+# lines above it as an underlined heading, and writes `# $$ a + b`
+_EQUATION = """\
+$$
+a + b
+=
+c
+$$
+"""
+# a page with no heading and a display equation, the shape the real wikis hold
+_EQUATED = f"""\
+---
+desc: A page with a display equation.
+---
+
+A page whose equation the formatter rewrites.
+
+{_EQUATION}"""
+# a page whose display equation lies above its own heading: the heading the
+# formatter makes is the first, and the page's own stands below it
+_TITLED = f"""\
+---
+title: Titled
+desc: A page with an equation above its heading.
+---
+
+{_EQUATION}
+# Titled
+
+A page whose equation the formatter rewrites.
+"""
+# a page whose display equation lies in a list item, which the formatter writes
+# three spaces in
+_ITEMIZED = """\
+---
+desc: A page with an equation in a list item.
+---
+
+1. An item.
+
+   $$
+   a + b
+   =
+   c
+   $$
+
+A page whose equation the formatter rewrites.
 """
 # a side that runs v1 and changes what the variable `DOCTOR` names in one
 # command on a wiki: `exit` sets the exit code to 1, a file name gets a line,
@@ -180,6 +245,10 @@ def underlined(
         'underlined.md': _UNDERLINED,
         'tabbed.md': _TABBED,
         'listed.md': _LISTED,
+        'fenced.md': _FENCED,
+        'equated.md': _EQUATED,
+        'titled.md': _TITLED,
+        'itemized.md': _ITEMIZED,
     }
     return _wiki(folder, engine, pages=pages)
 
@@ -293,12 +362,15 @@ def test_v1_retitles_the_heading_the_formatter_makes_of_an_underlined_one(
 ) -> None:
     """v1 rewrites the ``#`` heading the formatter makes, which the result lists apart.
 
-    v1 reads neither an underlined heading nor one with a tab after its
-    ``#`` as the page's heading, so ``update`` leaves the three pages
-    alone. The formatter rewrites each to a ``#`` line, in a list item three
-    spaces in, which v1 then reads, and ``update --full`` replaces the line
-    with the page's name. Every run of v1 shows it on the three pages, as
-    ``retitled``, and the run passes.
+    v1 reads neither an underlined heading, nor one with a tab after its
+    ``#``, nor the lines of a display equation over a line of only ``=``
+    as the page's heading, so ``update`` leaves the pages alone. The
+    formatter rewrites each to a ``#`` line, in a list item three spaces
+    in, which v1 then reads, and ``update --full`` replaces the line with
+    the page's name. That holds where the heading's text is a line of a
+    code block too, and above a heading of the page's own, which stands.
+    Every run of v1 shows it on the seven pages, as ``retitled``, and the
+    run passes.
     """
     trial = mdformat.run(
         corpus=underlined,
@@ -309,9 +381,18 @@ def test_v1_retitles_the_heading_the_formatter_makes_of_an_underlined_one(
         second=False,
     )
     assert not trial.failed, (trial.result.differences, trial.findings)
+    pages = [
+        'equated',
+        'fenced',
+        'itemized',
+        'listed',
+        'tabbed',
+        'titled',
+        'underlined',
+    ]
     for stage in ('fixed', 'unindexed fixed'):
         for row in trial.runs[stage].values():
-            assert row['retitled'] == ['listed.md', 'tabbed.md', 'underlined.md']
+            assert row['retitled'] == [f'{page}.md' for page in pages]
 
 
 @_needs_git
@@ -362,6 +443,41 @@ def test_each_rule_reports_the_run_that_breaks_it(
             run = f'{doctored.name} on {producer.name}'
             assert mdformat.Finding(kind, stage, run, path) in trial.findings
     assert all(item.run.startswith(doctored.name) for item in trial.findings)
+
+
+@_needs_git
+def test_heading_the_formatter_respells_is_the_authors(
+    tmp_path: pathlib.Path,
+    engine: side.Side,
+    formatter: mdformat.Formatter,
+    hooked: runner.Corpus,
+) -> None:
+    """A write over a heading v1 read before the formatter respelled it is reported.
+
+    A side whose ``update`` leaves a page's heading one space in, with
+    other text than the page's name, leaves a tree on which the formatter
+    only takes the space away. ``update --full`` then writes the page's
+    name over the author's heading on every run of that tree, which is
+    ``undone``, and no ``retitled`` write.
+    """
+    one, two = selfcheck._seeded(engine)
+    argv = (sys.executable, '-c', _DOCTORED, *two.argv)
+    env = {**two.env, 'DOCTOR': 'world.md= # Other:update'}
+    doctored = dataclasses.replace(two, name='doctored', argv=argv, env=env)
+    trial = mdformat.run(
+        corpus=hooked,
+        sides=[one, doctored],
+        formatter=formatter,
+        work=tmp_path,
+        now=_LATER,
+        second=False,
+    )
+    for stage in ('fixed', 'unindexed fixed'):
+        for name in (one.name, doctored.name):
+            run = f'{name} on {doctored.name}'
+            finding = mdformat.Finding('undone', stage, run, 'world.md')
+            assert finding in trial.findings
+            assert trial.runs[stage][run]['retitled'] == []
 
 
 @_needs_git
@@ -422,16 +538,17 @@ def test_mdformat_command_holds_v1_and_runs_the_control(
 def test_mdformat_command_compares_v1_with_an_engine(
     tmp_path: pathlib.Path,
     engine: side.Side,
-    hooked: runner.Corpus,
+    underlined: runner.Corpus,
     capsys: pytest.CaptureFixture[str],
     whole: tuple[str, ...],
 ) -> None:
     """With an engine the command compares v1, the engine and the engine on one thread.
 
-    The engine makes every write of its own runs, and the run has no
+    The engine makes every write of its own runs, and its ``update --full``
+    retitles each heading the formatter made, as v1's does. The run has no
     control, which holds v1 alone.
     """
-    corpora = _declare(tmp_path, hooked)
+    corpora = _declare(tmp_path, underlined)
     out = tmp_path / 'out'
     argv = [
         'mdformat',
@@ -441,9 +558,11 @@ def test_mdformat_command_compares_v1_with_an_engine(
     ]
     assert cli.main(argv) == 0
     assert 'control' not in capsys.readouterr().out
-    result = json.loads((out / f'{hooked.label}.json').read_text(encoding='utf-8'))
+    result = json.loads((out / f'{underlined.label}.json').read_text(encoding='utf-8'))
     runs = {'engine on engine', 'engine on one thread on engine'}
     assert runs <= set(result['runs']['fixed'])
+    retitled = {len(row['retitled']) for row in result['runs']['fixed'].values()}
+    assert retitled == {7}
     # v1 runs no case of a run of the engine's, on any stage
     ran = {
         row['side']

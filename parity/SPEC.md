@@ -1283,16 +1283,21 @@ with `--wrap 80 --number`.
   `restamped`: the result lists it apart, and it fails nothing.
 - **Headings the formatter made.** The formatter writes an underlined heading,
   and a `#` followed by a tab, as a `#` heading on one line, which `update` then
-  reads as the page's heading (a line `# Text`, up to three spaces in) where it
-  read none before. CommonMark also reads the line above a line of only `=` as
-  an underlined heading, inside a display equation too. A write of
+  reads as the page's heading. CommonMark also reads the line above a line of
+  only `=` as an underlined heading, inside a display equation too. `update`
+  reads as the page's heading the first line `# Text`, up to three spaces in,
+  below the frontmatter and outside fenced code blocks. A write of
   `update --full` to a file the formatter changed, in which the lines that
-  differ are `updated` lines of the frontmatter and one line of the body, a
-  heading `update` reads in both texts that is no line of the file before the
-  formatter ran, is `retitled`: the formatter made the heading and `update`
-  wrote the page's own over it. The result lists it apart, and it fails nothing.
-  `LISTED` in `parity/mdformat.py` names the kinds that fail nothing; a kind
-  taken out of it is read as `undone` or `overwritten` again.
+  differ are `updated` lines of the frontmatter and one line of the body, is
+  `retitled` where that line is the first heading `update` reads in the
+  formatted file and a heading in the written one, and the first heading
+  `update` reads in the file before the formatter ran is absent or stands
+  unchanged as a later heading of the formatted file: the formatter made the
+  heading and `update` wrote the page's own over it. A heading the formatter
+  only respelled is the author's, and a write over it is a finding. The result
+  lists a `retitled` write apart, and it fails nothing. `LISTED` in
+  `parity/mdformat.py` names the kinds that fail nothing; a kind taken out of it
+  is read as `undone` or `overwritten` again.
 
 The findings, each on one run of a formatted tree:
 

@@ -57,11 +57,14 @@ _ANSWERS = 'answers'
 # the files the formatter takes, and how the folders it leaves out open
 _SUFFIX = '.md'
 _DOT = '.'
-# the fence of a frontmatter block, how the line a restamp writes opens, and
-# how the line of a page's heading opens, as v1 reads it
+# the fence of a frontmatter block, and how the line a restamp writes opens
 _FENCE = b'---'
 _STAMP = b'updated:'
-_HEADING = re.compile(rb' {0,3}# ')
+# how v1 reads a page's heading: the fences that open and close a code block,
+# and the line of a heading, each on one line of the body
+_CODE_OPEN = re.compile(r'^ {0,3}(`{3,}(?=[^`]*$)|~{3,})')
+_CODE_CLOSE = re.compile(r'^ {0,3}(`+|~+)[ \t]*$')
+_HEADING = re.compile(r'^ {0,3}# (.+)$')
 # the stages of a corpus: `update` on each tree, then each side's commands on
 # each tree the formatter changed
 _UPDATE = 'update'
@@ -614,9 +617,10 @@ def _rewrite(before: bytes, after: bytes, *, source: bytes) -> Optional[str]:
 
     The write is ``restamped`` where the lines that differ are each an
     ``updated`` line of the frontmatter, in both texts. It is ``retitled``
-    where one line of the body differs besides: a ``#`` heading up to three
-    spaces in, in both texts, which is no line of ``source``, the file
-    before the formatter ran. The formatter made that heading, and
+    where one line of the body differs besides: the first heading v1 reads
+    in ``before``, a heading in ``after`` too, where the first heading v1
+    reads in ``source``, the file before the formatter ran, is absent or
+    stands unchanged below it. The formatter made that heading, and
     ``update`` read it as the page's heading and wrote the page's own over
     it.
 
@@ -639,11 +643,42 @@ def _rewrite(before: bytes, after: bytes, *, source: bytes) -> Optional[str]:
     if len(body) > 1:
         return None
     (at,) = body
-    headings = bool(_HEADING.match(old[at]) and _HEADING.match(new[at]))
-    made = old[at] not in source.split(b'\n')
-    if (at > end) and headings and made:
-        return 'retitled'
-    return None
+    made, read = _headings(before), _headings(source)
+    if (not made) or (made[0] != at) or (at not in _headings(after)):
+        return None
+    # the heading update read before the formatter ran, if any, stands below
+    if read and (source.split(b'\n')[read[0]] not in {old[line] for line in made[1:]}):
+        return None
+    return 'retitled'
+
+
+def _headings(text: bytes) -> list[int]:
+    """Return the lines of ``text`` that v1 reads as a heading, in order.
+
+    v1 reads the body below the frontmatter block, as it finds the block,
+    and walks it as its ``find_heading`` does: a line ``# Text`` up to
+    three spaces in, outside a fenced code block, is a heading, and the
+    first is the page's.
+    """
+    lines = text.decode('utf-8', 'surrogateescape').split('\n')
+    start = 0
+    if lines[0].lstrip('\ufeff').strip() == '---':
+        ends = (at for at, line in enumerate(lines) if at and (line.rstrip() == '---'))
+        start = next(ends, -1) + 1
+    found = []
+    fence = None
+    for at, line in enumerate(lines[start:], start=start):
+        if fence is not None:
+            close = _CODE_CLOSE.match(line)
+            if close and close.group(1).startswith(fence):
+                fence = None
+            continue
+        opened = _CODE_OPEN.match(line)
+        if opened:
+            fence = opened.group(1)
+        elif _HEADING.match(line):
+            found.append(at)
+    return found
 
 
 def _digest(content: bytes) -> str:
