@@ -451,3 +451,24 @@ check = "test"
 tests = [
     "wiki-core::it update::an_index_linked_to_a_page_the_run_writes_draws_no_skip",
 ]
+
+[D23]
+scope = """
+The mode of a file a write makes new, on Linux, in a folder with a default \
+ACL: the engine keeps the mode an ordinary create gives under the ACL, where \
+v1 sets `0o666 & ~umask` over it. With the default ACL \
+`u::rwx,g::rwx,o::---` and umask 022 the engine's new file is 0660 and \
+v1's 0644. Without a default ACL both give `0o666 & ~umask`.\
+"""
+reason = """
+An ordinary create honors the folder's default ACL, as the org's file \
+conventions ask, where v1's chmod opens the file to others against the \
+folder's default. The 1.x fix that creates the file the same way is in the \
+lead's dev batch.\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-core::it update::a_new_index_takes_the_mode_a_default_acl_gives",
+]
