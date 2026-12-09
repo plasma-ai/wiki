@@ -171,18 +171,19 @@ def layers(
 
     A full gate checks the harness with v1 alone first: the registry check,
     the replay of v1's tests, the function differential and a sample of the
-    merges, and with no engine also the self-check, the fixture families and
-    the perturbation in both modes. With an engine it then compares v1
-    with the engine over the corpora, the families and the perturbation,
-    each run holding v1 against itself too, and function by function on the
-    blocks, the indexes and every page of the corpora; the doctored checks
-    of the self-check ride on the families and on the matrix of the first
-    loop corpus, or of every corpus where the comparison code moved since
-    they last passed on every corpus. It holds the engine's ``update`` and
-    the Markdown formatter to a fixed point on each corpus, and it ends with
-    the merge history. A daily gate holds the comparison of the commands
-    with the engine, without the loop of fresh seeds and the doctored
-    checks, and the merges the cache does not hold yet.
+    merges, replayed whole against what the cache holds, and with no engine
+    also the self-check, the fixture families and the perturbation in both
+    modes. With an engine it then compares v1 with the engine over the
+    corpora, the families and the perturbation, each run holding v1 against
+    itself too, and function by function on the blocks, the indexes and
+    every page of the corpora; the doctored checks of the self-check ride on
+    the families and on the matrix of the first loop corpus, or of every
+    corpus where the comparison code moved since they last passed on every
+    corpus. It holds the engine's ``update`` and the Markdown formatter to a
+    fixed point on each corpus, and it ends with the merge history. A daily
+    gate holds the comparison of the commands with the engine, without the
+    loop of fresh seeds and the doctored checks, and the merges the cache
+    does not hold yet.
 
     Args:
         kind: :data:`FULL` or :data:`DAILY`.
@@ -199,7 +200,9 @@ def layers(
             every layer that compares two engines.
         sides: The sides file that declares the engine, if one does.
         fresh: How many fresh seeds the loop runs on each of its wikis.
-        sample: The fixed sample of the merges: one merge in this many.
+        sample: The fixed sample of the merges: one merge in this many. v1
+            replays it whole, and the engine replays it whole and runs it
+            on one thread too.
         jobs: How many trees or merges a step runs at once. ``None``
             leaves each command its default.
         now: RFC 3339 instant every side runs at. ``None`` leaves each
@@ -221,6 +224,9 @@ def layers(
         second = ['--engine', engine]
         if sides is not None:
             second += ['--sides', f'{sides}']
+    # the engine replays the merges of the sample whole, since what it reads
+    # changes with each session, and runs them on one thread as well
+    threads = ['--whole-sample', f'{sample}', '--one-thread', f'{sample}']
 
     def layer(
         name: str,
@@ -282,7 +288,9 @@ def layers(
                 seeds = ['--fresh', f'{fresh}']
                 loops = ['perturb', 'loop', *shared, *looped, *seeds, *pace, *clock]
                 result.append(layer('perturb-loop', _SELF, loops))
-        sampled = [*replayed, '--sample', f'{sample}']
+        # v1 on the sample, every command of it: what the cache holds of a
+        # merge must be what v1 does there today
+        sampled = [*replayed, '--sample', f'{sample}', '--cache', f'{cache}', '--whole']
         result.append(layer('merges-sample', _SELF, sampled))
     # v1 against the engine, on the corpora and on what the harness makes of
     # them; a full gate runs the doctored checks on the families and on the
@@ -326,12 +334,12 @@ def layers(
         # the engine on the merges of the day, each against v1 as it runs
         # there; the layer below then keeps what v1 did
         if kind == DAILY:
-            newest = [*replayed, *second, '--cache', f'{cache}', '--new']
+            newest = [*replayed, *second, *threads, '--cache', f'{cache}', '--new']
             result.append(layer('merges-engine', _HISTORY, newest))
     # v1 on every merge the cache does not hold, then the engine on them all
     result.append(layer('merges', _HISTORY, [*replayed, '--cache', f'{cache}']))
     if (engine is not None) and (kind == FULL):
-        held = [*replayed, *second, '--cache', f'{cache}']
+        held = [*replayed, *second, *threads, '--cache', f'{cache}']
         result.append(layer('merges-engine', _HISTORY, held))
     return result
 
