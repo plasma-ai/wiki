@@ -1,10 +1,12 @@
 """Functions for the definitions of the harness that a set of roots reaches.
 
-What v1 did can be kept while the harness code that ran it and recorded it is
-the same. :func:`reached` follows each name a definition of the harness uses,
-from a set of roots through every module of the package, and :func:`digest`
-keys on what it reached: a change to a reached definition moves the key, and a
-change anywhere else in a module leaves it.
+A check of the harness need not run again while the harness code it ran is
+the same: a full gate runs the doctored checks on every corpus only once the
+code they run moves (:func:`parity.gate.reached`). :func:`reached` follows
+each name a definition of the harness uses, from a set of roots through every
+module of the package, and :func:`digest` keys on what it reached: a change
+to a reached definition moves the key, and a change anywhere else in a module
+leaves it.
 
 A definition reaches every definition of the package it names, the whole of a
 module it runs as a program (it names the module's ``__file__``), and a file of

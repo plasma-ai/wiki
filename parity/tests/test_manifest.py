@@ -106,18 +106,26 @@ def test_hash_threads_are_the_share_a_process_is_given(
 
     A gate hands each step its share of its jobs, so that its job count
     bounds the processors it keeps busy; a command that scans trees at
-    once divides that share among them, each at least one, and a scan
+    once divides that share among them, each at least one, or with no share
+    hashes each tree in one thread, so its own job count bounds it. The
+    share is the process's again once the trees are scanned, and a scan
     still hashes every file. A share that is no whole number from one up
     is refused rather than read as a default.
     """
     (tmp_path / 'page.md').write_bytes(b'text\n')
+    monkeypatch.delenv(manifest.THREADS, raising=False)
+    assert manifest.threads() == 8
+    with manifest.share(4):
+        assert manifest.threads() == 1
+    assert manifest.THREADS not in os.environ
     monkeypatch.setenv(manifest.THREADS, '4')
     assert manifest.threads() == 4
-    manifest.share(2)
-    assert manifest.threads() == 2
-    manifest.share(8)
-    assert manifest.threads() == 1
-    (entry,) = manifest.scan(tmp_path).values()
+    with manifest.share(2):
+        assert manifest.threads() == 2
+        (entry,) = manifest.scan(tmp_path).values()
+    with manifest.share(8):
+        assert manifest.threads() == 1
+    assert manifest.threads() == 4
     assert entry.sha256 is not None
     for held in ('0', '-1', 'two', ''):
         monkeypatch.setenv(manifest.THREADS, held)

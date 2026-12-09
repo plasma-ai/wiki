@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import dataclasses
 import hashlib
 import os
 import pathlib
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Optional
 
 __all__ = []
@@ -164,14 +165,25 @@ def threads() -> int:
     return int(held)
 
 
-def share(trees: int) -> None:
-    """Divide the hashing of this process among ``trees`` scanned at once.
+@contextlib.contextmanager
+def share(trees: int) -> Iterator[None]:
+    """Divide the hashing of this process among ``trees`` scanned at once, for a block.
 
-    A command that scans several trees at once hands each scan its part of
-    :func:`threads`, at least one, through :data:`THREADS`, which the
-    processes it starts inherit.
+    Each scan takes its part of :data:`THREADS`, at least one, or one where
+    the variable is unset, so that a command's job count bounds the threads
+    of the trees it scans at once. The processes the block starts inherit
+    the part, and the variable is as it was once the block ends.
     """
-    os.environ[THREADS] = f'{max(1, threads() // trees)}'
+    held = os.environ.get(THREADS)
+    budget = trees if held is None else threads()
+    os.environ[THREADS] = f'{max(1, budget // trees)}'
+    try:
+        yield
+    finally:
+        if held is None:
+            del os.environ[THREADS]
+        else:
+            os.environ[THREADS] = held
 
 
 def touched(before: Mapping[str, Entry], after: Mapping[str, Entry]) -> list[str]:

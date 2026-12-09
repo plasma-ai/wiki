@@ -688,8 +688,10 @@ def run(
         )
         for index in range(count)
     ]
-    for worker in workers:
-        worker.start()
+    # each worker scans one tree at a time, in its share of the hashing
+    with manifest.share(count):
+        for worker in workers:
+            worker.start()
     left = len(waiting)
     while left:
         try:

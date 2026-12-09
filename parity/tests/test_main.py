@@ -55,6 +55,8 @@ __all__ = [
     'test_run_with_an_engine_says_how_much_the_engine_took',
     'test_matrix_command_compares_v1_with_an_engine',
     'test_matrix_command_runs_the_doctored_checks_on_v1',
+    'test_v1_that_differs_from_itself_is_a_harness_fault',
+    'test_failed_doctored_check_is_a_harness_fault_and_keeps_its_trees',
     'test_harness_error_exits_2',
     'test_oracle_check_tells_a_failed_check_from_a_run_that_cannot_start',
     'test_failed_selfcheck_keeps_its_streams_and_trees',
@@ -122,6 +124,17 @@ _WORDY = """
 import subprocess, sys
 result = subprocess.run(sys.argv[1:], capture_output=True)
 sys.stdout.buffer.write(result.stdout + b'more\\n')
+sys.stderr.buffer.write(result.stderr)
+sys.exit(result.returncode)
+"""
+
+# a side that runs the command it is given and adds a line to what it prints
+# under the hash seed its first argument names
+_SEEDED = """
+import os, subprocess, sys
+result = subprocess.run(sys.argv[2:], capture_output=True)
+more = b'seeded\\n' if os.environ.get('PYTHONHASHSEED') == sys.argv[1] else b''
+sys.stdout.buffer.write(result.stdout + more)
 sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
 """
@@ -1572,6 +1585,105 @@ def test_matrix_command_runs_the_doctored_checks_on_v1(
         with pytest.raises(SystemExit) as raised:
             cli.main([*argv, *extra, '--doctored'])
         assert raised.value.code == 2
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('command', 'label'),
+    argvalues=[
+        ('matrix', 'example'),
+        ('fixtures', 'nested'),
+        ('perturb', 'example seed 3'),
+    ],
+    ids=['matrix', 'fixtures', 'perturb'],
+)
+def test_v1_that_differs_from_itself_is_a_harness_fault(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    label: str,
+) -> None:
+    """A run whose v1 differs from itself under the second hash seed exits 2.
+
+    v1 here prints one line more under the second seed alone, so the engine,
+    held to v1 under the first, differs nowhere, and the clean check fails.
+    The command prints the clean check's failure apart from the
+    differences, records it in the result file, and exits 2: a run whose v1
+    is not the same twice proves nothing about an engine.
+    """
+    seeded = (sys.executable, '-c', _SEEDED, selfcheck._SEEDS[-1], *engine.argv)
+    reference = dataclasses.replace(engine, argv=seeded)
+    built = oracle.side
+
+    def named_side(named: oracle.Oracle, name: str) -> side.Side:
+        """Return the v1 side ``name``, with v1 itself printing more under one seed."""
+        return reference if name == 'oracle' else built(named, name)
+
+    monkeypatch.setattr(oracle, 'side', named_side)
+    out = tmp_path / 'out'
+    argv = [command]
+    if command == 'perturb':
+        argv += ['corpus', '--seed', '3']
+    if command == 'fixtures':
+        argv += ['--family', 'nested']
+    else:
+        argv += ['--corpora', f'{_corpora_file(tmp_path, corpus)}']
+    if command == 'matrix':
+        argv += ['--stage', 'full']
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}', '--engine', 'engine']
+    argv += ['--work', f'{tmp_path / "work"}', '--out', f'{out}', '--now', NOW]
+    assert cli.main(argv) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert f'{label}: clean: FAILED' in lines
+    assert f'{label}: 0 differences' in lines
+    named = 'nested' if command == 'fixtures' else 'example'
+    document = json.loads((out / f'{named}.json').read_text(encoding='utf-8'))
+    assert not document['clean']['passed']
+    assert {item['aspect'] for item in document['clean']['found']} == {'stdout'}
+
+
+@_needs_git
+def test_failed_doctored_check_is_a_harness_fault_and_keeps_its_trees(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``matrix --doctored`` exits 2 when a doctored check finds more than its fault.
+
+    v1 prints one line more under the second hash seed, the seed a doctored
+    side runs under, so every doctored check but the one of stdout finds a
+    difference it did not plant. The command exits 2, saves each failed
+    check's streams beside the result file, and keeps the work folder with
+    the trees of each failed check's doctored side.
+    """
+    seeded = (sys.executable, '-c', _SEEDED, selfcheck._SEEDS[-1], *engine.argv)
+    reference = dataclasses.replace(engine, argv=seeded)
+    built = oracle.side
+
+    def named_side(named: oracle.Oracle, name: str) -> side.Side:
+        """Return the v1 side ``name``, with v1 itself printing more under one seed."""
+        return reference if name == 'oracle' else built(named, name)
+
+    monkeypatch.setattr(oracle, 'side', named_side)
+    out = tmp_path / 'out'
+    work = tmp_path / 'work'
+    argv = ['matrix', '--corpora', f'{_corpora_file(tmp_path, corpus)}']
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}', '--engine', 'engine']
+    argv += ['--work', f'{work}', '--out', f'{out}', '--now', NOW, '--doctored']
+    assert cli.main(argv) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert 'example: doctored stderr: FAILED' in lines
+    document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
+    failed = [row['name'] for row in document['checks'] if not row['passed']]
+    assert 'doctored stderr' in failed
+    for name in failed:
+        assert any((out / 'example' / name).iterdir())
+        assert (work / 'example' / 'failed' / name).is_dir()
 
 
 @_needs_git

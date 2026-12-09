@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import pathlib
 import shutil
+import sys
 from typing import Optional
 
 import pytest
 
-from parity import __main__ as cli, gate, runner
+from parity import __main__ as cli, gate, manifest, reach, runner
 
 from .conftest import NOW, _declare, _needs_git
 
@@ -26,7 +27,11 @@ __all__ = [
     'test_gate_with_an_engine_runs_v1_once_on_each_input',
     'test_gate_with_no_engine_checks_the_harness_with_v1_alone',
     'test_full_gate_with_an_engine_holds_the_formatter_on_each_corpus',
+    'test_doctored_digest_moves_with_the_code_the_checks_run',
+    'test_recorded_digest_decides_where_the_doctored_checks_run',
+    'test_record_of_the_doctored_digest_is_refused_when_malformed',
     'test_layer_runs_every_step_and_times_each',
+    'test_step_hashes_in_its_share_of_the_jobs',
     'test_layer_ends_as_the_worst_of_its_steps',
     'test_gate_that_would_run_nothing_is_refused',
 ]
@@ -334,6 +339,102 @@ def test_full_gate_with_an_engine_holds_the_formatter_on_each_corpus(
         assert step.argv == ('mdformat', *chosen, *places)
 
 
+@pytest.mark.parametrize(
+    argnames=('module', 'old', 'new', 'moves'),
+    argvalues=[
+        ('judge.py', 'NESTING_LIMIT = 20', 'NESTING_LIMIT = 21', True),
+        ('launcher.py', "ENGINE = 'python'", "ENGINE = 'python3'", True),
+        ('gate.py', "_SELF = 'self-check'", "_SELF = 'self-checks'", False),
+        ('__main__.py', "_PERTURB = 'perturb'", "_PERTURB = 'perturbed'", False),
+    ],
+    ids=['judge', 'launcher', 'gate', 'command line'],
+)
+def test_doctored_digest_moves_with_the_code_the_checks_run(
+    tmp_path: pathlib.Path,
+    module: str,
+    old: str,
+    new: str,
+    moves: bool,
+) -> None:
+    """An edit to a program v1's side runs moves the digest; one to the gate does not.
+
+    The doctored checks run v1 through the launcher, and the classifiers ask
+    the judge about the wiki's own settings, so either can change what a
+    doctored check catches. The gate and the command line only hand the
+    checks their corpora and print their verdicts.
+    """
+    folder = tmp_path / 'parity'
+    ignored = shutil.ignore_patterns('tests', '__pycache__')
+    shutil.copytree(reach.FOLDER, folder, ignore=ignored)
+    before = reach.digest(gate._DOCTORED, folder=folder)
+    path = folder / module
+    text = path.read_text(encoding='utf-8')
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding='utf-8')
+    after = reach.digest(gate._DOCTORED, folder=folder)
+    assert (after != before) == moves
+
+
+def test_recorded_digest_decides_where_the_doctored_checks_run(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full gate runs the doctored checks everywhere unless its digest is recorded.
+
+    With no digest recorded, or another than the code's, they run on every
+    corpus; with the code's own, on the first loop corpus alone.
+    """
+    proven = tmp_path / 'doctored.toml'
+    monkeypatch.setattr(gate, 'PROVEN', proven)
+
+    def doctored() -> list[str]:
+        """Return the corpora whose matrix step runs the doctored checks."""
+        layers = gate.layers(
+            gate.FULL,
+            corpora=tmp_path / 'corpora.toml',
+            labels=['one', 'two', 'three'],
+            loop=['two'],
+            work=tmp_path / 'work',
+            out=tmp_path / 'out',
+            cache=tmp_path / 'cache',
+            engine='rust',
+        )
+        (matrix,) = (layer for layer in layers if layer.name == 'matrix')
+        return [step.name for step in matrix.steps if '--doctored' in step.argv]
+
+    proven.write_text('# none recorded\n', encoding='utf-8')
+    assert gate.recorded() is None
+    assert doctored() == ['one', 'two', 'three']
+    proven.write_text(f'reached = "{"0" * 64}"\n', encoding='utf-8')
+    assert gate.recorded() == '0' * 64
+    assert doctored() == ['one', 'two', 'three']
+    proven.write_text(f'reached = "{gate.reached()}"\n', encoding='utf-8')
+    assert doctored() == ['two']
+
+
+@pytest.mark.parametrize(
+    argnames=('text', 'message'),
+    argvalues=[
+        ('passed = true\n', "unknown key 'passed'"),
+        ('reached = "abc"\n', 'must be a sha256 digest'),
+        ('reached = 1\n', 'must be a sha256 digest'),
+    ],
+    ids=['unknown key', 'short digest', 'number'],
+)
+def test_record_of_the_doctored_digest_is_refused_when_malformed(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    message: str,
+) -> None:
+    """A record of the digest that holds anything else is refused, not read as none."""
+    proven = tmp_path / 'doctored.toml'
+    proven.write_text(text, encoding='utf-8')
+    monkeypatch.setattr(gate, 'PROVEN', proven)
+    with pytest.raises(ValueError, match=message):
+        gate.recorded()
+
+
 def test_layer_runs_every_step_and_times_each(tmp_path: pathlib.Path) -> None:
     """A layer is as its steps ended: each ran, printed to its own log and is timed.
 
@@ -369,6 +470,39 @@ def test_layer_runs_every_step_and_times_each(tmp_path: pathlib.Path) -> None:
     assert 'the following arguments are required' in refused.log.read_text('utf-8')
     assert passing.log.is_file()
     assert done.seconds >= max(step.seconds for step in done.steps)
+
+
+@pytest.mark.parametrize(
+    argnames=('jobs', 'expected'),
+    argvalues=[(6, ['2', '2', '2']), (2, ['1', '1', '1']), (None, ['', '', ''])],
+    ids=['six jobs', 'fewer jobs than steps', 'no jobs'],
+)
+def test_step_hashes_in_its_share_of_the_jobs(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    jobs: Optional[int],
+    expected: list[str],
+) -> None:
+    """Each step of a layer is handed its share of the gate's jobs to hash in.
+
+    The steps that run at once divide the jobs among them, each at least
+    one thread; with no job count a step inherits the gate's environment.
+    The interpreter here is a program that prints the share it was handed.
+    """
+    printer = tmp_path / 'printer'
+    printer.write_text(f'#!/bin/sh\necho "${manifest.THREADS}"\n', encoding='utf-8')
+    printer.chmod(0o755)
+    monkeypatch.setattr(sys, 'executable', f'{printer}')
+    monkeypatch.delenv(manifest.THREADS, raising=False)
+    steps = []
+    for index in range(3):
+        log = tmp_path / f'{index}.txt'
+        steps.append(gate.Step(name=f'{index}', argv=('matrix',), log=log))
+    layer = gate.Layer(name='layer', part='corpora', steps=tuple(steps))
+    (done,) = gate.run([layer], jobs=jobs)
+    assert [step.code for step in done.steps] == [0, 0, 0]
+    shares = [step.log.read_text('utf-8').strip() for step in steps]
+    assert shares == expected
 
 
 @pytest.mark.parametrize(

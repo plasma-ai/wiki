@@ -1,7 +1,7 @@
 """Test the ``parity.reach`` module.
 
-The harness's own definitions key the cache of the merge history
-(``test_merges`` holds that key to the harness); this module holds the rules
+The harness's own definitions key where a full gate runs the doctored checks
+(``test_gate`` holds that digest to the harness); this module holds the rules
 of the walk on a package of two small modules, where each case names what a
 root reaches.
 """

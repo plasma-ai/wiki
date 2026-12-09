@@ -1901,9 +1901,10 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     # several at once
     pairs = [(tree, seed) for tree in trees for seed in seeds]
     jobs = 1
+    shared: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
     if loop:
         jobs = options.jobs or os.cpu_count() or 1
-        manifest.share(jobs)
+        shared = manifest.share(jobs)
     trial = functools.partial(
         perturb.run,
         sides=sides,
@@ -1935,7 +1936,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     failed = 0
     faulted = 0
     errors = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    with shared, concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         tried = pool.map(attempt, *zip(*pairs))
         for (tree, seed), done in zip(pairs, tried):
             label = tree.label
@@ -2327,10 +2328,7 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     if options.cache is not None:
         stamped = merges.stamp(oracle.load(), suite.REFERENCE, seeded[0])
         header['cache'] = {**stamped.keyed, 'fingerprint': merges.fingerprint(stamped)}
-    # replay each history and write its result file, the merges of each
-    # several at once, which share the hashing of the run
-    jobs = options.jobs or os.cpu_count() or 1
-    manifest.share(jobs)
+    # replay each history and write its result file
     options.out.mkdir(parents=True, exist_ok=True)
     failed = False
     errors = 0
@@ -2369,7 +2367,7 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             second=bool(engines),
             store=options.cache,
             stamped=stamped,
-            jobs=jobs,
+            jobs=options.jobs or os.cpu_count() or 1,
             commands=commands,
             whole=options.whole,
             whole_in=options.whole_sample,
@@ -3282,7 +3280,7 @@ def _matrix(
         checks = selfcheck.checks(plan, base, records, now=options.now)
     sound = not (result.clean or result.clean_excused)
     sound = sound and all(check.passed for check in checks)
-    if not (options.keep or (checks and not sound)):
+    if sound and not options.keep:
         runner.discard(plan)
     _save(result.streams, options.out / corpus.label)
     # print and record the clean check and the doctored checks, which say

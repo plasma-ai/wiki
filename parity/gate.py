@@ -46,9 +46,10 @@ _AT = 'at'
 # the folder that holds the harness, which every step runs from
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 # the definitions the doctored checks run: the snapshot they run on, the
-# clean check's records and the checks; what they reach in the harness
-# (`parity.reach`) is the comparison code a doctored check proves
-_DOCTORED = ('runner.prepare', 'selfcheck._recorder', 'selfcheck.checks')
+# clean check's records, the checks, and v1's side, whose programs (the
+# launcher, the judge) run each command and answer the classifiers; what
+# they reach in the harness (`parity.reach`) is the code a check proves
+_DOCTORED = ('runner.prepare', 'selfcheck._recorder', 'selfcheck.checks', 'oracle.side')
 
 
 @dataclasses.dataclass(frozen=True)

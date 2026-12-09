@@ -320,7 +320,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -340,7 +340,7 @@ jobs:
       - name: Run the perturbation loop on fresh seeds
         timeout-minutes: 330
         run: >-
-          uv run --no-sync python -m parity perturb loop --engine rust --every --fresh 250
+          uv run --no-sync python -m parity perturb loop --engine rust --every --fresh 165
           --work "$RUNNER_TEMP/perturb-work" --out "$RUNNER_TEMP/perturb-out"
       - name: Keep the output of a failed run of the harness
         if: failure()

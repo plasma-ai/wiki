@@ -139,8 +139,10 @@ error of the harness itself prints a Python traceback and exits 2 as well, so
 exit 1 always means that a result is not the expected one.
 
 The harness makes `<work>/<label>` for each corpus; it must not exist
-beforehand. `matrix` removes it at the end unless `--keep` is given, or a
-doctored check failed. `selfcheck` and `registry` remove it when every check
+beforehand. `matrix` removes it at the end unless `--keep` is given, or the
+clean check or a doctored check failed, which leaves the snapshot for
+`selfcheck --side oracle` to run again on the same tree; the clean check's runs
+leave no slot there. `selfcheck` and `registry` remove it when every check
 passed; otherwise they leave the snapshot and, under
 `failed/<check>/<stage>/<run>/`, the slot of every run of each failed check. A
 doctored check runs its doctored side alone, so it leaves that side's slots; the
@@ -2916,6 +2918,30 @@ an output folder and a log below the gate's.
   digest differs runs them everywhere, and with no digest recorded every full
   gate does. The record moves only after such a gate passed, in a change of its
   own, so the change that moves the code never records it.
+- **Doctored digest.** Its roots (`_DOCTORED`) are the snapshot the checks run
+  on, the clean check's records, the checks, and v1's side, whose programs run
+  each command and answer the classifiers. `parity/reach.py` walks them. A
+  definition reaches each definition of the harness it names, the whole of a
+  module it runs as a program (it names the module's `__file__`, as v1's side
+  names the launcher and the judge), and a file of the harness's folder it names
+  by its file name. A class counts whole, and the harness annotates every
+  parameter, so a definition names the class of each object it takes. A name a
+  function binds is its own. A name of a module outside the harness counts by
+  the import that binds it. The statements of a module that bind no name, and
+  its import of `__future__`, count with each of its definitions; docstrings,
+  comments and layout are no part of one, since each definition counts as the
+  source Python writes back from it (`ast.unparse`). The walk follows names a
+  definition spells, so a definition the checks reach only by a name built at
+  run time joins the roots. It refuses what it cannot read rather than skip it:
+  an import of every name of a harness module, an import of the harness that
+  binds no module of it by its own name, an import of a used name from a part of
+  the harness it does not read (a subpackage, or a name of the package itself),
+  and a string in an annotation outside `Literal[...]`. The walk is wide: the
+  checks run the matrix, so its case data and the scan's tuning move the digest
+  too. A test changes a copy of the harness: an edit to the judge or the
+  launcher moves the digest, and one to the gate or the command line leaves it.
+  A change to a rule of the walk changes this rule and the tests of
+  `parity/tests/test_reach.py` in the same commit.
 - **Daily gate.** The comparison with the engine on fresh snapshots, each run
   holding the clean check, without the loop of fresh seeds, the doctored checks
   and the function differential, so it reads no page as a case, and the merges
@@ -2938,9 +2964,13 @@ an output folder and a log below the gate's.
   once. It also bounds the threads a scan hashes files in: each step of a layer
   takes its share of the jobs, `N` divided among the steps that run at once,
   through the variable `PARITY_HASH_THREADS`, and a command that scans several
-  trees at once divides its share among them, each scan at least one thread.
-  With no `--jobs` a scan hashes in eight threads. A side's own processes take
-  what they take: v1 is one process, and the engine's threads are its own.
+  trees at once (`perturb loop`, `merges`) divides its share among them, each
+  scan at least one thread. Where the variable is unset, such a command's own
+  job count is its share, so each tree hashes in one thread, and a command that
+  scans one tree at a time hashes in eight, so such a step run alone, outside
+  `gate`, is bounded only where its runner sets the variable. A side's own
+  processes take what they take: v1 is one process, and the engine's threads are
+  its own.
 - **Times.** For each step the gate records the exit code, the seconds on the
   clock, and the processor seconds of the command with every process it waited
   for, which are the sides it ran. For each layer it records the seconds from
