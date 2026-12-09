@@ -2449,6 +2449,10 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
     if os.path.lexists(work):
         parser.error(f'Work folder {work} exists; the gate makes it new.')
     out = options.out.resolve()
+    # the doctored checks run on every corpus while the comparison code is
+    # not the one they last passed on every corpus with
+    reached = gate.reached()
+    recorded = gate.recorded()
     planned = gate.layers(
         options.kind,
         corpora=options.corpora.resolve(),
@@ -2463,9 +2467,17 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         sample=options.sample,
         jobs=options.jobs,
         now=options.now,
+        everywhere=reached != recorded,
     )
     if options.engine is None:
         print(f'{_GATE}: no engine is named: no layer compares two engines', flush=True)
+    elif options.kind == gate.FULL:
+        where = 'every corpus' if reached != recorded else 'one corpus'
+        print(
+            f'{_GATE}: doctored checks on the families and {where}: the comparison'
+            f' code is {reached}, and {gate.PROVEN.name} records {recorded}',
+            flush=True,
+        )
     # run each layer, and write the result file again as each one ends
     out.mkdir(parents=True, exist_ok=True)
     document: dict[str, Any] = {
@@ -2475,6 +2487,7 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         'loop': options.loop,
         'started': dt.datetime.now(dt.UTC).isoformat(timespec='seconds'),
         'host': {'platform': platform.platform(), 'processors': os.cpu_count()},
+        'doctored': {'reached': reached, 'recorded': recorded},
         'layers': [],
     }
     codes = []

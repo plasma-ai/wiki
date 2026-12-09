@@ -1,0 +1,8 @@
+# The comparison code the doctored checks of the self-check last passed on
+# every corpus with: `reached`, the digest `parity.gate.reached()` returns.
+# The rules are in SPEC.md, under Gates. A full gate with an engine runs the
+# doctored checks on the fixture families and on its first loop corpus, and
+# on every corpus while the digest of the code it runs differs from this one.
+# Record the digest a full gate printed once that gate ran them on every
+# corpus and they passed; never in the change that moves it. With no digest
+# recorded, every full gate runs them on every corpus.

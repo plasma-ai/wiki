@@ -2766,20 +2766,37 @@ layers. A layer is one harness command, or that command once for each corpus,
 and every command of a gate is a step: a process of its own, with a work folder,
 an output folder and a log below the gate's.
 
-- **Full gate.** It first checks the harness with v1 alone: the self-check and
-  the registry check, the replay of v1's tests with its controls, the function
-  differential, the fixture families, the perturbation in both modes, and the
+- **Full gate.** It first checks the harness with v1 alone: the registry check,
+  the replay of v1's tests with its controls, the function differential and the
   fixed sample of the merge history with no cache. With an engine it then
   compares v1 with the engine on the corpora, on the fixture families and on the
-  perturbation in both modes, and function by function on the blocks, the
+  perturbation in both modes, each run holding the clean check of the self-check
+  (Self-Check, Where it runs), and function by function on the blocks, the
   indexes and every page of the corpora: both runs of the function differential
-  pass `--pages`. It ends with the whole merge history: v1 alone on every merge
-  the cache does not hold, which stores them, then the engine on every merge.
-- **Daily gate.** The comparison with the engine on fresh snapshots, without the
-  loop of fresh seeds and without the function differential, so it reads no page
-  as a case, and the merges made since the last gate: the engine on every merge
-  the cache does not hold, against v1 as it runs there, and then v1 alone on
-  those merges, which stores them.
+  pass `--pages`, and the engine's draws no case (`--cases 0`), since CI and the
+  nightly job hold the engine to v1 on drawn cases. With no engine the
+  self-check, the fixture families and the perturbation in both modes run with
+  v1 alone in their place. It ends with the whole merge history: v1 alone on
+  every merge the cache does not hold, which stores them, then the engine on
+  every merge.
+- **Doctored checks.** Whether a doctored difference is caught turns on the
+  harness's code, not on the wiki, so a full gate with an engine runs the
+  doctored checks on the fixture families and on the matrix of one corpus, the
+  first of `--loop` (or the first corpus with no loop), and on every corpus only
+  where the comparison code moved since they last passed on every corpus. The
+  comparison code is what the doctored checks reach in the harness
+  (`parity.gate.reached`, by `parity.reach`): a change to any definition they
+  run moves its digest, and a change elsewhere leaves it. `parity/doctored.toml`
+  records the digest they last passed on every corpus with; a full gate whose
+  digest differs runs them everywhere, and with no digest recorded every full
+  gate does. The record moves only after such a gate passed, in a change of its
+  own, so the change that moves the code never records it.
+- **Daily gate.** The comparison with the engine on fresh snapshots, each run
+  holding the clean check, without the loop of fresh seeds, the doctored checks
+  and the function differential, so it reads no page as a case, and the merges
+  made since the last gate: the engine on every merge the cache does not hold,
+  against v1 as it runs there, and then v1 alone on those merges, which stores
+  them.
 - **No engine.** Without `--engine` a gate has no layer that compares two
   engines, and says so. A full gate is then the check of the harness and the
   fill of the cache, and a daily gate the fill alone.
@@ -2803,9 +2820,11 @@ an output folder and a log below the gate's.
   the host shows in the load, stretches the seconds and can add processor
   seconds too; time a gate on a host that does nothing else.
 - **Result.** `<out>/gate.json` holds the gate, the engine, the corpora, when it
-  started, the host and one row for each layer with its steps and their
-  arguments. It is written again as each layer ends, so a gate that is cut short
-  leaves the layers it ran. A step writes its results to `<out>/<layer>/`, or
+  started, the host, the digest of the comparison code with the one
+  `parity/doctored.toml` records (which a full gate with an engine also prints),
+  and one row for each layer with its steps and their arguments. It is written
+  again as each layer ends, so a gate that is cut short leaves the layers it
+  ran. A step writes its results to `<out>/<layer>/`, or
   `<out>/<layer>/<corpus>/` where the layer has a step for each corpus, and what
   it prints to a file of that name with `.txt`.
 - **Exit code.** Every layer runs, whatever the one before it showed. A layer
@@ -2819,25 +2838,25 @@ an output folder and a log below the gate's.
   that passed removes its work folder; one that did not leaves the trees its
   steps kept.
 
-| Layer                   | Part         | Gate                  | Command                                                        |
-| ----------------------- | ------------ | --------------------- | -------------------------------------------------------------- |
-| `oracle`                | `oracle`     | both                  | `oracle check`                                                 |
-| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus              |
-| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                         |
-| `replay`                | `self-check` | full                  | `replay`                                                       |
-| `probe`                 | `self-check` | full                  | `probe --corpora`                                              |
-| `fixtures`              | `self-check` | full                  | `fixtures`                                                     |
-| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                       |
-| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh` |
-| `merges-sample`         | `self-check` | full                  | `merges --sample`, with no cache                               |
-| `matrix`                | `corpora`    | both, with an engine  | `matrix --engine ENGINE`, a step for each corpus               |
-| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                            |
-| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus              |
-| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora        |
-| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                     |
-| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`               |
-| `merges`                | `history`    | both                  | `merges --cache`                                               |
-| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                      |
+| Layer                   | Part         | Gate                              | Command                                                        |
+| ----------------------- | ------------ | --------------------------------- | -------------------------------------------------------------- |
+| `oracle`                | `oracle`     | both                              | `oracle check`                                                 |
+| `selfcheck`             | `self-check` | full, with no engine              | `selfcheck --side oracle`, a step for each corpus              |
+| `registry`              | `self-check` | full                              | `registry --side oracle` on one corpus                         |
+| `replay`                | `self-check` | full                              | `replay`                                                       |
+| `probe`                 | `self-check` | full                              | `probe --corpora`                                              |
+| `fixtures`              | `self-check` | full, with no engine              | `fixtures`                                                     |
+| `perturb-corpus`        | `self-check` | full, with no engine              | `perturb corpus`, a step for each corpus                       |
+| `perturb-loop`          | `self-check` | full, with `--loop` and no engine | `perturb loop --corpora` on the loop's corpora, with `--fresh` |
+| `merges-sample`         | `self-check` | full                              | `merges --sample`, with no cache                               |
+| `matrix`                | `corpora`    | both, with an engine              | `matrix --engine ENGINE`, a step for each corpus; `--doctored` |
+| `fixtures-engine`       | `corpora`    | both, with an engine              | `fixtures --engine`; `--doctored` in a full gate               |
+| `perturb-corpus-engine` | `corpora`    | both, with an engine              | `perturb corpus --engine`, a step for each corpus              |
+| `perturb-loop-engine`   | `corpora`    | full, with both                   | `perturb loop --engine --corpora` on the loop's corpora        |
+| `probe-engine`          | `corpora`    | full, with an engine              | `probe --engine --corpora --cases 0`                           |
+| `merges-engine`         | `history`    | daily, with an engine             | `merges --engine --cache --new`, before `merges`               |
+| `merges`                | `history`    | both                              | `merges --cache`                                               |
+| `merges-engine`         | `history`    | full, with an engine              | `merges --engine --cache`, after `merges`                      |
 
 The cache of the merge history is keyed on the path a merge ran at. Every step
 of a gate that replays merges is therefore handed one folder, `--at <work>/at`,

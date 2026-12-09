@@ -13,19 +13,24 @@ import concurrent.futures
 import dataclasses
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+import tomllib
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Optional
 
-from . import suite
+from . import reach, suite
 
 __all__ = []
 
 #: the two gates
 FULL = 'full'
 DAILY = 'daily'
+#: the record of the comparison code the doctored checks last passed on
+#: every corpus with
+PROVEN = pathlib.Path(__file__).with_name('doctored.toml')
 
 # the parts of a gate: the oracle file level with v1, the harness checked
 # with v1 alone, two engines on the corpora, and the merge history
@@ -39,6 +44,10 @@ _HISTORY = 'history'
 _AT = 'at'
 # the folder that holds the harness, which every step runs from
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
+# the definitions the doctored checks run: the snapshot they run on, the
+# clean check's records and the checks; what they reach in the harness
+# (`parity.reach`) is the comparison code a doctored check proves
+_DOCTORED = ('runner.prepare', 'selfcheck._recorder', 'selfcheck.checks')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -155,18 +164,23 @@ def layers(
     sample: int = 20,
     jobs: Optional[int] = None,
     now: Optional[str] = None,
+    everywhere: Optional[bool] = None,
 ) -> list[Layer]:
     """Return the layers of a gate, in the order they run.
 
-    A full gate checks the harness with v1 alone first: the self-check and
-    the registry check, the replay of v1's tests, the function differential,
-    the fixture families, the perturbation in both modes and a sample of the
-    merges. With an engine it then compares v1 with the engine over the
-    corpora, the families and the perturbation, and function by function on
-    the blocks, the indexes and every page of the corpora, and it ends with
-    the merge history. A daily gate holds the comparison of the commands with the
-    engine, without the loop of fresh seeds, and the merges the cache does
-    not hold yet.
+    A full gate checks the harness with v1 alone first: the registry check,
+    the replay of v1's tests, the function differential and a sample of the
+    merges, and with no engine also the self-check, the fixture families and
+    the perturbation in both modes. With an engine it then compares v1
+    with the engine over the corpora, the families and the perturbation,
+    each run holding v1 against itself too, and function by function on the
+    blocks, the indexes and every page of the corpora; the doctored checks
+    of the self-check ride on the families and on the matrix of the first
+    loop corpus, or of every corpus where the comparison code moved since
+    they last passed on every corpus. It ends with the merge history. A
+    daily gate holds the comparison of the commands with the engine,
+    without the loop of fresh seeds and the doctored checks, and the merges
+    the cache does not hold yet.
 
     Args:
         kind: :data:`FULL` or :data:`DAILY`.
@@ -188,6 +202,9 @@ def layers(
             leaves each command its default.
         now: RFC 3339 instant every side runs at. ``None`` leaves each
             command its default.
+        everywhere: Whether a full gate with an engine runs the doctored
+            checks on every corpus. ``None`` runs them there when
+            :func:`reached` differs from :func:`recorded`.
 
     Returns:
         The layers. One whose commands take a corpus has a step for each.
@@ -204,12 +221,21 @@ def layers(
             second += ['--sides', f'{sides}']
 
     def layer(
-        name: str, part: str, argv: Sequence[str], *, each: bool = False
+        name: str,
+        part: str,
+        argv: Sequence[str],
+        *,
+        each: bool = False,
+        more: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Layer:
-        """Return a layer of one command, or of that command on each corpus."""
+        """Return a layer of one command, or of that command on each corpus.
+
+        ``more`` holds arguments the step of a corpus takes besides.
+        """
         steps = []
         for label in labels if each else [name]:
             narrowed = ['--corpus', label] if each else []
+            narrowed += (more or {}).get(label, [])
             folder = pathlib.Path(name) / label if each else pathlib.Path(name)
             places = ['--work', f'{work / folder}', '--out', f'{out / folder}']
             steps.append(
@@ -224,39 +250,55 @@ def layers(
     reference = ['--side', suite.REFERENCE]
     looped = [part for label in loop for part in ('--corpus', label)]
     replayed = ['merges', *shared, *chosen, *clock, *pace, '--at', f'{work / _AT}']
+    first = loop[0] if loop else labels[0]
     # v2 is level with v1, as the remote-tracking references hold it
     check = Step(name='oracle', argv=('oracle', 'check'), log=out / 'oracle.txt')
     result = [Layer(name='oracle', part=_ORACLE, steps=(check,))]
-    # the harness checks itself with v1 alone
+    # the harness checks itself with v1 alone; with an engine, each run of
+    # the corpus layers holds v1 against itself in place of a layer of its own
     if kind == FULL:
-        result.append(
-            layer(
-                'selfcheck',
-                _SELF,
-                ['selfcheck', *reference, *shared, *clock],
-                each=True,
+        if engine is None:
+            result.append(
+                layer(
+                    'selfcheck',
+                    _SELF,
+                    ['selfcheck', *reference, *shared, *clock],
+                    each=True,
+                ),
             )
-        )
-        proven = ['--corpus', loop[0] if loop else labels[0]]
+        proven = ['--corpus', first]
         result.append(
             layer('registry', _SELF, ['registry', *reference, *shared, *proven, *clock])
         )
         result.append(layer('replay', _SELF, ['replay']))
         result.append(layer('probe', _SELF, ['probe', *shared, '--pages', *chosen]))
-        result.append(layer('fixtures', _SELF, ['fixtures', *clock]))
-        perturbed = ['perturb', 'corpus', *shared, *clock]
-        result.append(layer('perturb-corpus', _SELF, perturbed, each=True))
-        if loop:
-            seeds = ['--fresh', f'{fresh}']
-            loops = ['perturb', 'loop', *shared, *looped, *seeds, *pace, *clock]
-            result.append(layer('perturb-loop', _SELF, loops))
+        if engine is None:
+            result.append(layer('fixtures', _SELF, ['fixtures', *clock]))
+            perturbed = ['perturb', 'corpus', *shared, *clock]
+            result.append(layer('perturb-corpus', _SELF, perturbed, each=True))
+            if loop:
+                seeds = ['--fresh', f'{fresh}']
+                loops = ['perturb', 'loop', *shared, *looped, *seeds, *pace, *clock]
+                result.append(layer('perturb-loop', _SELF, loops))
         sampled = [*replayed, '--sample', f'{sample}']
         result.append(layer('merges-sample', _SELF, sampled))
-    # v1 against the engine, on the corpora and on what the harness makes of them
+    # v1 against the engine, on the corpora and on what the harness makes of
+    # them; a full gate runs the doctored checks on the families and on the
+    # first loop corpus, or on every corpus when the comparison code moved
     if engine is not None:
+        doctored = []
+        doctoring: dict[str, list[str]] = {}
+        if kind == FULL:
+            doctored = ['--doctored']
+            if everywhere is None:
+                everywhere = reached() != recorded()
+            doctoring = {
+                label: doctored for label in labels if everywhere or (label == first)
+            }
         matrix = ['matrix', *second, *shared, *clock]
-        result.append(layer('matrix', _CORPUS, matrix, each=True))
-        result.append(layer('fixtures-engine', _CORPUS, ['fixtures', *second, *clock]))
+        result.append(layer('matrix', _CORPUS, matrix, each=True, more=doctoring))
+        families = ['fixtures', *second, *clock, *doctored]
+        result.append(layer('fixtures-engine', _CORPUS, families))
         perturbed = ['perturb', 'corpus', *second, *shared, *clock]
         result.append(layer('perturb-corpus-engine', _CORPUS, perturbed, each=True))
         if loop and (kind == FULL):
@@ -272,8 +314,10 @@ def layers(
                 *clock,
             ]
             result.append(layer('perturb-loop-engine', _CORPUS, loops))
+        # the engine on the cases of the corpora: CI and the nightly job hold
+        # it to v1 on the drawn ones
         if kind == FULL:
-            functions = ['probe', *second, *shared, '--pages', *chosen]
+            functions = ['probe', *second, *shared, '--pages', *chosen, '--cases', '0']
             result.append(layer('probe-engine', _CORPUS, functions))
         # the engine on the merges of the day, each against v1 as it runs
         # there; the layer below then keeps what v1 did
@@ -286,6 +330,40 @@ def layers(
         held = [*replayed, *second, '--cache', f'{cache}']
         result.append(layer('merges-engine', _HISTORY, held))
     return result
+
+
+def reached() -> str:
+    """Return the digest of the comparison code the doctored checks run.
+
+    It is the digest of what they reach in the harness (see
+    :func:`parity.reach.digest`): a change to any definition a doctored
+    check runs moves it, and a change elsewhere leaves it.
+    """
+    return reach.digest(_DOCTORED)
+
+
+def recorded() -> Optional[str]:
+    """Return the digest the doctored checks last passed on every corpus with.
+
+    It is the one :data:`PROVEN` records, from a full gate that ran them on
+    every corpus and passed: ``None`` while the file records none.
+
+    Raises:
+        ValueError: If the file holds another key than ``reached``, or a
+            ``reached`` that is no digest.
+
+    """
+    data = tomllib.loads(PROVEN.read_text(encoding='utf-8'))
+    unknown = sorted(set(data) - {'reached'})
+    if unknown:
+        raise ValueError(f'{PROVEN.name} has the unknown key {unknown[0]!r}.')
+    held = data.get('reached')
+    digest = isinstance(held, str) and (re.fullmatch('[0-9a-f]{64}', held) is not None)
+    if (held is not None) and not digest:
+        raise ValueError(
+            f'{PROVEN.name}: reached must be a sha256 digest, got {held!r}.',
+        )
+    return held
 
 
 def run(planned: Sequence[Layer], *, jobs: Optional[int] = None) -> Iterator[Done]:

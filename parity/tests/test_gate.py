@@ -21,6 +21,8 @@ __all__ = [
     'test_daily_gate_with_no_engine_fills_the_cache_and_times_its_layers',
     'test_layers_of_the_merge_history_share_the_cache',
     'test_full_gate_holds_the_functions_on_the_corpora',
+    'test_gate_with_an_engine_runs_v1_once_on_each_input',
+    'test_gate_with_no_engine_checks_the_harness_with_v1_alone',
     'test_layer_runs_every_step_and_times_each',
     'test_layer_ends_as_the_worst_of_its_steps',
     'test_gate_that_would_run_nothing_is_refused',
@@ -135,10 +137,11 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
 
     v1 is held to itself with the rest of the harness's own check, and an
     engine is held to v1 function by function in one step that reads every
-    corpus of the gate, every page among it. A daily gate compares commands
-    alone, so it reads no page as a case. Either gate hands the matrix its
-    engine as ``--engine``, so the engine takes the cases of the ported
-    commands and no other.
+    corpus of the gate, every page among it, and draws no case: CI and the
+    nightly job hold it to v1 on the drawn ones. A daily gate compares
+    commands alone, so it reads no page as a case. Either gate hands the
+    matrix its engine as ``--engine``, so the engine takes the cases of the
+    ported commands and no other.
     """
 
     def planned(kind: str) -> dict[str, tuple[str, ...]]:
@@ -152,6 +155,7 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
             out=tmp_path / 'out',
             cache=tmp_path / 'cache',
             engine='rust',
+            everywhere=False,
         )
         return {
             layer.name: (layer.part, *layer.steps[0].argv[:-4])
@@ -171,11 +175,74 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
     compared = ('corpora', 'matrix', '--engine', 'rust', *read[:2], '--corpus', 'one')
     full = {
         'probe': ('self-check', 'probe', *read),
-        'matrix': compared,
-        'probe-engine': ('corpora', 'probe', '--engine', 'rust', *read),
+        'matrix': (*compared, '--doctored'),
+        'probe-engine': ('corpora', 'probe', '--engine', 'rust', *read, '--cases', '0'),
     }
     assert planned(gate.FULL) == full
     assert planned(gate.DAILY) == {'matrix': compared}
+
+
+@pytest.mark.parametrize(
+    argnames=('kind', 'everywhere', 'doctored'),
+    argvalues=[
+        (gate.FULL, False, ['two']),
+        (gate.FULL, True, ['one', 'two', 'three']),
+        (gate.DAILY, True, []),
+    ],
+    ids=['full', 'moved', 'daily'],
+)
+def test_gate_with_an_engine_runs_v1_once_on_each_input(
+    tmp_path: pathlib.Path,
+    kind: str,
+    everywhere: bool,
+    doctored: list[str],
+) -> None:
+    """With an engine, the corpus layers hold v1 against itself, and no layer repeats them.
+
+    The matrix, the families and the perturbation each run v1 under two
+    hash seeds beside the engine, so a full gate has no self-check, family
+    or perturbation layer of v1 alone. The doctored checks ride on the
+    families and on the matrix of the first loop corpus, or of every corpus
+    once the comparison code moved; a daily gate runs none.
+    """
+    layers = gate.layers(
+        kind,
+        corpora=tmp_path / 'corpora.toml',
+        labels=['one', 'two', 'three'],
+        loop=['two', 'three'],
+        work=tmp_path / 'work',
+        out=tmp_path / 'out',
+        cache=tmp_path / 'cache',
+        engine='rust',
+        everywhere=everywhere,
+    )
+    named = {layer.name: layer for layer in layers}
+    alone = {'selfcheck', 'fixtures', 'perturb-corpus', 'perturb-loop'}
+    assert not alone & set(named)
+    (matrix,) = (layer for layer in layers if layer.name == 'matrix')
+    marked = [step.name for step in matrix.steps if '--doctored' in step.argv]
+    assert marked == doctored
+    (families,) = named['fixtures-engine'].steps
+    assert ('--doctored' in families.argv) == (kind == gate.FULL)
+
+
+def test_gate_with_no_engine_checks_the_harness_with_v1_alone(
+    tmp_path: pathlib.Path,
+) -> None:
+    """With no engine, a full gate runs the self-check on every corpus, and v1 alone."""
+    layers = gate.layers(
+        gate.FULL,
+        corpora=tmp_path / 'corpora.toml',
+        labels=['one', 'two'],
+        loop=['two'],
+        work=tmp_path / 'work',
+        out=tmp_path / 'out',
+        cache=tmp_path / 'cache',
+    )
+    named = {layer.name: layer for layer in layers}
+    assert [step.name for step in named['selfcheck'].steps] == ['one', 'two']
+    assert {'fixtures', 'perturb-corpus', 'perturb-loop'} <= set(named)
+    assert not any(layer.part == 'corpora' for layer in layers)
 
 
 def test_layer_runs_every_step_and_times_each(tmp_path: pathlib.Path) -> None:
