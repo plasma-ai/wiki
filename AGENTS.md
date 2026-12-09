@@ -2097,9 +2097,11 @@ change to what an entry holds moves `_HOLDS`. A wiki that a merge git made alone
 leaves as another merge left it shares that merge's replay: its commands run
 once, at a path the digest of their input names (`_input`), and `--whole`
 replays every command and compares it with what the cache and the run held,
-which a full gate does on its sample of the merges. A change to what `_input`
-covers is proved by a whole replay of a history. The runs that share a cache
-replay their merges in one folder, which `--at` names.
+which a full gate does on its sample of the merges, with v1 and with the engine
+(`--whole-sample`). A change to what `_input` covers, and an engine change that
+adds a read of git or of a path outside the wiki, owes a whole replay of a
+history. The runs that share a cache replay their merges in one folder, which
+`--at` names.
 
 `python -m parity gate` runs a gate (`parity/gate.py`): the layers of the
 harness on the corpora, one after the other, each step a harness command in a

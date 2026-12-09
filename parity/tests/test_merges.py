@@ -15,6 +15,7 @@ import pathlib
 import queue
 import shutil
 import sys
+import time
 import types
 from collections.abc import Sequence
 from typing import Any
@@ -49,6 +50,7 @@ __all__ = [
     'test_entries_outlive_a_change_to_the_comparison_and_not_one_to_a_command',
     'test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay',
     'test_input_is_replayed_once_across_runs_and_workers',
+    'test_history_of_two_wikis_shares_the_replays_of_each_apart',
     'test_whole_replay_reports_an_entry_that_is_not_what_v1_does',
     'test_whole_replay_reports_a_side_that_answers_one_input_two_ways',
     'test_input_holds_what_a_command_on_the_wiki_reads_and_nothing_else',
@@ -765,7 +767,8 @@ def test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay(
     shared wiki is recorded on its merge as the replay left it, and the
     cache then holds the input once. An engine that leaves no identity
     record takes v1's count of the driver's calls, and shares as v1 does;
-    its side on one thread replays the merges of the sample alone.
+    its side on one thread replays the merges of the sample alone, and the
+    merges of a sample replayed whole share no replay.
     """
     added = ('src/one.txt', 'top.txt', f'{corpus.root}/guides/raw.txt', '.gitignore')
     (told,) = merges.histories([_grown(tmp_path, corpus, added)])
@@ -815,6 +818,18 @@ def test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay(
     sampled = {merge.commit for merge in merges.sample(plan.merges, 2)}
     ran = {item.commit for item in held if lone.name in item.report['seconds']}
     assert ran == sampled
+    # the merges of a sample replayed whole share nothing, on any side
+    entire = merges.run(
+        plan=plan,
+        merges=plan.merges,
+        sides=[engine, other],
+        second=True,
+        whole_in=1,
+        **known,
+    )
+    rerun = list(entire)
+    assert [(item.cached, item.differences) for item in rerun] == [(True, ())] * 4
+    assert merges.summary(rerun)['shared'] == 0
 
 
 @_needs_git
@@ -859,39 +874,116 @@ def test_input_is_replayed_once_across_runs_and_workers(
 
 
 @_needs_git
+def test_history_of_two_wikis_shares_the_replays_of_each_apart(
+    corpus: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Each wiki of a tree that holds two shares the replays of its own inputs.
+
+    The checkout holds a copy of the wiki beside it. The first two merges
+    each add a file outside both wikis: both replay on the first and share
+    on the second. The third adds a page to the first wiki, which replays
+    while the copy shares. The fill, a whole replay and an engine that
+    takes v1's part from the cache show no difference. A merge whose tree
+    holds a wiki inside another names no input for either.
+    """
+    ignore = shutil.ignore_patterns('cache')
+    source = tmp_path / 'source'
+    shutil.copytree(corpus.checkout, source, symlinks=True)
+    shutil.copytree(source / corpus.root, source / 'copy', ignore=ignore)
+    _git(source, 'add', '-A')
+    _git(source, 'commit', '-q', '-m', 'copy')
+    added = ('src/one.txt', 'src/two.txt', f'{corpus.root}/guides/raw.txt')
+    beside = dataclasses.replace(corpus, checkout=source)
+    grown = _grown(tmp_path / 'two', beside, added)
+    roots = (corpus.root, 'copy')
+    told = merges.History(label='two', checkout=grown.checkout, roots=roots)
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    sides = selfcheck._seeded(engine)
+    names = [item.name for item in sides]
+    stamped = merges.stamp(oracle.load(), engine.name, sides[0])
+    known = {'now': NOW, 'store': tmp_path / 'cache', 'stamped': stamped}
+    done = list(merges.run(plan, plan.merges, sides, **known))
+    assert [(item.error, item.differences) for item in done] == [(None, ())] * 3
+    reports = {item.commit: item.report for item in done}
+    shared = [
+        [wiki['shared'] for wiki in reports[merge.commit]['stages'][1:]]
+        for merge in plan.merges
+    ]
+    assert shared == [[[], []], [names, names], [[], names]]
+    counts = merges.summary(done)
+    assert (counts['wikis'], counts['shared']) == (6, 3)
+    whole = list(merges.run(plan, plan.merges, sides, whole=True, **known))
+    assert [(item.error, item.differences) for item in whole] == [(None, ())] * 3
+    other = dataclasses.replace(engine, name='other')
+    held = list(merges.run(plan, plan.merges, [engine, other], second=True, **known))
+    assert [(item.cached, item.differences) for item in held] == [(True, ())] * 3
+    # a wiki inside the other
+    nested = tmp_path / 'nested'
+    shutil.copytree(corpus.checkout, nested, symlinks=True)
+    inner = f'{corpus.root}/inner'
+    shutil.copytree(corpus.checkout / corpus.root, nested / inner, ignore=ignore)
+    _git(nested, 'add', '-A')
+    _git(nested, 'commit', '-q', '-m', 'inner')
+    inside = dataclasses.replace(corpus, checkout=nested)
+    grown = _grown(tmp_path / 'inside', inside, ('src/one.txt',))
+    roots = (corpus.root, inner)
+    told = merges.History(label='inside', checkout=grown.checkout, roots=roots)
+    plan = merges.prepare(told, work=tmp_path / 'inside-work', at=tmp_path / 'at')
+    (ran,) = merges.run(plan, plan.merges, sides, now=NOW)
+    assert (ran.error, ran.differences) == (None, ())
+    assert [wiki['input'] for wiki in ran.report['stages'][1:]] == [None, None]
+
+
+@_needs_git
 def test_whole_replay_reports_an_entry_that_is_not_what_v1_does(
-    history: runner.Corpus,
+    corpus: runner.Corpus,
     engine: side.Side,
     tmp_path: pathlib.Path,
 ) -> None:
     """A whole replay holds the cache against v1 as it runs, and reports a stale entry.
 
-    The entry of the first merge is written again with another stdout for
-    its wiki's first command. A run that reads the cache alone answers
-    from it. A whole replay runs v1 and reports that command under the
-    run ``cache``, and leaves the entry as it found it.
+    Both merges of the history hand the wiki one input. The first merge is
+    stored, and the entry of its input is written again with another
+    stdout for the wiki's first command. A run that reads the cache alone
+    answers from it. A whole replay of the first merge, or of the sample
+    that holds it, runs v1 and reports that command under the run
+    ``cache``, with what each run printed. So does a whole replay of the
+    second merge, which the cache does not hold: it stores nothing, and
+    the entry stays as it was found.
     """
-    (told,) = merges.histories([history])
+    (told,) = merges.histories([_grown(tmp_path, corpus, ('src/one.txt', 'top.txt'))])
     plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
     sides = selfcheck._seeded(engine)
     stamped = merges.stamp(oracle.load(), engine.name, sides[0])
     store = tmp_path / 'cache'
-    first = plan.merges[:1]
-    list(merges.run(plan, first, sides, now=NOW, store=store, stamped=stamped))
-    entry = merges._load_merge(store, plan, first[0], stamped, now=NOW)
+    known = {'now': NOW, 'store': store, 'stamped': stamped}
+    first, second = plan.merges
+    list(merges.run(plan, [first], sides, **known))
+    entry = merges._load_merge(store, plan, first, stamped, now=NOW)
     assert entry is not None
     (row,) = entry['stages']
     held = merges._input_key(plan, row['root'], row['input'], stamped, now=NOW)
     check, *rest = row['cases']
     stale = ({**check, 'stdout': b'stale\n'}, *rest)
     merges._write(store, {'key': held, 'cases': stale})
-    (again,) = merges.run(plan, first, sides, now=NOW, store=store, stamped=stamped)
+    (again,) = merges.run(plan, [first], sides, **known)
     assert again.cached
-    known = {'now': NOW, 'store': store, 'stamped': stamped}
-    (whole,) = merges.run(plan, first, sides, whole=True, **known)
     name = 'update --check --full'
-    expected = merges.Difference(history.root, 'cache', name, 'stdout')
-    assert expected in whole.differences
+    expected = merges.Difference(corpus.root, 'cache', name, 'stdout')
+    (whole,) = merges.run(plan, [first], sides, whole=True, **known)
+    (sampled,) = merges.run(plan, [first], sides, whole_in=1, **known)
+    # a merge the cache does not hold, on a run with no replay of its own
+    later = merges.prepare(told, work=tmp_path / 'later', at=tmp_path / 'at')
+    (new,) = merges.run(later, [second], sides, whole=True, **known)
+    for done in (whole, sampled, new):
+        assert done.differences == (expected,)
+        wiki = done.report['stages'][1]
+        assert wiki['runs'] == [*(item.name for item in sides), 'cache']
+        stem = f'{corpus.root}/000 cache'
+        assert done.streams[f'{stem}.out'] == b'stale\n'
+    assert merges.stored(later, plan.merges, **known) == [first]
     assert merges._load(store, held)['cases'] == stale
 
 
@@ -949,6 +1041,11 @@ def test_whole_replay_reports_a_side_that_answers_one_input_two_ways(
         ([('write', '.gitignore', '*.tmp\n')], 'moved'),
         ([('write', 'a/.gitattributes', '* -text\n')], 'moved'),
         ([('write', '.wiki/settings.json', '{}\n')], 'moved'),
+        # the same names in another case, which a file system that ignores
+        # case reads as well
+        ([('write', 'a/_INDEX.md', 'Index.\n')], 'moved'),
+        ([('write', '.GitIgnore', '*.tmp\n')], 'moved'),
+        ([('write', '.WIKI/settings.json', '{}\n')], 'moved'),
         ([('git', 'rm', '-q', '--cached', f'{_WIKI}/page.md')], 'moved'),
         (
             [
@@ -975,6 +1072,9 @@ def test_whole_replay_reports_a_side_that_answers_one_input_two_ways(
         'ignore rules above',
         'attributes above',
         'settings above',
+        'index above in another case',
+        'ignore rules above in another case',
+        'settings above in another case',
         'index entry',
         'head tree',
         'link in the wiki',
@@ -994,10 +1094,10 @@ def test_input_holds_what_a_command_on_the_wiki_reads_and_nothing_else(
     A file beside the wiki or elsewhere, and a commit that changes no path
     of the wiki, leave the input. A page of the wiki, the mode of its root,
     an index, ignore rules, attributes or a settings marker in a folder
-    above it, an index entry and the tree ``HEAD`` names at the wiki move
-    it, though the last two leave every byte of the tree. A link the digest
-    would have to read through, and a path that is neither file nor folder,
-    leave the wiki no input to share.
+    above it, in any case, an index entry and the tree ``HEAD`` names at
+    the wiki move it, though the last two leave every byte of the tree. A
+    link the digest would have to read through, and a path that is neither
+    file nor folder, leave the wiki no input to share.
     """
     slot = tmp_path / 'slot'
     tree = slot / runner._TREE
@@ -1048,7 +1148,8 @@ def test_path_of_an_input_that_stays_taken_ends_the_merge_in_an_error(
     The merge git makes alone hands its wiki an input. Once a folder stands
     at that path and nothing frees it, a run with no replay of the input
     gives up when the three commands would have timed out, and the merge
-    ends in an error.
+    ends in an error. Each look here counts as longer than that, and the
+    wait between two looks takes no time.
     """
     context = types.SimpleNamespace(Queue=queue.Queue, Process=_InProcess)
     monkeypatch.setattr(multiprocessing, 'get_context', lambda method: context)
@@ -1061,7 +1162,9 @@ def test_path_of_an_input_that_stays_taken_ends_the_merge_in_an_error(
     (tmp_path / 'at' / digest / 'held').mkdir(parents=True)
     # a run of its own holds no replay of the input, and goes to its path
     later = merges.prepare(told, work=tmp_path / 'later', at=tmp_path / 'at')
-    monkeypatch.setattr(side, 'TIMEOUT', 2)
+    monkeypatch.setattr(merges, '_TURN', 3 * side.TIMEOUT + 1)
+    clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None)
+    monkeypatch.setattr(merges, 'time', clock)
     (stuck,) = merges.run(later, first, sides, now=NOW)
     place = tmp_path / 'at' / digest
     expected = f'RuntimeError: The path of input {digest} stayed taken: {place}.'
@@ -1191,6 +1294,7 @@ def test_merge_that_ends_in_an_error_costs_no_other_result(
     ('extra', 'message'),
     [
         (['--sample', '0'], '--sample must be at least 1'),
+        (['--whole-sample', '0'], '--whole-sample must be at least 1'),
         (['--one-thread', '0'], '--one-thread must be at least 1'),
         (['--one-thread', '20'], 'names the merges an engine runs on one thread'),
         (['--jobs', '0'], '--jobs must be at least 1'),

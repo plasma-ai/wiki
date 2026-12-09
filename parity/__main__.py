@@ -10,7 +10,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity perturb corpus [--engine NAME] [--sides FILE] --corpora FILE [--seed N] --work DIR --out DIR
        python -m parity perturb loop [--engine NAME] [--sides FILE] [--corpora FILE] [--seed N | --fresh N] --work DIR --out DIR
        python -m parity interpreters --corpora FILE --work DIR --out DIR
-       python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] [--whole] [--one-thread N] --work DIR --out DIR
+       python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] [--whole] [--whole-sample N] [--one-thread N] --work DIR --out DIR
        python -m parity gate {full,daily} [--engine NAME] [--sides FILE] --corpora FILE --cache DIR --work DIR --out DIR
        python -m parity daily {--corpora FILE | --rerun FILE --commit COMMIT} [--engine NAME] --repo DIR --cache DIR --work DIR --out FILE
        python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
@@ -123,7 +123,8 @@ leaves as another merge of the run left it shares that merge's replay.
 ``--cache`` keeps what v1 did on each merge: a run of v1 alone stores it and
 skips the merges the cache holds, and a run with an engine reads v1's part
 from it. ``--whole`` replays every command and holds what the cache and the
-run held against the replay. An entry is keyed on the path its merge ran at,
+run held against the replay; ``--whole-sample N`` does so on one merge in N
+alone. An entry is keyed on the path its merge ran at,
 so the runs that share a cache name one folder with ``--at``. It exits 0 when
 no merge shows a difference, and 1 otherwise. It exits 2, before it snapshots a repository,
 as ``matrix`` does, on a corpus whose checkout is no repository, and on a
@@ -714,6 +715,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ' the run held of it with the replay.'
     )
     command.add_argument('--whole', action='store_true', help=whole_help)
+    # whole sample option
+    whole_sample_help = (
+        'Replay the merges of the fixed sample whole, as --whole replays every'
+        ' merge: one merge in N.'
+    )
+    command.add_argument('--whole-sample', type=int, help=whole_sample_help)
     # one thread option
     thread_help = (
         'Run the engine on one thread on the merges of the fixed sample alone:'
@@ -783,8 +790,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # sample option
     sample_help = (
         'The fixed sample of merges: a full gate replays it whole on v1 and'
-        ' holds the cache against it, and an engine runs on one thread there:'
-        ' one merge in N (default: 20).'
+        ' holds the cache against it, and an engine replays it whole and runs'
+        ' on one thread there: one merge in N (default: 20).'
     )
     command.add_argument('--sample', type=int, default=20, help=sample_help)
     # cache folder option
@@ -2144,6 +2151,8 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
         parser.error(f'{options.corpora} declares no corpus.')
     if (options.sample is not None) and (options.sample < 1):
         parser.error(f'--sample must be at least 1, got {options.sample}.')
+    if (options.whole_sample is not None) and (options.whole_sample < 1):
+        parser.error(f'--whole-sample must be at least 1, got {options.whole_sample}.')
     if (options.one_thread is not None) and (options.one_thread < 1):
         parser.error(f'--one-thread must be at least 1, got {options.one_thread}.')
     if (options.one_thread is not None) and (options.engine is None):
@@ -2255,6 +2264,7 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             jobs=options.jobs or os.cpu_count() or 1,
             commands=commands,
             whole=options.whole,
+            whole_in=options.whole_sample,
             lone=lone,
             one_in=options.one_thread or 1,
         )

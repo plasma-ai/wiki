@@ -56,8 +56,8 @@ python -m parity interpreters --corpora CORPORA --work DIR --out DIR
 
 # replay the merges of each corpus's history and compare the sides on each
 python -m parity merges [--engine NAME] [--sides SIDES] --corpora CORPORA \
-    [--cache DIR] [--new] [--sample N] [--whole] [--one-thread N] \
-    [--commit COMMIT] [--jobs N] [--at DIR] --work DIR --out DIR
+    [--cache DIR] [--new] [--sample N] [--whole] [--whole-sample N] \
+    [--one-thread N] [--commit COMMIT] [--jobs N] [--at DIR] --work DIR --out DIR
 
 # run a gate: the layers of the harness on the corpora, each timed
 python -m parity gate {full,daily} [--engine NAME] [--sides SIDES] --corpora CORPORA \
@@ -1452,7 +1452,8 @@ replay is `parity/merges.py`.
   the merges of the fixed sample of `N` (Sample); without it that side replays
   every merge. A gate names its own sample, so a thread fault that only a merged
   tree shows is looked for on one merge in twenty, and on every tree of every
-  other layer.
+  other layer. A gate's engine layers also replay that sample whole
+  (`--whole-sample N`, Shared Replays).
 - **Partial engine.** An engine holds the ported commands alone (Partial
   Engine), and a pass of it is v1's wherever it holds none. The merge's one case
   names the driver's command, `_merge`: until the list holds it, the driver git
@@ -1495,24 +1496,26 @@ input takes that replay, on each side.
   command reads there: `.gitignore`, `.gitattributes`, `.gitmodules` and `.git`,
   which git reads for its ignore rules, its attributes, its submodules and the
   bounds of the repository, and `_index.md` and `.wiki` with everything below
-  it, where a command looks for an index and a settings marker above its root.
-  And it covers what git holds of the wiki, which is the tree `HEAD` names at
-  its path and the index entries below it, since the commands ask git for the
-  paths it ignores, the files that differ from `HEAD` and the text `HEAD` holds
-  of them, each below the wiki alone.
+  it, where a command looks for an index and a settings marker above its root. A
+  path is matched in any case, as a file system that ignores case finds it;
+  where the file system tells case apart, the digest reads a few files more. And
+  it covers what git holds of the wiki, which is the tree `HEAD` names at its
+  path and the index entries below it, since the commands ask git for the paths
+  it ignores, the files that differ from `HEAD` and the text `HEAD` holds of
+  them, each below the wiki alone.
 - **What the input leaves out.** Everything else a command reads is the same for
-  every merge of a run: the config of the worker's repository, which the harness
-  makes and the key of an input names (History Cache), and its `info/exclude`,
-  which git's own `init` writes; the home and the neutral folder, which are new
-  for each wiki; and the path, the arguments and the variables, which the digest
-  gives (Path, below). The rest of the tree, the other files of the folders
-  above the wiki, the other wikis and the folders `links.external` names among
-  them, the commit `HEAD` names and the history behind it are no part of the
-  input: `update` reads none of them. A generated row that names a path outside
-  the wiki is tested for a file there and then kept as it is, whatever the test
-  finds, unless the path leads back into the wiki through a link (Links). File
-  times are no part of the input either, as they are none of a cache entry
-  (Times, below).
+  every merge of a run: the config of the worker's repository and its
+  `info/exclude`, which the commands that make the repository write and the key
+  of an input names (History Cache); the home and the neutral folder, which are
+  new for each wiki; and the path, the arguments and the variables, which the
+  digest gives (Path, below). The rest of the tree, the other files of the
+  folders above the wiki, the other wikis and the folders `links.external` names
+  among them, the commit `HEAD` names and the history behind it are no part of
+  the input: `update` reads none of them. A generated row that names a path
+  outside the wiki is tested for a file there and then kept as it is, whatever
+  the test finds, unless the path leads back into the wiki through a link
+  (Links). File times are no part of the input either, as they are none of a
+  cache entry (Times, below).
 - **Links.** A wiki shares no replay where a symbolic link could lead a command
   to a path the digest does not hold: where its root is reached through a link,
   where a link, or a path that is neither file nor folder, is among what the
@@ -1538,9 +1541,19 @@ input takes that replay, on each side.
   of a wiki's input, the first one stands beside the new one as a run named for
   the side and `earlier`, and the two are compared as two sides are. Where the
   cache holds the merge, a run with no engine compares what it holds with v1's
-  first side as a run named `cache` (History Cache). So a whole replay shows
-  that a wiki's result follows from its input alone: the proof to run over a
-  whole history when the input's definition changes.
+  first side as a run named `cache` (History Cache); where it holds only the
+  input of a wiki of the merge, it compares that input's entry with the wiki's
+  stage the same way, so a stale input is reported and not stored beside a new
+  merge. A run named `cache` or `earlier` that differs joins its stage's runs in
+  the result, with its streams. So a whole replay shows that a wiki's result
+  follows from its input alone: the proof to run over a whole history when the
+  input's definition changes, or when an engine comes to read more of git or of
+  the tree than the input holds.
+- **Whole sample.** `--whole-sample N` replays the merges of the fixed sample of
+  `N` (Sample) whole, and the others as a run without `--whole` does. v1 cannot
+  change, but an engine changes with each session, so a gate's engine layers
+  replay its sample whole: an engine that comes to read outside the input then
+  differs from v1 there, on one merge in twenty.
 
 ### History Cache
 
@@ -1590,17 +1603,20 @@ it. So a change to the comparison, the registry or the report needs no fill.
   moves the number `_HOLDS` in `parity/merges.py`, which is in every key.
 
 - **Fixed by the run.** What v1 reads that no key names is the same on a host
-  for every run: the worker's repository beside the commands above (git's own
-  `init`, with the `info/exclude` its templates write), the zone data of the
-  interpreter, and the file system below the folder the merges run in, which the
-  path names. File times are the moment's (Times, below).
+  for every run: what git's templates write into the worker's repository beside
+  the commands above (the `info/exclude` and the other config keys of `init`),
+  which `git --version` and the host fix, the zone data of the interpreter, and
+  the file system below the folder the merges run in, which the path names. File
+  times are the moment's (Times, below).
 
 - **Stale entries.** A full gate replays the fixed sample whole on v1 with the
   cache (`merges --sample N --cache DIR --whole`): each merge of the sample runs
   on both seeded sides, and what the cache holds of it stands beside the first
-  as a run named `cache`, compared with nothing registered. A difference there
-  is an entry that is no longer what v1 does, and fails the gate. The entry
-  stays as it is.
+  as a run named `cache`, compared with nothing registered. A merge of the
+  sample the cache does not hold yet is compared the same way with the entry of
+  each input it shares with a stored merge. A difference there is an entry that
+  is no longer what v1 does, and fails the gate. The entry stays as it is, and
+  the merge is not stored.
 
 - **v1 alone.** A run with no `--engine` does not replay a merge the cache
   holds: its row is made from the entry and says `cached`. On a merge it
@@ -1628,7 +1644,10 @@ it. So a change to the comparison, the registry or the report needs no fill.
   it moves with the stamp and with every value of the harness a key is made of,
   and with nothing else. A run with a cache records it under `cache` in its
   result file. Two checkouts whose fingerprints agree on one host read each
-  other's entries, so a change that must not move the keys is checked with:
+  other's entries. The stamp reads the shell's file mode mask and the git that
+  `PATH` finds, so two checkouts are compared under one mask and one `PATH`: a
+  change that must not move the keys is checked, in each under the same shell,
+  with:
 
   ```bash
   python -c "from parity import merges, oracle, selfcheck, suite; \
@@ -2887,26 +2906,26 @@ an output folder and a log below the gate's.
   that passed removes its work folder; one that did not leaves the trees its
   steps kept.
 
-| Layer                   | Part         | Gate                  | Command                                                        |
-| ----------------------- | ------------ | --------------------- | -------------------------------------------------------------- |
-| `oracle`                | `oracle`     | both                  | `oracle check`                                                 |
-| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus              |
-| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                         |
-| `replay`                | `self-check` | full                  | `replay`                                                       |
-| `probe`                 | `self-check` | full                  | `probe --corpora`                                              |
-| `fixtures`              | `self-check` | full                  | `fixtures`                                                     |
-| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                       |
-| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh` |
-| `merges-sample`         | `self-check` | full                  | `merges --sample --cache --whole`                              |
-| `matrix`                | `corpora`    | both, with an engine  | `matrix --engine ENGINE`, a step for each corpus               |
-| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                            |
-| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus              |
-| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora        |
-| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                     |
-| `mdformat-engine`       | `corpora`    | full, with an engine  | `mdformat --engine`, a step for each corpus                    |
-| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --one-thread --cache --new`, before `merges`  |
-| `merges`                | `history`    | both                  | `merges --cache`                                               |
-| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --one-thread --cache`, after `merges`         |
+| Layer                   | Part         | Gate                  | Command                                                                      |
+| ----------------------- | ------------ | --------------------- | ---------------------------------------------------------------------------- |
+| `oracle`                | `oracle`     | both                  | `oracle check`                                                               |
+| `selfcheck`             | `self-check` | full                  | `selfcheck --side oracle`, a step for each corpus                            |
+| `registry`              | `self-check` | full                  | `registry --side oracle` on one corpus                                       |
+| `replay`                | `self-check` | full                  | `replay`                                                                     |
+| `probe`                 | `self-check` | full                  | `probe --corpora`                                                            |
+| `fixtures`              | `self-check` | full                  | `fixtures`                                                                   |
+| `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                                     |
+| `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh`               |
+| `merges-sample`         | `self-check` | full                  | `merges --sample --cache --whole`                                            |
+| `matrix`                | `corpora`    | both, with an engine  | `matrix --engine ENGINE`, a step for each corpus                             |
+| `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                                          |
+| `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus                            |
+| `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora                      |
+| `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                                   |
+| `mdformat-engine`       | `corpora`    | full, with an engine  | `mdformat --engine`, a step for each corpus                                  |
+| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --whole-sample --one-thread --cache --new`, before `merges` |
+| `merges`                | `history`    | both                  | `merges --cache`                                                             |
+| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --whole-sample --one-thread --cache`, after `merges`        |
 
 The cache of the merge history is keyed on the path a merge ran at. Every step
 of a gate that replays merges is therefore handed one folder, `--at <work>/at`,

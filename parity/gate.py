@@ -186,7 +186,8 @@ def layers(
         sides: The sides file that declares the engine, if one does.
         fresh: How many fresh seeds the loop runs on each of its wikis.
         sample: The fixed sample of the merges: one merge in this many. v1
-            replays it whole, and the engine runs it on one thread too.
+            replays it whole, and the engine replays it whole and runs it
+            on one thread too.
         jobs: How many trees or merges a step runs at once. ``None``
             leaves each command its default.
         now: RFC 3339 instant every side runs at. ``None`` leaves each
@@ -205,8 +206,9 @@ def layers(
         second = ['--engine', engine]
         if sides is not None:
             second += ['--sides', f'{sides}']
-    # the engine runs the merges of the sample on one thread as well
-    threads = ['--one-thread', f'{sample}']
+    # the engine replays the merges of the sample whole, since what it reads
+    # changes with each session, and runs them on one thread as well
+    threads = ['--whole-sample', f'{sample}', '--one-thread', f'{sample}']
 
     def layer(
         name: str, part: str, argv: Sequence[str], *, each: bool = False

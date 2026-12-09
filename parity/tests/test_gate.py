@@ -188,8 +188,9 @@ def test_gate_holds_the_cache_and_the_engine_on_one_thread_to_its_sample(
 
     A full gate replays the sample whole on v1 against what the cache
     holds, so an entry that is no longer what v1 does fails it. Either
-    gate runs the engine on one thread on the sample alone, and the layer
-    that fills the cache takes neither.
+    gate replays the sample whole on the engine too, and runs the engine
+    on one thread there alone; the layer that fills the cache takes none
+    of these.
     """
 
     def planned(kind: str) -> dict[str, tuple[str, ...]]:
@@ -214,11 +215,12 @@ def test_gate_holds_the_cache_and_the_engine_on_one_thread_to_its_sample(
     cache = ('--cache', f'{tmp_path / "cache"}')
     full = planned(gate.FULL)
     assert full['merges-sample'][-5:] == ('--sample', '7', *cache, '--whole')
-    assert full['merges-engine'][-4:] == ('--one-thread', '7', *cache)
+    sampled = ('--whole-sample', '7', '--one-thread', '7')
+    assert full['merges-engine'][-6:] == (*sampled, *cache)
     assert full['merges'][-2:] == cache
-    assert not {'--one-thread', '--whole'} & {*full['merges']}
+    assert not {'--one-thread', '--whole', '--whole-sample'} & {*full['merges']}
     daily = planned(gate.DAILY)
-    assert daily['merges-engine'][-5:] == ('--one-thread', '7', *cache, '--new')
+    assert daily['merges-engine'][-7:] == (*sampled, *cache, '--new')
 
 
 @pytest.mark.parametrize(

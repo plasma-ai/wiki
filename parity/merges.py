@@ -89,8 +89,9 @@ _EARLIER = 'earlier'
 _REPLAYS = 'replays'
 # seconds between two looks at the path of an input another worker stands at
 _TURN = 0.05
-# the git commands that make a worker's repository, after its `init`
+# the git commands that make a worker's repository, its `init` first
 _REPOSITORY = (
+    ('init', '-q'),
     ('config', 'gc.auto', '0'),
     ('config', 'maintenance.auto', 'false'),
 )
@@ -572,6 +573,7 @@ def run(
     jobs: int = 1,
     commands: Optional[Sequence[str]] = None,
     whole: bool = False,
+    whole_in: Optional[int] = None,
     lone: Sequence[Side] = (),
     one_in: int = 1,
 ) -> Iterator[Replayed]:
@@ -607,8 +609,12 @@ def run(
         whole: Whether every side replays every command of every merge:
             no wiki's commands are taken from a replay of the same input,
             and without a second engine a merge the cache holds is
-            replayed too. What the cache held of the merge, and what the
-            run held of an input, is then compared with the replay.
+            replayed too. What the cache held of the merge or of an input,
+            and what the run held of an input, is then compared with the
+            replay.
+        whole_in: The fixed sample (:func:`sample`) whose merges are
+            replayed whole, as ``whole`` replays every merge; ``None`` for
+            none beyond those.
         lone: Sides that replay only the merges of the fixed sample
             ``one_in``, each compared against the reference as the later
             sides are.
@@ -640,7 +646,8 @@ def run(
     waiting = []
     for merge in merges:
         entry = None
-        if (store is not None) and (stamped is not None) and not (second or whole):
+        entire = whole or bool(whole_in and sample([merge], whole_in))
+        if (store is not None) and (stamped is not None) and not (second or entire):
             entry = _load_merge(store, plan, merge, stamped, now=now)
             if entry is not None:
                 # the report is made anew from what the entry holds
@@ -674,6 +681,7 @@ def run(
                 'stamped': stamped,
                 'commands': commands,
                 'whole': whole,
+                'whole_in': whole_in,
                 'lone': lone,
                 'one_in': one_in,
             },
@@ -904,11 +912,7 @@ def _load(store: pathlib.Path, key: Mapping[str, Any]) -> Optional[dict[str, Any
 def _write(store: pathlib.Path, entry: Mapping[str, Any]) -> None:
     """Write a cache entry, whole or not at all."""
     path = _entry_path(store, entry['key'])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = zlib.compress(pickle.dumps(dict(entry)))
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        handle.write(data)
-    os.replace(handle.name, path)
+    _replace(path, zlib.compress(pickle.dumps(dict(entry))))
 
 
 def _load_merge(
@@ -1041,6 +1045,7 @@ def _work(
     stamped: Optional[Stamp],
     commands: Optional[Sequence[str]],
     whole: bool,
+    whole_in: Optional[int],
     lone: Sequence[Side],
     one_in: int,
 ) -> None:
@@ -1059,6 +1064,8 @@ def _work(
         commands: The ported commands of a run whose later sides hold only
             those, or ``None``.
         whole: Whether every side replays every command of every merge.
+        whole_in: The fixed sample whose merges are replayed whole, or
+            ``None``.
         lone: The sides that replay only the merges of the fixed sample.
         one_in: That sample: one merge in this many.
 
@@ -1083,6 +1090,7 @@ def _work(
             taking = sides
             if sample([merge], one_in):
                 taking = [*sides, *lone]
+            entire = whole or bool(whole_in and sample([merge], whole_in))
             # NOTE: an error must not take the other merges with it: a replay
             #   runs for hours, and one checkout that fails would end it
             failed = False
@@ -1099,7 +1107,7 @@ def _work(
                     store=store,
                     stamped=stamped,
                     commands=commands,
-                    whole=whole,
+                    whole=entire,
                     declared=[taker.caches for taker in (*sides, *lone)],
                 )
             except Exception as e:
@@ -1148,10 +1156,11 @@ def _repository(tree: pathlib.Path, plan: Plan) -> None:
     """
     tree.mkdir(parents=True)
     env = _plain()
-    snapshot._git(['init', '-q'], cwd=tree, env=env)
+    made, *rest = _REPOSITORY
+    snapshot._git(list(made), cwd=tree, env=env)
     alternates = tree / '.git' / 'objects' / 'info' / 'alternates'
     alternates.write_text(f'{plan.objects}\n', encoding='utf-8')
-    for step in _REPOSITORY:
+    for step in rest:
         snapshot._git(list(step), cwd=tree, env=env)
 
 
@@ -1230,9 +1239,37 @@ def _replay(
     if (entry is not None) and (stamped is not None) and not second:
         baseline = done[0].runs[0].baseline
         stood = _restored(plan, merge, entry, stamped.side, _CACHED, baseline)
-        found, _, _ = _compare([done[0], stood], judge=None, registered=False)
-        differences.extend(item for item in found if item.run == _CACHED)
+        found, _, beside = _compare([done[0], stood], judge=None, registered=False)
+        found = [item for item in found if item.run == _CACHED]
+        differences.extend(found)
         differences.extend(_moved(entry, done[0], _CACHED))
+        _join(stages, beside, found)
+    # a merge the cache does not hold may share an input it holds, whose entry
+    # is held against v1's replay as well: a store would keep that entry
+    if (entry is None) and whole and (store is not None) and (stamped is not None):
+        first = done[0]
+        roots = [stage.name for stage in first.stages[1:]]
+        for stage, ran, digest in zip(first.stages, first.runs, first.inputs):
+            if digest is None:
+                continue
+            key = _input_key(plan, stage.name, digest, stamped, now=now)
+            recorded = _load(store, key)
+            if recorded is None:
+                continue
+            stood = _input_run(
+                plan=plan,
+                recorded=recorded,
+                kept=stamped.side,
+                ran=ran,
+                root=stage.name,
+                digest=digest,
+                roots=roots,
+            )
+            folder = f'{_TREE}/{stage.name}/{CACHE}'
+            found = compare.stage(stage, [ran, stood], folder=folder)
+            found = [item for item in found if item.run == _CACHED]
+            differences.extend(found)
+            _join(stages, [(stage, [stood])], found)
     streams = {}
     for stage, runs in stages:
         streams.update(runner._differing_streams(stage, runs))
@@ -1680,11 +1717,26 @@ def _remember(
 ) -> None:
     """Keep a side's replay of the input ``digest`` for the run, whole or not at all."""
     path = _replay_path(plan, name, digest)
+    _replace(path, pickle.dumps((tuple(records), tuple(raws))))
+
+
+def _replace(path: pathlib.Path, data: bytes) -> None:
+    """Write ``data`` to ``path``, whole or not at all.
+
+    Another worker, or another run on the same cache, may read the file
+    while it is written: a file written in place would be read half made.
+    So the data goes to a temporary file in the same folder, which then
+    takes the file's name, and a write that fails leaves no temporary file.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = pickle.dumps((tuple(records), tuple(raws)))
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        handle.write(data)
-    os.replace(handle.name, path)
+    handle, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(handle, 'wb') as stream:
+            stream.write(data)
+        os.replace(temporary, path)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
 
 
 def _replay_path(plan: Plan, name: str, digest: str) -> pathlib.Path:
@@ -1712,18 +1764,19 @@ def _input(
       folder that would declare a wiki. Git reads the ``.gitignore`` and
       ``.gitattributes`` of those folders, its ``.gitmodules`` and a
       ``.git`` that marks a repository, and a command looks for the index
-      and the settings marker of a folder above its root;
+      and the settings marker of a folder above its root. A name is matched
+      in any case, as a file system that ignores case finds it;
     - what git holds of the wiki: the tree ``HEAD`` names at its path, and
       the index entries below it. The commands ask git for the paths it
       ignores, the files that differ from ``HEAD`` and the text ``HEAD``
       holds of them, each below the wiki alone.
 
     The rest of what a command reads is the same for every merge of a run:
-    the repository's config, which the harness makes and the key of an
-    input names (:func:`_input_key`), and its ``info/exclude``, which git's
-    own ``init`` writes; the home and the neutral folder, which are new for
-    each wiki; and the path, the arguments and the variables, which the
-    digest names.
+    the repository's config and its ``info/exclude``, which the commands
+    that make the repository write (:data:`_REPOSITORY`) and the key of an
+    input names (:func:`_input_key`); the home and the neutral folder,
+    which are new for each wiki; and the path, the arguments and the
+    variables, which the digest names.
     File times are no part of it, as they are none of a cache entry.
 
     Returns:
@@ -1738,20 +1791,24 @@ def _input(
     real = os.path.realpath(slot / place)
     if real != os.path.join(os.path.realpath(slot), *place.split('/')):
         return None
+    # paths are matched case-folded: a file system that ignores case reads
+    # a name in any case, and on one that does not the digest reads more
+    folded = place.casefold()
     folders = set()
-    folder = place
+    folder = folded
     while folder != _TREE:
         folder = posixpath.dirname(folder)
         folders.add(folder)
     marked = tuple(f'{folder}/{_MARKER}/' for folder in folders)
-    below = f'{place}/'
+    below = f'{folded}/'
     rows = []
     for relpath, entry in entries.items():
-        read = (relpath == place) or relpath.startswith(below)
+        matched = relpath.casefold()
+        read = (matched == folded) or matched.startswith(below)
         if not read:
-            above, _, name = relpath.rpartition('/')
+            above, _, name = matched.rpartition('/')
             beside = (above in folders) and (name in _ABOVE)
-            read = beside or relpath.startswith(marked)
+            read = beside or matched.startswith(marked)
         if read:
             if entry.kind not in ('file', 'dir'):
                 return None
@@ -2098,8 +2155,29 @@ def _compare(
                 continue
             folder = f'{_TREE}/{stage.name}/{CACHE}'
             found = compare.stage(stage, [ran, earlier], folder=folder)
-            differences.extend(item for item in found if item.run == earlier.name)
+            found = [item for item in found if item.run == earlier.name]
+            differences.extend(found)
+            _join(stages, [(stage, [earlier])], found)
     return differences, excused, stages
+
+
+def _join(
+    stages: Sequence[tuple[Stage, list[Run]]],
+    beside: Sequence[tuple[Stage, Sequence[Run]]],
+    found: Sequence[Difference],
+) -> None:
+    """Add to ``stages`` each run of ``beside`` that a difference of ``found`` names.
+
+    A run compared apart from the sides, such as what the cache or an
+    earlier replay held, then stands in its stage's report and streams
+    where it differs, so a failed proof shows what each run printed.
+    """
+    named = {(item.stage, item.run) for item in found}
+    held = {stage.name: runs for stage, runs in stages}
+    for stage, runs in beside:
+        for ran in runs:
+            if ((stage.name, ran.name) in named) and (stage.name in held):
+                held[stage.name].append(ran)
 
 
 def _undeclared(stage: Stage, done: _Pass) -> Difference:
@@ -2189,6 +2267,50 @@ def _restored(
         inputs=(None, *[row['input'] for row in entry['stages']]),
         shared=(False,) * count,
         earlier=(None,) * count,
+    )
+
+
+def _input_run(
+    plan: Plan,
+    recorded: Mapping[str, Any],
+    kept: Side,
+    ran: Run,
+    *,
+    root: str,
+    digest: str,
+    roots: Sequence[str],
+) -> Run:
+    """Return the run the entry ``recorded`` of an input holds, as the run ``cache``.
+
+    It stands on the tree ``ran`` started from, with that run's view, and
+    each command's changes are made on that tree. What a process left is
+    read as a command of ``kept`` at the path of the input, as
+    :func:`_recalled` reads it.
+
+    Args:
+        plan: The snapshot.
+        recorded: The entry of the input.
+        kept: The side whose replay the entry holds.
+        ran: The run of the wiki's stage that a pass of this run made.
+        root: The wiki root, relative to the tree.
+        digest: The digest of the input.
+        roots: The wiki roots the merged tree declares.
+
+    """
+    wiki = plan.at / digest / _TREE / root
+    ended: dict[str, Optional[tuple]] = dict(ran.baseline)
+    records = []
+    for case in recorded['cases']:
+        outcome = side.outcome(kept, _left(case), roots=[wiki])
+        records.append(_record(case, outcome, _CACHED))
+        ended.update(case['changes'])
+    return Run(
+        name=_CACHED,
+        baseline=ran.baseline,
+        view=ran.view,
+        records=tuple(records),
+        final=_held(ended, roots, root),
+        names=ran.names,
     )
 
 
