@@ -10,6 +10,7 @@ differently, and reads how the run reports it.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import itertools
 import json
 import pathlib
@@ -25,6 +26,7 @@ from parity import (
     inputs,
     ported,
     probe,
+    record,
     routing,
     runner,
     side,
@@ -281,6 +283,9 @@ _REPAIR = {
         'order': False,
     },
 }
+# the processes the command records v1's format tests in: one, so the suite
+# stays within its share of the processors when every worker records at once
+_JOBS = 1
 
 
 def _engine(
@@ -423,6 +428,18 @@ def _nested(depth: int) -> str:
 def _python(reference: side.Side) -> pathlib.Path:
     """Return the interpreter of a v1 side, which its command line opens with."""
     return pathlib.Path(reference.argv[0])
+
+
+@pytest.fixture
+def _bound_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound the processes the command records v1's format tests in.
+
+    The command leaves their count to v1's pytest settings, a process per
+    processor, under every worker of this suite at once; with the bound, the
+    suite's count of workers sets its use of the processors. The recording
+    does not turn on the count.
+    """
+    monkeypatch.setattr(record, 'run', functools.partial(record.run, jobs=_JOBS))
 
 
 @pytest.fixture(scope='module')
@@ -3055,6 +3072,7 @@ def test_given_request_for_a_function_the_run_does_not_compare_is_refused(
         )
 
 
+@pytest.mark.usefixtures('_bound_recording')
 @_needs_git
 def test_probe_command_compares_v1_with_itself(
     tmp_path: pathlib.Path,
@@ -3084,6 +3102,7 @@ def test_probe_command_compares_v1_with_itself(
     assert not (tmp_path / 'work' / 'probe').exists()
 
 
+@pytest.mark.usefixtures('_bound_recording')
 @_needs_git
 def test_probe_command_fails_on_an_engine_that_differs(
     tmp_path: pathlib.Path,
@@ -3122,6 +3141,7 @@ def test_probe_command_fails_on_an_engine_that_differs(
     assert (tmp_path / 'work' / 'probe').is_dir()
 
 
+@pytest.mark.usefixtures('_bound_recording')
 @_needs_git
 def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     tmp_path: pathlib.Path,
@@ -3164,6 +3184,7 @@ def test_one_seed_asks_an_engine_the_same_requests_on_every_run(
     assert any(f'updated: {cli._NOW}' in line for line in first)
 
 
+@pytest.mark.usefixtures('_bound_recording')
 @_needs_git
 def test_probe_command_holds_every_waiting_name_of_a_ported_crate(
     tmp_path: pathlib.Path,
@@ -3218,6 +3239,7 @@ def test_probe_command_holds_every_waiting_name_of_a_ported_crate(
     ],
     ids=['name', 'every', 'reference', 'seed', 'side', 'pages'],
 )
+@pytest.mark.usefixtures('_bound_recording')
 @_needs_git
 def test_probe_command_refuses_what_compares_nothing(
     tmp_path: pathlib.Path,
