@@ -8,6 +8,7 @@ import pathlib
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import typing
@@ -286,7 +287,12 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
         if path in seen:
             return
         seen.add(path)
-        folder = lies(os.path.realpath(path))
+        # NOTE: a target that holds a NUL names no file, so it reaches none
+        try:
+            place = os.path.realpath(path)
+        except ValueError:
+            return
+        folder = lies(place)
         if folder is not None:
             raise ValueError(
                 f'Refusing to snapshot {checkout}: {holder!r} {reach}, in'
@@ -319,8 +325,15 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
                 continue
             if (name in folders) or not name.endswith('.md'):
                 continue
-            with open(path, 'rb') as handle:
-                text = handle.read().decode('utf-8', 'replace')
+            # only a regular file is read, so a FIFO holds no run; a file that
+            # cannot be read reaches nothing
+            try:
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+                with open(path, 'rb') as handle:
+                    text = handle.read().decode('utf-8', 'replace')
+            except OSError:
+                continue
             for match in _LINK.finditer(text):
                 target = match.group(1).rstrip('\\').strip(' \t').partition('#')[0]
                 if (not target) or os.path.isabs(target):
