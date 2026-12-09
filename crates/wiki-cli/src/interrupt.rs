@@ -79,6 +79,16 @@ impl Interrupt {
             signal => c_int::try_from(signal).ok(),
         }
     }
+
+    /// Returns whether a command whose run returned ends once it has said
+    /// the notices it prints, with no answer on stdout, where `signal` is
+    /// the signal that arrived: any signal. v1 meets a signal between any
+    /// two of its steps, so one that arrives before the answer prints keeps
+    /// it from printing, where the engine's run may have passed its last
+    /// check for one.
+    pub(crate) fn ends(signal: Option<c_int>) -> bool {
+        signal.is_some()
+    }
 }
 
 /// Returns whether the action the process holds for `signal` is to ignore it.
