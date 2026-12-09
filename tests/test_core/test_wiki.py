@@ -18,6 +18,7 @@ import unicodedata
 
 import pytest
 
+import wiki.core.wiki
 from wiki.constants import WIKI_FREEZE_TIME
 from wiki.core.wiki import Wiki
 
@@ -759,14 +760,18 @@ def test_timestamp_format_rejects_a_nul_character(
     assert (tmp_path / 'page.md').read_text(encoding='utf-8') == 'Body.\n'
 
 
+# the longest timestamp.format, in characters
+_FORMAT_MAX = wiki.core.wiki._STAMP_FORMAT_MAX
+
+
 @pytest.mark.parametrize(
     argnames=('format', 'refused'),
     argvalues=[
-        ('%Y' + 'x' * 1_022, False),
-        ('\N{GRINNING FACE}' * 1_024, False),
-        ('%Y' + 'x' * 1_023, True),
-        ('\N{GRINNING FACE}' * 1_025, True),
-        ('%Y\n' * 342, True),
+        ('%Y' + 'x' * (_FORMAT_MAX - 2), False),
+        ('\N{GRINNING FACE}' * _FORMAT_MAX, False),
+        ('%Y' + 'x' * (_FORMAT_MAX - 1), True),
+        ('\N{GRINNING FACE}' * (_FORMAT_MAX + 1), True),
+        ('%Y\n' * (_FORMAT_MAX // 3 + 1), True),
     ],
     ids=[
         'at-the-limit',
@@ -781,11 +786,12 @@ def test_timestamp_format_rejects_a_format_past_its_length_limit(
     format: str,
     refused: bool,
 ) -> None:
-    """A ``timestamp.format`` longer than 1,024 characters is a settings error.
+    """A ``timestamp.format`` longer than its length limit is a settings error.
 
     The length is counted in characters, whatever bytes each takes, and
     is checked before any other rule of the format, so a long format
-    that also breaks another rule is refused for its length.
+    that also breaks another rule is refused for its length. The message
+    spells the limit out, as the documented error does.
     """
     _make_wiki(tmp_path, folders={'core': ['design']})
     path = tmp_path / '.wiki' / 'settings.json'
@@ -795,7 +801,8 @@ def test_timestamp_format_rejects_a_format_past_its_length_limit(
         return
     message = (
         'timestamp.format must be 1024 characters or fewer, got'
-        f' {json.dumps(format)[:80]}... in .wiki/settings.json.'
+        f' {json.dumps(format)[: wiki.core.wiki._VALUE_CHARS]}... in'
+        ' .wiki/settings.json.'
     )
     with pytest.raises(ValueError) as excinfo:
         Wiki(tmp_path).lint()

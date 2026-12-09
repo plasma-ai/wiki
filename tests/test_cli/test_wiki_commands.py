@@ -27,6 +27,7 @@ from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged, _tz
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
+from wiki.core.wiki import _STAMP_FORMAT_MAX, _VALUE_CHARS
 
 from .conftest import _git_repo, _needs_wiki, _wiki
 
@@ -1203,6 +1204,10 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
     assert settings.read_text(encoding='utf-8') == '{}\n'
 
 
+# a timestamp.format one character past its length limit
+_LONG_FORMAT = '%Y' + 'x' * (_STAMP_FORMAT_MAX - 1)
+
+
 @pytest.mark.parametrize(
     argnames=('settings', 'message'),
     argvalues=[
@@ -1220,9 +1225,9 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
             ' does not), got "%Y %Y"',
         ),
         (
-            {'timestamp': {'format': '%Y-%m-%d ' + 'x' * 1_016}},
+            {'timestamp': {'format': _LONG_FORMAT}},
             'timestamp.format must be 1024 characters or fewer, got'
-            f' "%Y-%m-%d {"x" * 70}...',
+            f' {json.dumps(_LONG_FORMAT)[:_VALUE_CHARS]}...',
         ),
         (
             {'map': {'desc_limit': 'ten'}},

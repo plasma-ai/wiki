@@ -78,8 +78,9 @@ _PINNED_YEARS = (1001, 9998)
 _STAMP_DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
 
 # the longest timestamp.format, in characters: far above any real format, and
-# far below the length at which a regex engine's size limit refuses the
-# pattern a stamp is read back with
+# far below the size at which a regex engine with a smaller limit than
+# Python's refuses the pattern built to read a stamp back, so every reader of
+# the wiki takes it (documented, so a change here is a breaking change)
 _STAMP_FORMAT_MAX = 1_024
 
 # what opens on a digit: a parser takes two digits straight after %z for the
