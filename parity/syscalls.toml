@@ -6,7 +6,7 @@
 # the job prints, or written by `python -m parity syscalls --write` on the
 # runner's platform, which keeps this comment; a new git on the runner moves
 # them, and is recorded again, not fixed. `lint` and `update --check` are of
-# x86-64 `ubuntu-latest` (Ubuntu 26.04), git 2.56.1 and strace 6.19. The two
+# x86-64 `ubuntu-latest` (Ubuntu 26.04), git 2.56.1 and strace 6.19. The four
 # counts of `update` are of arm64 Ubuntu 26.04 in a container, git 2.53.0 and
 # strace 6.19, and stand until the job's first run prints the runner's.
 
@@ -24,10 +24,18 @@ children = 3
 calls = 34842
 children = 3
 
+[commands."update, no cache"]
+calls = 45672
+children = 3
+
 [commands.update]
-calls = 35657
+calls = 35658
 children = 3
 
 [commands."update, every index deleted"]
-calls = 36644
+calls = 36645
 children = 4
+
+[commands."update, every page edited"]
+calls = 179719
+children = 5

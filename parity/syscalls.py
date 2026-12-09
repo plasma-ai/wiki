@@ -6,10 +6,11 @@ an extra stat, open or child for each managed file shows as one call more a
 file, on any host. :func:`measure` runs each command of :data:`COMMANDS` on a
 scale fixture under ``strace -c -f``, which counts the calls of the binary,
 its threads and its children; :func:`judge` holds what it counts to the
-counts the repository records, in :data:`PATH`. ``update`` is counted once
-on the converged fixture, after a run that writes its cache (:data:`SETTLED`),
-where it writes nothing, and once after every index is deleted
-(:data:`WRITING`), where it writes each again.
+counts the repository records, in :data:`PATH`. ``update`` is counted four
+times, each on the tree the run before it leaves: with no cache, which it
+writes; converged, where it writes nothing; after every index is deleted
+(:data:`WRITING`), where it writes each again; and after a line is added to
+every page (:data:`EDITED`), where it stamps each again.
 
 The calls whose number turns on timing rather than on the work are left out
 of the count (:data:`UNSTEADY`): the waits and wake-ups of threads, the
@@ -35,20 +36,24 @@ __all__ = []
 #: the recorded counts, which ``python -m parity syscalls --write`` writes
 PATH = pathlib.Path(__file__).with_name('syscalls.toml')
 #: each command counted, by its name in the counts file, and its arguments, in
-#: the order they run
+#: the order they run: each runs on the tree the one before it leaves, so the
+#: commands that read the fixture as committed come first, and the converged
+#: ``update`` runs after the one that writes the engine's cache and before the
+#: ones that leave files differing from the commit
 COMMANDS = {
     'lint': ('lint',),
     'update --check': ('update', '--check'),
+    'update, no cache': ('update',),
     'update': ('update',),
     'update, every index deleted': ('update',),
+    'update, every page edited': ('update',),
 }
-#: the command of :data:`COMMANDS` whose count is of its second run: the first,
-#: outside strace, writes the engine's cache, which the fixture holds none of,
-#: so the count is of a converged wiki updated before
-SETTLED = 'update'
 #: the command of :data:`COMMANDS` that runs after every ``_index.md`` of the
 #: wiki is deleted, so that it writes them all
 WRITING = 'update, every index deleted'
+#: the command of :data:`COMMANDS` that runs after a line is added to every
+#: page of the wiki, so that it reads each against the commit and stamps it
+EDITED = 'update, every page edited'
 #: the calls left out of a count, since their number turns on timing: a
 #: thread's wait and yield, a child's poll and the pauses between, and the maps
 #: of the allocator
@@ -77,6 +82,8 @@ _ROW = re.compile(r'^\s*[\d.]+\s+[\d.]+\s+\d+\s+(\d+)\s+(?:(\d+)\s+)?(\w+)\s*$')
 _CLOCK = 'WIKI_FREEZE_TIME'
 # the name of a folder's index, which every folder of the fixture holds
 _INDEX = '_index.md'
+# the line added to every page before :data:`EDITED` runs
+_EDIT = '\nA line added.\n'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -170,9 +177,9 @@ def measure(engine: Side, root: pathlib.Path) -> dict[str, Count]:
 
     Each command runs once under ``strace -c -f``, in the environment every
     side of the harness runs in (:func:`side.environment`) with the clock
-    its own, in the order of :data:`COMMANDS`, as a run that exits 0.
-    :data:`SETTLED` runs once outside strace before its count, and every
-    index of the wiki is deleted before :data:`WRITING` runs.
+    its own, in the order of :data:`COMMANDS`, as a run that exits 0. Every
+    index of the wiki is deleted before :data:`WRITING` runs, and a line is
+    added to every page before :data:`EDITED` runs.
 
     Raises:
         RuntimeError: If strace or git is not on the PATH, or a command does
@@ -190,26 +197,31 @@ def measure(engine: Side, root: pathlib.Path) -> dict[str, Count]:
         env = side.environment(engine, home, now='')
         del env[_CLOCK]
         for name, args in COMMANDS.items():
+            # change the tree the command runs on
             if name == WRITING:
                 for index in root.rglob(_INDEX):
                     index.unlink()
+            if name == EDITED:
+                for page in root.rglob('*.md'):
+                    if page.name != _INDEX:
+                        with page.open('a', encoding='utf-8') as handle:
+                            handle.write(_EDIT)
+            # count the command
             table = home / 'strace.txt'
-            run = [*engine.argv, *args, '--path', f'{root}']
-            traced = [strace, '-c', '-f', '-o', f'{table}', '--', *run]
-            for cmd in [run, traced] if name == SETTLED else [traced]:
-                done = subprocess.run(
-                    args=cmd,
-                    env=env,
-                    cwd=home,
-                    capture_output=True,
-                    text=True,
+            cmd = [strace, '-c', '-f', '-o', f'{table}', '--']
+            cmd += [*engine.argv, *args, '--path', f'{root}']
+            done = subprocess.run(
+                args=cmd,
+                env=env,
+                cwd=home,
+                capture_output=True,
+                text=True,
+            )
+            if done.returncode != 0:
+                error = done.stderr.strip()
+                raise RuntimeError(
+                    f'{name} exited {done.returncode} under strace: {error!r}',
                 )
-                if done.returncode != 0:
-                    where = 'under strace' if cmd is traced else 'before its count'
-                    error = done.stderr.strip()
-                    raise RuntimeError(
-                        f'{name} exited {done.returncode} {where}: {error!r}',
-                    )
             result[name] = count(table.read_text(encoding='utf-8'))
     return result
 

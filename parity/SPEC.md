@@ -1023,12 +1023,17 @@ with strace.
 
 - **Fixture.** The scale fixture the record names by size and seed (Scale
   Fixtures), written below the work folder: the same bytes and the same commit
-  on every host. `lint` and `update --check` run on it as written. `update` runs
-  once outside strace, which writes the engine's cache and nothing the fixture
-  commits, and its count is of the run after, which writes nothing (`update` in
-  the record): a converged wiki updated before. Then every `_index.md` of the
-  wiki is deleted and `update` runs again (`update, every index deleted`), so
-  that a count holds the writes of every index too. Each run exits 0.
+  on every host. The commands run in the record's order, each on the tree the
+  one before it leaves. `lint` and `update --check` run on it as written.
+  `update` runs on it next (`update, no cache`): it writes the engine's cache
+  and nothing the fixture commits. It runs again on that tree, a converged wiki
+  updated before, where it writes nothing (`update`). Then every `_index.md` of
+  the wiki is deleted and `update` writes each again
+  (`update, every index deleted`). Last, a line is added to every page and
+  `update` reads each against the commit and stamps it again
+  (`update, every page edited`). So a count holds the build of the cache, the
+  converged run, the writes of every index and the restamp of every page. Each
+  run exits 0.
 - **Run.** The binary of a release build of the checkout (Sides), in the
   environment every side runs in (a scratch home, git's folder first on `PATH`,
   no system git config) with the clock its own, at the default thread count.

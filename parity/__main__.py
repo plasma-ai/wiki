@@ -259,8 +259,8 @@ checkout is written and 2 on a work folder the harness refuses.
 ``syscalls`` counts the system calls and child processes of the Rust side's
 ``lint``, ``update --check`` and ``update`` under ``strace -c -f``, on the
 scale fixture ``parity/syscalls.toml`` names, written below ``--work``:
-``update`` once on the converged fixture, after a run that writes its cache,
-and once with every index deleted. It exits 0 when
+``update`` four times in turn, with no cache, converged, with every index
+deleted and with a line added to every page. It exits 0 when
 every count holds to its record, 1 when one moves from it, and 2 when the
 side is not built, strace or git is not on the PATH, or a command does not
 exit 0. With ``--write`` it records what it counted.
