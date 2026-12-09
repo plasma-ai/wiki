@@ -1467,9 +1467,10 @@ input takes that replay, on each side.
 - **Which merges.** A merge shares the replays of its wikis when git made it
   alone: it called no driver, left no index entry unmerged and exited 0, and no
   wiki of the merged tree lies inside another. A merge that reached the driver
-  or was left with a conflict runs every command, at its own path, and so does a
-  merge on a side that leaves no identity record, whose driver calls cannot be
-  counted.
+  or was left with a conflict runs every command, at its own path. Whether git
+  calls the driver on a merge does not hang on which driver is registered, so a
+  side that leaves no identity record to count the calls by takes the reference
+  side's count.
 - **Input.** The input of a wiki is all that `update` reads of a merge, in v1
   and in an engine that follows it, and a digest names it. It covers the wiki's
   path in the tree and every path below it (kind, mode, size, content). In each
@@ -1483,17 +1484,18 @@ input takes that replay, on each side.
   paths it ignores, the files that differ from `HEAD` and the text `HEAD` holds
   of them, each below the wiki alone.
 - **What the input leaves out.** Everything else a command reads is the same for
-  every merge of a run: the config and `info/exclude` of the worker's
-  repository, which the harness makes; the home and the neutral folder, which
-  are new for each wiki; and the path, the arguments and the variables, which
-  the digest gives (Path, below). The rest of the tree, the other files of the
-  folders above the wiki, the other wikis and the folders `links.external` names
-  among them, the commit `HEAD` names and the history behind it are no part of
-  the input: `update` reads none of them. A generated row that names a path
-  outside the wiki is tested for a file there and then kept as it is, whatever
-  the test finds, unless the path leads back into the wiki through a link
-  (Links). File times are no part of the input either, as they are none of a
-  cache entry (Times, below).
+  every merge of a run: the config of the worker's repository, which the harness
+  makes and the key of an input names (History Cache), and its `info/exclude`,
+  which git's own `init` writes; the home and the neutral folder, which are new
+  for each wiki; and the path, the arguments and the variables, which the digest
+  gives (Path, below). The rest of the tree, the other files of the folders
+  above the wiki, the other wikis and the folders `links.external` names among
+  them, the commit `HEAD` names and the history behind it are no part of the
+  input: `update` reads none of them. A generated row that names a path outside
+  the wiki is tested for a file there and then kept as it is, whatever the test
+  finds, unless the path leads back into the wiki through a link (Links). File
+  times are no part of the input either, as they are none of a cache entry
+  (Times, below).
 - **Links.** A wiki shares no replay where a symbolic link could lead a command
   to a path the digest does not hold: where its root is reached through a link,
   where a link, or a path that is neither file nor folder, is among what the
@@ -1504,7 +1506,9 @@ input takes that replay, on each side.
   input is handed the same arguments, working folder and variables, and what a
   side prints there holds no commit. Two workers never stand at one path: a
   worker that finds the path of an input taken waits, and then takes the replay
-  the other left.
+  the other left. It waits as long as the three commands may run, and then ends
+  the merge in an error. A worker that dies may leave its slot at such a path,
+  so the run then stops the others and ends in an error at once.
 - **What a merge records.** A wiki's stage names its input (`input`, or `null`
   where it shares none) and the runs that took their commands from a replay of
   it (`shared`). Its cases are the replay's, and the stage is compared as on the
@@ -1555,7 +1559,9 @@ it. So a change to the comparison, the registry or the report needs no fill.
   two that register the driver, the merge's command and variables, and for each
   root the arguments of the three commands, their working folder, their
   variables and the files of their home, all at `<at>/<commit>`. Of an input:
-  its digest, and the same four things of its wiki at `<at>/<digest>`.
+  its digest, the git commands that make the worker's repository and register
+  the driver, whose config the wiki's git commands read, and the same four
+  things of its wiki at `<at>/<digest>`.
 
 - **Made of what runs.** Each of those values is the one the pass itself runs
   with: the key and the pass call the same definitions for the commands, the

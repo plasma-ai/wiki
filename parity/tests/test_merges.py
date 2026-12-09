@@ -25,6 +25,7 @@ from parity import (
     __main__ as cli,
     cache,
     compare,
+    manifest,
     merges,
     oracle,
     replay,
@@ -49,6 +50,8 @@ __all__ = [
     'test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay',
     'test_input_is_replayed_once_across_runs_and_workers',
     'test_whole_replay_reports_an_entry_that_is_not_what_v1_does',
+    'test_whole_replay_reports_a_side_that_answers_one_input_two_ways',
+    'test_input_holds_what_a_command_on_the_wiki_reads_and_nothing_else',
     'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_merges_command_replays_a_history',
@@ -106,6 +109,19 @@ if ('update' in command) and ('--check' in command):
     sys.stderr.write(f"Error: [Errno 13] Permission denied: '{path}'\\n")
 sys.exit(result.returncode)
 """
+# a side that prints, on each dry run of a whole wiki, how many it ran before:
+# its first argument names the file that counts them
+COUNTING = """
+import pathlib, subprocess, sys
+count, *command = sys.argv[1:]
+result = subprocess.run(command)
+if ('--check' in command) and ('--full' in command):
+    path = pathlib.Path(count)
+    done = len(path.read_bytes()) if path.exists() else 0
+    path.write_bytes(b'.' * (done + 1))
+    print(done)
+sys.exit(result.returncode)
+"""
 # the names the doctored side keeps its two caches under
 _OWN = cache.Names(counts='word_counts.own.json', search='search.own.db')
 # the index both branches of the second merge add a row to, as a manifest path
@@ -113,6 +129,16 @@ _INDEX = 'tree/hello/guides/_index.md'
 # how many merges the long history holds: more than two workers take in one
 # run of neighbors each
 _LONG = 17
+# the wiki whose input is taken, below a folder of the tree, and the files
+# its tree holds before a change
+_WIKI = 'a/wiki'
+_FILES = {
+    f'{_WIKI}/.wiki/settings.json': '{}\n',
+    f'{_WIKI}/_index.md': 'Index.\n',
+    f'{_WIKI}/page.md': 'Page.\n',
+    'a/other.txt': 'Other.\n',
+    'b/x.txt': 'X.\n',
+}
 
 
 @_needs_git
@@ -579,8 +605,9 @@ def test_cache_key_follows_what_v1_is_handed_and_nothing_else(
     if not moves:
         assert moved == base
         return
-    # the commands of the merge itself are no part of a wiki's input
-    merged = ('_REPOSITORY', '_checkout', '_DRIVER_ARGS', '_IDENTITY', '_merge_command')
+    # the commands of the merge itself are no part of a wiki's input; the
+    # config they leave in the repository is
+    merged = ('_checkout', '_IDENTITY', '_merge_command')
     assert moved[0] != base[0]
     assert (moved[1] != base[1]) == (attribute not in merged)
     assert moved[2] != base[2]
@@ -731,7 +758,9 @@ def test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay(
     fourth the ignore rules of the folder above it, which git reads for
     the wiki, so each hands the wiki an input of its own and replays. A
     shared wiki is recorded on its merge as the replay left it, and the
-    cache then holds the input once.
+    cache then holds the input once. An engine that leaves no identity
+    record takes v1's count of the driver's calls, and shares as v1 does;
+    its side on one thread replays the merges of the sample alone.
     """
     added = ('src/one.txt', 'top.txt', f'{corpus.root}/guides/raw.txt', '.gitignore')
     (told,) = merges.histories([_grown(tmp_path, corpus, added)])
@@ -763,22 +792,24 @@ def test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay(
     assert [(item.error, item.differences) for item in whole] == [(None, ())] * 4
     assert merges.summary(whole)['shared'] == 0
     # an engine takes v1's part from the cache, and shares its own replay
-    other = dataclasses.replace(engine, name='other')
+    other = dataclasses.replace(engine, name='other', identity={})
+    lone = replay.threaded(other)
     replayed = merges.run(
         plan=plan,
         merges=plan.merges,
         sides=[engine, other],
         second=True,
-        lone=[replay.threaded(other)],
-        one_in=2**160,
+        lone=[lone],
+        one_in=2,
         **known,
     )
     held = list(replayed)
     assert [(item.cached, item.differences) for item in held] == [(True, ())] * 4
     rows = {item.commit: item.report['stages'][1] for item in held}
-    assert rows[plan.merges[1].commit]['shared'] == ['other']
-    # no commit is a multiple of that many, so the lone side took no merge
-    assert {tuple(item.report['seconds']) for item in held} == {('oracle', 'other')}
+    assert 'other' in rows[plan.merges[1].commit]['shared']
+    sampled = {merge.commit for merge in merges.sample(plan.merges, 2)}
+    ran = {item.commit for item in held if lone.name in item.report['seconds']}
+    assert ran == sampled
 
 
 @_needs_git
@@ -857,6 +888,147 @@ def test_whole_replay_reports_an_entry_that_is_not_what_v1_does(
     expected = merges.Difference(history.root, 'cache', name, 'stdout')
     assert expected in whole.differences
     assert merges._load(store, held)['cases'] == stale
+
+
+@_needs_git
+def test_whole_replay_reports_a_side_that_answers_one_input_two_ways(
+    corpus: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A whole replay holds a side's replay of an input against its earlier one.
+
+    Both merges of the history hand the wiki one input. The second side
+    leaves no identity record, and prints how many dry runs it made
+    before, so its two replays of the input differ: the second merge
+    reports the earlier replay under a run of its own. v1 answers alike
+    both times.
+    """
+    (told,) = merges.histories([_grown(tmp_path, corpus, ('src/one.txt', 'top.txt'))])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    script = tmp_path / 'counting.py'
+    script.write_text(COUNTING, encoding='utf-8')
+    argv = (sys.executable, '-P', f'{script}', f'{tmp_path / "count"}', *engine.argv)
+    counting = dataclasses.replace(engine, name='counting', argv=argv, identity={})
+    replayed = merges.run(
+        plan=plan,
+        merges=plan.merges,
+        sides=[engine, counting],
+        now=NOW,
+        second=True,
+        whole=True,
+    )
+    done = {item.commit: item for item in replayed}
+    first, second = (done[merge.commit] for merge in plan.merges)
+    assert first.report['stages'][1]['input'] == second.report['stages'][1]['input']
+    assert {item.run for item in first.differences} == {'counting'}
+    assert {item.run for item in second.differences} == {'counting', 'counting earlier'}
+    case = 'update --check --full'
+    earlier = merges.Difference(corpus.root, 'counting earlier', case, 'stdout')
+    assert earlier in second.differences
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('steps', 'expected'),
+    argvalues=[
+        # what no command on the wiki reads
+        ([('write', 'a/other.txt', 'Changed.\n')], 'same'),
+        ([('write', 'b/new.txt', 'New.\n')], 'same'),
+        ([('write', 'b/x.txt', 'Changed.\n'), ('git', 'commit', '-qam', 'x')], 'same'),
+        # the wiki, what a command reads in a folder above it, and what git
+        # holds of it
+        ([('write', f'{_WIKI}/page.md', 'Changed.\n')], 'moved'),
+        ([('chmod', _WIKI, '700')], 'moved'),
+        ([('write', 'a/_index.md', 'Index.\n')], 'moved'),
+        ([('write', '.gitignore', '*.tmp\n')], 'moved'),
+        ([('write', 'a/.gitattributes', '* -text\n')], 'moved'),
+        ([('write', '.wiki/settings.json', '{}\n')], 'moved'),
+        ([('git', 'rm', '-q', '--cached', f'{_WIKI}/page.md')], 'moved'),
+        (
+            [
+                ('write', f'{_WIKI}/page.md', 'Changed.\n'),
+                ('git', 'commit', '-qam', 'page'),
+                ('git', 'checkout', 'HEAD~1', '--', f'{_WIKI}/page.md'),
+            ],
+            'moved',
+        ),
+        # a path through which a command would read what the digest does not
+        ([('link', f'{_WIKI}/link.md', 'page.md')], None),
+        ([('link', 'a/.gitignore', '../b/x.txt')], None),
+        ([('link', 'b/into', '../a/wiki')], None),
+        ([('fifo', f'{_WIKI}/pipe')], None),
+        ([('link', 'c', 'a'), ('root', 'c/wiki')], None),
+    ],
+    ids=[
+        'file beside',
+        'file elsewhere',
+        'commit elsewhere',
+        'page',
+        'root mode',
+        'index above',
+        'ignore rules above',
+        'attributes above',
+        'settings above',
+        'index entry',
+        'head tree',
+        'link in the wiki',
+        'linked ignore rules above',
+        'link into the wiki',
+        'fifo in the wiki',
+        'root through a link',
+    ],
+)
+def test_input_holds_what_a_command_on_the_wiki_reads_and_nothing_else(
+    tmp_path: pathlib.Path,
+    steps: list[tuple[str, ...]],
+    expected: Any,
+) -> None:
+    """A wiki's input moves with what its commands read, and with nothing else.
+
+    A file beside the wiki or elsewhere, and a commit that changes no path
+    of the wiki, leave the input. A page of the wiki, the mode of its root,
+    an index, ignore rules, attributes or a settings marker in a folder
+    above it, an index entry and the tree ``HEAD`` names at the wiki move
+    it, though the last two leave every byte of the tree. A link the digest
+    would have to read through, and a path that is neither file nor folder,
+    leave the wiki no input to share.
+    """
+    slot = tmp_path / 'slot'
+    tree = slot / runner._TREE
+    for relpath, text in _FILES.items():
+        (tree / relpath).parent.mkdir(parents=True, exist_ok=True)
+        (tree / relpath).write_text(text, encoding='utf-8')
+    _git(tree, 'init', '-q', '-b', 'main')
+    _git(tree, 'add', '-A')
+    _git(tree, 'commit', '-q', '-m', 'tree')
+    skip = frozenset({f'{runner._TREE}/.git'})
+    base = merges._input(slot, _WIKI, manifest.scan(slot, skip=skip))
+    assert base is not None
+    root = _WIKI
+    for kind, *args in steps:
+        if kind == 'write':
+            relpath, text = args
+            (tree / relpath).parent.mkdir(parents=True, exist_ok=True)
+            (tree / relpath).write_text(text, encoding='utf-8')
+        elif kind == 'git':
+            _git(tree, *args)
+        elif kind == 'link':
+            relpath, target = args
+            (tree / relpath).symlink_to(target)
+        elif kind == 'fifo':
+            os.mkfifo(tree / args[0])
+        elif kind == 'chmod':
+            relpath, mode = args
+            (tree / relpath).chmod(int(mode, 8))
+        else:
+            (root,) = args
+    found = merges._input(slot, root, manifest.scan(slot, skip=skip))
+    if expected is None:
+        assert found is None
+    else:
+        assert (found == base) == (expected == 'same')
+        assert found is not None
 
 
 @_needs_git
@@ -1014,16 +1186,21 @@ class _InProcess:
         self.target = target
         self.args = args
         self.kwargs = kwargs
+        self.exitcode = None
 
     def start(self: _InProcess) -> None:
         """Run the target to its end."""
         self.target(*self.args, **self.kwargs)
+        self.exitcode = 0
 
     def is_alive(self: _InProcess) -> bool:
         """Return whether the target runs: never, once it was started."""
         return False
 
     def join(self: _InProcess) -> None:
+        """Return at once: the target ended when it was started."""
+
+    def terminate(self: _InProcess) -> None:
         """Return at once: the target ended when it was started."""
 
 

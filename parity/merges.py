@@ -687,8 +687,13 @@ def run(
         try:
             done = results.get(timeout=_PATIENCE)
         except queue.Empty:
-            # a worker that died took its merges with it
-            if not any(worker.is_alive() for worker in workers) and results.empty():
+            # a worker that died took its merges with it, and may have left
+            # its slot at the path of an input another worker waits for
+            died = any(worker.exitcode not in (None, 0) for worker in workers)
+            ended = not any(worker.is_alive() for worker in workers)
+            if died or (ended and results.empty()):
+                for worker in workers:
+                    worker.terminate()
                 raise RuntimeError(
                     f'The workers ended with {left} merges left.'
                 ) from None
@@ -841,7 +846,8 @@ def _input_key(
 
     The digest stands for the tree and the git state the wiki's commands
     read (:func:`_input`), and names the path they run at; the rest is the
-    stamp and what the commands are handed there.
+    stamp, the config of the repository their git commands read, and what
+    the commands are handed there.
     """
     return {
         'holds': _HOLDS,
@@ -849,6 +855,8 @@ def _input_key(
         'platform': sys.platform,
         'now': now,
         'input': digest,
+        'repository': [list(step) for step in _REPOSITORY],
+        'driver': [list(step) for step in _registered(stamped.launch)],
         **_handed(stamped.side, plan.at / digest, root, now=now),
     }
 
@@ -1178,6 +1186,10 @@ def _replay(
     stands = (entry is not None) and second
     reference, *others = sides
     passes = {}
+    # whether git calls the driver on a merge does not hang on which driver
+    # is registered, so the count of the reference side, or of its entry,
+    # stands for a side that leaves no identity record to count by
+    counted = entry['calls'] if stands else None
     for item in others if stands else sides:
         routed = None if item is reference else commands
         # a pass of v1 takes a wiki's commands from the cache too, where the
@@ -1198,7 +1210,10 @@ def _replay(
             declared=declared,
             whole=whole,
             kept=kept,
+            counted=counted,
         )
+        if item is reference:
+            counted = passes[item.name].calls
     # stand the cached pass beside the others, on the trees they started from
     names = [item.name for item in sides]
     if (entry is not None) and (stamped is not None) and second:
@@ -1250,6 +1265,7 @@ def _pass(
     declared: Sequence[Names] = (),
     whole: bool = False,
     kept: Optional[tuple[pathlib.Path, Stamp]] = None,
+    counted: Optional[int] = None,
 ) -> tuple[_Pass, dict[str, Entry]]:
     """Replay one merge on one side.
 
@@ -1272,6 +1288,9 @@ def _pass(
             replay of the same input the run holds.
         kept: The folder of the cache and what it is keyed on, where the
             pass may take a wiki's commands from the entry of its input.
+        counted: How often git called the driver on the merge, as the
+            reference side counted it, for a side whose own calls cannot
+            be counted; ``None`` where no side counted them.
 
     Returns:
         The pass, and the manifest the slot ended with.
@@ -1343,7 +1362,8 @@ def _pass(
     # a merge that git made alone, each of its wikis apart from the others,
     # shares the replays of its wikis; one that reached the driver or was
     # left with a conflict runs every command at its own path
-    alone = (calls == 0) and (not unmerged) and (left.code == 0) and _apart(roots)
+    driven = calls if calls is not None else counted
+    alone = (driven == 0) and (not unmerged) and (left.code == 0) and _apart(roots)
     # run the commands on each wiki the merged tree declares: git checked the
     # tree out with no cache, so a side has none to be handed
     for root in roots:
@@ -1699,9 +1719,11 @@ def _input(
       holds of them, each below the wiki alone.
 
     The rest of what a command reads is the same for every merge of a run:
-    the repository's config and its ``info/exclude``, which the harness
-    makes, the home and the neutral folder, which are new for each wiki,
-    and the path, the arguments and the variables, which the digest names.
+    the repository's config, which the harness makes and the key of an
+    input names (:func:`_input_key`), and its ``info/exclude``, which git's
+    own ``init`` writes; the home and the neutral folder, which are new for
+    each wiki; and the path, the arguments and the variables, which the
+    digest names.
     File times are no part of it, as they are none of a cache entry.
 
     Returns:
@@ -1725,7 +1747,7 @@ def _input(
     below = f'{place}/'
     rows = []
     for relpath, entry in entries.items():
-        read = relpath.startswith(below)
+        read = (relpath == place) or relpath.startswith(below)
         if not read:
             above, _, name = relpath.rpartition('/')
             beside = (above in folders) and (name in _ABOVE)
