@@ -67,6 +67,9 @@ _MOST = 2
 # holds with its stamp as edited since
 _EARLY = 1_000_000_000
 _LATE = 2_000_000_000
+# the modes the file-modes operator draws for a file update writes again:
+# each keeps the owner's write bit, so a later operator can write the file
+_MODES = (0o600, 0o640, 0o664, 0o755)
 # how many seconds after the instant of a stamp the Python engine still
 # reads a file's last write as the one that stamped it
 _GRACE = 60
@@ -955,6 +958,12 @@ def operators() -> tuple[Operator, ...]:
             repository=True,
         ),
         Operator(
+            name='file-modes',
+            change=_file_modes,
+            notices=('link_add',),
+            issues=('requires_update',),
+        ),
+        Operator(
             name='delete-indexes',
             notices=('index_create',),
             issues=('missing_index',),
@@ -1779,6 +1788,27 @@ def _gitignored_row(tree: _Tree, generator: random.Random) -> None:
         _write(path, text, moment=_EARLY, checkout=tree.checkout)
     _add_row(tree, generator, index=index, name=name, desc='A row for an ignored page.')
     tree.expect(notices=['gitignore_skip'], issues=['gitignored_link_target'])
+
+
+def _file_modes(tree: _Tree, generator: random.Random) -> None:
+    """Give a page and an index that ``update`` writes again a mode of their own.
+
+    The page's stamps lose their values and the index's folder gains a
+    file that is no page, so a write of each keeps the mode the seed drew:
+    one with the owner's write bit, as an operator after this one may
+    write the file again.
+    """
+    page = tree.page(generator)
+    fields, rest = _split(tree.read(page))
+    for key in ('created', 'updated'):
+        fields = [[f'{key}:'] if _key(field) == key else field for field in fields]
+    tree.write(page, _join(fields, rest), generator=generator)
+    folder = tree.folder(generator)
+    relpath = posixpath.join(folder, f'{tree.name()}.txt')
+    tree.write(relpath, f'{_body("file")}\n', generator=generator)
+    for path in (page, posixpath.join(folder, _INDEX)):
+        os.chmod(tree.root / path, generator.choice(_MODES))
+    tree.expect(notices=['link_add'], issues=['requires_update'])
 
 
 def _append(tree: _Tree, generator: random.Random, line: str) -> None:
