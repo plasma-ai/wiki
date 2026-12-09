@@ -188,6 +188,8 @@ class Trial:
         seconds: How long the trial took.
         compared: The kinds the cases a second engine ran showed, by
             family, from :func:`compared`. Empty for a trial with none.
+        sound: Whether the clean check, v1 against itself under another
+            hash seed, found nothing; true for a trial that ran none.
 
     """
 
@@ -200,6 +202,7 @@ class Trial:
     failed: bool
     seconds: float
     compared: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    sound: bool = True
 
 
 def run(
@@ -212,6 +215,7 @@ def run(
     loop: bool,
     second: bool,
     commands: Optional[Sequence[str]] = None,
+    again: Optional[Side] = None,
 ) -> Trial:
     """Perturb ``corpus`` under ``seed``, run its stages and hold it to its kinds.
 
@@ -232,6 +236,8 @@ def run(
             them, where the later sides are an engine that holds only
             those (see :func:`parity.runner.run`). A trial in which the
             engine took no case has a finding.
+        again: The first side under another hash seed, for the clean
+            check (see :func:`parity.runner.run`). ``None`` runs none.
 
     Returns:
         What the trial found.
@@ -262,6 +268,7 @@ def run(
         now=now,
         commands=commands,
         each=each,
+        again=again,
     )
     reference, *engines = sides
     findings, shown = check(plan, done, reference, now=now)
@@ -277,7 +284,8 @@ def run(
         subject = f'{corpus.label} seed {seed}: side {engines[0].name}'
         findings.append(Finding('unused', subject, 'it took no case'))
     failed = bool(result.differences or findings or (result.excused and not second))
-    if loop or not failed:
+    sound = not (result.clean or result.clean_excused)
+    if loop or (sound and not failed):
         runner.discard(plan)
     return Trial(
         label=corpus.label,
@@ -289,6 +297,7 @@ def run(
         failed=failed,
         seconds=round(time.monotonic() - started, 1),
         compared=met,
+        sound=sound,
     )
 
 

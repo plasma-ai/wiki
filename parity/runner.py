@@ -110,6 +110,10 @@ class Result:
         streams: The streams of each case whose streams differ, by a file
             name that carries the stage, the case number and the run.
         excused: The commands whose differences a registry entry explains.
+        clean: Every difference of the clean check, the first side against
+            itself under another hash seed, apart from the others.
+        clean_excused: The commands of the clean check a registry entry
+            explains, which no clean check may have.
 
     """
 
@@ -117,6 +121,8 @@ class Result:
     report: Mapping[str, Any]
     streams: Mapping[str, bytes]
     excused: tuple[Excused, ...] = ()
+    clean: tuple[Difference, ...] = ()
+    clean_excused: tuple[Excused, ...] = ()
 
 
 def prepare(
@@ -209,6 +215,8 @@ def run(
     keep: bool = False,
     each: Optional[Callable[[Stage, Sequence[Run]], None]] = None,
     commands: Optional[Sequence[str]] = None,
+    again: Optional[Side] = None,
+    reused: Optional[Mapping[str, Run]] = None,
 ) -> Result:
     """Run stages of the plan on every side and compare the sides.
 
@@ -223,6 +231,13 @@ def run(
     the caches a later case of the engine reads are then the ones v1 left
     there, as on a wiki where both versions are in use.
 
+    With ``again`` the run also holds the clean check: the first side
+    against itself under another hash seed. That side runs every case
+    itself, and its runs are compared with the first side's alone: in a
+    stage that continues another it runs on the first side's tree and its
+    own, and the first side alone runs on its tree. So each other side is
+    compared on exactly the runs it would be without it.
+
     Args:
         plan: The snapshot and its stages, from :func:`prepare`.
         sides: The sides; the first is the reference the others are
@@ -232,12 +247,19 @@ def run(
             stage it continues from. ``None`` runs them all.
         keep: Whether to leave the tree of every run in the plan's
             :attr:`~Plan.kept` folder, as ``<stage>/<run>``.
-        each: A function that is handed each stage with its runs, once the
-            stage is compared. A run holds the manifest of a whole slot, so
-            the result carries none.
+        each: A function that is handed each stage with the runs of
+            ``sides``, once the stage is compared. A run holds the manifest
+            of a whole slot, so the result carries none.
         commands: The ported commands, as :func:`parity.ported.load` reads
             them, for a run whose later sides hold only those. ``None``
             hands every side every case.
+        again: The first side under another hash seed, for the clean
+            check, whose differences and excused commands the result holds
+            apart. ``None`` runs no clean check.
+        reused: Runs of the first side to compare against in place of
+            running it again, by the name of their stage: each one it made
+            of that stage on this plan, at ``now``. Each must be the first
+            side's own, so that no side is compared with a record of itself.
 
     Returns:
         The differences and the report.
@@ -245,13 +267,16 @@ def run(
     Raises:
         ValueError: If two sides share a name (a kept tree is filed under
             it), if ``only`` names no stage of the plan (a run of no stage
-            would report no difference), or if the settings file a stage
-            writes leads out of its tree (see
-            :func:`parity.snapshot.confine`).
+            would report no difference), if ``reused`` holds a run of
+            another side, of a stage the run does not run, or of a stage
+            that continues another or that another continues (its tree is
+            gone), or if the settings file a stage writes leads out of its
+            tree (see :func:`parity.snapshot.confine`).
 
     """
     # refuse sides that share a name
-    names = [runner.name for runner in sides]
+    everyone = [*sides, again] if again is not None else list(sides)
+    names = [runner.name for runner in everyone]
     if len(set(names)) != len(names):
         raise ValueError(f'Sides must have different names, got {names!r}.')
     # resolve the stages to run: each named one and the stage it continues
@@ -266,6 +291,18 @@ def run(
         bases = {stage.base for stage in stages if stage.name in only}
         stages = tuple(stage for stage in stages if stage.name in {*only, *bases})
     continued = {stage.base for stage in stages}
+    # refuse a reused run the stage cannot take
+    reused = reused or {}
+    running = {stage.name: stage for stage in stages}
+    for name, given in reused.items():
+        if given.name != sides[0].name:
+            raise ValueError(
+                f'A reused run must be {sides[0].name!r}, got {given.name!r}.',
+            )
+        if name not in running:
+            raise ValueError(f'The run holds no stage {name!r} to reuse a run of.')
+        if (running[name].base is not None) or (name in continued):
+            raise ValueError(f'Stage {name!r} continues or is continued, so it reruns.')
     slot = plan.work / _SLOT
     kept = plan.kept
     # the manifest each kept tree ended with, for the stage that continues it
@@ -278,78 +315,98 @@ def run(
         judge = Judge(sides[0].judge, env=env)
     differences = []
     excused = []
+    clean = []
+    clean_excused = []
     streams = {}
     report = []
     for stage in stages:
-        # each side on the snapshot, or each side on the tree each side left
-        producers: list[Optional[Side]] = [None]
-        if stage.base is not None:
-            producers = list(sides)
+        # each side on the snapshot, or on the tree each side left: the side
+        # of the clean check on the first side's and its own, and only the
+        # first side on its tree
+        planned: list[tuple[Side, Optional[Side]]] = []
+        for runner in everyone:
+            producers: list[Optional[Side]] = [None]
+            if stage.base is not None:
+                producers = list(sides)
+                if runner is again:
+                    producers = [sides[0], again]
+                elif (runner is sides[0]) and (again is not None):
+                    producers.insert(1, again)
+            planned.extend((runner, producer) for producer in producers)
+        # the first side's runs, the other sides', and the clean check's
         runs = []
-        strays = []
-        for runner in sides:
-            for producer in producers:
-                # resolve the tree the run starts from
-                name = runner.name
-                origin = plan.work / _SNAPSHOT
-                entries = plan.manifest
-                if (producer is not None) and (stage.base is not None):
-                    name = f'{runner.name} on {producer.name}'
-                    origin = kept / stage.base / producer.name
-                    entries = ended[(stage.base, producer.name)]
-                # run the stage and log how it ended
-                routed = None if runner is sides[0] else commands
-                started = time.monotonic()
-                done, last, stray = _run_stage(
-                    stage=stage,
-                    runner=runner,
-                    name=name,
-                    origin=origin,
-                    entries=entries,
-                    plan=plan,
-                    now=now,
-                    reference=sides[0],
-                    commands=routed,
-                    declared=[item.caches for item in sides],
-                )
-                seconds = time.monotonic() - started
-                label = plan.corpus.label
-                exits = _exits(done)
-                message = (
-                    f'{label} {stage.name} {name}: {seconds:.1f} s, exit codes {exits}'
-                )
-                logger.info(message)
-                # keep the slot for a later stage or the caller, or remove it
+        checked = []
+        strays = {}
+        for runner, producer in planned:
+            # take the caller's run, or resolve the tree the run starts from
+            if (runner is sides[0]) and (stage.name in reused):
+                runs.append(reused[stage.name])
+                strays[reused[stage.name].name] = ()
+                continue
+            name = runner.name
+            origin = plan.work / _SNAPSHOT
+            entries = plan.manifest
+            if (producer is not None) and (stage.base is not None):
+                name = f'{runner.name} on {producer.name}'
+                origin = kept / stage.base / producer.name
+                entries = ended[(stage.base, producer.name)]
+            # run the stage and log how it ended
+            routed = None if (runner is sides[0]) or (runner is again) else commands
+            started = time.monotonic()
+            done, last, stray = _run_stage(
+                stage=stage,
+                runner=runner,
+                name=name,
+                origin=origin,
+                entries=entries,
+                plan=plan,
+                now=now,
+                reference=sides[0],
+                commands=routed,
+                declared=[item.caches for item in everyone],
+            )
+            seconds = time.monotonic() - started
+            label = plan.corpus.label
+            exits = _exits(done)
+            message = (
+                f'{label} {stage.name} {name}: {seconds:.1f} s, exit codes {exits}'
+            )
+            logger.info(message)
+            # keep the slot for a later stage or the caller, or remove it
+            if (again is not None) and ((runner is again) or (producer is again)):
+                checked.append(done)
+            else:
                 runs.append(done)
-                strays.append(stray)
-                if stage.name in continued:
-                    ended[(stage.name, name)] = last
-                if keep or (stage.name in continued):
-                    (kept / stage.name).mkdir(parents=True, exist_ok=True)
-                    slot.rename(kept / stage.name / name)
-                else:
-                    shutil.rmtree(slot)
-        # compare the runs of the stage
-        folder = manifest_path(plan.corpus, CACHE)
-        found = compare.stage(stage, runs, folder=folder)
-        # a write outside the folders scanned after each case shows at the end
-        # of the stage, on the run that made it
-        for ran, stray in zip(runs, strays):
-            for relpath in stray:
-                difference = Difference(
-                    stage=stage.name,
-                    run=ran.name,
-                    case=compare.END,
-                    aspect='tree',
-                    detail=relpath,
-                )
-                if difference not in found:
-                    found.append(difference)
-        found, explained = classify.apply(stage, runs, found, judge=judge)
+            strays[name] = stray
+            if stage.name in continued:
+                ended[(stage.name, name)] = last
+            if keep or (stage.name in continued):
+                (kept / stage.name).mkdir(parents=True, exist_ok=True)
+                slot.rename(kept / stage.name / name)
+            else:
+                shutil.rmtree(slot)
+        # compare the runs of the stage, and the clean check's apart
+        found, explained = _compared(stage, runs, strays, plan=plan, judge=judge)
         differences.extend(found)
         excused.extend(explained)
         streams.update(_differing_streams(stage, runs))
-        report.append(_stage_report(stage, runs, found, explained, commands=commands))
+        row = _stage_report(stage, runs, found, explained, commands=commands)
+        if again is not None:
+            pair = [runs[0], *checked]
+            # the first side's own run belongs to the comparison of the sides
+            ours = {run.name for run in checked}
+            found, explained = _compared(stage, pair, strays, plan=plan, judge=judge)
+            found = [difference for difference in found if difference.run in ours]
+            clean.extend(found)
+            clean_excused.extend(explained)
+            streams.update(_differing_streams(stage, pair))
+            held = _stage_report(stage, pair, found, explained)
+            row['clean'] = {
+                key: held[key] for key in ('runs', 'exits', 'differences', 'excused')
+            }
+            for case, again_case in zip(row['cases'], held['cases']):
+                case['runs'].update(again_case['runs'])
+        report.append(row)
         if each is not None:
             each(stage, runs)
     # remove the kept trees and build the report
@@ -369,6 +426,8 @@ def run(
         report=document,
         streams=streams,
         excused=tuple(excused),
+        clean=tuple(clean),
+        clean_excused=tuple(clean_excused),
     )
 
 
@@ -586,6 +645,36 @@ def _run_stage(
         names=runner.caches,
     )
     return done, last, tuple(stray)
+
+
+def _compared(
+    stage: Stage,
+    runs: Sequence[Run],
+    strays: Mapping[str, Sequence[str]],
+    *,
+    plan: Plan,
+    judge: Optional[Judge],
+) -> tuple[list[Difference], list[Excused]]:
+    """Compare the runs of a stage with the first, and excuse what an entry explains.
+
+    ``strays`` holds, by run, the paths that changed outside the folders
+    scanned after each case: each is a difference at the end of the stage,
+    on the run that made it.
+    """
+    folder = manifest_path(plan.corpus, CACHE)
+    found = compare.stage(stage, runs, folder=folder)
+    for ran in runs:
+        for relpath in strays[ran.name]:
+            difference = Difference(
+                stage=stage.name,
+                run=ran.name,
+                case=compare.END,
+                aspect='tree',
+                detail=relpath,
+            )
+            if difference not in found:
+                found.append(difference)
+    return classify.apply(stage, runs, found, judge=judge)
 
 
 def _parts(corpus: Corpus, settings: Optional[bytes]) -> tuple[str, ...]:

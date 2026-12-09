@@ -14,13 +14,13 @@ import re
 import shutil
 import struct
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
 from . import doctor, judge, runner, standin
 from .cache import CACHE, Names
 from .classify import Excused
-from .compare import Difference
+from .compare import Difference, Run
 from .doctor import COUNTS_KEY, INDEX_PATH, SCHEMA_TABLE
 from .matrix import _ABSENT, Case, Stage
 from .runner import _SNAPSHOT, WIKI_SETTINGS, Corpus, Plan
@@ -59,6 +59,9 @@ TREES: Mapping[str, Mapping[str, Any]] = {
     'pattern': {'naming': {'pattern': '('}},
     'zone': {'timestamp': {'timezone': 'Parity/Zone'}},
 }
+
+#: the stages a doctored check changes a command of
+STAGES = tuple(dict.fromkeys(stage for _, _, stage in CHECKS))
 
 # the two sides of one engine differ only in their hash seed
 _SEEDS = ('1', '2')
@@ -634,21 +637,64 @@ def run(
 
     """
     plan = runner.prepare(corpus, work=work, seed=seed)
-    result = [clean(plan, base, now=now, keep=True)]
+    records: dict[str, Run] = {}
+    result = [clean(plan, base, now=now, keep=True, records=records)]
     _settle(plan, result[-1])
-    for name, kind, _ in CHECKS:
-        if (kind == 'notice') and not base.notice:
-            continue
-        if (kind == 'identity') and not base.identity:
-            continue
-        result.append(doctored(plan, base, name, now=now, keep=True))
-        _settle(plan, result[-1])
+    result.extend(checks(plan, base, records, now=now))
     if all(check.passed for check in result):
         runner.discard(plan)
     return result
 
 
-def clean(plan: Plan, base: Side, *, now: str, keep: bool = False) -> Check:
+def checks(
+    plan: Plan,
+    base: Side,
+    records: Mapping[str, Run],
+    *,
+    now: str,
+) -> list[Check]:
+    """Run each doctored check of ``base`` against the clean check's records.
+
+    The undoctored side of a check is the first side of the clean check,
+    whose run of the check's stage is compared again in place of being run
+    again: the same engine on the same snapshot, which the clean check has
+    shown answers alike under two hash seeds. A check that failed keeps
+    the trees of its doctored side under ``failed/<check>`` in the plan's
+    work folder; one that passed leaves none.
+
+    Args:
+        plan: The snapshot the clean check ran on.
+        base: The engine both sides run.
+        records: The first side's run of each stage of :data:`STAGES`, by
+            the stage's name, from :func:`clean`.
+        now: RFC 3339 instant for ``WIKI_FREEZE_TIME``.
+
+    Returns:
+        One check per row of :data:`CHECKS`. The ``notice`` row is left out
+        for an engine that prints no notice, and the ``identity`` row for
+        one that writes no identity record.
+
+    """
+    result = []
+    for name, kind, stage in CHECKS:
+        if (kind == 'notice') and not base.notice:
+            continue
+        if (kind == 'identity') and not base.identity:
+            continue
+        check = doctored(plan, base, name, now=now, keep=True, reference=records[stage])
+        result.append(check)
+        _settle(plan, check)
+    return result
+
+
+def clean(
+    plan: Plan,
+    base: Side,
+    *,
+    now: str,
+    keep: bool = False,
+    records: Optional[dict[str, Run]] = None,
+) -> Check:
     """Run the whole matrix with ``base`` on both sides, under two hash seeds.
 
     Args:
@@ -657,12 +703,15 @@ def clean(plan: Plan, base: Side, *, now: str, keep: bool = False) -> Check:
         now: RFC 3339 instant for ``WIKI_FREEZE_TIME``.
         keep: Whether to leave the tree of every run in the plan's
             :attr:`~parity.runner.Plan.kept` folder.
+        records: A dict that takes the first side's run of each stage of
+            :data:`STAGES`, for :func:`checks`. ``None`` keeps none.
 
     Returns:
         The check, which expects no difference.
 
     """
-    found = runner.run(plan, _seeded(base), now=now, keep=keep)
+    each = None if records is None else _recorder(records)
+    found = runner.run(plan, _seeded(base), now=now, keep=keep, each=each)
     return Check(
         name='clean',
         expected=(),
@@ -680,6 +729,7 @@ def doctored(
     *,
     now: str,
     keep: bool = False,
+    reference: Optional[Run] = None,
 ) -> Check:
     """Run one stage with ``base`` against a doctored copy of itself.
 
@@ -696,6 +746,9 @@ def doctored(
         now: RFC 3339 instant for ``WIKI_FREEZE_TIME``.
         keep: Whether to leave the tree of every run in the plan's
             :attr:`~parity.runner.Plan.kept` folder.
+        reference: The undoctored side's run of the stage, which the
+            doctored run is compared against in place of a new one: the
+            first side's run of the clean check. ``None`` runs it.
 
     Returns:
         The check, which expects exactly the differences the one change
@@ -736,7 +789,7 @@ def doctored(
         Difference(stage, changed.name, case.name, aspect, detail)
         for aspect, detail in _shows_as(name, kind, case, plan.corpus)
     )
-    # run the one stage
+    # run the one stage, the doctored side alone where the other's run is given
     found = runner.run(
         plan=plan,
         sides=[one, changed],
@@ -744,6 +797,7 @@ def doctored(
         only=[stage],
         keep=keep,
         commands=commands,
+        reused=None if reference is None else {stage: reference},
     )
     return Check(
         name=f'doctored {name}',
@@ -887,6 +941,17 @@ def fixtures(
 
 
 # ------ helper functions
+
+
+def _recorder(records: dict[str, Run]) -> Callable[[Stage, Sequence[Run]], None]:
+    """Return a function that keeps the first run of each stage of :data:`STAGES`."""
+
+    def keep(stage: Stage, runs: Sequence[Run]) -> None:
+        """Keep the first run of ``stage`` in ``records``, for a doctored check."""
+        if stage.name in STAGES:
+            records[stage.name] = runs[0]
+
+    return keep
 
 
 def _settle(plan: Plan, check: Check) -> None:

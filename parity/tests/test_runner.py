@@ -28,6 +28,8 @@ __all__ = [
     'test_sides_that_fail_alike_are_reported',
     'test_cold_stage_starts_without_the_cache_folder',
     'test_continued_stage_runs_each_side_on_each_tree',
+    'test_clean_check_runs_beside_the_sides_and_is_reported_apart',
+    'test_reused_run_stands_for_the_first_side',
     'test_engine_takes_the_cases_of_the_ported_commands',
     'test_engine_with_cache_files_of_its_own_is_compared_in_them',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
@@ -192,6 +194,86 @@ def test_continued_stage_runs_each_side_on_each_tree(
         'write': ['one', 'two'],
         'cross': ['one on one', 'one on two', 'two on one', 'two on two'],
     }
+
+
+def test_clean_check_runs_beside_the_sides_and_is_reported_apart(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+) -> None:
+    """The first side under another hash seed is compared with the first side alone.
+
+    Each other side is compared on the runs it has without the clean check:
+    in ``cross`` the clean check's side runs on the first side's tree and
+    its own, and only the first side runs on its tree. What it differs in
+    is the clean check's, apart from the differences of the other sides,
+    and a function handed each stage sees the runs of the sides alone.
+    """
+    one, two, other = (
+        side.Side(name=name, argv=_IDLE, notice=False)
+        for name in ('one', 'two', 'other')
+    )
+    wordy = dataclasses.replace(two, argv=(sys.executable, '-c', 'print("more")'))
+    plan = runner.prepare(corpus, work=tmp_path / 'work')
+    handed = []
+    result = runner.run(
+        plan=plan,
+        sides=[one, other],
+        now=NOW,
+        only=['cross'],
+        again=wordy,
+        each=lambda stage, runs: handed.append([run.name for run in runs]),
+    )
+    runs = {stage['name']: stage['runs'] for stage in result.report['stages']}
+    paired = ['one on one', 'one on other', 'other on one', 'other on other']
+    assert runs == {'write': ['one', 'other'], 'cross': paired}
+    clean = {stage['name']: stage['clean']['runs'] for stage in result.report['stages']}
+    checked = ['one on one', 'one on two', 'two on one', 'two on two']
+    assert clean == {'write': ['one', 'two'], 'cross': checked}
+    assert handed == list(runs.values())
+    assert not result.differences
+    found = {(item.stage, item.run, item.aspect) for item in result.clean}
+    assert ('write', 'two', 'stdout') in found
+    assert ('cross', 'two on two', 'stdout') in found
+    assert {run for _, run, _ in found} == {'two', 'two on one', 'two on two'}
+
+
+def test_reused_run_stands_for_the_first_side(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+) -> None:
+    """A run the caller made of the first side is compared in place of a new one.
+
+    The first side does not run that stage again, so a later side is held
+    to the record it reused. A run of another side, or of a stage whose
+    tree another stage continues, is refused: the reference must be the
+    first side's own, on a tree the run still has.
+    """
+    one, two = (
+        side.Side(name=name, argv=_IDLE, notice=False) for name in ('one', 'two')
+    )
+    wordy = dataclasses.replace(two, argv=(sys.executable, '-c', 'print("more")'))
+    plan = runner.prepare(corpus, work=tmp_path / 'work')
+    kept = {}
+    runner.run(
+        plan=plan,
+        sides=[one],
+        now=NOW,
+        only=['write', 'full'],
+        each=lambda stage, runs: kept.update({stage.name: runs[0]}),
+    )
+    full = {'full': kept['full']}
+    reused = runner.run(plan, [one, wordy], now=NOW, only=['full'], reused=full)
+    assert {item.run for item in reused.differences} == {'two'}
+    (stage,) = reused.report['stages']
+    assert stage['runs'] == ['one', 'two']
+    write = {'write': kept['write']}
+    refused = (
+        ([wordy, one], ['full'], full, 'must be'),
+        ([one, wordy], ['cross'], write, 'continues or is continued'),
+    )
+    for sides, only, given, message in refused:
+        with pytest.raises(ValueError, match=message):
+            runner.run(plan, sides, now=NOW, only=only, reused=given)
 
 
 @_needs_git

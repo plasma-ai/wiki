@@ -1,12 +1,12 @@
 """Command-line interface for ``parity``.
 
-usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME} [--sides FILE] --corpora FILE --work DIR --out DIR
+usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME [--doctored]} [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity selfcheck --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity registry --side NAME [--sides FILE] --corpora FILE --work DIR --out DIR
        python -m parity suite [--engine NAME] [--sides FILE] --work DIR --out DIR
        python -m parity replay [--engine NAME] [--sides FILE] [--every-mode] --work DIR --out DIR
        python -m parity argv [--engine NAME] [--sides FILE] --work DIR --out DIR
-       python -m parity fixtures [--engine NAME] [--sides FILE] [--every] --work DIR --out DIR
+       python -m parity fixtures [--engine NAME [--doctored]] [--sides FILE] [--every] --work DIR --out DIR
        python -m parity perturb corpus [--engine NAME] [--sides FILE] --corpora FILE [--seed N] --work DIR --out DIR
        python -m parity perturb loop [--engine NAME] [--sides FILE] [--corpora FILE] [--seed N | --fresh N] --work DIR --out DIR
        python -m parity interpreters --corpora FILE --work DIR --out DIR
@@ -28,7 +28,11 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
 ``matrix`` compares two sides over the matrix; ``selfcheck`` runs one side
 against itself, clean and doctored; ``registry`` runs one side against a
 stand-in on the fixtures of the registry's classifiers. Each exits 0 when
-every result is the expected one, and 1 otherwise. A run that would compare
+every result is the expected one, and 1 otherwise. ``matrix --engine`` also
+holds v1 against itself under a second hash seed, the self-check's clean
+check, and ``--doctored`` adds its doctored checks: a corpus on which one of
+them fails proves nothing about the engine, and makes the run exit 2. A run
+that would compare
 nothing -- no corpus, an unknown corpus, stage or side, one side named
 twice, a sides or corpora file of the wrong shape, a ``--now`` no engine
 takes, a checkout or a work folder the harness refuses, a side or a
@@ -78,9 +82,12 @@ refuses.
 ``fixtures`` writes the fixture families and runs the matrix, and each
 family's own stages, on each. With no ``--engine`` both sides are v1, under
 two hash seeds; with one it compares v1 with that side, and with that side
-on one thread. A family the file system of the work folder cannot hold is
-left out and named. It exits 0 when no family shows a difference, and 1
-otherwise. It exits 2, before it writes a family, on an unknown side or
+on one thread, and holds v1 against itself as ``matrix`` does, with
+``--doctored`` on each family that runs the matrix. A family the file system
+of the work folder cannot hold is left out and named. It exits 0 when no
+family shows a difference, and 1 otherwise; a family whose clean check or
+doctored check fails makes it exit 2. It exits 2, before it writes a family,
+on ``--doctored`` with no engine, on an unknown side or
 family, on a family named twice, on a tree a second engine refuses, on a
 family the file system cannot hold when ``--family`` names it or ``--every``
 is given, and on a work folder the harness refuses.
@@ -94,8 +101,10 @@ the matrix: the example wiki and the fixture families, or with ``--corpora``
 the wiki of each corpus, copied into a repository of its own. Its seeds are
 the committed list, the ones ``--seed`` names, or ``--fresh N`` new ones.
 Both hold every perturbation to the kinds its operators name, and a run of
-every tree holds the kind list to the kinds it shows. They exit 0 when no
-tree shows a difference or a finding, and 1 otherwise. They exit 2, before a
+every tree holds the kind list to the kinds it shows. With an engine each
+tree holds v1 against itself too, as ``matrix`` does. They exit 0 when no
+tree shows a difference or a finding, and 1 otherwise, and 2 when a tree
+fails that clean check. They exit 2, before a
 tree is written, as ``fixtures`` does, on a seed list or a kind list that
 breaks its rules, and on a kind list that disagrees with the operators. A
 tree that ends in an error under a seed is printed and recorded, the others
@@ -292,6 +301,7 @@ from typing import Any, Optional, Union
 from . import (
     argv,
     binary,
+    compare,
     config,
     container,
     contracts,
@@ -500,6 +510,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # keep flag
             keep_help = 'Leave the snapshot and every tree in the work folder.'
             command.add_argument('--keep', action='store_true', help=keep_help)
+            # doctored checks flag
+            doctored_help = (
+                "Also run the self-check's doctored checks, against v1's runs of"
+                ' the stages they change (with --engine).'
+            )
+            command.add_argument('--doctored', action='store_true', help=doctored_help)
         else:
             # side name option
             side_help = 'Name of the side to run against itself or a stand-in.'
@@ -573,6 +589,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # every family option
     every_help = 'Refuse a work folder whose file system cannot hold every family.'
     command.add_argument('--every', action='store_true', help=every_help)
+    # doctored checks flag
+    doctored_help = (
+        "Also run the self-check's doctored checks on each family that runs the"
+        " matrix, against v1's runs of the stages they change (with --engine)."
+    )
+    command.add_argument('--doctored', action='store_true', help=doctored_help)
     # work folder option
     work_help = 'Folder the harness makes one new folder in.'
     command.add_argument('--work', type=pathlib.Path, required=True, help=work_help)
@@ -1132,6 +1154,15 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             parser.error(f'--engine names {engine!r}, the side v1 runs as.')
         if (engine is None) and (options.a == options.b):
             parser.error(f'--a and --b both name {options.a!r}.')
+        if options.doctored and (engine is None):
+            parser.error(
+                '--doctored runs the doctored checks of v1, which --engine names.',
+            )
+        if options.doctored and (options.stage or options.keep):
+            parser.error(
+                '--doctored runs on the whole matrix and leaves no tree, which'
+                ' --stage and --keep change.'
+            )
         names = pair if engine is None else [suite.REFERENCE, engine]
     else:
         names = [options.side]
@@ -1140,6 +1171,10 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         commands = _ported(engine)
     except ValueError as e:
         parser.error(f'{e}')
+    # v1 with a second engine runs under two hash seeds, for the clean check
+    base = chosen[0]
+    if engine is not None:
+        chosen = [*selfcheck._seeded(base), chosen[-1]]
     # refuse every corpus the harness cannot snapshot before the first one runs
     try:
         for label in labels:
@@ -1161,27 +1196,34 @@ def _run(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
         for line in waits:
             print(f'registry: {line}')
         failed = options.release and bool(waits)
+    faulted = False
     for label in labels:
         corpus = corpora[label]
         work = options.work / label
         if options.command == 'matrix':
             sides = chosen
+            again = None
             if engine is not None:
-                sides = [*chosen, replay.threaded(chosen[-1])]
-            document, passed = _matrix(
+                one, again, second = chosen
+                sides = [one, second, replay.threaded(second)]
+            document, passed, sound = _matrix(
                 corpus=corpus,
                 sides=sides,
                 work=work,
                 options=options,
                 commands=commands,
+                again=again,
+                base=base,
             )
+            faulted = faulted or not sound
         else:
-            base, *_ = chosen
             document, passed = _selfcheck(corpus, base, work=work, options=options)
         document = {**header, **document}
         text = json.dumps(document, indent=2)
         (options.out / f'{label}.json').write_text(text + '\n', encoding='utf-8')
         failed = failed or not passed
+    if faulted:
+        return 2
     if failed:
         return 1
     return 0
@@ -1606,6 +1648,8 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
         if options.engine == suite.REFERENCE:
             parser.error(f'--engine names {options.engine!r}, the side v1 runs as.')
         names.append(options.engine)
+    elif options.doctored:
+        parser.error('--doctored runs the doctored checks of v1, which --engine names.')
     try:
         chosen = _sides(names, declared, path=options.sides)
         commands = _ported(options.engine)
@@ -1631,22 +1675,26 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
             f'No run compares on a tree a second engine refuses, by registry'
             f' entry: {refused!r}.'
         )
+    # write the families: v1 against itself under two hash seeds, and the
+    # engine against the first of them, which also runs on one thread
+    reference, *engines = chosen
+    sides = selfcheck._seeded(reference)
+    again = None
+    recorded = chosen
+    if engines:
+        one, again = sides
+        sides = [one, engines[0], replay.threaded(engines[0])]
+        recorded = [one, again, engines[0]]
     try:
         fixtures.validate(work)
-        header = _header(chosen, now=options.now)
+        header = _header(recorded, now=options.now)
     except ValueError as e:
         parser.error(f'{e}')
     header['registry'] = {id: entry.status for id, entry in entries.items()}
-    # write the families: v1 against itself under two hash seeds, or v1
-    # against the engine, which also runs on one thread
     try:
         corpora = fixtures.generate(work / _TREES, names=named)
     except ValueError as e:
         parser.error(f'{e}')
-    reference, *engines = chosen
-    sides = selfcheck._seeded(reference)
-    if engines:
-        sides = [reference, engines[0], replay.threaded(engines[0])]
     written = [corpus.label for corpus in corpora]
     left = [
         family.name
@@ -1660,15 +1708,39 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
     # run each family and write its result file
     options.out.mkdir(parents=True, exist_ok=True)
     failed = False
+    faulted = False
     for corpus in corpora:
         folder = work / _RUNS / corpus.label
         plan = runner.prepare(corpus, work=folder, seed=options.seed)
-        result = runner.run(plan, sides, now=options.now, commands=commands)
-        runner.discard(plan)
+        # a family that runs the matrix takes the doctored checks too
+        records: dict[str, compare.Run] = {}
+        doctored = options.doctored and not corpus.alone
+        each = selfcheck._recorder(records) if doctored else None
+        result = runner.run(
+            plan=plan,
+            sides=sides,
+            now=options.now,
+            commands=commands,
+            each=each,
+            again=again,
+        )
+        checks = []
+        if doctored:
+            checks = selfcheck.checks(plan, reference, records, now=options.now)
+        sound = not (result.clean or result.clean_excused)
+        sound = sound and all(check.passed for check in checks)
+        if sound:
+            runner.discard(plan)
         document = {**header, **result.report}
-        text = json.dumps(document, indent=2)
-        (options.out / f'{corpus.label}.json').write_text(text + '\n', encoding='utf-8')
         _save(result.streams, options.out / corpus.label)
+        # print and record the clean check and the doctored checks, which say
+        # whether the family's other results count
+        if again is not None:
+            document['clean'] = _clean(corpus.label, result)
+        if options.doctored:
+            if corpus.alone:
+                print(f'{corpus.label}: doctored: none, the family runs no matrix')
+            document['checks'] = _checked(corpus, checks, out=options.out)
         # print the differences and the searches that found nothing
         count = len(result.differences)
         s = 's' if count != 1 else ''
@@ -1690,6 +1762,11 @@ def _fixtures(parser: argparse.ArgumentParser, options: argparse.Namespace) -> i
             for line in lines:
                 print(f'  {line}')
             failed = failed or not took
+        faulted = faulted or not sound
+        text = json.dumps(document, indent=2)
+        (options.out / f'{corpus.label}.json').write_text(text + '\n', encoding='utf-8')
+    if faulted:
+        return 2
     if failed:
         return 1
     shutil.rmtree(work)
@@ -1747,6 +1824,16 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     # refuse the work folder and the corpora, and probe every side, before a
     # tree is written
     work = options.work.resolve() / _PERTURB
+    # v1 against itself under two hash seeds, and the engine against the
+    # first of them, which also runs on one thread
+    reference, *engines = chosen
+    sides = selfcheck._seeded(reference)
+    again = None
+    recorded = chosen
+    if engines:
+        one, again = sides
+        sides = [one, engines[0], replay.threaded(engines[0])]
+        recorded = [one, again, engines[0]]
     try:
         fixtures.validate(work)
         for label in labels:
@@ -1754,7 +1841,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
                 perturb.carvable(corpora[label])
             else:
                 runner.validate(corpora[label], work=work / _RUNS / label)
-        header = _header(chosen, now=options.now)
+        header = _header(recorded, now=options.now)
     except ValueError as e:
         parser.error(f'{e}')
     header['registry'] = {id: entry.status for id, entry in entries.items()}
@@ -1775,12 +1862,6 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         for name in left:
             print(f'{_PERTURB}: left out, the file system cannot hold it: {name}')
         header['left_out'] = left
-    # v1 against itself under two hash seeds, or v1 against the engine, which
-    # also runs on one thread
-    reference, *engines = chosen
-    sides = selfcheck._seeded(reference)
-    if engines:
-        sides = [reference, engines[0], replay.threaded(engines[0])]
     # a fresh seed is known nowhere else until its tree has run
     fresh = options.seed is None
     if loop:
@@ -1805,6 +1886,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         loop=loop,
         second=bool(engines),
         commands=commands,
+        again=again,
     )
 
     def attempt(tree: Corpus, seed: int) -> Union[perturb.Trial, Exception]:
@@ -1825,6 +1907,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     met: dict[str, set[str]] = {family: set() for family in kinds.FAMILIES}
     taken: dict[str, list[int]] = {}
     failed = 0
+    faulted = 0
     errors = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         tried = pool.map(attempt, *zip(*pairs))
@@ -1836,9 +1919,17 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
                 rows[label].append({'seed': seed, 'error': error})
                 errors += 1
             else:
-                rows[label].append(_tried(done, header, out=options.out, loop=loop))
+                row = _tried(
+                    done,
+                    header=header,
+                    out=options.out,
+                    loop=loop,
+                    again=again is not None,
+                )
+                rows[label].append(row)
                 shown.extend(done.shown.values())
                 failed += done.failed
+                faulted += not done.sound
                 # add up the kinds the operators named and the cases showed
                 for family, found in done.compared.items():
                     met[family].update(found)
@@ -1876,6 +1967,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         'seeds': seeds,
         'trees': [tree.label for tree in trees],
         'failed': failed,
+        'faulted': faulted,
         'errors': errors,
         'findings': [dataclasses.asdict(finding) for finding in findings],
         'seconds': seconds,
@@ -1893,6 +1985,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     s = 's' if len(seeds) != 1 else ''
     on = 'trees' if len(trees) != 1 else 'tree'
     ended = f', {errors} ended in an error' if errors else ''
+    ended += f', {faulted} failed the clean check' if faulted else ''
     # a stage in which the engine took no case compared v1 with itself
     for name, (took, cases) in taken.items():
         line = f'{name}: {engines[0].name} took {took} of {cases} cases'
@@ -1903,7 +1996,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
         f'{_PERTURB}: {len(seeds)} seed{s} on {len(trees)} {on}: {failed} of'
         f' {len(pairs)} failed{ended}, {seconds:.0f} s'
     )
-    if errors:
+    if errors or faulted:
         return 2
     if failed or findings:
         return 1
@@ -1917,6 +2010,7 @@ def _tried(
     *,
     out: pathlib.Path,
     loop: bool,
+    again: bool,
 ) -> dict[str, Any]:
     """Print what one tree showed under one seed, and write its result file.
 
@@ -1933,6 +2027,7 @@ def _tried(
         'differences': len(result.differences),
         'findings': len(done.findings),
         'excused': len(result.excused),
+        'clean': done.sound,
         'seconds': done.seconds,
     }
     target = out / f'{done.label}.json'
@@ -1940,7 +2035,12 @@ def _tried(
     if loop:
         target = out / done.label / f'{done.seed}.json'
         streams = out / done.label / f'{done.seed}'
-    if done.failed or not loop:
+    # a trial with a second engine holds v1 against itself too; a loop
+    # prints the clean check of a tree that failed it alone
+    clean = None
+    if again and ((not loop) or (not done.sound)):
+        clean = _clean(f'{done.label} seed {done.seed}', result)
+    if done.failed or (not done.sound) or (not loop):
         document = {
             **header,
             **result.report,
@@ -1952,6 +2052,8 @@ def _tried(
             'findings': [dataclasses.asdict(finding) for finding in done.findings],
             'seconds': done.seconds,
         }
+        if clean is not None:
+            document['clean'] = clean
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
         _save(result.streams, streams)
@@ -3083,15 +3185,30 @@ def _matrix(
     work: pathlib.Path,
     options: argparse.Namespace,
     commands: Optional[Sequence[str]] = None,
-) -> tuple[dict[str, Any], bool]:
+    again: Optional[Side] = None,
+    base: Optional[Side] = None,
+) -> tuple[dict[str, Any], bool, bool]:
     """Run the matrix on one corpus and save the streams that differ.
 
     The run passes with no difference, and with no excused command unless
     ``--registered`` or ``--engine`` says the second side is an engine. An
     engine takes the cases of ``commands``, and a run in which it took no
     case does not pass.
+
+    With ``again``, v1 under the second hash seed, the run holds the clean
+    check, and with ``--doctored`` the doctored checks of ``base`` too. The
+    run is sound when they pass: a corpus whose v1 differs from itself, or
+    on which the harness misses a doctored difference, proves nothing about
+    an engine.
+
+    Returns:
+        The result file's document, whether the run passed, and whether it
+        is sound.
+
     """
     plan = runner.prepare(corpus, work=work, seed=options.seed)
+    records: dict[str, compare.Run] = {}
+    each = selfcheck._recorder(records) if options.doctored else None
     result = runner.run(
         plan=plan,
         sides=sides,
@@ -3099,10 +3216,24 @@ def _matrix(
         only=options.stage,
         keep=options.keep,
         commands=commands,
+        each=each,
+        again=again,
     )
-    if not options.keep:
+    checks = []
+    if options.doctored:
+        checks = selfcheck.checks(plan, base, records, now=options.now)
+    sound = not (result.clean or result.clean_excused)
+    sound = sound and all(check.passed for check in checks)
+    if not (options.keep or (checks and not sound)):
         runner.discard(plan)
     _save(result.streams, options.out / corpus.label)
+    # print and record the clean check and the doctored checks, which say
+    # whether the corpus's other results count
+    document = dict(result.report)
+    if again is not None:
+        document['clean'] = _clean(corpus.label, result)
+    if options.doctored:
+        document['checks'] = _checked(corpus, checks, out=options.out)
     # print the differences and the searches that found nothing
     count = len(result.differences)
     s = 's' if count != 1 else ''
@@ -3123,7 +3254,7 @@ def _matrix(
         for line in lines:
             print(f'  {line}')
         passed = passed and bool(took)
-    return dict(result.report), passed
+    return document, passed, sound
 
 
 def _selfcheck(
@@ -3147,6 +3278,36 @@ def _selfcheck(
             now=options.now,
             seed=options.seed,
         )
+    rows = _checked(corpus, checks, out=options.out)
+    document = {'corpus': corpus.label, 'checks': rows}
+    return document, all(check.passed for check in checks)
+
+
+def _clean(label: str, result: runner.Result) -> dict[str, Any]:
+    """Print the clean check of the tree ``label`` names, and return its record."""
+    passed = not (result.clean or result.clean_excused)
+    verdict = 'passed' if passed else 'FAILED'
+    print(f'{label}: clean: {verdict}')
+    for difference in result.clean:
+        line = _line(difference)
+        print(f'  {line}')
+    for excused in result.clean_excused:
+        line = _line(excused)
+        print(f'  registered: {line}')
+    return {
+        'passed': passed,
+        'found': [dataclasses.asdict(item) for item in result.clean],
+        'excused': [dataclasses.asdict(item) for item in result.clean_excused],
+    }
+
+
+def _checked(
+    corpus: Corpus,
+    checks: Sequence[selfcheck.Check],
+    *,
+    out: pathlib.Path,
+) -> list[dict[str, Any]]:
+    """Print the checks of one corpus, save a failed one's streams, and return the rows."""
     rows = []
     for check in checks:
         # print the verdict and what the check found
@@ -3161,7 +3322,7 @@ def _selfcheck(
         for name in _no_hits(check.report):
             print(f'  found nothing: {name}')
         if not check.passed:
-            _save(check.streams, options.out / corpus.label / check.name)
+            _save(check.streams, out / corpus.label / check.name)
         # record the check in the result file
         row = {
             'name': check.name,
@@ -3173,8 +3334,7 @@ def _selfcheck(
             'run': check.report,
         }
         rows.append(row)
-    document = {'corpus': corpus.label, 'checks': rows}
-    return document, all(check.passed for check in checks)
+    return rows
 
 
 def _save(streams: Mapping[str, bytes], folder: pathlib.Path) -> None:

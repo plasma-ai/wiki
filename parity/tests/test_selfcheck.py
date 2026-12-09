@@ -24,6 +24,7 @@ from .conftest import NOW, _needs_git
 __all__ = [
     'test_one_engine_against_itself_shows_no_difference',
     'test_doctored_side_shows_exactly_its_difference',
+    'test_doctored_checks_compare_against_the_clean_checks_runs',
     'test_excused_command_fails_a_check',
 ]
 
@@ -39,6 +40,22 @@ if os.environ['PYTHONHASHSEED'] == '2':
     stderr = stderr.replace(b'unterminated subpattern', b'unclosed group')
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(stderr)
+sys.exit(result.returncode)
+"""
+# a side that runs the command it is given, and first logs its hash seed and
+# its wiki arguments, without the path of the wiki, to the file it is handed
+_LOGGED = """
+import os, subprocess, sys
+log, count, *rest = sys.argv[1:]
+args = rest[int(count):]
+if '--path' in args:
+    at = args.index('--path')
+    args = args[:at] + args[at + 2:]
+with open(log, 'a', encoding='utf-8') as handle:
+    handle.write(f"{os.environ['PYTHONHASHSEED']} {args}\\n")
+result = subprocess.run(rest, capture_output=True)
+sys.stdout.buffer.write(result.stdout)
+sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
 """
 
@@ -91,6 +108,39 @@ def test_doctored_side_shows_exactly_its_difference(
     check = selfcheck.doctored(plan, engine, name, now=NOW)
     assert check.expected, 'every doctored check expects a difference'
     assert sorted(check.found) == sorted(check.expected)
+
+
+def test_doctored_checks_compare_against_the_clean_checks_runs(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+) -> None:
+    """The whole self-check runs the undoctored side once on each input.
+
+    Every doctored check is held to the clean check's run of its stage on
+    the first side, so the first side runs the last command of ``full``,
+    which ten checks doctor, once in all; each check still passes on the
+    record it reused.
+    """
+    log = tmp_path / 'calls.txt'
+    logged = dataclasses.replace(
+        engine,
+        argv=(
+            sys.executable,
+            '-c',
+            _LOGGED,
+            f'{log}',
+            f'{len(engine.argv)}',
+            *engine.argv,
+        ),
+    )
+    checks = selfcheck.run(corpus, logged, work=tmp_path / 'work', now=NOW)
+    assert [check.name for check in checks if not check.passed] == []
+    assert len(checks) == 1 + len(selfcheck.CHECKS)
+    calls = log.read_text(encoding='utf-8').splitlines()
+    assert calls.count("1 ['update', '--full']") == 1
+    doctored = sum(stage == 'full' for _, _, stage in selfcheck.CHECKS)
+    assert calls.count("2 ['update', '--full']") == 1 + doctored
 
 
 @pytest.mark.parametrize(

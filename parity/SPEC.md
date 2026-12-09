@@ -20,7 +20,7 @@ python -m parity oracle ensure
 python -m parity oracle check
 
 # compare two sides over the matrix, or v1 with a second engine
-python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME} \
+python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME [--doctored]} \
     [--sides SIDES] --corpora CORPORA --work DIR --out DIR
 
 # check the harness itself with one side
@@ -41,7 +41,8 @@ python -m parity replay [--engine NAME] [--sides SIDES] [--every-mode] --work DI
 python -m parity argv [--engine NAME] [--sides SIDES] --work DIR --out DIR
 
 # write the fixture families and run the matrix on each
-python -m parity fixtures [--engine NAME] [--sides SIDES] [--every] --work DIR --out DIR
+python -m parity fixtures [--engine NAME [--doctored]] [--sides SIDES] [--every] \
+    --work DIR --out DIR
 
 # perturb each corpus by a seed and run the matrix on what the seed leaves
 python -m parity perturb corpus [--engine NAME] [--sides SIDES] \
@@ -116,26 +117,35 @@ For `matrix` that is no difference, and no command the registry excuses unless
 `--registered` or `--engine` is given (Registry, Second engine). `--a` and `--b`
 name two whole sides, each of which runs every case. `--engine` names a second
 engine in their place: it is compared against v1 on the cases of the ported
-commands, and once more on one thread (Partial Engine, below). A run that would
-compare nothing exits 2 with a message, before it snapshots anything: a corpora
-file with no corpus, an unknown corpus label, stage name or side name, the same
-side named as `--a` and `--b`, `--engine` beside `--a`, `--b` or `--registered`,
-neither form, an `--engine` that is the v1 side itself or that no ported command
-of the matrix would reach, a sides or corpora file whose values have the wrong
-shape, a `--now` that is not an instant in the form `WIKI_FREEZE_TIME` takes, a
-checkout or a work folder the harness refuses (see Snapshots), a side or a
-`describe` command that cannot be started, a side whose `--version` fails or
-prints nothing, a side that does not prove its identity, a v1 side the oracle
-rules refuse, a Rust side that is not built or is stale (Sides, Rust side), or a
-registry file that breaks a rule of Registry. An error of the harness itself
-prints a Python traceback and exits 2 as well, so exit 1 always means that a
-result is not the expected one.
+commands, and once more on one thread (Partial Engine, below), and the run holds
+the clean check of the self-check too, v1 against itself under a second hash
+seed (Self-Check, Where it runs). `--doctored` also runs the doctored checks, on
+v1's runs of the stages they change. A run whose clean check or doctored check
+fails exits 2 once every corpus has run: v1 that differs from itself, or a
+harness that misses a doctored difference, proves nothing about an engine on
+that corpus. A run that would compare nothing exits 2 with a message, before it
+snapshots anything: a corpora file with no corpus, an unknown corpus label,
+stage name or side name, the same side named as `--a` and `--b`, `--engine`
+beside `--a`, `--b` or `--registered`, neither form, `--doctored` with no
+`--engine` or with `--stage` or `--keep`, an `--engine` that is the v1 side
+itself or that no ported command of the matrix would reach, a sides or corpora
+file whose values have the wrong shape, a `--now` that is not an instant in the
+form `WIKI_FREEZE_TIME` takes, a checkout or a work folder the harness refuses
+(see Snapshots), a side or a `describe` command that cannot be started, a side
+whose `--version` fails or prints nothing, a side that does not prove its
+identity, a v1 side the oracle rules refuse, a Rust side that is not built or is
+stale (Sides, Rust side), or a registry file that breaks a rule of Registry. An
+error of the harness itself prints a Python traceback and exits 2 as well, so
+exit 1 always means that a result is not the expected one.
 
 The harness makes `<work>/<label>` for each corpus; it must not exist
-beforehand. `matrix` removes it at the end unless `--keep` is given. `selfcheck`
-and `registry` remove it when every check passed; otherwise they leave the
-snapshot and, under `failed/<check>/<stage>/<run>/`, the slot of every run of
-each failed check. An error of the harness itself leaves the folder as it stood.
+beforehand. `matrix` removes it at the end unless `--keep` is given, or a
+doctored check failed. `selfcheck` and `registry` remove it when every check
+passed; otherwise they leave the snapshot and, under
+`failed/<check>/<stage>/<run>/`, the slot of every run of each failed check. A
+doctored check runs its doctored side alone, so it leaves that side's slots; the
+undoctored side's are the clean check's. An error of the harness itself leaves
+the folder as it stood.
 
 `SIDES` is a TOML file with one table per side:
 
@@ -186,12 +196,15 @@ found nothing and which commands a registry entry excused, and for every case
 the side that ran it, the exit code, the size and sha256 of both streams, and
 the touched count on every run. A run with a second engine also records the
 ported commands, and for every stage how many cases the engine took and which it
-left to v1 (Partial Engine). `matrix` saves the streams of a case under
-`<out>/<label>/<stage>/` when they differ, an excused case included, and
-`selfcheck` and `registry` save those of a failed check under
-`<out>/<label>/<check>/<stage>/`. `selfcheck` and `registry` both write
-`<out>/<label>.json`, so each takes an `--out` folder of its own. Result files
-hold corpus paths and text, so they stay outside the repository too.
+left to v1 (Partial Engine). A run that holds the clean check records, for every
+stage, its runs, exit codes, differences and excused commands under `clean`, and
+the verdict with what it found under `clean` at the top; `--doctored` adds the
+doctored checks under `checks`, in the form `selfcheck` writes them. `matrix`
+saves the streams of a case under `<out>/<label>/<stage>/` when they differ, an
+excused case included, and `selfcheck` and `registry` save those of a failed
+check under `<out>/<label>/<check>/<stage>/`. `selfcheck` and `registry` both
+write `<out>/<label>.json`, so each takes an `--out` folder of its own. Result
+files hold corpus paths and text, so they stay outside the repository too.
 
 `suite` takes no corpus: its tests make their own wikis (CLI Suite, below). It
 exits 0 when every test passes and the terminal table shows no difference, and 1
@@ -234,23 +247,26 @@ commands and the control; and both streams of every side on each case that
 differs or is excused, under `<out>/argv/`, by the case's number in the table.
 
 `fixtures` takes no corpus: it writes its own (Fixture Families, below) and runs
-each as `matrix` runs a corpus. It exits 0 when no family shows a difference,
-and 1 otherwise. It exits 2 with a message, before it writes a family: on an
-`--engine` that is the v1 side itself or that no file declares, on a family the
-generator does not have, on a family named twice, on a tree a second engine
-refuses (Refused Trees, below), on a named family that the file system of the
-work folder cannot hold, on a side that cannot be started or does not prove its
-identity, and on a work folder that exists, lies inside a repository or lies
-below a folder that holds `.wiki/settings.json`. `--family NAME` (repeatable)
-picks families; the default is every family the file system can hold, and the
-run names the ones it leaves out. `--every` leaves none out: the run exits 2
-where the file system cannot hold a family, and CI runs the families this way.
-`--now` and `--seed` are those of `matrix`. It makes `<work>/fixtures`, which
-must not exist beforehand, and removes it when the run passed; a failed run
-leaves the checkouts it wrote under `<work>/fixtures/trees/`. Each family gets a
-result file, `<out>/<family>.json`, in the form `matrix` writes for a corpus,
-and the streams of a case that differs are saved under
-`<out>/<family>/<stage>/`.
+each as `matrix` runs a corpus, the clean check with an engine among it, and
+with `--doctored` the doctored checks on each family that runs the matrix's
+stages. It exits 0 when no family shows a difference, and 1 otherwise; a family
+whose clean check or doctored check fails makes it exit 2, as `matrix` does. It
+exits 2 with a message, before it writes a family: on `--doctored` with no
+`--engine`, on an `--engine` that is the v1 side itself or that no file
+declares, on a family the generator does not have, on a family named twice, on a
+tree a second engine refuses (Refused Trees, below), on a named family that the
+file system of the work folder cannot hold, on a side that cannot be started or
+does not prove its identity, and on a work folder that exists, lies inside a
+repository or lies below a folder that holds `.wiki/settings.json`.
+`--family NAME` (repeatable) picks families; the default is every family the
+file system can hold, and the run names the ones it leaves out. `--every` leaves
+none out: the run exits 2 where the file system cannot hold a family, and CI
+runs the families this way. `--now` and `--seed` are those of `matrix`. It makes
+`<work>/fixtures`, which must not exist beforehand, and removes it when the run
+passed; a failed run leaves the checkouts it wrote under
+`<work>/fixtures/trees/`. Each family gets a result file, `<out>/<family>.json`,
+in the form `matrix` writes for a corpus, and the streams of a case that differs
+are saved under `<out>/<family>/<stage>/`.
 
 `perturb` changes trees by a seed and runs each as `matrix` runs a corpus
 (Perturbation, below). `perturb corpus` takes each corpus of the file once, and
@@ -267,22 +283,24 @@ work folder; on a corpus the harness cannot snapshot, a corpus named twice, and
 in a loop a corpus whose wiki root is no folder; on a seed list or a kind list
 that breaks a rule; on a kind list that disagrees with the operators
 (Perturbation, Kinds); on `--fresh` with `--seed`, or with a count below one; on
-`--jobs` below one; and on `--family` or `--every` with `--corpora`. They make
-`<work>/perturb`, which must not exist beforehand, and remove it when the run
-passed. A corpus gets a result file `<out>/<label>.json` in the form `matrix`
-writes, with the seed, what the perturbation did, the kinds each of its trees
-showed and the findings; the streams of a case that differs are saved under
-`<out>/<label>/<stage>/`. A tree of a loop gets `<out>/<label>.json` with one
-row for each seed (differences, findings, excused commands, seconds), written
-again as each seed ends, and for each seed that failed the whole result as
-`<out>/<label>/<seed>.json`, with the streams under
-`<out>/<label>/<seed>/<stage>/`. A tree that ends in an error under a seed (a
-copy or a tap that fails, a write that is refused) costs the run no other
-result: its line and its row hold the error, the traceback goes to stderr, the
-other trees and seeds run on, and the run exits 2 with its work folder left in
-place. `<out>/perturb.json` records the run: the mode, the seeds, the trees, how
-many failed, how many ended in an error, and the findings of the whole run. A
-corpus that failed keeps its perturbed snapshot under
+`--jobs` below one; and on `--family` or `--every` with `--corpora`. With an
+engine each tree holds the clean check too, and one whose clean check fails
+makes the run exit 2 once every tree has run, as `matrix` does; a loop prints
+the clean check of such a tree alone. They make `<work>/perturb`, which must not
+exist beforehand, and remove it when the run passed. A corpus gets a result file
+`<out>/<label>.json` in the form `matrix` writes, with the seed, what the
+perturbation did, the kinds each of its trees showed and the findings; the
+streams of a case that differs are saved under `<out>/<label>/<stage>/`. A tree
+of a loop gets `<out>/<label>.json` with one row for each seed (differences,
+findings, excused commands, seconds), written again as each seed ends, and for
+each seed that failed the whole result as `<out>/<label>/<seed>.json`, with the
+streams under `<out>/<label>/<seed>/<stage>/`. A tree that ends in an error
+under a seed (a copy or a tap that fails, a write that is refused) costs the run
+no other result: its line and its row hold the error, the traceback goes to
+stderr, the other trees and seeds run on, and the run exits 2 with its work
+folder left in place. `<out>/perturb.json` records the run: the mode, the seeds,
+the trees, how many failed, how many ended in an error, and the findings of the
+whole run. A corpus that failed keeps its perturbed snapshot under
 `<work>/perturb/runs/<label>/<seed>/`, because its checkout may move on; a tree
 of a loop is written again from its seed.
 
@@ -809,7 +827,11 @@ has five stages:
 
 - **Runs.** A stage that starts from the snapshot has one run per side. `cross`
   has one run per pair: each side on the tree each side left, so each engine
-  reads the caches the other wrote. Every run is compared with the first.
+  reads the caches the other wrote. Every run is compared with the first. The
+  side of a clean check (Self-Check, Where it runs) is v1 against itself apart
+  from the others: in `cross` it runs on the first side's tree and its own, and
+  only the first side runs on its tree, so each other side is compared on the
+  runs it would have without it.
 - **Sample.** The folders, pages and words a matrix names are drawn from the
   snapshot with a seeded generator, so one seed and one tree give one matrix. It
   takes up to four top-level folders and two second-level folders, and up to six
@@ -893,7 +915,8 @@ alone (CLI Suite, Ported Commands), and the harness hands it no other.
   perturbation; `_merge` and `update` for the merge history.
 - **Whole sides.** The list is read for `--engine` alone. `matrix --a --b`, the
   self-check, the registry check and the interpreters run hand each side every
-  case. So does an `--engine` that is a v1 side of `parity/oracle.toml`, such as
+  case, and so does every run to v1 under the second hash seed of a clean check.
+  So does an `--engine` that is a v1 side of `parity/oracle.toml`, such as
   `alt`: it holds every command of v1, the list states what the port holds, and
   such a run records no list and prints no count.
 - **Cost.** An engine's run takes v1's time for every case the engine does not
@@ -1887,11 +1910,26 @@ corpus. It runs one engine on both sides.
   `PYTHONHASHSEED=2` on the other, must show no difference.
 - **Doctored.** A doctored side is a wrapper that runs the real side and changes
   one thing in one command: the last command of one stage, so the change cannot
-  reach another command's output. Each check runs that one stage and must report
-  exactly the differences in the table, on that command, and no other.
+  reach another command's output. Each check runs that one stage on the doctored
+  side alone and compares it with the clean check's run of the stage on the
+  first side, the same engine on the same snapshot, which the clean check has
+  just shown answers alike under two hash seeds. It must report exactly the
+  differences in the table, on that command, and no other. A reused run is the
+  first side's own, never one of the doctored side's, so no check compares a
+  side with itself by mistake.
 - **Nothing registered.** One engine has nothing registered against itself. A
   clean or doctored check fails when a classifier excuses any command, whatever
   it reports.
+- **Where it runs.** `selfcheck` runs both on one side. With a second engine,
+  `matrix`, `fixtures` and `perturb` hold the clean check in the same run: v1
+  under `PYTHONHASHSEED=1` is the side the engine is compared against, and v1
+  under `PYTHONHASHSEED=2` runs every case beside them, so v1 runs once on each
+  input for both proofs. What the clean check finds is reported apart from the
+  engine's differences and fails the run as a fault of the harness (exit 2), not
+  as a difference. `matrix --doctored` and `fixtures --doctored` add the
+  doctored checks, on the runs of v1 under the first seed; a family that runs
+  its own stages alone takes none (Fixture Families). Which corpora a gate runs
+  them on is in Gates.
 
 | Check        | The doctored side                                                      | Stage   | Must show as                                |
 | ------------ | ---------------------------------------------------------------------- | ------- | ------------------------------------------- |

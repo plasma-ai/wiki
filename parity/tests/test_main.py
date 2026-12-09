@@ -54,6 +54,7 @@ __all__ = [
     'test_run_that_would_compare_nothing_is_refused',
     'test_run_with_an_engine_says_how_much_the_engine_took',
     'test_matrix_command_compares_v1_with_an_engine',
+    'test_matrix_command_runs_the_doctored_checks_on_v1',
     'test_harness_error_exits_2',
     'test_oracle_check_tells_a_failed_check_from_a_run_that_cannot_start',
     'test_failed_selfcheck_keeps_its_streams_and_trees',
@@ -1407,9 +1408,11 @@ def test_fixtures_command_runs_the_families_on_v1_and_on_an_engine(
     lines = capsys.readouterr().out.splitlines()
     sides = ['oracle']
     runs = ['oracle seed 1', 'oracle seed 2']
+    cased = runs
     if second is not None:
-        sides = ['oracle', second]
-        runs = ['oracle', second, f'{second} on one thread']
+        sides = ['oracle seed 1', 'oracle seed 2', second]
+        runs = ['oracle seed 1', second, f'{second} on one thread']
+        cased = [*runs, 'oracle seed 2']
     stages = {}
     for name in families:
         assert f'{name}: 0 differences' in lines
@@ -1420,10 +1423,10 @@ def test_fixtures_command_runs_the_families_on_v1_and_on_an_engine(
         (stage,) = own
         assert stage['runs'] == runs
         assert stage['differences'] == []
-        assert all(len(case['runs']) == len(runs) for case in stage['cases'])
+        assert all(len(case['runs']) == len(cased) for case in stage['cases'])
         assert 'engine' not in stage
         for case in stage['cases']:
-            assert [run['side'] for run in case['runs'].values()] == runs
+            assert [run['side'] for run in case['runs'].values()] == cased
     assert stages['nested'] == ['fixture']
     if 'control' in stages:
         assert stages['control'][:5] == list(matrix.STAGES)
@@ -1520,7 +1523,9 @@ def test_matrix_command_compares_v1_with_an_engine(
     assert lines[-2:] == ended
     document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
     (stage,) = document['stages']
-    assert stage['runs'] == ['oracle', 'engine', 'engine on one thread']
+    assert stage['runs'] == ['oracle seed 1', 'engine', 'engine on one thread']
+    assert stage['clean']['runs'] == ['oracle seed 1', 'oracle seed 2']
+    assert document['clean'] == {'passed': True, 'found': [], 'excused': []}
     assert stage['engine'] == {'took': 1, 'left': ['update --full']}
     for extra in (['--engine', 'engine', '--a', 'oracle'], ['--a', 'oracle'], []):
         with pytest.raises(SystemExit) as raised:
@@ -1529,6 +1534,44 @@ def test_matrix_command_compares_v1_with_an_engine(
     errors = capsys.readouterr().err
     assert 'in place of --a, --b and --registered' in errors
     assert errors.count('matrix takes --a and --b, or --engine in their place') == 2
+
+
+@_needs_git
+def test_matrix_command_runs_the_doctored_checks_on_v1(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``matrix --engine --doctored`` runs the self-check whole beside the engine.
+
+    v1 under the second hash seed is the clean check, and each doctored
+    check is held to v1's run of its stage under the first: the result file
+    records the clean check and every doctored check, each passed. A run of
+    two whole sides, or of some stages, takes no doctored check.
+    """
+    corpora = _corpora_file(tmp_path, corpus)
+    out = tmp_path / 'out'
+    argv = ['matrix', '--corpora', f'{corpora}', '--now', NOW]
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}']
+    argv += ['--work', f'{tmp_path / "work"}', '--out', f'{out}']
+    assert cli.main([*argv, '--engine', 'engine', '--doctored']) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert 'example: clean: passed' in lines
+    assert 'example: doctored stdout: passed' in lines
+    document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
+    assert document['clean']['passed']
+    names = [row['name'] for row in document['checks'] if row['passed']]
+    assert names == [f'doctored {name}' for name, _, _ in selfcheck.CHECKS]
+    assert not (tmp_path / 'work' / 'example').exists()
+    refused = (
+        ['--a', 'oracle', '--b', 'engine'],
+        ['--engine', 'engine', '--stage', 'full'],
+    )
+    for extra in refused:
+        with pytest.raises(SystemExit) as raised:
+            cli.main([*argv, *extra, '--doctored'])
+        assert raised.value.code == 2
 
 
 @_needs_git
@@ -1568,7 +1611,7 @@ def test_failed_family_keeps_its_streams_and_its_checkouts(
     assert {difference['aspect'] for difference in stage['differences']} == {'stdout'}
     saved = sorted(path.name for path in (out / 'nested' / 'fixture').iterdir())
     assert '000 engine.out' in saved
-    assert '000 oracle.out' in saved
+    assert '000 oracle seed 1.out' in saved
     checkout = work / 'fixtures' / 'trees' / 'nested'
     assert (checkout / 'wiki' / '.wiki' / 'settings.json').is_file()
 
@@ -1721,7 +1764,10 @@ def test_perturb_command_runs_a_loop_and_a_corpus(
         return
     assert 'example seed 3: 0 differences' in lines
     document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
-    assert [item['name'] for item in document['sides']] == ['oracle', second]
+    sides = ['oracle seed 1', 'oracle seed 2', second]
+    assert [item['name'] for item in document['sides']] == sides
+    assert 'example seed 3: clean: passed' in lines
+    assert document['clean']['passed']
     assert document['seed'] == 3
     assert [stage['name'] for stage in document['stages']] == [
         *matrix.STAGES,
@@ -1729,9 +1775,10 @@ def test_perturb_command_runs_a_loop_and_a_corpus(
         'conflicted',
     ]
     (stage,) = [stage for stage in document['stages'] if stage['name'] == 'conflicted']
-    assert stage['runs'] == ['oracle', second, f'{second} on one thread']
-    assert stage['exits']['oracle'] == stage['exits'][second]
-    assert stage['exits']['oracle']['2'] == 2
+    assert stage['runs'] == ['oracle seed 1', second, f'{second} on one thread']
+    assert stage['clean']['exits']['oracle seed 2'] == stage['exits'][second]
+    assert stage['exits']['oracle seed 1'] == stage['exits'][second]
+    assert stage['exits']['oracle seed 1']['2'] == 2
     assert document['findings'] == []
     assert list(document['kinds']) == [perturb.EDITED, 'unindexed', 'conflicted']
     applied = document['perturbation']['applied']
@@ -1863,7 +1910,7 @@ def test_failed_perturbation_keeps_its_result_and_its_streams(
     assert aspects == {'stdout'}
     saved = sorted(path.name for path in (out / 'hello' / '3' / 'edited').iterdir())
     assert '000 engine.out' in saved
-    assert '000 oracle.out' in saved
+    assert '000 oracle seed 1.out' in saved
 
 
 @_needs_git
