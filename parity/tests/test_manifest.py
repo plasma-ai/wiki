@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import pathlib
 
+import pytest
+
 from parity import manifest
 
 from .conftest import _needs_unprivileged
@@ -19,6 +21,7 @@ __all__ = [
     'test_path_is_touched_by_a_new_time_a_new_inode_or_a_deletion',
     'test_symlink_is_compared_by_its_target',
     'test_file_that_cannot_be_opened_is_listed_as_unreadable',
+    'test_hash_threads_are_the_share_a_process_is_given',
 ]
 
 # when a file was first written and when it was written again, in nanoseconds
@@ -93,3 +96,30 @@ def test_file_that_cannot_be_opened_is_listed_as_unreadable(
     page.chmod(0)
     entries = manifest.scan(tmp_path)
     assert entries['page.md'].sha256 == 'unreadable'
+
+
+def test_hash_threads_are_the_share_a_process_is_given(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scan hashes in its process's share of threads, divided among trees run at once.
+
+    A gate hands each step its share of its jobs, so that its job count
+    bounds the processors it keeps busy; a command that scans trees at
+    once divides that share among them, each at least one, and a scan
+    still hashes every file. A share that is no whole number from one up
+    is refused rather than read as a default.
+    """
+    (tmp_path / 'page.md').write_bytes(b'text\n')
+    monkeypatch.setenv(manifest.THREADS, '4')
+    assert manifest.threads() == 4
+    manifest.share(2)
+    assert manifest.threads() == 2
+    manifest.share(8)
+    assert manifest.threads() == 1
+    (entry,) = manifest.scan(tmp_path).values()
+    assert entry.sha256 is not None
+    for held in ('0', '-1', 'two', ''):
+        monkeypatch.setenv(manifest.THREADS, held)
+        with pytest.raises(ValueError):
+            manifest.threads()

@@ -13,9 +13,15 @@ from typing import Optional
 
 __all__ = []
 
-# files hashed at once: the digest releases the interpreter lock, so the
-# hashes run in parallel; the count is a tuning choice with no constraint
-# behind it -- more threads shorten a scan until the cores or the disk bound it
+#: the variable that holds how many files one scan hashes at once, so that a
+#: gate's job count bounds the processors its steps keep busy (see
+#: :func:`threads`); every process the harness starts inherits it
+THREADS = 'PARITY_HASH_THREADS'
+
+# files hashed at once where the variable is unset: the digest releases the
+# interpreter lock, so the hashes run in parallel; the count is a tuning
+# choice with no constraint behind it -- more threads shorten a scan until the
+# cores or the disk bound it
 _HASH_THREADS = 8
 
 
@@ -133,12 +139,39 @@ def scan(
                     entry = dataclasses.replace(entry, sha256=digest)
             result[relpath] = entry
     # hash the files that are new or were written since the previous scan
-    with concurrent.futures.ThreadPoolExecutor(max_workers=_HASH_THREADS) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=threads()) as pool:
         paths = [os.path.join(root, relpath) for relpath in pending]
         digests = pool.map(_digest, paths)
         for relpath, digest in zip(pending, digests):
             result[relpath] = dataclasses.replace(result[relpath], sha256=digest)
     return result
+
+
+def threads() -> int:
+    """Return how many files one scan of this process hashes at once.
+
+    It is the count :data:`THREADS` holds, or a default where it is unset.
+
+    Raises:
+        ValueError: If the variable holds no whole number from one up.
+
+    """
+    held = os.environ.get(THREADS)
+    if held is None:
+        return _HASH_THREADS
+    if not (held.isascii() and held.isdigit() and (int(held) >= 1)):
+        raise ValueError(f'{THREADS} must be a whole number from one up, got {held!r}.')
+    return int(held)
+
+
+def share(trees: int) -> None:
+    """Divide the hashing of this process among ``trees`` scanned at once.
+
+    A command that scans several trees at once hands each scan its part of
+    :func:`threads`, at least one, through :data:`THREADS`, which the
+    processes it starts inherit.
+    """
+    os.environ[THREADS] = f'{max(1, threads() // trees)}'
 
 
 def touched(before: Mapping[str, Entry], after: Mapping[str, Entry]) -> list[str]:

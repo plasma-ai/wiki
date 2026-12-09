@@ -145,7 +145,8 @@ not hold yet. It records for each layer the seconds on the clock, the
 processor seconds of its commands and how many processors that comes to, and
 exits 0 when every step did, 1 when a step exited 1 and none ended any other
 way, and 2 otherwise. It exits 2, before a step runs, when the engine is the
-Rust side and a path its build reads differs from the commit.
+Rust side and a path its build reads differs from the commit. ``--jobs``
+also bounds the threads each step hashes files in.
 
 ``daily`` is the daily gate job. In the repository ``--repo`` it fetches the
 branch and takes its newest commit on which every workflow of CI passed; it
@@ -313,6 +314,7 @@ from . import (
     homes,
     interpreters,
     kinds,
+    manifest,
     mdformat,
     merges,
     narration,
@@ -1878,6 +1880,7 @@ def _perturb(parser: argparse.ArgumentParser, options: argparse.Namespace) -> in
     jobs = 1
     if loop:
         jobs = options.jobs or os.cpu_count() or 1
+        manifest.share(jobs)
     trial = functools.partial(
         perturb.run,
         sides=sides,
@@ -2290,7 +2293,10 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
     if options.cache is not None:
         stamped = merges.stamp(oracle.load(), suite.REFERENCE)
         header['cache'] = dataclasses.asdict(stamped)
-    # replay each history and write its result file
+    # replay each history and write its result file, the merges of each
+    # several at once, which share the hashing of the run
+    jobs = options.jobs or os.cpu_count() or 1
+    manifest.share(jobs)
     options.out.mkdir(parents=True, exist_ok=True)
     failed = False
     errors = 0
@@ -2329,7 +2335,7 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             second=bool(engines),
             store=options.cache,
             stamped=stamped,
-            jobs=options.jobs or os.cpu_count() or 1,
+            jobs=jobs,
             commands=commands,
         )
         for done in tried:

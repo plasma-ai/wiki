@@ -2810,7 +2810,12 @@ an output folder and a log below the gate's.
 - **Order.** The layers run one after the other, so the time of a layer is its
   own. The steps of a layer run side by side. `--jobs N` bounds how many steps
   run at once, and is handed to the commands that run several trees or merges at
-  once.
+  once. It also bounds the threads a scan hashes files in: each step of a layer
+  takes its share of the jobs, `N` divided among the steps that run at once,
+  through the variable `PARITY_HASH_THREADS`, and a command that scans several
+  trees at once divides its share among them, each scan at least one thread.
+  With no `--jobs` a scan hashes in eight threads. A side's own processes take
+  what they take: v1 is one process, and the engine's threads are its own.
 - **Times.** For each step the gate records the exit code, the seconds on the
   clock, and the processor seconds of the command with every process it waited
   for, which are the sides it ran. For each layer it records the seconds from

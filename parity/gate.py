@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
+import functools
 import os
 import pathlib
 import re
@@ -21,7 +22,7 @@ import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Optional
 
-from . import reach, suite
+from . import manifest, reach, suite
 
 __all__ = []
 
@@ -384,9 +385,14 @@ def run(planned: Sequence[Layer], *, jobs: Optional[int] = None) -> Iterator[Don
     for layer in planned:
         load, *_ = os.getloadavg()
         started = time.monotonic()
-        workers = jobs or len(layer.steps)
+        workers = min(jobs or len(layer.steps), len(layer.steps))
+        # each step hashes in its share of the jobs, so that the steps that
+        # run at once keep no more processors busy than the jobs allow
+        env = dict(os.environ)
+        if jobs is not None:
+            env[manifest.THREADS] = f'{max(1, jobs // workers)}'
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            steps = tuple(pool.map(_step, layer.steps))
+            steps = tuple(pool.map(functools.partial(_step, env=env), layer.steps))
         seconds = round(time.monotonic() - started, 1)
         load_end, *_ = os.getloadavg()
         yield Done(
@@ -401,14 +407,15 @@ def run(planned: Sequence[Layer], *, jobs: Optional[int] = None) -> Iterator[Don
 # ------ helper functions
 
 
-def _step(step: Step) -> Timed:
-    """Run one step to its end and return how it ran."""
+def _step(step: Step, *, env: Mapping[str, str]) -> Timed:
+    """Run one step to its end, under ``env``, and return how it ran."""
     step.log.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     with open(step.log, 'wb') as log:
         process = subprocess.Popen(
             [sys.executable, '-m', 'parity', *step.argv],
             cwd=_ROOT,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
