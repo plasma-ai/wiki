@@ -1056,7 +1056,7 @@ def _merge(
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=side._TIMEOUT,
+            timeout=side.TIMEOUT,
         )
         # every call of the driver is the engine the side names
         if item.identity:

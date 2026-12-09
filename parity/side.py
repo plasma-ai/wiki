@@ -22,6 +22,8 @@ NOTICE = b'WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the cl
 TRACE = 'WIKI_TRACE'
 #: what a stdout that is a side's version line, and nothing else, is compared as
 VERSION = b'<version>\n'
+#: seconds one command may run -- a side that runs this long has hung
+TIMEOUT = 3_600
 
 # the locale and zone every side runs under: a UTF-8 locale that macOS and
 # Linux both ship, and a POSIX zone string that needs no zone files and sits
@@ -30,8 +32,6 @@ _LANG = 'C.UTF-8'
 _TZ = '<+0545>-05:45'
 # the folders after git's own on every side's PATH
 _SYSTEM_PATH = ('/usr/bin', '/bin', '/usr/sbin', '/sbin')
-# seconds one command may run -- a side that runs this long has hung
-_TIMEOUT = 3_600
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,6 +76,26 @@ class Side:
     tap: tuple[str, ...] = ()
     points: tuple[str, ...] = ()
     caches: Names = dataclasses.field(default_factory=Names)
+
+
+@dataclasses.dataclass(frozen=True)
+class Raw:
+    """What one command printed and returned, as its process left it.
+
+    Attributes:
+        stdout: The bytes written to stdout.
+        stderr: The bytes written to stderr, the notice line among them.
+        code: The exit code.
+        identity: Whether the command wrote the side's identity record, and
+            nothing else, on a side that has one; always true on a side
+            that has none.
+
+    """
+
+    stdout: bytes
+    stderr: bytes
+    code: int
+    identity: bool = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -170,6 +190,30 @@ def run(
         files named as v1's, and whether the side proved its identity.
 
     """
+    ran = raw(side, args, cwd=cwd, env=env)
+    return outcome(side, ran, notice=notice, roots=roots)
+
+
+def raw(
+    side: Side,
+    args: Sequence[str],
+    *,
+    cwd: pathlib.Path,
+    env: Mapping[str, str],
+) -> Raw:
+    """Run one wiki command on ``side`` and return what its process left.
+
+    Args:
+        side: The side to run.
+        args: Wiki arguments, appended to the side's prefix.
+        cwd: Working directory of the command.
+        env: Full environment, from :func:`environment`.
+
+    Returns:
+        The streams as the command wrote them and the exit code, and
+        whether the side proved its identity.
+
+    """
     identity = True
     if side.identity:
         # a fresh file outside the tree, so the record is this command's alone
@@ -179,7 +223,39 @@ def run(
             identity = _identified(trace, side.identity)
     else:
         result = _spawn(side, args, cwd=cwd, env=env)
-    stderr = result.stderr
+    return Raw(
+        stdout=result.stdout,
+        stderr=result.stderr,
+        code=result.returncode,
+        identity=identity,
+    )
+
+
+def outcome(
+    side: Side,
+    ran: Raw,
+    *,
+    notice: bool = True,
+    roots: Iterable[pathlib.Path] = (),
+) -> Outcome:
+    """Return what a command of ``side`` left, as the sides are compared on it.
+
+    Args:
+        side: The side that ran the command.
+        ran: What its process left, from :func:`raw`.
+        notice: Whether the command reads the clock, so that a side which
+            prints the notice prints it here.
+        roots: The roots of the wikis the command ran on, below whose
+            cache folders stderr names the side's cache files as v1 names
+            them (:func:`parity.cache.printed`).
+
+    Returns:
+        The streams and the exit code, with the notice line removed from
+        the head of stderr where the side owes it and the side's cache
+        files named as v1's, and whether the side proved its identity.
+
+    """
+    stderr = ran.stderr
     kept = True
     if side.notice:
         kept = stderr.startswith(NOTICE) == notice
@@ -187,11 +263,11 @@ def run(
             stderr = stderr[len(NOTICE) :]
     stderr = cache.printed(stderr, side.caches, roots)
     return Outcome(
-        stdout=result.stdout,
+        stdout=ran.stdout,
         stderr=stderr,
-        code=result.returncode,
+        code=ran.code,
         notice=kept,
-        identity=identity,
+        identity=ran.identity,
     )
 
 
@@ -229,7 +305,7 @@ def _spawn(
         env=env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        timeout=_TIMEOUT,
+        timeout=TIMEOUT,
     )
 
 
