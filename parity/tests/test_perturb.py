@@ -3,9 +3,10 @@
 The runs of a perturbation are covered through the command line; this module
 carries what a perturbation owes a run: the same tree every time for one
 seed, every operator on every tree, no write out of its checkout, the kinds
-its changes name, the edits v1 restamps and the ones it leaves, a page its
-tag finds, the two commands v1 refuses on a folder under a denied name, the
-three trees its stages run on, and the small trees and the seeds of a loop.
+its changes name, the modes it draws as the clean check sees them, the edits
+v1 restamps and the ones it leaves, a page its tag finds, the two commands v1
+refuses on a folder under a denied name, the three trees its stages run on,
+and the small trees and the seeds of a loop.
 """
 
 from __future__ import annotations
@@ -17,12 +18,23 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import sys
 import zoneinfo
 
 import pytest
 
-from parity import fixtures, kinds, manifest, matrix, perturb, replay, runner, side
+from parity import (
+    fixtures,
+    kinds,
+    manifest,
+    matrix,
+    perturb,
+    replay,
+    runner,
+    selfcheck,
+    side,
+)
 
 from .conftest import NOW, _git, _needs_git
 
@@ -34,6 +46,7 @@ __all__ = [
     'test_write_that_leads_out_of_the_checkout_is_refused',
     'test_perturbed_trees_show_the_kinds_their_changes_name',
     'test_operator_alone_shows_every_kind_it_names',
+    'test_clean_check_holds_the_modes_the_file_modes_operator_draws',
     'test_edit_at_a_time_its_stamp_covers_is_not_restamped',
     'test_time_a_stamp_covers_outlasts_later_writes',
     'test_page_stamped_since_its_commit_names_no_restamp',
@@ -58,6 +71,22 @@ indexed = os.path.isfile(os.path.join(root, '_index.md'))
 with open(os.path.join(root, os.environ['MARKED']), encoding='utf-8') as handle:
     marked = '<<<<<<< ' in handle.read()
 sys.stdout.write(f'{indexed} {marked}')
+"""
+# a side that runs the command it is given and, after an `update` that writes,
+# gives every page and index the mode 0644, as a v1 that keeps no mode would
+_UNKEPT = """
+import os, stat, subprocess, sys
+result = subprocess.run(sys.argv[1:], capture_output=True)
+if ('update' in sys.argv) and ('--check' not in sys.argv):
+    root = sys.argv[sys.argv.index('--path') + 1]
+    for folder, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(folder, name)
+            if name.endswith('.md') and stat.S_IMODE(os.stat(path).st_mode) != 0o644:
+                os.chmod(path, 0o644)
+sys.stdout.buffer.write(result.stdout)
+sys.stderr.buffer.write(result.stderr)
+sys.exit(result.returncode)
 """
 # a home that is a test of v1, as the kind list names one
 _HELD = 'tests/test_core/test_plan.py::test_update_preserves_concurrent_edit'
@@ -352,6 +381,57 @@ def test_operator_alone_shows_every_kind_it_names(
     shown = runner.tap(plan, engine, now=NOW)
     assert set(operator.notices) <= set(shown['notices'])
     assert set(operator.issues) <= set(shown['issues'])
+
+
+@_needs_git
+def test_clean_check_holds_the_modes_the_file_modes_operator_draws(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clean check runs on the modes ``file-modes`` draws, and holds v1 to them.
+
+    The operator gives a page and an index modes of their own, which
+    ``update`` keeps as it writes the two again. v1 under the second seed
+    here gives them the mode 0644 after each ``update`` that writes, as a v1
+    that does not keep a mode would. The trial's clean check then finds the
+    two files and no other, and the engine, held to v1 under the first seed,
+    differs nowhere. The operators that tag a page and edit one apply too,
+    since a stage searches by the tag and reads the page.
+    """
+    alone = tuple(
+        operator
+        for operator in perturb.operators()
+        if (operator.name in ('file-modes', 'add-tags', 'dirty-edit')) or operator.stage
+    )
+    monkeypatch.setattr(perturb, 'operators', lambda: alone)
+    # the files the trial's perturbation leaves at a mode of their own
+    seed = 5
+    plan, _ = perturb.prepare(corpus, work=tmp_path / 'drawn', seed=seed, loop=True)
+    wiki = plan.work / 'snapshot' / corpus.root
+    drawn = {
+        runner.manifest_path(corpus, path.relative_to(wiki).as_posix())
+        for path in wiki.rglob('*.md')
+        if stat.S_IMODE(path.stat().st_mode) != 0o644
+    }
+    assert len(drawn) == 2
+    one, two = selfcheck._seeded(engine)
+    unkept = dataclasses.replace(two, argv=(sys.executable, '-c', _UNKEPT, *two.argv))
+    trial = perturb.run(
+        corpus,
+        seed=seed,
+        sides=[one, engine],
+        work=tmp_path / 'trial',
+        now=NOW,
+        loop=True,
+        second=False,
+        again=unkept,
+    )
+    assert not trial.result.differences
+    assert not trial.sound
+    found = {item.detail for item in trial.result.clean if item.aspect == 'tree'}
+    assert found == drawn
 
 
 @_needs_git

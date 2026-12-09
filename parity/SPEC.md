@@ -2103,6 +2103,11 @@ touched rule, a deleted path, a symlink's target, an unreadable file, the
 record left twice or not at all have no doctored check; the unit tests in
 `parity/tests` pin them.
 
+A stage's comparison turns on the tree it starts from, not on its commands or
+the folder they run from. `scoped` starts from the snapshot as `full` does, so
+it takes no doctored check of its own: the checks of `full` reach every
+comparison it makes.
+
 The `formatter` check is no part of `selfcheck`: `mdformat` runs it as its
 control, on the example wiki, and its side doctors `update --full` in each of
 the two formatted stages (Formatter Fixed Point, Control). It proves the rule

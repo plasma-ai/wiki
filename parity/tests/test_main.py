@@ -56,6 +56,7 @@ __all__ = [
     'test_matrix_command_compares_v1_with_an_engine',
     'test_matrix_command_runs_the_doctored_checks_on_v1',
     'test_v1_that_differs_from_itself_is_a_harness_fault',
+    'test_clean_check_runs_the_scoped_writes_from_inside_the_wiki',
     'test_failed_doctored_check_is_a_harness_fault_and_keeps_its_trees',
     'test_harness_error_exits_2',
     'test_oracle_check_tells_a_failed_check_from_a_run_that_cannot_start',
@@ -134,6 +135,18 @@ _SEEDED = """
 import os, subprocess, sys
 result = subprocess.run(sys.argv[2:], capture_output=True)
 more = b'seeded\\n' if os.environ.get('PYTHONHASHSEED') == sys.argv[1] else b''
+sys.stdout.buffer.write(result.stdout + more)
+sys.stderr.buffer.write(result.stderr)
+sys.exit(result.returncode)
+"""
+
+# a side as `_SEEDED`, which adds its line only to a command run from inside
+# the wiki, which names no `--path`
+_SEEDED_INSIDE = """
+import os, subprocess, sys
+result = subprocess.run(sys.argv[2:], capture_output=True)
+seeded = os.environ.get('PYTHONHASHSEED') == sys.argv[1]
+more = b'seeded\\n' if seeded and ('--path' not in sys.argv) else b''
 sys.stdout.buffer.write(result.stdout + more)
 sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
@@ -1561,8 +1574,9 @@ def test_matrix_command_runs_the_doctored_checks_on_v1(
 
     v1 under the second hash seed is the clean check, and each doctored
     check is held to v1's run of its stage under the first: the result file
-    records the clean check and every doctored check, each passed. A run of
-    two whole sides, or of some stages, takes no doctored check.
+    records every stage of the matrix with the clean check's runs, and every
+    doctored check, each passed. A run of two whole sides, or of some
+    stages, takes no doctored check.
     """
     corpora = _corpora_file(tmp_path, corpus)
     out = tmp_path / 'out'
@@ -1574,6 +1588,8 @@ def test_matrix_command_runs_the_doctored_checks_on_v1(
     assert 'example: clean: passed' in lines
     assert 'example: doctored stdout: passed' in lines
     document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
+    assert [row['name'] for row in document['stages']] == list(matrix.STAGES)
+    assert all(row['clean']['runs'] for row in document['stages'])
     assert document['clean']['passed']
     names = [row['name'] for row in document['checks'] if row['passed']]
     assert names == [f'doctored {name}' for name, _, _ in selfcheck.CHECKS]
@@ -1590,11 +1606,15 @@ def test_matrix_command_runs_the_doctored_checks_on_v1(
 
 @_needs_git
 @pytest.mark.parametrize(
-    argnames=('command', 'label'),
+    argnames=('command', 'label', 'stages'),
     argvalues=[
-        ('matrix', 'example'),
-        ('fixtures', 'nested'),
-        ('perturb', 'example seed 3'),
+        ('matrix', 'example', {'full'}),
+        ('fixtures', 'nested', {'fixture'}),
+        (
+            'perturb',
+            'example seed 3',
+            {*matrix.STAGES, perturb.UNINDEXED, perturb.CONFLICTED},
+        ),
     ],
     ids=['matrix', 'fixtures', 'perturb'],
 )
@@ -1606,14 +1626,17 @@ def test_v1_that_differs_from_itself_is_a_harness_fault(
     monkeypatch: pytest.MonkeyPatch,
     command: str,
     label: str,
+    stages: set[str],
 ) -> None:
     """A run whose v1 differs from itself under the second hash seed exits 2.
 
     v1 here prints one line more under the second seed alone, so the engine,
-    held to v1 under the first, differs nowhere, and the clean check fails.
-    The command prints the clean check's failure apart from the
-    differences, records it in the result file, and exits 2: a run whose v1
-    is not the same twice proves nothing about an engine.
+    held to v1 under the first, differs nowhere, and the clean check fails
+    in every stage the run holds: the corpus perturbation's are those of the
+    matrix, ``scoped`` among them, and its own. The command prints the clean
+    check's failure apart from the differences, records it in the result
+    file, and exits 2: a run whose v1 is not the same twice proves nothing
+    about an engine.
     """
     seeded = (sys.executable, '-c', _SEEDED, selfcheck._SEEDS[-1], *engine.argv)
     reference = dataclasses.replace(engine, argv=seeded)
@@ -1644,6 +1667,53 @@ def test_v1_that_differs_from_itself_is_a_harness_fault(
     document = json.loads((out / f'{named}.json').read_text(encoding='utf-8'))
     assert not document['clean']['passed']
     assert {item['aspect'] for item in document['clean']['found']} == {'stdout'}
+    assert {item['stage'] for item in document['clean']['found']} == stages
+
+
+@_needs_git
+def test_clean_check_runs_the_scoped_writes_from_inside_the_wiki(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    engine: side.Side,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clean check runs every case of ``scoped``, those from inside the wiki too.
+
+    v1 here prints one line more under the second seed, and only on a
+    command run from inside the wiki, which names no ``--path``. The clean
+    check of ``matrix --engine --stage scoped`` then finds exactly the cases
+    of the stage that run from inside the wiki, and the engine, held to v1
+    under the first seed, differs nowhere.
+    """
+    seeded = (sys.executable, '-c', _SEEDED_INSIDE, selfcheck._SEEDS[-1], *engine.argv)
+    reference = dataclasses.replace(engine, argv=seeded)
+    built = oracle.side
+
+    def named_side(named: oracle.Oracle, name: str) -> side.Side:
+        """Return the v1 side ``name``, with v1 itself printing more under one seed."""
+        return reference if name == 'oracle' else built(named, name)
+
+    monkeypatch.setattr(oracle, 'side', named_side)
+    out = tmp_path / 'out'
+    argv = ['matrix', '--corpora', f'{_corpora_file(tmp_path, corpus)}']
+    argv += ['--stage', 'scoped']
+    argv += ['--sides', f'{_sides_file(tmp_path, engine)}', '--engine', 'engine']
+    argv += ['--work', f'{tmp_path / "work"}', '--out', f'{out}', '--now', NOW]
+    assert cli.main(argv) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert 'example: clean: FAILED' in lines
+    assert 'example: 0 differences' in lines
+    # the stage's cases that run from inside the wiki, as the run plans them
+    plan = runner.prepare(corpus, work=tmp_path / 'plan')
+    (scoped,) = [stage for stage in plan.stages if stage.name == 'scoped']
+    inside = [case.name for case in scoped.cases if case.inside is not None]
+    assert len(inside) == 3
+    document = json.loads((out / 'example.json').read_text(encoding='utf-8'))
+    (stage,) = document['stages']
+    assert stage['clean']['runs'] == ['oracle seed 1', 'oracle seed 2']
+    found = {(item['stage'], item['case']) for item in document['clean']['found']}
+    assert found == {('scoped', name) for name in inside}
 
 
 @_needs_git
