@@ -180,14 +180,15 @@ Each corpus gets one result file, `<out>/<label>.json`. It records the host
 (platform, Python, SQLite, git, the system git config), the instant, each side's
 argv, variables, identity, reported version and description, for the Rust side
 the paths that differ from its commit (`dirty`), the status of every registry
-entry, the sample, for every stage how many commands of each run ended with each
-exit code, which searches found nothing and which commands a registry entry
-excused, and for every case the side that ran it, the exit code, the size and
-sha256 of both streams, and the touched count on every run. A run with a second
-engine also records the ported commands, and for every stage how many cases the
-engine took and which it left to v1 (Partial Engine). `matrix` saves the streams
-of a case under `<out>/<label>/<stage>/` when they differ, an excused case
-included, and `selfcheck` and `registry` save those of a failed check under
+entry, the sample, the folders the snapshot left out (Snapshots), for every
+stage how many commands of each run ended with each exit code, which searches
+found nothing and which commands a registry entry excused, and for every case
+the side that ran it, the exit code, the size and sha256 of both streams, and
+the touched count on every run. A run with a second engine also records the
+ported commands, and for every stage how many cases the engine took and which it
+left to v1 (Partial Engine). `matrix` saves the streams of a case under
+`<out>/<label>/<stage>/` when they differ, an excused case included, and
+`selfcheck` and `registry` save those of a failed check under
 `<out>/<label>/<check>/<stage>/`. `selfcheck` and `registry` both write
 `<out>/<label>.json`, so each takes an `--out` folder of its own. Result files
 hold corpus paths and text, so they stay outside the repository too.
@@ -572,8 +573,9 @@ The side's own variables are applied last. stdin is the null device.
 
 ## Snapshots
 
-`prepare` clones the checkout once into `<work>/<label>/snapshot` and hashes it.
-Every tree a side runs on is a clone of that snapshot, placed at one path:
+`prepare` clones the checkout once into `<work>/<label>/snapshot`, without the
+folders git ignores outside every wiki (Left out, below), and hashes it. Every
+tree a side runs on is a clone of that snapshot, placed at one path:
 
 ```text
 <work>/<label>/
@@ -590,6 +592,19 @@ Every tree a side runs on is a clone of that snapshot, placed at one path:
   elsewhere. Files and folders keep their modes and modification times, so both
   sides see the same tree. The hand-edit check of `update` reads mtimes and
   `git status`, so both must match.
+- **Left out.** The snapshot leaves out each folder that the repository's own
+  ignore rules match whole, read under no config but the repository's own as a
+  side's git reads them, when it lies outside every wiki root of the checkout
+  and holds none: build output and environments, which no wiki command reads and
+  every tree would otherwise clone and scan. A folder on the way to one is made
+  anew with its source's mode and times. The result names the folders under
+  `snapshot_left_out`. A wiki that reaches into such a folder is refused before
+  anything is copied, since a snapshot without it would show the wiki another
+  tree: a page that links into it, its target read from the wiki root and from
+  the page's folder, a symlink below the root that leads into it, or a
+  `links.external` entry that names it. A checkout with no `.git` leaves nothing
+  out. Only `prepare` leaves anything out: the merge replay clones the
+  repository alone, and the probe and the daily job copy a checkout whole.
 - **Index.** A copy has new inodes, which makes every git index entry stale, and
   git would hash every tracked file on each call. Each clone therefore runs
   `git update-index -q --refresh` before the first command.

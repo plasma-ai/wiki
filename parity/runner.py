@@ -73,6 +73,8 @@ class Plan:
         sample: The folders, pages and words the stages name.
         stages: The stages of the matrix, then the corpus's own, in order.
         manifest: The manifest of the snapshot, keyed as a clone of it is.
+        left_out: The folders of the checkout the snapshot leaves out
+            (see :func:`parity.snapshot.left_out`).
 
     """
 
@@ -82,6 +84,7 @@ class Plan:
     sample: Sample
     stages: tuple[Stage, ...]
     manifest: Mapping[str, Entry]
+    left_out: tuple[str, ...] = ()
 
     @property
     def root(self: Plan) -> pathlib.Path:
@@ -138,13 +141,14 @@ def prepare(
         The plan to hand to :func:`run`, and to :func:`discard` at the end.
 
     Raises:
-        ValueError: If :func:`validate` refuses the corpus or the folder.
+        ValueError: If :func:`validate` refuses the corpus or the folder,
+            or if :func:`parity.snapshot.left_out` refuses the checkout.
 
     """
     validate(corpus, work=work)
     work.mkdir(parents=True)
     source = work / _SNAPSHOT
-    snapshot.snapshot(corpus.checkout, source)
+    left = snapshot.slim(corpus.checkout, source)
     refused: Sequence[str] = ()
     if change is not None:
         refused = change(source)
@@ -161,6 +165,7 @@ def prepare(
         sample=drawn,
         stages=stages,
         manifest={f'{_TREE}/{relpath}': entry for relpath, entry in entries.items()},
+        left_out=left,
     )
 
 
@@ -334,6 +339,7 @@ def run(
         'corpus': plan.corpus.label,
         'seed': plan.seed,
         'sample': dataclasses.asdict(plan.sample),
+        'snapshot_left_out': list(plan.left_out),
         'stages': report,
     }
     if commands is not None:

@@ -3,8 +3,8 @@
 The matrix runs themselves are covered through the self-check and the
 command line; this module carries the planning refusals, the rules that
 hold for one side by itself, and what the runner gives each stage: a
-cold start, a run per pair of sides, a scan of the whole slot, and settings
-that stay inside its tree.
+cold start, a run per pair of sides, a scan of the whole slot, settings
+that stay inside its tree, and a snapshot without what git ignores.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ __all__ = [
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_write_outside_the_tree_is_reported',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
+    'test_run_records_what_its_snapshot_left_out',
 ]
 
 # the names a second side keeps its two caches under
@@ -351,3 +352,26 @@ def test_settings_that_lead_out_of_the_tree_are_not_written(
     with pytest.raises(ValueError, match='leads out of'):
         runner.run(dataclasses.replace(plan, stages=(stage,)), [idle], now=NOW)
     assert outside.read_bytes() == held
+
+
+@_needs_git
+def test_run_records_what_its_snapshot_left_out(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+) -> None:
+    """A run's report names the folders its snapshot left out.
+
+    A folder git ignores outside the wiki is no part of any tree, so the
+    record says which the comparison never saw.
+    """
+    checkout = tmp_path / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    (checkout / '.gitignore').write_text('build/\n', encoding='utf-8')
+    (checkout / 'build').mkdir()
+    (checkout / 'build' / 'output').write_text('Output.\n', encoding='utf-8')
+    idle = side.Side(name='idle', argv=_IDLE, notice=False)
+    linked = dataclasses.replace(corpus, checkout=checkout)
+    plan = runner.prepare(linked, work=tmp_path / 'work')
+    result = runner.run(plan, [idle], now=NOW, only=['full'])
+    assert result.report['snapshot_left_out'] == ['build']
+    assert not (plan.work / 'snapshot' / 'build').exists()

@@ -2,18 +2,31 @@
 
 A clone's fidelity is covered by every matrix run, whose manifests start
 equal; this module carries the refusal that keeps a snapshot from
-sharing a live repository's state.
+sharing a live repository's state, and the folders a snapshot leaves
+out: what git ignores outside every wiki, unless a wiki reaches into it.
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
 
 import pytest
 
 from parity import snapshot
 
-__all__ = ['test_linked_worktree_is_not_snapshotted']
+from .conftest import _git, _needs_git
+
+__all__ = [
+    'test_linked_worktree_is_not_snapshotted',
+    'test_ignored_folders_outside_every_wiki_are_left_out',
+    'test_wiki_that_reaches_into_a_left_out_folder_is_refused',
+    'test_symlink_into_a_left_out_folder_is_refused',
+]
+
+# what the repository ignores: build output beside the wiki, one inside it, a
+# cache in a tracked folder, and a folder that holds a wiki of its own
+_IGNORE = 'build/\nwiki/out/\ntools/cache/\nheld/\n'
 
 
 def test_linked_worktree_is_not_snapshotted(tmp_path: pathlib.Path) -> None:
@@ -28,3 +41,97 @@ def test_linked_worktree_is_not_snapshotted(tmp_path: pathlib.Path) -> None:
     with pytest.raises(ValueError, match=r'\.git is not a folder'):
         snapshot.snapshot(checkout, tmp_path / 'copy')
     assert not (tmp_path / 'copy').exists()
+
+
+@_needs_git
+def test_ignored_folders_outside_every_wiki_are_left_out(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A slim snapshot leaves out what git ignores outside every wiki root.
+
+    A folder the rules ignore inside a wiki, or one that holds a wiki, is
+    kept: a command on that wiki reads it. A folder on the way to one
+    left out is made anew with its source's mode and times, so the trees
+    of a run see it as the checkout holds it.
+    """
+    checkout = _checkout(tmp_path)
+    tools = checkout / 'tools'
+    os.chmod(tools, 0o700)
+    os.utime(tools, ns=(1_000_000_000, 2_000_000_000))
+    target = tmp_path / 'copy'
+    left = snapshot.slim(checkout, target)
+    assert left == ('build', 'tools/cache')
+    kept = ('wiki/out/run.log', 'held/.wiki/settings.json', 'tools/run.py', '.git/HEAD')
+    for relpath in kept:
+        assert (target / relpath).read_bytes() == (checkout / relpath).read_bytes()
+    for relpath in left:
+        assert not (target / relpath).exists()
+    made = os.stat(target / 'tools')
+    assert (made.st_mode & 0o7777, made.st_mtime_ns) == (0o700, 2_000_000_000)
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('relpath', 'text'),
+    argvalues=[
+        ('wiki/page.md', 'See [[../build/report|the report]].\n'),
+        ('wiki/deep/page.md', 'See [[../../build/report#top]].\n'),
+        ('wiki/.wiki/settings.json', '{"links": {"external": ["../build"]}}\n'),
+    ],
+    ids=['link from the root', 'link from the page', 'link folder'],
+)
+def test_wiki_that_reaches_into_a_left_out_folder_is_refused(
+    tmp_path: pathlib.Path,
+    relpath: str,
+    text: str,
+) -> None:
+    """A wiki that reaches into a folder a snapshot would leave out is refused.
+
+    A link is read from the wiki root and from its page's folder, as a
+    wiki words its fix from either, and a folder its settings let pages
+    link into reaches as far. A snapshot without the folder would show
+    the wiki another tree, so nothing is copied.
+    """
+    checkout = _checkout(tmp_path)
+    path = checkout / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
+    with pytest.raises(ValueError, match='which git ignores'):
+        snapshot.slim(checkout, tmp_path / 'copy')
+    assert not (tmp_path / 'copy').exists()
+
+
+@_needs_git
+def test_symlink_into_a_left_out_folder_is_refused(tmp_path: pathlib.Path) -> None:
+    """A symlink below a wiki root that leads into a left-out folder is refused."""
+    checkout = _checkout(tmp_path)
+    (checkout / 'wiki' / 'report').symlink_to('../build')
+    with pytest.raises(ValueError, match=r"is a symlink to '\.\./build'"):
+        snapshot.slim(checkout, tmp_path / 'copy')
+    assert not (tmp_path / 'copy').exists()
+
+
+# ------ helper functions
+
+
+def _checkout(folder: pathlib.Path) -> pathlib.Path:
+    """Make a committed checkout that holds two wikis and what it ignores."""
+    checkout = folder / 'checkout'
+    files = {
+        '.gitignore': _IGNORE,
+        'wiki/.wiki/settings.json': '{}\n',
+        'wiki/page.md': 'A page.\n',
+        'wiki/out/run.log': 'kept\n',
+        'build/report.md': 'left out\n',
+        'tools/run.py': 'kept\n',
+        'tools/cache/data': 'left out\n',
+        'held/.wiki/settings.json': '{}\n',
+    }
+    for relpath, text in files.items():
+        path = checkout / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+    _git(checkout, 'init', '-q', '-b', 'main')
+    _git(checkout, 'add', '-A')
+    _git(checkout, 'commit', '-q', '-m', 'checkout')
+    return checkout
