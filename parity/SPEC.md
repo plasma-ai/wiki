@@ -2902,9 +2902,10 @@ an output folder and a log below the gate's.
   a step runs: on a corpora or sides file of the wrong shape, on an unknown
   corpus or side, on a corpus named twice, on a `--loop` corpus the gate does
   not run on, on a count below one, on a work folder that exists, and on a Rust
-  side whose checkout differs from its commit (Sides, Uncommitted edits). A gate
-  that passed removes its work folder; one that did not leaves the trees its
-  steps kept.
+  side whose checkout differs from its commit (Sides, Uncommitted edits). It
+  claims its work folder by making it in one step, once the layers are planned,
+  so two gates started together never share one. A gate that passed removes its
+  work folder; one that did not leaves the trees its steps kept.
 
 | Layer                   | Part         | Gate                  | Command                                                                      |
 | ----------------------- | ------------ | --------------------- | ---------------------------------------------------------------------------- |
@@ -2988,9 +2989,10 @@ cache, the work root and the result file.
   only when the step made its results folder in the day (`gate/` or `merges/`),
   which the harness makes only once it has found no work folder in its way; a
   folder another gate made stays where it is. A rerun's merges do not run while
-  another gate holds `ROOT/gate`, and their step ends in an error. The gates of
-  a host share no lock, so a gate that starts in the seconds between the job's
-  check and its gate's own still meets it there.
+  another gate holds `ROOT/gate`, and their step ends in an error. A gate claims
+  `ROOT/gate` in one step, so two gates never share it; a rerun's merges only
+  look for it, so a gate that starts in the seconds between that look and their
+  start still meets them there.
 - **Rerun.** `--rerun RESULT --commit COMMIT` runs a stored day again on the
   build of another commit: the gate on the day's clones at the day's instant,
   then `perturb corpus` at each stored seed and `merges --commit` on the day's
