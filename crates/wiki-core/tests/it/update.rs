@@ -1186,6 +1186,38 @@ fn a_scoped_write_counts_the_whole_wiki_after_its_writes() -> TestResult {
     Ok(())
 }
 
+/// Checks that a write of the whole wiki counts the words from the walk it
+/// planned from, and a write of one folder from a walk of the tree as it
+/// stands after its writes, as v1 counts them: a page made while git reads
+/// HEAD's text of a page edited since its stamp, which both runs stamp
+/// again, is counted by the write of one folder alone.
+#[test_case("", false ; "whole wiki")]
+#[test_case("notes", true ; "one folder")]
+fn only_a_write_of_one_folder_counts_a_page_made_after_its_walk(
+    name: &str,
+    counted: bool,
+) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited"]), ("other", &["alpha"])])?;
+    sandbox.commit()?;
+    edit(&sandbox.path("notes/edited.md"), 7_200)?;
+    let late = sandbox.path("other/late.md");
+    let git = sandbox.stand_in(
+        "cat-file",
+        &format!("printf 'one two\\n' > '{}'", late.display()),
+    )?;
+    let Run { result, notices } = sandbox.write_with(name, &git);
+    assert_eq!(texts(&result?), ["notes/edited.md"]);
+    assert!(
+        lines(&notices)
+            .contains(&"Restamped notes/edited.md: edited since its updated: stamp".to_owned()),
+        "{:?}",
+        lines(&notices)
+    );
+    assert!(late.exists());
+    assert_eq!(sandbox.cache()?.contains("\"other/late.md\""), counted);
+    Ok(())
+}
+
 /// Checks that a write of a wiki whose settings file is missing asks git
 /// once whether it holds the file, as v1 asks once a run, though the run
 /// refuses a lost file before its walk and again as it restores the file;
