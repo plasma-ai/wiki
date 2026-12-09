@@ -191,6 +191,10 @@ pub fn load_counts(
 
 /// Reads the cache of the wiki at `root`, as v1 does before its walk.
 ///
+/// Only a regular file, or a link to one, is read: anything else holds no
+/// entry, so a FIFO at the path holds no run in its open. v1 opens what
+/// stands there; the cache rule compares no byte of the file.
+///
 /// # Errors
 ///
 /// Returns [`CountsError::Cache`] where the file holds an integer of more
@@ -198,7 +202,11 @@ pub fn load_counts(
 /// holds no entry, and so does one nested past the reader's depth or with
 /// a lone surrogate, which v1 reads (D15).
 pub fn read_cache(root: &Path) -> Result<Cache, CountsError> {
-    let Ok(bytes) = fs::read(root.join(CACHE).join(COUNTS)) else {
+    let path = root.join(CACHE).join(COUNTS);
+    if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(Cache::default());
+    }
+    let Ok(bytes) = fs::read(&path) else {
         return Ok(Cache::default());
     };
     let Ok(text) = codec::read_text(&bytes) else {

@@ -1326,6 +1326,22 @@ fn a_write_restores_a_root_gone_before_its_walk() -> TestResult {
     Ok(())
 }
 
+/// Checks that a FIFO that stands as the counts cache holds no entry and
+/// holds the write in no open: the refresh counts every page and writes the
+/// cache over it.
+#[test]
+fn a_fifo_as_the_counts_cache_holds_no_entry() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    let cache = sandbox.path(counts::CACHE);
+    fs::create_dir_all(&cache)?;
+    support::fifo(&cache.join(counts::COUNTS))?;
+    let Run { result, .. } = sandbox.write("");
+    assert!(result?.is_empty());
+    assert!(fs::metadata(cache.join(counts::COUNTS))?.is_file());
+    assert!(sandbox.cache()?.contains("\"notes/alpha.md\""));
+    Ok(())
+}
+
 /// Checks that a refresh of the counts that fails after the writes fails
 /// the write in v1's words and keeps the files it wrote: the cache holds an
 /// integer of more digits than Python reads.
