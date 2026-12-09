@@ -54,6 +54,17 @@ const PATTERNS_PROBE: [&str; 5] = [
 /// each with the pattern that matches it.
 const INDEX_PROBE: [&str; 5] = ["--no-optional-locks", "check-ignore", "-z", "-v", "--stdin"];
 
+/// What a run has heard from git about a missing settings file: v1 asks
+/// once a run (`_settings_in_git` is cached), so a run hands the answer of
+/// its first ask to each later refusal and restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// git has not been asked: the file was there at each look.
+    NotYet,
+    /// git was asked, and does not hold the file.
+    NotHeld,
+}
+
 /// The failure of a check of a run that plans a sweep, in v1's words.
 #[derive(Debug, thiserror::Error)]
 pub enum SweepError {
@@ -127,7 +138,9 @@ pub fn refuse_legacy_layout(root: &Path) -> Result<(), SweepError> {
 ///
 /// Only a path that holds nothing is a missing file, and git is asked about
 /// nothing else: a file that cannot be reached for another reason is the
-/// settings check's to report.
+/// settings check's to report. `asked` is what the run has heard from git
+/// already, and git is asked only where the run has not asked it yet; the
+/// answer is returned for the run's next refusal or restore.
 ///
 /// # Errors
 ///
@@ -136,16 +149,17 @@ pub fn refuse_legacy_layout(root: &Path) -> Result<(), SweepError> {
 pub fn refuse_lost_settings(
     git: &Git,
     root: &Path,
+    asked: Asked,
     context: Context<'_>,
-) -> Result<(), SweepError> {
+) -> Result<Asked, SweepError> {
     match fs::metadata(root.join(SETTINGS)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if (error.kind() == io::ErrorKind::NotFound) && (asked == Asked::NotYet) => {
             if settings_in_git(git, root, context)? {
                 return Err(SweepError::LostSettings);
             }
-            Ok(())
+            Ok(Asked::NotHeld)
         }
-        _ => Ok(()),
+        _ => Ok(asked),
     }
 }
 
@@ -156,9 +170,11 @@ pub fn refuse_lost_settings(
 /// as it is.
 ///
 /// The refusals of a sweep come first again, since a run restores only a
-/// file that git does not hold. Only a path that holds nothing is a missing
-/// file: one the file system cannot reach for another reason fails the
-/// run, and the write never names the settings file.
+/// file that git does not hold; `asked` is what the run has heard from git
+/// already, so a run that has asked does not ask again. Only a path that
+/// holds nothing is a missing file: one the file system cannot reach for
+/// another reason fails the run, and the write never names the settings
+/// file.
 ///
 /// # Errors
 ///
@@ -171,10 +187,11 @@ pub fn refuse_lost_settings(
 pub fn ensure_settings(
     git: &Git,
     root: &Path,
+    asked: Asked,
     context: Context<'_>,
 ) -> Result<Option<Notice>, SweepError> {
     refuse_legacy_layout(root)?;
-    refuse_lost_settings(git, root, context)?;
+    refuse_lost_settings(git, root, asked, context)?;
     let path = root.join(SETTINGS);
     match fs::metadata(&path) {
         Ok(_) => Ok(None),

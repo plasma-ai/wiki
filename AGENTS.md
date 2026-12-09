@@ -1322,7 +1322,8 @@ full-text table, so a binary whose C code does not work leaves none.
   inside a repository each path the user's own excludes file ignores
   (`sweep::untrackable_rows`, the two probes of 1.10.0), refuse a walk that
   reaches a wiki of its own; a write then restores a missing settings file
-  (`sweep::ensure_settings`, which makes the two refusals again) and walks again
+  (`sweep::ensure_settings`, which makes the two refusals again, while git is
+  asked once per run whether it holds the file, `sweep::Asked`) and walks again
   where the first walk found no folder; then plan, refuse conflict markers
   (`conflict::refuse_conflicted`) and restamp each file edited since its stamp
   (`wiki_core::edited`). A check lists the plan's changes, and nothing is read
@@ -1349,21 +1350,24 @@ full-text table, so a binary whose C code does not work leaves none.
   `os.path.normpath` of `pathlib`'s join), makes the target's refusals, renders
   the index under the clock's first read, and makes the sweep's refusals against
   the parent's scope with a plan it throws away, the plan's notices with it and
-  the walk's and the fence's kept. For a parent below the root it also walks the
-  whole wiki for a name that is not UTF-8 (`Listing::refuse_not_utf8`, D4), as
-  `update` does before a write of one folder, since the counts refresh walks the
-  whole wiki only after the writes. The `Draft` it returns has private fields
-  and carries the root it was cleared against, so `new::write_index` writes only
-  a draft `prepare` made: it makes the folder without its parents
+  the walk's and the fence's kept. For a parent below the root it also draws the
+  fence, where the walk did not, and walks the whole wiki on its listing for a
+  name that is not UTF-8 (`Listing::refuse_not_utf8`, D4), as `update` does
+  before a write of one folder, since the counts refresh walks the whole wiki
+  only after the writes. The `Draft` it returns has private fields and carries
+  the root it was cleared against, so `new::write_index` writes only a draft
+  `prepare` made: it makes the folder without its parents
   (`filesystem::make_folder`) and writes the index. `update::write_warned` then
   sweeps the scope on the caller's listing, relisted, which keeps the fence: it
-  reads the clock again and says no settings warning. A cause that lands after
-  the pre-flight fails the sweep with the index written, as in v1. The command
-  refuses an argument that is not UTF-8 in v1's words after the empty `--path`,
-  so `NAME`, `--desc` and `--content` are taken as bytes; refuses a `--path`
-  inside a wiki (`Inside::Refuse`); and condenses the sweep's notices as a
-  write's, closed by the line that names `wiki update --check --full`, which a
-  count of `write_skip` alone does not draw.
+  reads the clock again, says no settings warning, makes no second walk for D4,
+  and asks git nothing about the settings file that the pre-flight asked. A
+  cause that lands after the pre-flight fails the sweep with the index written,
+  as in v1. The command refuses an argument that is not UTF-8 in v1's words
+  after the empty `--path`, so `NAME`, `--desc` and `--content` are taken as
+  bytes; refuses a `--path` inside a wiki (`Inside::Refuse`); and condenses the
+  sweep's notices as a write's, closed by the line that names
+  `wiki update --check --full`, which a count of `write_skip` alone does not
+  draw.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
@@ -1500,31 +1504,32 @@ full-text table, so a binary whose C code does not work leaves none.
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
   v1's order, the texts it keeps of them, its notices, and the stamp of the run.
   `update --check`, `lint` and the writer read the same plan, and no step plans
-  again. The clock is read once a run, where v1 reads it (after the walk and the
-  checks that come before the plan), and every write of a plan carries the
-  plan's stamp. A stage reads each file once, and everything that needs the
-  file's text is done before the stage's worker returns: the plan, the scan for
-  conflict markers, and the checks of `lint` with the diff they report. v1 holds
-  every text it read and every text it planned until the run ends. The engine
-  keeps a text past its worker only through `Kept::admit`: both texts of a file
-  that changes (its planned text is not the text read, or its bytes hold a
-  carriage return), and the text read of a file `git status` lists, which the
-  check of a file edited since its stamp compares with HEAD's. An index's text
-  also lives from the stage that plans its block to the stage that builds its
-  rows. So the texts a run holds follow the files that change, not the wiki;
-  what stays for every file is small: its path, a flag for a conflict marker,
-  its notices and the three fields its folder's index reads. `git status` starts
-  as the run starts, beside the walk and the fence, and the run waits for it
-  before it plans the first file, since a stage must know what git lists before
-  it drops a text; its answer and any failure are held and judged where v1 runs
-  it, after the conflict refusal, so the error a run reports is v1's. `--check`
-  reads no file again: it reports what the plan's one read found, so what it
-  says of a file edited after the plan is an outcome under a concurrent edit
-  (registry entry D8). A new reader of a file's text joins the stage that holds
-  the text. A step that runs after the plan takes what it needs from the stage
-  as a value, such as a flag or a field, and never the text; a reader that could
-  not move without changing what a run prints would keep its texts, and this
-  bullet would say so.
+  again. The clock is read once a run, after the walk and before the wait for
+  `git status`, where v1 reads it after the walk and the settings restore (the
+  steps between take no stamp), and every write of a plan carries the plan's
+  stamp. A stage reads each file once, and everything that needs the file's text
+  is done before the stage's worker returns: the plan, the scan for conflict
+  markers, and the checks of `lint` with the diff they report. v1 holds every
+  text it read and every text it planned until the run ends. The engine keeps a
+  text past its worker only through `Kept::admit`: both texts of a file that
+  changes (its planned text is not the text read, or its bytes hold a carriage
+  return), and the text read of a file `git status` lists, which the check of a
+  file edited since its stamp compares with HEAD's. An index's text also lives
+  from the stage that plans its block to the stage that builds its rows. So the
+  texts a run holds follow the files that change, not the wiki; what stays for
+  every file is small: its path, a flag for a conflict marker, its notices and
+  the three fields its folder's index reads. `git status` starts as the run
+  starts, beside the walk and the fence, and the run waits for it before it
+  plans the first file, since a stage must know what git lists before it drops a
+  text; its answer and any failure are held and judged where v1 runs it, after
+  the conflict refusal, so the error a run reports is v1's. `--check` reads no
+  file again: it reports what the plan's one read found, so what it says of a
+  file edited after the plan is an outcome under a concurrent edit (registry
+  entry D8). A new reader of a file's text joins the stage that holds the text.
+  A step that runs after the plan takes what it needs from the stage as a value,
+  such as a flag or a field, and never the text; a reader that could not move
+  without changing what a run prints would keep its texts, and this bullet would
+  say so.
 - **The plan is two parallel stages and one pass.** Stage A plans every page
   whole and the frontmatter block of every index; stage B builds the rows of
   every index and renders it; each is one `parallel::map`, and one pass then

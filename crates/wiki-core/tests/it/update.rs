@@ -39,6 +39,7 @@ use wiki_core::plan::Listed;
 use wiki_core::plan::Plan;
 use wiki_core::settings::Settings;
 use wiki_core::sweep;
+use wiki_core::sweep::Asked;
 use wiki_core::sweep::SweepError;
 use wiki_core::update;
 use wiki_core::update::UpdateError;
@@ -196,8 +197,14 @@ impl Sandbox {
 
     /// Writes the scope `name` of the wiki at [`LATER`], as `update` does.
     fn write(&self, name: &str) -> Run<Vec<RelativePath>, UpdateError> {
+        self.write_with(name, &self.git)
+    }
+
+    /// Writes the scope `name` of the wiki at [`LATER`], running git as `git`
+    /// does.
+    fn write_with(&self, name: &str, git: &Git) -> Run<Vec<RelativePath>, UpdateError> {
         let settings = self.settings();
-        let mut listing = self.listing(&settings);
+        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), git);
         update::write(
             &mut listing,
             &settings,
@@ -888,13 +895,15 @@ fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
     assert!(sweep::refuse_legacy_layout(&sandbox.root).is_ok());
 
     fs::remove_file(&settings)?;
-    assert!(sweep::refuse_lost_settings(&sandbox.git, &sandbox.root, context).is_ok());
+    assert!(
+        sweep::refuse_lost_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context).is_ok()
+    );
     fs::write(&settings, "{}\n")?;
     sandbox.git(&["init", "-q"])?;
     sandbox.git(&["add", "wiki/.wiki/settings.json"])?;
     fs::remove_file(&settings)?;
     assert!(matches!(
-        sweep::refuse_lost_settings(&sandbox.git, &sandbox.root, context),
+        sweep::refuse_lost_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context),
         Err(SweepError::LostSettings)
     ));
     fs::write(&settings, "{}\n")?;
@@ -1076,7 +1085,7 @@ fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
     let folder = sandbox.path(".wiki");
     fs::remove_file(folder.join("settings.json"))?;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
-    let reached = sweep::ensure_settings(&sandbox.git, &sandbox.root, context);
+    let reached = sweep::ensure_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
     assert_eq!(
         reached.map_err(|error| error.to_string()),
@@ -1084,7 +1093,7 @@ fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
     );
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o500))?;
-    let written = sweep::ensure_settings(&sandbox.git, &sandbox.root, context);
+    let written = sweep::ensure_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
     assert!(
         matches!(written, Err(SweepError::SettingsWrite(_))),
@@ -1093,24 +1102,29 @@ fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
 
     fs::remove_dir(&folder)?;
     unix::fs::symlink(sandbox.path("nowhere"), &folder)?;
-    let made = sweep::ensure_settings(&sandbox.git, &sandbox.root, context);
+    let made = sweep::ensure_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context);
     assert_eq!(
         made.map_err(|error| error.to_string()),
         Err(format!("[Errno 17] File exists: '{}'", folder.display()))
     );
     fs::remove_file(&folder)?;
-    let stopped = sweep::ensure_settings(&sandbox.git, &sandbox.root, Context::new(&STOPPED));
+    let stopped = sweep::ensure_settings(
+        &sandbox.git,
+        &sandbox.root,
+        Asked::NotYet,
+        Context::new(&STOPPED),
+    );
     assert!(
         matches!(stopped, Err(SweepError::Interrupted(_))),
         "{stopped:?}"
     );
     assert!(!folder.join("settings.json").exists());
     assert!(matches!(
-        sweep::ensure_settings(&sandbox.git, &sandbox.root, context),
+        sweep::ensure_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context),
         Ok(Some(Notice::SettingsRestore { .. }))
     ));
     assert!(matches!(
-        sweep::ensure_settings(&sandbox.git, &sandbox.root, context),
+        sweep::ensure_settings(&sandbox.git, &sandbox.root, Asked::NotYet, context),
         Ok(None)
     ));
     Ok(())
@@ -1169,6 +1183,55 @@ fn a_scoped_write_counts_the_whole_wiki_after_its_writes() -> TestResult {
     assert_eq!(counts.get("notes/bare.md"), Some(&5));
     let cache = sandbox.cache()?;
     assert!(cache.contains("\"other/beta.md\""), "{cache}");
+    Ok(())
+}
+
+/// Checks that a write of a wiki whose settings file is missing asks git
+/// once whether it holds the file, as v1 asks once a run, though the run
+/// refuses a lost file before its walk and again as it restores the file;
+/// and that it restores it.
+#[test_case("" ; "whole wiki")]
+#[test_case("notes" ; "one folder")]
+fn a_write_asks_git_once_whether_it_holds_a_missing_settings_file(name: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::remove_file(sandbox.path(".wiki/settings.json"))?;
+    sandbox.commit()?;
+    let asks = sandbox.top.join("asks");
+    let git = sandbox.stand_in("ls-files", &format!("echo >> '{}'", asks.display()))?;
+    let Run { result, notices } = sandbox.write_with(name, &git);
+    result?;
+    assert_eq!(
+        lines(&notices).first().map(String::as_str),
+        Some("Restored missing .wiki/settings.json ({} -- all defaults)")
+    );
+    assert_eq!(fs::read(&asks)?, b"\n");
+    Ok(())
+}
+
+/// Checks that a write of one folder with a folder outside it that cannot
+/// be listed writes the files of its scope, and then fails as the refresh
+/// of the counts walks the whole wiki, in v1's words: the refusal of a name
+/// that is not UTF-8 anywhere in the wiki passes the folder over (D4).
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_scoped_write_meets_a_folder_it_cannot_list_at_the_refresh() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("other", &["beta"])])?;
+    fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
+    let other = sandbox.path("other");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000))?;
+    let Run { result, .. } = sandbox.write("notes");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(format!(
+            "[Errno 13] Permission denied: '{}'",
+            other.display()
+        ))
+    );
+    assert!(fs::read_to_string(sandbox.path("notes/bare.md"))?.starts_with("---\n"));
     Ok(())
 }
 

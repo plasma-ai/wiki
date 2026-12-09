@@ -61,6 +61,7 @@ use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::settings::ValidateNameError;
 use crate::sweep;
+use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
 use crate::walk::INDEX;
@@ -267,7 +268,7 @@ fn linted(
     let git = listing.git();
     name::refuse_enclosing_wiki(&root, &scope)?;
     sweep::refuse_legacy_layout(&root)?;
-    sweep::refuse_lost_settings(git, &root, context)?;
+    sweep::refuse_lost_settings(git, &root, Asked::NotYet, context)?;
     warn_merge_wiring(listing, context, notices)?;
     // Inside a repository the untrackable check walks the scope, and the
     // plan reads that walk; outside one the walk comes with the plan.

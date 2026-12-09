@@ -58,6 +58,7 @@ use crate::settings::Settings;
 use crate::settings::ValidateNameError;
 use crate::settings::Violation;
 use crate::sweep;
+use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
 use crate::update;
@@ -272,6 +273,9 @@ pub struct Draft {
     /// The scope of the sweep: the folder's parent, the root's empty path
     /// for a folder in the root.
     scope: RelativePath,
+    /// What the pre-flight heard from git about a missing settings file,
+    /// which the sweep does not ask again.
+    asked: Asked,
 }
 
 impl Draft {
@@ -284,6 +288,12 @@ impl Draft {
     /// empty path for a folder in the root.
     pub fn scope(&self) -> &RelativePath {
         &self.scope
+    }
+
+    /// Returns what the pre-flight heard from git about a missing settings
+    /// file, for the sweep to pass on.
+    pub fn asked(&self) -> Asked {
+        self.asked
     }
 }
 
@@ -406,7 +416,14 @@ fn created(
     let Run {
         result,
         notices: swept,
-    } = update::write_warned(listing, settings, draft.scope.as_str(), pinned, context);
+    } = update::write_warned(
+        listing,
+        settings,
+        draft.scope.as_str(),
+        draft.asked,
+        pinned,
+        context,
+    );
     notices.extend(swept);
     result?;
     Ok(draft.index)
@@ -520,13 +537,14 @@ fn prepared(
     if !conflict::conflict_marker_lines(&text).is_empty() {
         return Err(NewError::AuthoredConflict);
     }
-    preflight(listing, settings, &scope, now, context, notices)?;
+    let asked = preflight(listing, settings, &scope, now, context, notices)?;
     Ok(Draft {
         root,
         folder,
         index,
         text,
         scope,
+        asked,
     })
 }
 
@@ -536,7 +554,8 @@ fn prepared(
 /// its own that the walk of the scope reaches, a name that is not UTF-8
 /// anywhere in the wiki where the scope is a folder below the root (D4),
 /// and a file that holds a conflict marker, as a plan under the stamp `now`
-/// finds it. The plan is thrown away, its notices with it.
+/// finds it. The plan is thrown away, its notices with it. Returns what git
+/// was heard to say about a missing settings file, for the sweep.
 fn preflight(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -544,10 +563,10 @@ fn preflight(
     now: String,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<(), NewError> {
+) -> Result<Asked, NewError> {
     let root = listing.root().to_path_buf();
     sweep::refuse_legacy_layout(&root)?;
-    sweep::refuse_lost_settings(listing.git(), &root, context)?;
+    let asked = sweep::refuse_lost_settings(listing.git(), &root, Asked::NotYet, context)?;
     // One walk of the scope serves the refusal of a wiki of its own and the
     // plan.
     let Run {
@@ -558,8 +577,16 @@ fn preflight(
     let tree = result?;
     name::refuse_enclosed_wiki(&root, &tree)?;
     // Refuse a name that is not UTF-8 anywhere in the wiki, which a walk of
-    // a folder below the root does not reach (D4).
+    // a folder below the root does not reach (D4). The fence is drawn first,
+    // where the walk of the scope has not drawn it, so its notice is said
+    // here: the sweep shares the fence and draws it no more.
     if !scope.is_root() {
+        let Run {
+            result,
+            notices: fenced,
+        } = listing.fence(context);
+        notices.extend(fenced);
+        result?;
         context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
     }
     let titles_required = settings.titles_required().map_err(NewError::Settings)?;
@@ -583,7 +610,7 @@ fn preflight(
     notices.extend(emitted);
     let plan = result?;
     conflict::refuse_conflicted(plan.conflicted())?;
-    Ok(())
+    Ok(asked)
 }
 
 /// Returns the target `name` names below the wiki's root `root`, as v1

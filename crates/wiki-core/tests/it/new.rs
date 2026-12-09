@@ -175,6 +175,7 @@ impl Sandbox {
             &mut listing,
             &settings,
             draft.scope().as_str(),
+            draft.asked(),
             Some(PINNED),
             context,
         )
@@ -411,8 +412,9 @@ fn a_fence_git_cannot_draw_is_noted_by_the_probe_and_by_the_walk() -> TestResult
 
 /// Checks that `new` reads the clock before it writes the index and again in
 /// the sweep: with a pinned clock the index's two stamps agree, and with a
-/// clock that moves between the reads, here while `git status` runs for the
-/// sweep, `created` is the first read and `updated` the later one.
+/// clock that moves between the reads, here while git draws the fence for
+/// the pre-flight's walk, `created` is the first read and `updated` the
+/// later one.
 #[test]
 fn the_clock_is_read_before_the_write_and_again_by_the_sweep() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -425,7 +427,18 @@ fn the_clock_is_read_before_the_write_and_again_by_the_sweep() -> TestResult {
     sandbox.git(&["init", "-q"])?;
     sandbox.git(&["add", "-A"])?;
     sandbox.git(&["commit", "-q", "-m", "wiki"])?;
-    let slow = sandbox.stand_in("status", "sleep 1.5")?;
+    // The first `check-ignore` is the target's probe, before the first
+    // read, and the second the fence of the walk, which waits.
+    let probed = sandbox.top.join("probed");
+    let fenced = sandbox.top.join("fenced");
+    let slow = sandbox.stand_in(
+        "check-ignore",
+        &format!(
+            "if [ -e '{probed}' ]; then [ -e '{fenced}' ] || {{ touch '{fenced}'; sleep 1.5; }}; else touch '{probed}'; fi",
+            probed = probed.display(),
+            fenced = fenced.display(),
+        ),
+    )?;
     let Run { result, .. } =
         sandbox.create_with("notes/raw", "The raw files.", "Its content.", &slow, None);
     let text = sandbox.read(&result?.to_string())?;
