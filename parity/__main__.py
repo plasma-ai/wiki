@@ -3131,11 +3131,11 @@ def _formatted(trial: mdformat.Trial) -> None:
     label = trial.label
     for stage, rows in trial.runs.items():
         for name, row in rows.items():
+            listed = ', '.join(f'{len(row[kind])} {kind}' for kind in mdformat.LISTED)
             print(
                 f'{label} {stage} {name}: the formatter changed {row["formatted"]}'
                 f' of {row["files"]} files, {len(row["reformatted"])} that update'
-                f' wrote; {len(row["restamped"])} restamped,'
-                f' {len(row["refused"])} refused'
+                f' wrote; {listed}, {len(row["refused"])} refused'
             )
     count = len(trial.result.differences)
     s = 's' if count != 1 else ''

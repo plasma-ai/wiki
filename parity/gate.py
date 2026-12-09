@@ -178,10 +178,11 @@ def layers(
     blocks, the indexes and every page of the corpora; the doctored checks
     of the self-check ride on the families and on the matrix of the first
     loop corpus, or of every corpus where the comparison code moved since
-    they last passed on every corpus. It ends with the merge history. A
-    daily gate holds the comparison of the commands with the engine,
-    without the loop of fresh seeds and the doctored checks, and the merges
-    the cache does not hold yet.
+    they last passed on every corpus. It holds the engine's ``update`` and
+    the Markdown formatter to a fixed point on each corpus, and it ends with
+    the merge history. A daily gate holds the comparison of the commands
+    with the engine, without the loop of fresh seeds and the doctored
+    checks, and the merges the cache does not hold yet.
 
     Args:
         kind: :data:`FULL` or :data:`DAILY`.
@@ -320,6 +321,8 @@ def layers(
         if kind == FULL:
             functions = ['probe', *second, *shared, '--pages', *chosen, '--cases', '0']
             result.append(layer('probe-engine', _CORPUS, functions))
+            formatted = ['mdformat', *second, *shared, *clock]
+            result.append(layer('mdformat-engine', _CORPUS, formatted, each=True))
         # the engine on the merges of the day, each against v1 as it runs
         # there; the layer below then keeps what v1 did
         if kind == DAILY:

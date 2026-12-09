@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import pathlib
 import shutil
+from typing import Optional
 
 import pytest
 
@@ -23,6 +24,7 @@ __all__ = [
     'test_full_gate_holds_the_functions_on_the_corpora',
     'test_gate_with_an_engine_runs_v1_once_on_each_input',
     'test_gate_with_no_engine_checks_the_harness_with_v1_alone',
+    'test_full_gate_with_an_engine_holds_the_formatter_on_each_corpus',
     'test_layer_runs_every_step_and_times_each',
     'test_layer_ends_as_the_worst_of_its_steps',
     'test_gate_that_would_run_nothing_is_refused',
@@ -243,6 +245,50 @@ def test_gate_with_no_engine_checks_the_harness_with_v1_alone(
     assert [step.name for step in named['selfcheck'].steps] == ['one', 'two']
     assert {'fixtures', 'perturb-corpus', 'perturb-loop'} <= set(named)
     assert not any(layer.part == 'corpora' for layer in layers)
+
+
+@pytest.mark.parametrize(
+    argnames=('kind', 'engine'),
+    argvalues=[(gate.FULL, 'rust'), (gate.FULL, None), (gate.DAILY, 'rust')],
+)
+def test_full_gate_with_an_engine_holds_the_formatter_on_each_corpus(
+    tmp_path: pathlib.Path,
+    kind: str,
+    engine: Optional[str],
+) -> None:
+    """A full gate with an engine runs the formatter check on each corpus.
+
+    The layer has a step for each corpus, after the function differential
+    and before the merge history, and hands it the engine and the gate's
+    clock. A full gate of v1 alone and a daily gate have no such layer.
+    """
+    layers = gate.layers(
+        kind,
+        corpora=tmp_path / 'corpora.toml',
+        labels=['one', 'two'],
+        loop=[],
+        work=tmp_path / 'work',
+        out=tmp_path / 'out',
+        cache=tmp_path / 'cache',
+        engine=engine,
+        now=NOW,
+    )
+    names = [layer.name for layer in layers]
+    if (kind, engine) != (gate.FULL, 'rust'):
+        assert 'mdformat-engine' not in names
+        return
+    assert names.index('probe-engine') < names.index('mdformat-engine')
+    assert names.index('mdformat-engine') < names.index('merges')
+    layer = layers[names.index('mdformat-engine')]
+    assert layer.part == 'corpora'
+    assert [step.name for step in layer.steps] == ['one', 'two']
+    corpora = ('--corpora', f'{tmp_path / "corpora.toml"}')
+    for step in layer.steps:
+        folder = pathlib.Path('mdformat-engine') / step.name
+        chosen = ('--engine', 'rust', *corpora, '--now', NOW, '--corpus', step.name)
+        places = ('--work', f'{tmp_path / "work" / folder}')
+        places += ('--out', f'{tmp_path / "out" / folder}')
+        assert step.argv == ('mdformat', *chosen, *places)
 
 
 def test_layer_runs_every_step_and_times_each(tmp_path: pathlib.Path) -> None:
