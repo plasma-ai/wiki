@@ -25,8 +25,10 @@
 //! A file would change where the plan's text of it is not the text it read,
 //! or where its bytes hold a carriage return. v1 reads each file again to
 //! tell; the engine reads none again and reports what the plan's one read
-//! found, so what it says of a file another process changes after the plan
-//! is an outcome under a concurrent edit (D8).
+//! found. So what it says of a file changed after the plan is an outcome
+//! under a concurrent edit (D8) where another process changes it, and the
+//! run's own outcome (D22) where the run's write of a page changes the file
+//! an index path also reads.
 //!
 //! `git status`, which the plan reads, is the slowest child of a run on a
 //! large wiki, so it starts beside the walk on a thread of its own. Its

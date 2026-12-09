@@ -1235,6 +1235,35 @@ fn a_scoped_write_meets_a_folder_it_cannot_list_at_the_refresh() -> TestResult {
     Ok(())
 }
 
+/// Checks that an index that is a link to a page of its folder, which the
+/// run's own write of the page changes, draws no skip where its own plan
+/// changes nothing: the engine reads again only a file with a pending
+/// change, where v1 reads every planned file again and skips the index
+/// with a notice (D22). Files and the files written match v1's.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn an_index_linked_to_a_page_the_run_writes_draws_no_skip() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    fs::create_dir(sandbox.path("b"))?;
+    fs::write(sandbox.path("b/p.md"), "# Bare\n\nbody\n")?;
+    unix::fs::symlink("p.md", sandbox.path("b/_index.md"))?;
+    let Run { result, notices } = sandbox.write("");
+    assert_eq!(texts(&result?), ["b/p.md", "_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        [
+            "Adopted bare page: b/p.md (frontmatter added; title: seeded from its H1)",
+            "Empty or truncated index (no frontmatter) in b/_index.md; restore it from git or delete it to rebuild",
+            "New link: [[b/_index|b/]] in _index.md",
+            "Recreated .wiki/cache/ (derived counts cache)",
+        ]
+    );
+    Ok(())
+}
+
 /// Checks that a write of a wiki whose root is gone before its walk makes
 /// the root again with its settings file, walks it again and writes its
 /// index, as v1 does: the restore says so first, then the new index and

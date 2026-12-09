@@ -421,3 +421,28 @@ check = "test"
 tests = [
     "wiki-cli::it update::a_stream_closed_after_the_writes_ends_the_run_silently",
 ]
+
+
+[D22]
+scope = """
+`update` on a folder whose `_index.md` reads the file of a page the same run \
+writes: a link to the page, or, on a file system that folds case, a page \
+named `_Index.md` or `_INDEX.md`. Where the index's own plan changes \
+nothing, v1 reads it again before its write, finds the run's write of the \
+page, and prints its `write_skip` notice, `Skipping <folder>/_index.md: \
+changed during update`; the engine prints nothing for it. Files, stdout and \
+the exit code match.\
+"""
+reason = """
+The engine reads again only a file with a pending change (Q37), and the \
+change here is the run's own, not another process's (D8). No real wiki \
+holds such an index: the page's plan and the index's overwrite each other \
+on alternate runs in both versions, and a refusal in both is put to the \
+lead (Q30).\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-core::it update::an_index_linked_to_a_page_the_run_writes_draws_no_skip",
+]
