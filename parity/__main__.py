@@ -257,8 +257,10 @@ engine at sizes no corpus reaches. It compares nothing, and exits 0 once the
 checkout is written and 2 on a work folder the harness refuses.
 
 ``syscalls`` counts the system calls and child processes of the Rust side's
-``lint`` and ``update --check`` under ``strace -c -f``, on the scale fixture
-``parity/syscalls.toml`` names, written below ``--work``. It exits 0 when
+``lint``, ``update --check`` and ``update`` under ``strace -c -f``, on the
+scale fixture ``parity/syscalls.toml`` names, written below ``--work``:
+``update`` once on the converged fixture, after a run that writes its cache,
+and once with every index deleted. It exits 0 when
 every count holds to its record, 1 when one moves from it, and 2 when the
 side is not built, strace or git is not on the PATH, or a command does not
 exit 0. With ``--write`` it records what it counted.

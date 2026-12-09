@@ -1,12 +1,14 @@
 # The system-call count (SPEC.md, System-Call Count): what the Rust side's
-# `lint` and `update --check` cost on a scale fixture under `strace -c -f` on
-# Linux, but for the calls whose number turns on timing. CI's `syscalls` job
-# fails when a count moves from its record by more than the allowance, either
-# way. The counts are CI's runner's, copied from what the job prints, or
-# written by `python -m parity syscalls --write` on the runner's platform,
-# which keeps this comment; a new git on the runner moves them, and is
-# recorded again, not fixed. These are of x86-64 `ubuntu-latest` (Ubuntu
-# 26.04), git 2.56.1 and strace 6.19.
+# `lint`, `update --check` and `update` cost on a scale fixture under
+# `strace -c -f` on Linux, but for the calls whose number turns on timing.
+# CI's `syscalls` job fails when a count moves from its record by more than
+# the allowance, either way. The counts are CI's runner's, copied from what
+# the job prints, or written by `python -m parity syscalls --write` on the
+# runner's platform, which keeps this comment; a new git on the runner moves
+# them, and is recorded again, not fixed. `lint` and `update --check` are of
+# x86-64 `ubuntu-latest` (Ubuntu 26.04), git 2.56.1 and strace 6.19. The two
+# counts of `update` are of arm64 Ubuntu 26.04 in a container, git 2.53.0 and
+# strace 6.19, and stand until the job's first run prints the runner's.
 
 # the scale fixture the commands run on
 files = 2000
@@ -21,3 +23,11 @@ children = 3
 [commands."update --check"]
 calls = 34842
 children = 3
+
+[commands.update]
+calls = 35657
+children = 3
+
+[commands."update, every index deleted"]
+calls = 36644
+children = 4

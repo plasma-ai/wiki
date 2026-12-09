@@ -57,16 +57,28 @@ _RECORDED = syscalls.Recorded(
     allowance=0.05,
     counts={'lint': syscalls.Count(calls=20_000, children=4)},
 )
-# a strace that runs nothing: it notes what it was given, writes the table
-# beside it where the count reads strace's, and exits with the code beside it
+# a strace that runs nothing: it notes what it was given and whether the root
+# it was given holds its index, writes the table beside it where the count
+# reads strace's, and exits with the code beside it
 _STRACE = f"""#!{sys.executable}
 import json, os, pathlib, sys
 here = pathlib.Path(__file__).parent
+indexed = (pathlib.Path(sys.argv[-1]) / '_index.md').is_file()
+call = {{'argv': sys.argv[1:], 'env': dict(os.environ), 'indexed': indexed}}
 with open(here / 'calls.jsonl', 'a') as handle:
-    handle.write(json.dumps({{'argv': sys.argv[1:], 'env': dict(os.environ)}}) + chr(10))
+    handle.write(json.dumps({{**call, 'traced': True}}) + chr(10))
 table = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])
 table.write_text((here / 'table.txt').read_text())
 sys.exit(int((here / 'code.txt').read_text()))
+"""
+# an engine that changes nothing: run outside strace, it notes what it was
+# given in the stand-in strace's notes, and exits 0
+_ENGINE = """#!{python}
+import json, os, pathlib, sys
+indexed = (pathlib.Path(sys.argv[-1]) / '_index.md').is_file()
+call = {{'argv': sys.argv, 'env': dict(os.environ), 'indexed': indexed}}
+with open({notes!r}, 'a') as handle:
+    handle.write(json.dumps({{**call, 'traced': False}}) + chr(10))
 """
 # the managed files of the fixture the command tests count on
 _FILES = 20
@@ -179,7 +191,10 @@ def test_syscalls_command_holds_the_counts_to_the_record(
 
     Each command runs once under strace, on the fixture written below the
     work folder, with the harness's git first on the PATH, no system git
-    config and the clock its own.
+    config and the clock its own, in their order: the settled ``update``
+    runs once outside strace right before its count, and every index is
+    deleted before the writing ``update`` runs (the stand-ins write none
+    back).
     """
     strace = _counting(tmp_path, monkeypatch)
     level = syscalls.count(_TABLE)
@@ -187,14 +202,24 @@ def test_syscalls_command_holds_the_counts_to_the_record(
     work = tmp_path / 'work'
     assert cli.main(['syscalls', '--work', f'{work}']) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[-1] == f'syscalls: syscalls.toml holds 2 counts on {_FILES} files'
+    held = f'{len(syscalls.COMMANDS)} counts on {_FILES} files'
+    assert printed[-1] == f'syscalls: syscalls.toml holds {held}'
     # each command ran on the fixture, as every side runs
     root = work.resolve() / 'syscalls' / f'scale-{_FILES}' / 'wiki'
-    assert (root / '_index.md').is_file()
-    calls = (strace / 'calls.jsonl').read_text(encoding='utf-8').splitlines()
-    assert len(calls) == len(syscalls.COMMANDS)
-    for call, args in zip(map(json.loads, calls), syscalls.COMMANDS.values()):
+    assert not list(root.rglob('_index.md'))
+    notes = (strace / 'calls.jsonl').read_text(encoding='utf-8').splitlines()
+    calls = [json.loads(note) for note in notes]
+    names = list(syscalls.COMMANDS)
+    settled = names.index(syscalls.SETTLED)
+    traced = [True] * len(names)
+    traced.insert(settled, False)
+    assert [call['traced'] for call in calls] == traced
+    indexed = names[: names.index(syscalls.WRITING)]
+    ran = [*names[: settled + 1], *names[settled:]]
+    for call, name in zip(calls, ran):
+        args = syscalls.COMMANDS[name]
         assert call['argv'][-len(args) - 2 :] == [*args, '--path', f'{root}']
+        assert call['indexed'] == (name in indexed)
         assert shutil.which('git', path=call['env']['PATH']) == shutil.which('git')
         assert call['env']['GIT_CONFIG_NOSYSTEM'] == '1'
         assert 'WIKI_FREEZE_TIME' not in call['env']
@@ -205,7 +230,7 @@ def test_syscalls_command_holds_the_counts_to_the_record(
     printed = capsys.readouterr().out.splitlines()
     above = f'syscalls: lint: {level.calls} calls, 1.00 a file above the recorded'
     assert any(line.startswith(above) for line in printed)
-    assert printed[-1] == f'syscalls: 2 findings on 2 counts on {_FILES} files'
+    assert printed[-1] == f'syscalls: {len(syscalls.COMMANDS)} findings on {held}'
 
 
 @_needs_git
@@ -266,16 +291,19 @@ def test_syscalls_command_that_cannot_count_exits_2(
 def _counting(folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
     """Make the harness count a built checkout's binary with :data:`_STRACE`.
 
-    The checkout below ``folder`` stands in for the oracle's, and the
-    stand-in strace, which writes :data:`_TABLE` and exits 0, comes first on
-    the harness's PATH. Returns the folder of the stand-in.
+    The checkout below ``folder`` stands in for the oracle's, with
+    :data:`_ENGINE` as its binary, and the stand-in strace, which writes
+    :data:`_TABLE` and exits 0, comes first on the harness's PATH. Returns
+    the folder of the stand-in strace, which holds the notes of both.
     """
-    repo = _workspace(folder)
-    _build(repo)
-    named = oracle.load()
-    monkeypatch.setattr(oracle, 'load', lambda: dataclasses.replace(named, repo=repo))
     strace = folder / 'strace'
     strace.mkdir()
+    repo = _workspace(folder)
+    _build(repo)
+    engine = _ENGINE.format(python=sys.executable, notes=f'{strace / "calls.jsonl"}')
+    (repo / 'target' / 'release' / 'wiki').write_text(engine, encoding='utf-8')
+    named = oracle.load()
+    monkeypatch.setattr(oracle, 'load', lambda: dataclasses.replace(named, repo=repo))
     (strace / 'strace').write_text(_STRACE, encoding='utf-8')
     (strace / 'strace').chmod(0o755)
     (strace / 'table.txt').write_text(_TABLE, encoding='utf-8')
