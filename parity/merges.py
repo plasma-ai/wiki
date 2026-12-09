@@ -12,13 +12,20 @@ out the first parent in a repository of the harness's own, merges the other
 parents with the side's merge driver, and runs ``update --check``, ``update``
 and ``update --check`` again on each wiki the merged tree declares. What the
 reference side did on a merge is kept in a cache, so a later run asks it of
-the other sides only.
+the other sides only. An entry of the cache is keyed on what v1 was handed,
+and holds what v1 left as its processes left it: a run compares it anew.
+
+The merges that git makes alone often leave a wiki as another merge left
+it. Such a wiki's commands run once, at a path its input names, and every
+merge that hands a wiki the same input shares that replay.
 """
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import datetime as dt
+import errno
 import hashlib
 import json
 import logging
@@ -27,6 +34,7 @@ import multiprocessing
 import os
 import pathlib
 import pickle
+import posixpath
 import queue
 import resource
 import shlex
@@ -40,15 +48,15 @@ import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, manifest, ported, reach, runner, side, snapshot
-from .cache import CACHE, Names
+from . import cache, classify, compare, manifest, ported, runner, side, snapshot
+from .cache import CACHE, Names, View
 from .classify import Excused, Judge
 from .compare import BASELINE, END, Difference, Record, Run
 from .manifest import Entry
 from .matrix import Case, Stage
 from .oracle import Oracle
 from .runner import _CWD, _HOME, _SNAPSHOT, _TREE, WIKI_SETTINGS, Corpus
-from .side import TRACE, Outcome, Side
+from .side import TRACE, Outcome, Raw, Side
 
 __all__ = []
 
@@ -61,22 +69,48 @@ DRIVER = '_merge'
 #: the commands the cases of a merge name: the driver's, and a wiki's own
 COMMANDS = (DRIVER, 'update')
 
-# the definitions that make a pass of the reference side and its cache entry:
-# the side and its hash seed, the snapshot, and a worker's replay of its
-# merges; an entry is keyed on what they reach (`parity.reach`)
-_ROOTS = (
-    'merges.prepare',
-    'merges._work',
-    'oracle.side',
-    'selfcheck._seeded',
-)
-# what they reach that makes no entry: the classifiers, which a run asks only
-# about a difference, where nothing is stored, the routing of the ported
-# commands, which only a run with an engine asks, where nothing is stored
-# either, and the programs of a side that no pass runs
-_BEYOND = ('classify.apply', 'ported.takes', 'facts', 'judge', 'points', 'tap')
-# the folder of the harness's modules, which the walk reads
+# the shape of what an entry holds: the fields of a manifest's content, of a
+# cache view and of an entry; it moves when one of them does, so a run reads
+# no entry of another shape
+_HOLDS = 1
+# the folder of the harness's modules, and how the command line of a v1 side
+# names it and the oracle checkout in a key: by what they hold and not by
+# where they lie
 _HARNESS = pathlib.Path(__file__).resolve().parent
+_OWN = '<harness>'
+_ORACLE = '<oracle>'
+# the run that stands for what the cache holds of a merge replayed whole,
+# and what the name of a run ends with that stands for an earlier replay of
+# the same input
+_CACHED = 'cache'
+_EARLIER = 'earlier'
+# the folder of a plan's work folder that keeps each side's replays of an
+# input, for the merges of the run that share them
+_REPLAYS = 'replays'
+# seconds between two looks at the path of an input another worker stands at
+_TURN = 0.05
+# the git commands that make a worker's repository, after its `init`
+_REPOSITORY = (
+    ('config', 'gc.auto', '0'),
+    ('config', 'maintenance.auto', 'false'),
+)
+# the files the home of a pass holds before a command runs
+_HOME_FILES = {'.gitconfig': b''}
+# the folder of a wiki that declares it, and the names a command on a wiki
+# reads in a folder above it: git's ignore rules, its attributes, its list of
+# submodules and its mark of a repository, and the index and the folder that
+# would make a wiki of the folder above
+_MARKER = posixpath.dirname(WIKI_SETTINGS)
+_ABOVE = frozenset(
+    {
+        '.gitignore',
+        '.gitattributes',
+        '.gitmodules',
+        '.git',
+        '_index.md',
+        _MARKER,
+    },
+)
 # the repository of a worker while it replays no merge
 _WORKER = 'worker-{index}'
 # the home its judge runs under
@@ -179,8 +213,15 @@ class Stamp:
             reference side's venv.
         python: Version of the reference side's interpreter.
         git: What ``git --version`` prints.
-        harness: Digest of the definitions of the harness that make a pass
-            of the reference side and its entry.
+        system: Digest of git's system config, which the git commands of a
+            v1 side read.
+        umask: The file mode mask every command of the run starts under.
+        launch: The command line a v1 command starts with, the oracle
+            checkout and the harness's folder named by what they hold.
+        launcher: Digest of the harness's files that command line names,
+            each as the interpreter parses it.
+        side: The v1 side whose passes the cache holds: every command of an
+            entry ran under its variables.
 
     """
 
@@ -188,7 +229,29 @@ class Stamp:
     constraints: str
     python: str
     git: str
-    harness: str
+    system: str
+    umask: int
+    launch: tuple[str, ...]
+    launcher: str
+    side: Side
+
+    @property
+    def keyed(self: Stamp) -> dict[str, Any]:
+        """Return the stamp as an entry is keyed on it: all but the side itself.
+
+        The side's command line counts as :attr:`launch` and its variables
+        as the environment of each command, which a key holds whole.
+        """
+        return {
+            'engine': self.engine,
+            'constraints': self.constraints,
+            'python': self.python,
+            'git': self.git,
+            'system': self.system,
+            'umask': self.umask,
+            'launch': list(self.launch),
+            'launcher': self.launcher,
+        }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,6 +296,16 @@ class _Pass:
         seconds: How long the pass took.
         cpu: The processor seconds the side's own processes took: the
             merge with its driver, and the commands.
+        raws: What the process of each command of each run left; empty for
+            a pass the cache holds.
+        inputs: For each run, the digest of the input its wiki shares a
+            replay on (:func:`_input`); ``None`` for the merge, and for a
+            wiki whose commands ran at the merge's own path.
+        shared: For each run, whether its commands were taken from a replay
+            of the same input, and none ran here.
+        earlier: For each run of a merge replayed whole, the replay of the
+            same input the run held before this one, as a run beside it;
+            ``None`` where it held none.
 
     """
 
@@ -244,6 +317,34 @@ class _Pass:
     stray: tuple[str, ...]
     seconds: float
     cpu: float
+    raws: tuple[tuple[Raw, ...], ...]
+    inputs: tuple[Optional[str], ...]
+    shared: tuple[bool, ...]
+    earlier: tuple[Optional[Run], ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Wiki:
+    """The commands of one wiki on one side of one merge.
+
+    Attributes:
+        run: The run of the wiki's stage.
+        raws: What the process of each command left.
+        entries: The manifest of the slot after the last command.
+        cpu: The processor seconds the commands took here.
+        shared: Whether the commands were taken from a replay of the same
+            input, and none ran here.
+        earlier: Of a merge replayed whole, the replay of the same input
+            the run held before this one, as a run beside it.
+
+    """
+
+    run: Run
+    raws: tuple[Raw, ...]
+    entries: dict[str, Entry]
+    cpu: float
+    shared: bool
+    earlier: Optional[Run]
 
 
 def histories(corpora: Sequence[Corpus]) -> list[History]:
@@ -354,17 +455,20 @@ def sample(merges: Sequence[Merge], one_in: int) -> list[Merge]:
     return [merge for merge in merges if int(merge.commit, 16) % one_in == 0]
 
 
-def stamp(oracle: Oracle, name: str) -> Stamp:
-    """Return what the cache is keyed on, of the oracle and of the host.
+def stamp(oracle: Oracle, name: str, kept: Side) -> Stamp:
+    """Return what the cache is keyed on, of the oracle, the host and the side.
 
     Args:
         oracle: What ``oracle.toml`` names.
-        name: Name of the v1 side whose runs the cache holds.
+        name: Name of the v1 side of ``oracle.toml`` that ``kept`` runs.
+        kept: The side whose passes the cache holds, as the run hands it
+            its commands.
 
     Returns:
         The digests of the engine files and of the side's constraints
-        file, the side's interpreter, the host's git, and the digest of the
-        definitions of the harness that make a pass and its entry.
+        file, the side's interpreter, the host's git with its system
+        config, the file mode mask, and the side's command line with the
+        digest of the harness's files it names.
 
     """
     env = _plain()
@@ -384,17 +488,56 @@ def stamp(oracle: Oracle, name: str) -> Stamp:
         # the file that states the version counts without that line
         if relpath == _VERSION_FILE:
             lines = (checkout / relpath).read_bytes().splitlines(keepends=True)
-            kept = [line for line in lines if not line.startswith(_VERSION_LINE)]
-            held = hashlib.sha256(b''.join(kept)).hexdigest()
+            stated = [line for line in lines if not line.startswith(_VERSION_LINE)]
+            held = hashlib.sha256(b''.join(stated)).hexdigest()
         digest.update(f'{held}\t{relpath}\0'.encode('utf-8', 'surrogateescape'))
     build = oracle.builds[name]
+    # NOTE: a v1 side drops the variables that keep git from its system
+    #   config, so its git commands read that file: it is read here as they
+    #   read it, under no variable of git's own
+    bare = {key: value for key, value in os.environ.items() if key[:4] != 'GIT_'}
+    system = snapshot._git(['config', '--system', '--list'], env=bare, check=False)
+    launch, launcher = _launch(kept, oracle)
+    mask = os.umask(0)
+    os.umask(mask)
     return Stamp(
         engine=digest.hexdigest(),
         constraints=hashlib.sha256(build.constraints.read_bytes()).hexdigest(),
         python=build.python,
         git=snapshot._git(['--version'], env=env),
-        harness=reach.digest(_ROOTS, beyond=_BEYOND, folder=_HARNESS),
+        system=hashlib.sha256((system or '').encode('utf-8')).hexdigest(),
+        umask=mask,
+        launch=launch,
+        launcher=launcher,
+        side=kept,
     )
+
+
+def fingerprint(stamped: Stamp) -> str:
+    """Return a digest that moves whenever the keys of the cache do.
+
+    It is taken of the key of a merge and the key of an input that no
+    history holds, at a path and an instant of no run. So it moves with the
+    stamp and with every value of the harness a key is made of, and with
+    nothing else: two checkouts of the harness whose fingerprints agree on
+    one host read each other's entries.
+    """
+    told = History(label='', checkout=pathlib.Path('/'), roots=('wiki',))
+    plan = Plan(
+        history=told,
+        work=pathlib.Path('/work'),
+        at=pathlib.Path('/at'),
+        head='',
+        merges=(),
+    )
+    merge = Merge(commit='0' * 40, parents=('1' * 40, '2' * 40))
+    now = '2000-01-01T00:00:00Z'
+    keys = [
+        _key(plan, merge, stamped, now=now),
+        _input_key(plan, 'wiki', '3' * 64, stamped, now=now),
+    ]
+    text = json.dumps(keys, sort_keys=True)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
 def stored(
@@ -405,11 +548,15 @@ def stored(
     store: pathlib.Path,
     stamped: Stamp,
 ) -> list[Merge]:
-    """Return the merges of ``merges`` whose reference pass the cache holds."""
+    """Return the merges of ``merges`` whose reference pass the cache holds.
+
+    A pass is held whole: the entry of its merge, and the entry of each
+    input a wiki of it shares a replay on.
+    """
     return [
         merge
         for merge in merges
-        if _entry_path(store, _key(plan, merge, stamped, now=now)).is_file()
+        if _load_merge(store, plan, merge, stamped, now=now) is not None
     ]
 
 
@@ -424,6 +571,9 @@ def run(
     stamped: Optional[Stamp] = None,
     jobs: int = 1,
     commands: Optional[Sequence[str]] = None,
+    whole: bool = False,
+    lone: Sequence[Side] = (),
+    one_in: int = 1,
 ) -> Iterator[Replayed]:
     """Replay ``merges`` on every side and compare the sides on each.
 
@@ -454,29 +604,52 @@ def run(
             command and runs the commands of a wiki that an entry takes;
             the first side does the rest of its pass, on its
             repository. ``None`` hands every side its whole pass.
+        whole: Whether every side replays every command of every merge:
+            no wiki's commands are taken from a replay of the same input,
+            and without a second engine a merge the cache holds is
+            replayed too. What the cache held of the merge, and what the
+            run held of an input, is then compared with the replay.
+        lone: Sides that replay only the merges of the fixed sample
+            ``one_in``, each compared against the reference as the later
+            sides are.
+        one_in: The fixed sample the sides of ``lone`` replay: one merge
+            in this many (:func:`sample`). ``1`` is every merge.
 
     Yields:
         Each merge as the run found it: the ones the cache answers alone
         first, then the others as each ends.
 
     Raises:
-        ValueError: If two sides share a name.
+        ValueError: If two sides share a name, or if a run that stores
+            its passes has another first side than the stamp's.
         RuntimeError: If the workers end before every merge has.
 
     """
-    names = [item.name for item in sides]
+    names = [item.name for item in (*sides, *lone)]
     if len(set(names)) != len(names):
         raise ValueError(f'Sides must have different names, got {names!r}.')
+    # an entry is keyed on the side that made it, so a run that makes
+    # entries runs that side
+    if (store is not None) and (stamped is not None) and not second:
+        if sides[0] != stamped.side:
+            raise ValueError(
+                f'The cache is keyed on side {stamped.side.name!r}, and the run'
+                f' stores the passes of {sides[0].name!r}.'
+            )
     # answer from the cache alone where no side has to run
     waiting = []
     for merge in merges:
         entry = None
-        if (store is not None) and (stamped is not None) and not second:
-            entry = _load(store, _key(plan, merge, stamped, now=now))
+        if (store is not None) and (stamped is not None) and not (second or whole):
+            entry = _load_merge(store, plan, merge, stamped, now=now)
+            if entry is not None:
+                # the report is made anew from what the entry holds
+                held = _restored(plan, merge, entry, stamped.side, sides[0].name, {})
+                stages = [(stage, [ran]) for stage, ran in zip(held.stages, held.runs)]
+                report = _report(merge, [held], stages, [], [], commands=commands)
+                yield Replayed(commit=merge.commit, report=report, cached=True)
         if entry is None:
             waiting.append(merge)
-        else:
-            yield Replayed(commit=merge.commit, report=entry['report'], cached=True)
     if not waiting:
         return
     # deal the others out in runs of neighbors, which the workers take in turn
@@ -500,6 +673,9 @@ def run(
                 'store': store,
                 'stamped': stamped,
                 'commands': commands,
+                'whole': whole,
+                'lone': lone,
+                'one_in': one_in,
             },
         )
         for index in range(count)
@@ -531,7 +707,9 @@ def summary(replayed: Sequence[Replayed]) -> dict[str, int]:
         an error, differ or hold an excused command, and of those with a
         report: how many reached the merge driver, were left with
         conflicts, held a wiki that ``update`` refused, and held one that
-        one ``update`` did not converge; then how many cases they ran, and
+        one ``update`` did not converge; then how many wikis they held and
+        on how many of those no side ran a command, each side taking them
+        from a replay of the same input; then how many cases they ran, and
         how many of those a second engine that holds only the ported
         commands took.
 
@@ -546,6 +724,8 @@ def summary(replayed: Sequence[Replayed]) -> dict[str, int]:
         'conflicted',
         'refused',
         'unconverged',
+        'wikis',
+        'shared',
         'cases',
         'taken',
     )
@@ -567,6 +747,9 @@ def summary(replayed: Sequence[Replayed]) -> dict[str, int]:
             held = stage.get('engine', {'took': 0, 'left': ()})
             counts['cases'] += len(stage['cases'])
             counts['taken'] += held['took']
+            if stage['name'] != MERGE:
+                counts['wikis'] += 1
+                counts['shared'] += len(stage['shared']) == len(stage['runs'])
     return counts
 
 
@@ -585,15 +768,108 @@ def _plain() -> dict[str, str]:
     return env
 
 
+def _launch(kept: Side, oracle: Oracle) -> tuple[tuple[str, ...], str]:
+    """Return the command line of ``kept`` by what it names, and what it names of the harness.
+
+    A part below the harness's folder or the oracle checkout is named from
+    that folder, so a checkout that moves keeps its entries. A file of the
+    harness counts as the source Python writes back from it: v1's process
+    runs it, and a comment or a layout changes nothing it runs.
+
+    Returns:
+        The command line, and a digest of the harness's files it names.
+
+    """
+    line = []
+    digest = hashlib.sha256()
+    for part in kept.argv:
+        path = pathlib.Path(part)
+        if path.is_absolute() and path.is_relative_to(_HARNESS) and path.is_file():
+            relpath = path.relative_to(_HARNESS).as_posix()
+            source = ast.unparse(ast.parse(path.read_text(encoding='utf-8')))
+            digest.update(f'{relpath}\0{source}\0'.encode())
+            line.append(f'{_OWN}/{relpath}')
+        elif path.is_absolute() and path.is_relative_to(oracle.checkout):
+            relpath = path.relative_to(oracle.checkout).as_posix()
+            line.append(f'{_ORACLE}/{relpath}')
+        else:
+            line.append(part)
+    return tuple(line), digest.hexdigest()
+
+
 def _key(plan: Plan, merge: Merge, stamped: Stamp, *, now: str) -> dict[str, Any]:
-    """Return what the cache entry of ``merge`` is keyed on."""
+    """Return what the cache entry of ``merge`` is keyed on.
+
+    Beside the stamp it holds everything a pass of the stamp's side hands
+    git and v1 on the merge: the commands that make the repository and the
+    tree the merge starts from, the driver's line, the merge's command and
+    variables, and what each wiki's commands are handed at the merge's own
+    path. Each is the value the pass itself runs with (:func:`_pass`), so
+    a change to what v1 is handed moves the key, and a change to anything
+    else of the harness leaves it.
+    """
+    slot = plan.at / merge.commit
+    first, *rest = merge.parents
+    env = side.environment(stamped.side, slot / _HOME, now=now)
     return {
-        **dataclasses.asdict(stamped),
+        'holds': _HOLDS,
+        **stamped.keyed,
         'platform': sys.platform,
-        'commit': merge.commit,
         'now': now,
-        'at': f'{plan.at / merge.commit}',
+        'commit': merge.commit,
+        'parents': list(merge.parents),
         'roots': list(plan.history.roots),
+        'repository': [list(step) for step in _REPOSITORY],
+        'checkout': [list(step) for step in _checkout(first)],
+        'driver': [list(step) for step in _registered(stamped.launch)],
+        'merge': {'argv': _merge_command(rest), 'env': _merge_env(env, now=now)},
+        'wikis': [
+            _handed(stamped.side, slot, root, now=now) for root in plan.history.roots
+        ],
+    }
+
+
+def _input_key(
+    plan: Plan,
+    root: str,
+    digest: str,
+    stamped: Stamp,
+    *,
+    now: str,
+) -> dict[str, Any]:
+    """Return what the cache entry of the input ``digest`` of a wiki is keyed on.
+
+    The digest stands for the tree and the git state the wiki's commands
+    read (:func:`_input`), and names the path they run at; the rest is the
+    stamp and what the commands are handed there.
+    """
+    return {
+        'holds': _HOLDS,
+        **stamped.keyed,
+        'platform': sys.platform,
+        'now': now,
+        'input': digest,
+        **_handed(stamped.side, plan.at / digest, root, now=now),
+    }
+
+
+def _handed(kept: Side, slot: pathlib.Path, root: str, *, now: str) -> dict[str, Any]:
+    """Return what the commands of the wiki at ``root`` are handed in ``slot``.
+
+    Returns:
+        The arguments of each command after the side's command line, the
+        folder they run in, their variables, and the files of their home.
+
+    """
+    wiki = slot / _TREE / root
+    return {
+        'root': root,
+        'commands': [_command(case, wiki) for case in _stage(root).cases],
+        'cwd': f'{slot / _CWD}',
+        'env': side.environment(kept, slot / _HOME, now=now),
+        'home': {
+            name: hashlib.sha256(data).hexdigest() for name, data in _HOME_FILES.items()
+        },
     }
 
 
@@ -609,15 +885,15 @@ def _load(store: pathlib.Path, key: Mapping[str, Any]) -> Optional[dict[str, Any
     path = _entry_path(store, key)
     if not path.is_file():
         return None
-    # NOTE: an entry is the harness's own: `_save` wrote it, into a folder
-    #   the run names, and it holds the records of a pass as they are compared
+    # NOTE: an entry is the harness's own: `_write` wrote it, into a folder
+    #   the run names, and it holds values of the built-in types alone
     entry = pickle.loads(zlib.decompress(path.read_bytes()))  # noqa: S301
     if entry['key'] != key:
         return None
     return entry
 
 
-def _save(store: pathlib.Path, entry: Mapping[str, Any]) -> None:
+def _write(store: pathlib.Path, entry: Mapping[str, Any]) -> None:
     """Write a cache entry, whole or not at all."""
     path = _entry_path(store, entry['key'])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -625,6 +901,123 @@ def _save(store: pathlib.Path, entry: Mapping[str, Any]) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         handle.write(data)
     os.replace(handle.name, path)
+
+
+def _load_merge(
+    store: pathlib.Path,
+    plan: Plan,
+    merge: Merge,
+    stamped: Stamp,
+    *,
+    now: str,
+) -> Optional[dict[str, Any]]:
+    """Return the cache entry of ``merge`` with the cases of every wiki, or ``None``.
+
+    A wiki that shares a replay keeps its cases in the entry of its input.
+    A merge whose entry names an input the cache does not hold is not held.
+    """
+    entry = _load(store, _key(plan, merge, stamped, now=now))
+    if entry is None:
+        return None
+    stages = []
+    for row in entry['stages']:
+        cases = row['cases']
+        if cases is None:
+            key = _input_key(plan, row['root'], row['input'], stamped, now=now)
+            held = _load(store, key)
+            if held is None:
+                return None
+            cases = held['cases']
+        stages.append({**row, 'cases': cases})
+    return {**entry, 'stages': tuple(stages)}
+
+
+def _save(
+    store: pathlib.Path,
+    plan: Plan,
+    merge: Merge,
+    stamped: Stamp,
+    done: _Pass,
+    *,
+    now: str,
+) -> None:
+    """Store one pass of the reference side: its merge, and each input it replayed.
+
+    The entry of an input the cache holds stays as it is. The entry of the
+    merge is written last, so a merge the cache holds names only inputs it
+    holds too.
+    """
+    rows = []
+    for index in range(1, len(done.stages)):
+        ran = done.runs[index]
+        root = done.stages[index].name
+        digest = done.inputs[index]
+        cases: Optional[tuple] = tuple(
+            _stored(record, left) for record, left in zip(ran.records, done.raws[index])
+        )
+        if digest is not None:
+            key = _input_key(plan, root, digest, stamped, now=now)
+            if not _entry_path(store, key).is_file():
+                _write(store, {'key': key, 'cases': cases})
+            cases = None
+        row = {
+            'root': root,
+            'input': digest,
+            'view': dataclasses.asdict(ran.view),
+            'cases': cases,
+        }
+        rows.append(row)
+    (record,) = done.runs[0].records
+    (left,) = done.raws[0]
+    entry = {
+        'key': _key(plan, merge, stamped, now=now),
+        'merge': _stored(record, left),
+        'calls': done.calls,
+        'digest': done.digest,
+        'unmerged': done.unmerged,
+        'stages': tuple(rows),
+    }
+    _write(store, entry)
+
+
+def _stored(record: Record, left: Raw) -> dict[str, Any]:
+    """Return what an entry holds of one command: what its process and its tree left."""
+    return {
+        'stdout': left.stdout,
+        'stderr': left.stderr,
+        'code': left.code,
+        'identity': left.identity,
+        'touched': record.touched,
+        'changes': dict(record.changes),
+        'view': dataclasses.asdict(record.view),
+        'settings': record.settings,
+    }
+
+
+def _left(held: Mapping[str, Any]) -> Raw:
+    """Return what the process of a command an entry holds left."""
+    return Raw(
+        stdout=held['stdout'],
+        stderr=held['stderr'],
+        code=held['code'],
+        identity=held['identity'],
+    )
+
+
+def _record(
+    held: Mapping[str, Any],
+    outcome: Outcome,
+    name: str,
+) -> Record:
+    """Return the record of a command an entry holds, read as ``outcome``."""
+    return Record(
+        outcome=outcome,
+        touched=held['touched'],
+        changes=held['changes'],
+        view=View(**held['view']),
+        settings=held['settings'],
+        side=name,
+    )
 
 
 def _work(
@@ -639,6 +1032,9 @@ def _work(
     store: Optional[pathlib.Path],
     stamped: Optional[Stamp],
     commands: Optional[Sequence[str]],
+    whole: bool,
+    lone: Sequence[Side],
+    one_in: int,
 ) -> None:
     """Replay runs of merges in one repository, as one worker, until none is left.
 
@@ -654,6 +1050,9 @@ def _work(
         stamped: What the cache is keyed on, or ``None``.
         commands: The ported commands of a run whose later sides hold only
             those, or ``None``.
+        whole: Whether every side replays every command of every merge.
+        lone: The sides that replay only the merges of the fixed sample.
+        one_in: That sample: one merge in this many.
 
     """
     logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -673,6 +1072,9 @@ def _work(
             slot = plan.at / merge.commit
             slot.parent.mkdir(parents=True, exist_ok=True)
             folder.rename(slot)
+            taking = sides
+            if sample([merge], one_in):
+                taking = [*sides, *lone]
             # NOTE: an error must not take the other merges with it: a replay
             #   runs for hours, and one checkout that fails would end it
             failed = False
@@ -680,7 +1082,7 @@ def _work(
                 done, held = _replay(
                     plan=plan,
                     merge=merge,
-                    sides=sides,
+                    sides=taking,
                     slot=slot,
                     held=held,
                     judge=judge,
@@ -689,6 +1091,8 @@ def _work(
                     store=store,
                     stamped=stamped,
                     commands=commands,
+                    whole=whole,
+                    declared=[taker.caches for taker in (*sides, *lone)],
                 )
             except Exception as e:
                 traceback.print_exc()
@@ -739,8 +1143,8 @@ def _repository(tree: pathlib.Path, plan: Plan) -> None:
     snapshot._git(['init', '-q'], cwd=tree, env=env)
     alternates = tree / '.git' / 'objects' / 'info' / 'alternates'
     alternates.write_text(f'{plan.objects}\n', encoding='utf-8')
-    snapshot._git(['config', 'gc.auto', '0'], cwd=tree, env=env)
-    snapshot._git(['config', 'maintenance.auto', 'false'], cwd=tree, env=env)
+    for step in _REPOSITORY:
+        snapshot._git(list(step), cwd=tree, env=env)
 
 
 def _replay(
@@ -756,6 +1160,8 @@ def _replay(
     store: Optional[pathlib.Path],
     stamped: Optional[Stamp],
     commands: Optional[Sequence[str]],
+    whole: bool,
+    declared: Sequence[Names],
 ) -> tuple[Replayed, dict[str, Entry]]:
     """Replay one merge on every side, compare the sides, and use the cache.
 
@@ -764,17 +1170,22 @@ def _replay(
         with, for the next merge of the worker.
 
     """
-    # read the reference side's part from the cache, with a second engine
-    key = None
+    # read the reference side's part from the cache: with a second engine it
+    # stands for that side, and a merge replayed whole is held against it
     entry = None
-    if (store is not None) and (stamped is not None):
-        key = _key(plan, merge, stamped, now=now)
-        if second:
-            entry = _load(store, key)
+    if (store is not None) and (stamped is not None) and (second or whole):
+        entry = _load_merge(store, plan, merge, stamped, now=now)
+    stands = (entry is not None) and second
     reference, *others = sides
     passes = {}
-    for item in others if entry is not None else sides:
+    for item in others if stands else sides:
         routed = None if item is reference else commands
+        # a pass of v1 takes a wiki's commands from the cache too, where the
+        # cache holds the wiki's input and the merge is not replayed whole
+        kept = None
+        if (store is not None) and (stamped is not None) and not whole:
+            if (item is reference) or not second:
+                kept = (store, stamped)
         passes[item.name], held = _pass(
             plan=plan,
             merge=merge,
@@ -784,32 +1195,44 @@ def _replay(
             now=now,
             reference=reference,
             commands=routed,
-            declared=[taker.caches for taker in sides],
+            declared=declared,
+            whole=whole,
+            kept=kept,
         )
     # stand the cached pass beside the others, on the trees they started from
     names = [item.name for item in sides]
-    if entry is not None:
+    if (entry is not None) and (stamped is not None) and second:
         first = passes[others[0].name]
-        passes[reference.name] = _restored(entry, reference.name, first)
+        baseline = first.runs[0].baseline
+        restored = _restored(plan, merge, entry, stamped.side, reference.name, baseline)
+        passes[reference.name] = restored
     done = [passes[name] for name in names]
     differences, excused, stages = _compare(done, judge=judge)
-    if entry is not None:
+    if (entry is not None) and second:
         differences.extend(_moved(entry, done[1], reference.name))
+    # hold what the cache held of the merge against the replay of v1: the
+    # two are one side at two moments, and nothing is registered between them
+    if (entry is not None) and (stamped is not None) and not second:
+        baseline = done[0].runs[0].baseline
+        stood = _restored(plan, merge, entry, stamped.side, _CACHED, baseline)
+        found, _, _ = _compare([done[0], stood], judge=None, registered=False)
+        differences.extend(item for item in found if item.run == _CACHED)
+        differences.extend(_moved(entry, done[0], _CACHED))
     streams = {}
     for stage, runs in stages:
         streams.update(runner._differing_streams(stage, runs))
     report = _report(merge, done, stages, differences, excused, commands=commands)
     # store what the reference side did, once nothing stands against it
     clean = not (second or differences or excused)
-    if clean and (store is not None) and (key is not None):
-        _save(store, _entry(key, done[0], report))
+    if clean and (entry is None) and (store is not None) and (stamped is not None):
+        _save(store, plan, merge, stamped, done[0], now=now)
     replayed = Replayed(
         commit=merge.commit,
         differences=tuple(differences),
         excused=tuple(excused),
         report=report,
         streams=streams,
-        cached=entry is not None,
+        cached=stands,
     )
     return replayed, held
 
@@ -825,6 +1248,8 @@ def _pass(
     reference: Side,
     commands: Optional[Sequence[str]] = None,
     declared: Sequence[Names] = (),
+    whole: bool = False,
+    kept: Optional[tuple[pathlib.Path, Stamp]] = None,
 ) -> tuple[_Pass, dict[str, Entry]]:
     """Replay one merge on one side.
 
@@ -843,6 +1268,10 @@ def _pass(
         declared: The names of the cache files of every side. A wiki of
             the pass keeps its caches under the names of ``item``, and a
             command of ``reference`` is lent them.
+        whole: Whether the commands of every wiki run here, whatever
+            replay of the same input the run holds.
+        kept: The folder of the cache and what it is keyed on, where the
+            pass may take a wiki's commands from the entry of its input.
 
     Returns:
         The pass, and the manifest the slot ended with.
@@ -856,27 +1285,14 @@ def _pass(
     plain = _plain()
     # check out the first parent, and nothing else
     first, *rest = merge.parents
-    snapshot._git(['checkout', '-q', '-f', '--detach', first], cwd=tree, env=plain)
-    snapshot._git(['clean', '-ffdxq'], cwd=tree, env=plain)
-    for folder in (_HOME, _CWD):
-        if (slot / folder).exists():
-            shutil.rmtree(slot / folder)
-        (slot / folder).mkdir()
-    (slot / _HOME / '.gitconfig').write_bytes(b'')
-    envs = {
-        taker.name: side.environment(taker, slot / _HOME, now=now)
-        for taker in (reference, item)
-    }
+    for step in _checkout(first):
+        snapshot._git(list(step), cwd=tree, env=plain)
+    _reset(slot)
     # register the merge driver of the side that holds it, as an engine
     # registers its own
     merger = _taker(item, reference, commands, [DRIVER])
-    driver = ' '.join(shlex.quote(part) for part in merger.argv)
-    snapshot._git(['config', 'merge.wiki.name', _DRIVER_NAME], cwd=tree, env=plain)
-    snapshot._git(
-        ['config', 'merge.wiki.driver', f'{driver} {_DRIVER_ARGS}'],
-        cwd=tree,
-        env=plain,
-    )
+    for step in _registered(merger.argv):
+        snapshot._git(list(step), cwd=tree, env=plain)
     skip = frozenset({f'{_TREE}/.git'})
     before = manifest.scan(slot, skip=skip, previous=held)
     state: dict[str, Optional[tuple]] = {
@@ -884,12 +1300,19 @@ def _pass(
     }
     # merge the other parents: git commits a merge that ends clean
     spent = _spent()
-    outcome, calls = _merge(merger, rest, tree=tree, env=envs[merger.name], now=now)
+    env = side.environment(merger, slot / _HOME, now=now)
+    left, calls = _merge(merger, rest, tree=tree, env=env, now=now)
     cpu = _spent() - spent
     listing = snapshot._git(['ls-files', '-u', '-z'], cwd=tree, env=plain)
     unmerged = tuple(row for row in listing.split('\0') if row)
     after = manifest.scan(slot, skip=skip, previous=before)
     none = cache.view(slot / _CWD, {})
+    outcome = Outcome(
+        stdout=left.stdout,
+        stderr=left.stderr,
+        code=left.code,
+        identity=left.identity,
+    )
     record = Record(
         outcome=outcome,
         touched=tuple(manifest.touched(before, after)),
@@ -897,8 +1320,7 @@ def _pass(
         view=none,
         side=merger.name,
     )
-    case = Case(name=MERGE, args=(DRIVER,), codes=_MERGED, writes=True)
-    stages = [Stage(name=MERGE, cases=(case,))]
+    stages = [_merging()]
     digest = _digest(state)
     baseline = _live(state)
     state.update(record.changes)
@@ -914,69 +1336,46 @@ def _pass(
         names=item.caches,
     )
     runs = [merged]
+    raws: list[tuple[Raw, ...]] = [(left,)]
+    inputs: list[Optional[str]] = [None]
+    shared = [False]
+    earlier: list[Optional[Run]] = [None]
+    # a merge that git made alone, each of its wikis apart from the others,
+    # shares the replays of its wikis; one that reached the driver or was
+    # left with a conflict runs every command at its own path
+    alone = (calls == 0) and (not unmerged) and (left.code == 0) and _apart(roots)
     # run the commands on each wiki the merged tree declares: git checked the
     # tree out with no cache, so a side has none to be handed
-    others = cache.foreign(item.caches, declared)
     for root in roots:
-        stage = _stage(root)
-        baseline = _held(state, roots, root)
-        prefix = f'{_TREE}/{root}/'
-        view = cache.view(
-            wiki=tree / root,
-            entries=_below(after, prefix),
-            names=item.caches,
-            others=others,
+        # each wiki starts from the home and the neutral folder of a new pass
+        _reset(slot)
+        old, new, after = runner._rescan(slot, after, (_HOME, _CWD))
+        state.update(manifest.changes(old, new))
+        named = _input(slot, root, after) if alone else None
+        ran = _wiki(
+            plan=plan,
+            slot=slot,
+            root=root,
+            item=item,
+            entries=after,
+            state=state,
+            roots=roots,
+            now=now,
+            reference=reference,
+            commands=commands,
+            declared=declared,
+            digest=named,
+            whole=whole,
+            kept=kept,
         )
-        first_view = view
-        records = []
-        for case in stage.cases:
-            settings = (tree / root / WIKI_SETTINGS).read_bytes()
-            args = [*case.args, '--path', f'{tree / root}']
-            taker = _taker(item, reference, commands, case.args)
-            spent = _spent()
-            with cache.lent(tree / root, item.caches, taker.caches):
-                outcome = side.run(
-                    side=taker,
-                    args=args,
-                    cwd=slot / _CWD,
-                    env=envs[taker.name],
-                    roots=[tree / root],
-                )
-            cpu += _spent() - spent
-            # scan where the command may write: its wiki, the home and the
-            # neutral folder
-            parts = (f'{_TREE}/{root}', _HOME, _CWD)
-            old, new, after = _rescan(slot, after, parts)
-            touched = manifest.touched(old, new)
-            changes = manifest.changes(old, new)
-            if touched or changes:
-                view = cache.view(
-                    wiki=tree / root,
-                    entries=_below(after, prefix),
-                    names=item.caches,
-                    others=others,
-                    previous=view,
-                )
-            ran = Record(
-                outcome=outcome,
-                touched=tuple(touched),
-                changes=changes,
-                view=view,
-                settings=settings,
-                side=taker.name,
-            )
-            records.append(ran)
-            state.update(changes)
-        stages.append(stage)
-        checked = Run(
-            name=item.name,
-            baseline=baseline,
-            view=first_view,
-            records=tuple(records),
-            final=_held(state, roots, root),
-            names=item.caches,
-        )
-        runs.append(checked)
+        after = ran.entries
+        cpu += ran.cpu
+        stages.append(_stage(root))
+        runs.append(ran.run)
+        raws.append(ran.raws)
+        inputs.append(named)
+        shared.append(ran.shared)
+        earlier.append(ran.earlier)
     # scan the whole slot once more: a command writes in its own wiki only
     final = manifest.scan(slot, skip=skip, previous=after)
     stray = sorted({*manifest.touched(after, final), *manifest.changes(after, final)})
@@ -989,8 +1388,443 @@ def _pass(
         stray=tuple(stray),
         seconds=round(time.monotonic() - started, 1),
         cpu=round(cpu, 1),
+        raws=tuple(raws),
+        inputs=tuple(inputs),
+        shared=tuple(shared),
+        earlier=tuple(earlier),
     )
     return done, final
+
+
+def _wiki(
+    plan: Plan,
+    slot: pathlib.Path,
+    root: str,
+    item: Side,
+    *,
+    entries: dict[str, Entry],
+    state: dict[str, Optional[tuple]],
+    roots: Sequence[str],
+    now: str,
+    reference: Side,
+    commands: Optional[Sequence[str]],
+    declared: Sequence[Names],
+    digest: Optional[str],
+    whole: bool,
+    kept: Optional[tuple[pathlib.Path, Stamp]],
+) -> _Wiki:
+    """Run the commands of the wiki at ``root`` on one side, or take them from a replay.
+
+    A wiki with an input digest runs at the path the digest names,
+    ``<at>/<digest>``: the worker moves its slot there for the commands and
+    back. So every replay of one input is handed the same arguments, folder
+    and variables, and the first one stands for the others. A worker that
+    finds another at that path waits for it, and then takes what it left.
+    A wiki without a digest runs where its merge ran.
+
+    Args:
+        plan: The snapshot.
+        slot: The folder the merge ran in.
+        root: The wiki root, relative to the tree.
+        item: The side.
+        entries: The manifest of the slot as the wiki's commands find it.
+        state: The manifest content of the slot, which takes the changes of
+            the commands, whether they ran here or not.
+        roots: The wiki roots the merged tree declares.
+        now: RFC 3339 instant for ``WIKI_FREEZE_TIME``.
+        reference: The side that runs what ``item`` does not hold.
+        commands: The ported commands, where ``item`` holds only those.
+        declared: The names of the cache files of every side.
+        digest: The digest of the wiki's input, or ``None`` for a wiki
+            that shares no replay.
+        whole: Whether the commands run here whatever replay the run holds.
+        kept: The folder of the cache and what it is keyed on, where the
+            cache may answer for the commands.
+
+    Returns:
+        The wiki's run, with the manifest the slot ended with.
+
+    Raises:
+        RuntimeError: If the path of the input stays taken for longer than
+            its commands may run.
+
+    """
+    stage = _stage(root)
+    prefix = f'{_TREE}/{root}/'
+    others = cache.foreign(item.caches, declared)
+    baseline = _held(state, roots, root)
+    view = cache.view(
+        wiki=slot / _TREE / root,
+        entries=_below(entries, prefix),
+        names=item.caches,
+        others=others,
+    )
+
+    def stood(records: Sequence[Record], name: str) -> Run:
+        """Return the run that ``records`` make of the tree the wiki started from."""
+        ended = dict(state)
+        for record in records:
+            ended.update(record.changes)
+        return Run(
+            name=name,
+            baseline=baseline,
+            view=view,
+            records=tuple(records),
+            final=_held(ended, roots, root),
+            names=item.caches,
+        )
+
+    # take the path the input names, unless a replay of the input is held
+    place = slot
+    found = None
+    if digest is not None:
+        place = plan.at / digest
+        waited = 0.0
+        while True:
+            found = _recalled(plan, item, root, digest, now=now, kept=kept)
+            if (found is not None) and not whole:
+                break
+            try:
+                slot.rename(place)
+            except OSError as e:
+                # another worker stands there, replaying the same input
+                if e.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+                if waited > len(stage.cases) * side.TIMEOUT:
+                    message = f'The path of input {digest} stayed taken: {place}.'
+                    raise RuntimeError(message) from e
+                time.sleep(_TURN)
+                waited += _TURN
+                continue
+            break
+    if (found is not None) and not whole:
+        records, raws = found
+        ran = stood(records, item.name)
+        for record in records:
+            state.update(record.changes)
+        return _Wiki(
+            run=ran,
+            raws=raws,
+            entries=entries,
+            cpu=0.0,
+            shared=True,
+            earlier=None,
+        )
+    try:
+        records, raws, entries, cpu = _commands(
+            place=place,
+            root=root,
+            item=item,
+            entries=entries,
+            view=view,
+            now=now,
+            reference=reference,
+            commands=commands,
+            others=others,
+        )
+    finally:
+        if place != slot:
+            place.rename(slot)
+    # keep the first replay of an input for the merges that share it, and
+    # stand it beside a later one
+    earlier = None
+    if found is not None:
+        earlier = stood(found[0], f'{item.name} {_EARLIER}')
+    elif digest is not None:
+        _remember(plan, item.name, digest, records, raws)
+    ran = stood(records, item.name)
+    for record in records:
+        state.update(record.changes)
+    return _Wiki(
+        run=ran,
+        raws=raws,
+        entries=entries,
+        cpu=cpu,
+        shared=False,
+        earlier=earlier,
+    )
+
+
+def _commands(
+    place: pathlib.Path,
+    root: str,
+    item: Side,
+    *,
+    entries: dict[str, Entry],
+    view: View,
+    now: str,
+    reference: Side,
+    commands: Optional[Sequence[str]],
+    others: frozenset[str],
+) -> tuple[tuple[Record, ...], tuple[Raw, ...], dict[str, Entry], float]:
+    """Run the commands of the wiki at ``root`` in the slot at ``place``.
+
+    Returns:
+        The record of each command, what its process left, the manifest
+        the slot ended with, and the processor seconds the commands took.
+
+    """
+    tree = place / _TREE
+    prefix = f'{_TREE}/{root}/'
+    envs = {
+        taker.name: side.environment(taker, place / _HOME, now=now)
+        for taker in (reference, item)
+    }
+    records = []
+    raws = []
+    cpu = 0.0
+    for case in _stage(root).cases:
+        settings = (tree / root / WIKI_SETTINGS).read_bytes()
+        taker = _taker(item, reference, commands, case.args)
+        spent = _spent()
+        with cache.lent(tree / root, item.caches, taker.caches):
+            left = side.raw(
+                side=taker,
+                args=_command(case, tree / root),
+                cwd=place / _CWD,
+                env=envs[taker.name],
+            )
+        cpu += _spent() - spent
+        # scan where the command may write: its wiki, the home and
+        # the neutral folder
+        parts = (f'{_TREE}/{root}', _HOME, _CWD)
+        old, new, entries = runner._rescan(place, entries, parts)
+        touched = manifest.touched(old, new)
+        changes = manifest.changes(old, new)
+        if touched or changes:
+            view = cache.view(
+                wiki=tree / root,
+                entries=_below(entries, prefix),
+                names=item.caches,
+                others=others,
+                previous=view,
+            )
+        ran = Record(
+            outcome=side.outcome(taker, left, roots=[tree / root]),
+            touched=tuple(touched),
+            changes=changes,
+            view=view,
+            settings=settings,
+            side=taker.name,
+        )
+        records.append(ran)
+        raws.append(left)
+    return tuple(records), tuple(raws), entries, cpu
+
+
+def _recalled(
+    plan: Plan,
+    item: Side,
+    root: str,
+    digest: str,
+    *,
+    now: str,
+    kept: Optional[tuple[pathlib.Path, Stamp]],
+) -> Optional[tuple[tuple[Record, ...], tuple[Raw, ...]]]:
+    """Return the replay of the input ``digest`` that the run or the cache holds.
+
+    The run's own replay on the side comes first. With ``kept`` the cache
+    answers where the run holds none: the entry of the input, read as the
+    commands of ``item``.
+
+    Returns:
+        The record of each command and what its process left, or ``None``.
+
+    """
+    path = _replay_path(plan, item.name, digest)
+    if path.is_file():
+        # NOTE: the file is the run's own: `_remember` wrote it into the
+        #   run's work folder
+        return pickle.loads(path.read_bytes())  # noqa: S301
+    if kept is None:
+        return None
+    store, stamped = kept
+    entry = _load(store, _input_key(plan, root, digest, stamped, now=now))
+    if entry is None:
+        return None
+    wiki = plan.at / digest / _TREE / root
+    raws = tuple(_left(case) for case in entry['cases'])
+    records = tuple(
+        _record(case, side.outcome(item, left, roots=[wiki]), item.name)
+        for case, left in zip(entry['cases'], raws)
+    )
+    return records, raws
+
+
+def _remember(
+    plan: Plan,
+    name: str,
+    digest: str,
+    records: Sequence[Record],
+    raws: Sequence[Raw],
+) -> None:
+    """Keep a side's replay of the input ``digest`` for the run, whole or not at all."""
+    path = _replay_path(plan, name, digest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = pickle.dumps((tuple(records), tuple(raws)))
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        handle.write(data)
+    os.replace(handle.name, path)
+
+
+def _replay_path(plan: Plan, name: str, digest: str) -> pathlib.Path:
+    """Return the file of the run that keeps the replay of ``digest`` on side ``name``."""
+    text = json.dumps([name, digest])
+    return plan.work / _REPLAYS / hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def _input(
+    slot: pathlib.Path,
+    root: str,
+    entries: Mapping[str, Entry],
+) -> Optional[str]:
+    """Return a digest of all that a command on the wiki at ``root`` reads of a merge.
+
+    Two merges that hand a wiki the same digest hand its commands the same
+    input, whatever else their trees and their histories hold. The digest
+    covers what ``update`` reads on a tree git merged alone, in v1 and in
+    an engine that follows it:
+
+    - the wiki's own path in the tree, and every path below it: kind, mode,
+      size, content and link target, as a manifest holds them;
+    - in each folder above the wiki, up to the top of the tree: the entries
+      a command reads there (:data:`_ABOVE`), with everything below the
+      folder that would declare a wiki. Git reads the ``.gitignore`` and
+      ``.gitattributes`` of those folders, its ``.gitmodules`` and a
+      ``.git`` that marks a repository, and a command looks for the index
+      and the settings marker of a folder above its root;
+    - what git holds of the wiki: the tree ``HEAD`` names at its path, and
+      the index entries below it. The commands ask git for the paths it
+      ignores, the files that differ from ``HEAD`` and the text ``HEAD``
+      holds of them, each below the wiki alone.
+
+    The rest of what a command reads is the same for every merge of a run:
+    the repository's config and its ``info/exclude``, which the harness
+    makes, the home and the neutral folder, which are new for each wiki,
+    and the path, the arguments and the variables, which the digest names.
+    File times are no part of it, as they are none of a cache entry.
+
+    Returns:
+        The digest, or ``None`` for a wiki that shares no replay: one
+        reached through a symbolic link, one that holds a link or a path
+        that is neither file nor folder among what the digest reads, and
+        one that a link elsewhere in the tree leads into, since a link is
+        read through to a path the digest does not hold.
+
+    """
+    place = posixpath.normpath(posixpath.join(_TREE, root))
+    real = os.path.realpath(slot / place)
+    if real != os.path.join(os.path.realpath(slot), *place.split('/')):
+        return None
+    folders = set()
+    folder = place
+    while folder != _TREE:
+        folder = posixpath.dirname(folder)
+        folders.add(folder)
+    marked = tuple(f'{folder}/{_MARKER}/' for folder in folders)
+    below = f'{place}/'
+    rows = []
+    for relpath, entry in entries.items():
+        read = relpath.startswith(below)
+        if not read:
+            above, _, name = relpath.rpartition('/')
+            beside = (above in folders) and (name in _ABOVE)
+            read = beside or relpath.startswith(marked)
+        if read:
+            if entry.kind not in ('file', 'dir'):
+                return None
+            rows.append(f'{relpath}\0{entry.content!r}\0')
+        elif entry.kind == 'link':
+            target = os.path.realpath(slot / relpath)
+            if (target == real) or target.startswith(f'{real}{os.sep}'):
+                return None
+    # what git holds of the wiki, read with no lock and no write
+    tree = slot / _TREE
+    within = posixpath.relpath(place, _TREE)
+    named = 'HEAD^{tree}' if within == '.' else f'HEAD:{within}'
+    head = _asked(tree, ['rev-parse', '--verify', '--quiet', named], codes=(0, 1))
+    listing = ['--no-optional-locks', '--literal-pathspecs', 'ls-files', '-s', '-z']
+    index = _asked(tree, [*listing, '--', within])
+    digest = hashlib.sha256()
+    digest.update(f'{place}\0'.encode('utf-8', 'surrogateescape'))
+    for row in sorted(rows):
+        digest.update(row.encode('utf-8', 'surrogateescape'))
+    digest.update(head)
+    digest.update(hashlib.sha256(index).digest())
+    return digest.hexdigest()
+
+
+def _asked(
+    tree: pathlib.Path,
+    cmd: Sequence[str],
+    *,
+    codes: Sequence[int] = (0,),
+) -> bytes:
+    """Return what a git command of the harness's own prints in ``tree``, as bytes.
+
+    A path of a tree is bytes in any encoding, which a listing read as text
+    would refuse.
+
+    Raises:
+        RuntimeError: If git exits with a code that is none of ``codes``.
+
+    """
+    result = subprocess.run(
+        ['git', '-C', f'{tree}', *cmd],
+        env=_plain(),
+        capture_output=True,
+    )
+    if result.returncode not in codes:
+        cmd_string = ' '.join(cmd)
+        code = result.returncode
+        raise RuntimeError(f'git {cmd_string} failed (exit {code}): {result.stderr!r}')
+    return result.stdout
+
+
+def _apart(roots: Sequence[str]) -> bool:
+    """Return whether no wiki of ``roots`` lies inside another.
+
+    A command writes below its own wiki alone, so where the wikis lie apart
+    none changes what another one reads, whether its commands ran in the
+    tree or were taken from a replay.
+    """
+    places = [posixpath.normpath(posixpath.join(_TREE, root)) for root in roots]
+    inside = [
+        other for place in places for other in places if other.startswith(f'{place}/')
+    ]
+    return not inside
+
+
+def _reset(slot: pathlib.Path) -> None:
+    """Make the home and the neutral folder of ``slot`` anew."""
+    for folder in (_HOME, _CWD):
+        if (slot / folder).exists():
+            shutil.rmtree(slot / folder)
+        (slot / folder).mkdir()
+    for name, data in _HOME_FILES.items():
+        (slot / _HOME / name).write_bytes(data)
+
+
+def _checkout(first: str) -> tuple[tuple[str, ...], ...]:
+    """Return the git commands that leave the tree at the commit ``first`` alone."""
+    return (
+        ('checkout', '-q', '-f', '--detach', first),
+        ('clean', '-ffdxq'),
+    )
+
+
+def _registered(argv: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+    """Return the git commands that register the merge driver of a side.
+
+    Args:
+        argv: The side's command line, which the driver's line opens with.
+
+    """
+    driver = ' '.join(shlex.quote(part) for part in argv)
+    return (
+        ('config', 'merge.wiki.name', _DRIVER_NAME),
+        ('config', 'merge.wiki.driver', f'{driver} {_DRIVER_ARGS}'),
+    )
 
 
 def _taker(
@@ -1009,6 +1843,34 @@ def _taker(
     return item
 
 
+def _merge_command(parents: Sequence[str]) -> list[str]:
+    """Return the git command that merges ``parents`` into ``HEAD``."""
+    return [
+        'merge',
+        '--no-ff',
+        '--no-edit',
+        '--no-stat',
+        '--allow-unrelated-histories',
+        *parents,
+    ]
+
+
+def _merge_env(env: Mapping[str, str], *, now: str) -> dict[str, str]:
+    """Return the variables of a merge under the side's variables ``env``.
+
+    A clean merge is committed at the run's instant, by a fixed identity.
+    """
+    instant = dt.datetime.fromisoformat(now).timestamp()
+    date = f'@{int(instant)} +0000'
+    return {
+        **env,
+        **_IDENTITY,
+        'GIT_AUTHOR_DATE': date,
+        'GIT_COMMITTER_DATE': date,
+        'GIT_MERGE_AUTOEDIT': 'no',
+    }
+
+
 def _merge(
     item: Side,
     parents: Sequence[str],
@@ -1016,7 +1878,7 @@ def _merge(
     tree: pathlib.Path,
     env: Mapping[str, str],
     now: str,
-) -> tuple[Outcome, Optional[int]]:
+) -> tuple[Raw, Optional[int]]:
     """Merge ``parents`` into the tree's ``HEAD`` with the side's driver.
 
     Returns:
@@ -1025,25 +1887,7 @@ def _merge(
         that leaves none.
 
     """
-    # a clean merge is committed at the run's instant, by a fixed identity
-    instant = dt.datetime.fromisoformat(now).timestamp()
-    date = f'@{int(instant)} +0000'
-    env = {
-        **env,
-        **_IDENTITY,
-        'GIT_AUTHOR_DATE': date,
-        'GIT_COMMITTER_DATE': date,
-        'GIT_MERGE_AUTOEDIT': 'no',
-    }
-    cmd = [
-        'git',
-        'merge',
-        '--no-ff',
-        '--no-edit',
-        '--no-stat',
-        '--allow-unrelated-histories',
-        *parents,
-    ]
+    env = _merge_env(env, now=now)
     calls = None
     identity = True
     with tempfile.TemporaryDirectory() as folder:
@@ -1051,7 +1895,7 @@ def _merge(
         if item.identity:
             env[TRACE] = f'{trace}'
         result = subprocess.run(
-            cmd,
+            ['git', *_merge_command(parents)],
             cwd=tree,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -1063,13 +1907,13 @@ def _merge(
             lines = trace.read_bytes().splitlines() if trace.is_file() else []
             calls = len(lines)
             identity = all(_identified(line, item.identity) for line in lines)
-    outcome = Outcome(
+    left = Raw(
         stdout=result.stdout,
         stderr=result.stderr,
         code=result.returncode,
         identity=identity,
     )
-    return outcome, calls
+    return left, calls
 
 
 def _identified(line: bytes, expected: Mapping[str, str]) -> bool:
@@ -1079,6 +1923,12 @@ def _identified(line: bytes, expected: Mapping[str, str]) -> bool:
     except ValueError:
         return False
     return record == dict(expected)
+
+
+def _merging() -> Stage:
+    """Return the stage of the merge itself."""
+    case = Case(name=MERGE, args=(DRIVER,), codes=_MERGED, writes=True)
+    return Stage(name=MERGE, cases=(case,))
 
 
 def _stage(root: str) -> Stage:
@@ -1100,37 +1950,9 @@ def _stage(root: str) -> Stage:
     return Stage(name=root, cases=cases, base=MERGE)
 
 
-def _rescan(
-    slot: pathlib.Path,
-    held: Mapping[str, Entry],
-    parts: Sequence[str],
-) -> tuple[dict[str, Entry], dict[str, Entry], dict[str, Entry]]:
-    """Scan the folders ``parts`` of the slot again.
-
-    Returns:
-        What ``held`` lists below the folders, what they hold now, and
-        ``held`` with the one in place of the other.
-
-    """
-    below = tuple(f'{part}/' for part in parts)
-    old = {}
-    rest = {}
-    for relpath, entry in held.items():
-        if relpath.startswith(below):
-            old[relpath] = entry
-        else:
-            rest[relpath] = entry
-    new = {}
-    for part in parts:
-        prefix = f'{part}/'
-        known = {
-            relpath[len(prefix) :]: entry
-            for relpath, entry in old.items()
-            if relpath.startswith(prefix)
-        }
-        scanned = manifest.scan(slot / part, previous=known)
-        new.update({f'{prefix}{relpath}': entry for relpath, entry in scanned.items()})
-    return old, new, {**rest, **new}
+def _command(case: Case, wiki: pathlib.Path) -> list[str]:
+    """Return the arguments of ``case`` on the wiki at ``wiki``."""
+    return [*case.args, '--path', f'{wiki}']
 
 
 def _below(entries: Mapping[str, Entry], prefix: str) -> dict[str, Entry]:
@@ -1189,8 +2011,15 @@ def _compare(
     passes: Sequence[_Pass],
     *,
     judge: Optional[Judge],
+    registered: bool = True,
 ) -> tuple[list[Difference], list[Excused], list[tuple[Stage, list[Run]]]]:
     """Compare the first pass of a merge against each of the others.
+
+    Args:
+        passes: The passes.
+        judge: The judge the classifiers ask, or ``None``.
+        registered: Whether the registry is asked about a wiki's commands.
+            Two passes of one side have nothing registered between them.
 
     Returns:
         The differences no registry entry explains, the commands one
@@ -1216,7 +2045,7 @@ def _compare(
         found = compare.stage(stage, runs, folder=folder)
         # no entry of the registry speaks of a merge
         explained: list[Excused] = []
-        if stage.name != MERGE:
+        if registered and (stage.name != MERGE):
             found, explained = classify.apply(stage, runs, found, judge=judge)
         differences.extend(found)
         excused.extend(explained)
@@ -1239,6 +2068,15 @@ def _compare(
         name = done.runs[0].name
         for relpath in done.stray:
             differences.append(Difference(last, name, END, 'tree', relpath))
+    # a replay of an input the run had replayed before is that replay again:
+    # the earlier one stands beside it as a run of its own
+    for done in passes:
+        for stage, ran, earlier in zip(done.stages, done.runs, done.earlier):
+            if earlier is None:
+                continue
+            folder = f'{_TREE}/{stage.name}/{CACHE}'
+            found = compare.stage(stage, [ran, earlier], folder=folder)
+            differences.extend(item for item in found if item.run == earlier.name)
     return differences, excused, stages
 
 
@@ -1248,56 +2086,87 @@ def _undeclared(stage: Stage, done: _Pass) -> Difference:
     return Difference(stage.name, done.runs[0].name, BASELINE, 'tree', relpath)
 
 
-def _entry(key: Mapping[str, Any], done: _Pass, report: Mapping[str, Any]) -> dict:
-    """Return the cache entry of one pass of the reference side."""
-    return {
-        'key': dict(key),
-        'stages': done.stages,
-        'digest': done.digest,
-        'records': tuple(run.records for run in done.runs),
-        'views': tuple(run.view for run in done.runs),
-        'unmerged': done.unmerged,
-        'calls': done.calls,
-        'report': dict(report),
-    }
+def _restored(
+    plan: Plan,
+    merge: Merge,
+    entry: Mapping[str, Any],
+    kept: Side,
+    name: str,
+    baseline: Mapping[str, tuple],
+) -> _Pass:
+    """Return the pass a cache entry holds, on the tree ``baseline``.
 
+    An entry holds what the reference side's processes and trees left, and
+    of the tree the merge started from only the digest. So the pass stands
+    on the tree a pass beside it started the merge from, and each later
+    stage on what the entry's own commands made of that tree;
+    :func:`_moved` reports a tree whose digest is not the entry's. What a
+    process left is read here as a command of ``kept`` at the path it ran
+    at, so the pass is compared as a pass of this run is.
 
-def _restored(entry: Mapping[str, Any], name: str, beside: _Pass) -> _Pass:
-    """Return the pass a cache entry holds, on the tree ``beside`` started from.
+    Args:
+        plan: The snapshot.
+        merge: The merge.
+        entry: The entry, from :func:`_load_merge`.
+        kept: The side whose pass the entry holds.
+        name: The name of the pass's runs.
+        baseline: The tree the merge started from; empty where only the
+            records are read.
 
-    An entry holds what the reference side did, and of the tree it did it
-    on only the digest. So the pass stands on the tree the pass beside it
-    started the merge from, and each later stage on what the entry's own
-    commands made of that tree; :func:`_moved` reports a tree whose digest
-    is not the entry's.
     """
-    state: dict[str, Optional[tuple]] = dict(beside.runs[0].baseline)
-    roots = [stage.name for stage in entry['stages'][1:]]
-    runs = []
-    for stage, records, view in zip(entry['stages'], entry['records'], entry['views']):
-        # the merge is compared on the whole tree, as a live pass is
-        others = roots if stage.name != MERGE else [stage.name]
-        baseline = _held(state, others, stage.name)
-        for record in records:
-            state.update(record.changes)
-        runs.append(
-            Run(
-                name=name,
-                baseline=baseline,
-                view=view,
-                records=records,
-                final=_held(state, others, stage.name),
-            )
+    state: dict[str, Optional[tuple]] = dict(baseline)
+    roots = [row['root'] for row in entry['stages']]
+    # the merge is compared on the whole tree, as a live pass is
+    held = entry['merge']
+    left = _left(held)
+    outcome = Outcome(
+        stdout=left.stdout,
+        stderr=left.stderr,
+        code=left.code,
+        identity=left.identity,
+    )
+    record = _record(held, outcome, name)
+    before = _live(state)
+    state.update(record.changes)
+    merged = Run(
+        name=name,
+        baseline=before,
+        view=record.view,
+        records=(record,),
+        final=_live(state),
+    )
+    runs = [merged]
+    for row in entry['stages']:
+        root = row['root']
+        slot = plan.at / (row['input'] or merge.commit)
+        before = _held(state, roots, root)
+        records = []
+        for case in row['cases']:
+            outcome = side.outcome(kept, _left(case), roots=[slot / _TREE / root])
+            records.append(_record(case, outcome, name))
+            state.update(case['changes'])
+        ran = Run(
+            name=name,
+            baseline=before,
+            view=View(**row['view']),
+            records=tuple(records),
+            final=_held(state, roots, root),
         )
+        runs.append(ran)
+    count = len(runs)
     return _Pass(
         runs=tuple(runs),
-        stages=entry['stages'],
+        stages=(_merging(), *[_stage(root) for root in roots]),
         digest=entry['digest'],
         unmerged=entry['unmerged'],
         calls=entry['calls'],
         stray=(),
         seconds=0.0,
         cpu=0.0,
+        raws=(),
+        inputs=(None, *[row['input'] for row in entry['stages']]),
+        shared=(False,) * count,
+        earlier=(None,) * count,
     )
 
 
@@ -1325,10 +2194,20 @@ def _report(
     """Return one merge as JSON data."""
     first, *_ = passes
     rows = []
-    for stage, runs in stages:
+    for index, (stage, runs) in enumerate(stages):
         found = [item for item in differences if item.stage == stage.name]
         explained = [item for item in excused if item.stage == stage.name]
         row = runner._stage_report(stage, runs, found, explained, commands=commands)
+        # the input a wiki shares a replay on, and the runs that took their
+        # commands from a replay of it
+        if stage.name != MERGE:
+            row['input'] = first.inputs[index]
+            row['shared'] = [
+                done.runs[0].name
+                for done in passes
+                for held, shared in zip(done.stages, done.shared)
+                if shared and (held.name == stage.name)
+            ]
         rows.append(row)
     # the wikis whose update refused the merged tree, and those one update
     # left with something to do, on the reference side

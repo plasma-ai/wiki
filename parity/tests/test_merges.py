@@ -7,7 +7,6 @@ each one again with v1's own driver and runs v1 on what the merge leaves.
 
 from __future__ import annotations
 
-import ast
 import dataclasses
 import json
 import multiprocessing
@@ -16,9 +15,9 @@ import pathlib
 import queue
 import shutil
 import sys
-import threading
 import types
-from typing import Any, Optional
+from collections.abc import Sequence
+from typing import Any
 
 import pytest
 
@@ -28,7 +27,6 @@ from parity import (
     compare,
     merges,
     oracle,
-    reach,
     replay,
     runner,
     selfcheck,
@@ -44,8 +42,13 @@ __all__ = [
     'test_entry_of_another_first_tree_is_reported',
     'test_workers_share_the_merges_of_a_long_history',
     'test_cache_follows_the_engine_files_and_not_the_version',
-    'test_cache_follows_the_harness_definitions_of_a_pass',
-    'test_fill_runs_only_harness_definitions_the_key_holds',
+    'test_cache_key_follows_what_v1_is_handed_and_nothing_else',
+    'test_cache_key_follows_the_stamp_the_merge_and_the_run',
+    'test_stamp_follows_what_the_launcher_runs_and_not_where_it_lies',
+    'test_entries_outlive_a_change_to_the_comparison_and_not_one_to_a_command',
+    'test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay',
+    'test_input_is_replayed_once_across_runs_and_workers',
+    'test_whole_replay_reports_an_entry_that_is_not_what_v1_does',
     'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_merges_command_replays_a_history',
@@ -123,14 +126,14 @@ def test_history_replays_alike_on_one_engine_and_fills_the_cache(
     The three merges are what the history was built to hold: one that
     reaches no driver, one whose driver merges an index clean, and one
     whose driver leaves a page in conflict, which ``update`` refuses. A
-    second run reads all
-    three from the cache and runs no side; a run at another instant finds
-    none there.
+    second run reads all three from the cache and runs no side: it makes
+    each row again from what v1 left. A run at another instant finds none
+    there.
     """
     (told,) = merges.histories([history])
     plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
     sides = selfcheck._seeded(engine)
-    stamped = merges.stamp(oracle.load(), engine.name)
+    stamped = merges.stamp(oracle.load(), engine.name, selfcheck._seeded(engine)[0])
     store = tmp_path / 'cache'
     done = list(
         merges.run(plan, plan.merges, sides, now=NOW, store=store, stamped=stamped)
@@ -153,7 +156,17 @@ def test_history_replays_alike_on_one_engine_and_fills_the_cache(
         merges.run(plan, plan.merges, sides, now=NOW, store=store, stamped=stamped)
     )
     assert [item.cached for item in again] == [True, True, True]
-    assert {item.commit: item.report for item in again} == reports
+    # each row is made anew from what v1 left: its one run, case by case
+    name = sides[0].name
+    for item in again:
+        fresh, held = reports[item.commit], item.report
+        for key in ('driver_calls', 'unmerged', 'refused', 'unconverged'):
+            assert held[key] == fresh[key]
+        for old, new in zip(fresh['stages'], held['stages'], strict=True):
+            assert new['runs'] == [name]
+            made = [case['runs'][name] for case in old['cases']]
+            read = [case['runs'][name] for case in new['cases']]
+            assert read == made
     # an entry is keyed on the instant
     later = '2026-01-02T03:04:06Z'
     other = list(
@@ -219,7 +232,7 @@ def test_engine_is_compared_with_what_the_cache_holds(
     """
     (told,) = merges.histories([history])
     plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
-    stamped = merges.stamp(oracle.load(), engine.name)
+    stamped = merges.stamp(oracle.load(), engine.name, selfcheck._seeded(engine)[0])
     store = tmp_path / 'cache'
     sides = selfcheck._seeded(engine)
     list(merges.run(plan, plan.merges, sides, now=NOW, store=store, stamped=stamped))
@@ -361,11 +374,13 @@ def test_entry_of_another_first_tree_is_reported(
 
     An entry holds of its first tree only the digest. Under another file
     mode mask git checks out the first parent with other modes, so the
-    engine starts the merge from a tree the entry does not describe.
+    engine starts the merge from a tree the entry does not describe. The
+    stamp is the one the entry was made under: a run takes its own under
+    its own mask, and then finds no entry.
     """
     (told,) = merges.histories([history])
     plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
-    stamped = merges.stamp(oracle.load(), engine.name)
+    stamped = merges.stamp(oracle.load(), engine.name, selfcheck._seeded(engine)[0])
     store = tmp_path / 'cache'
     sides = selfcheck._seeded(engine)
     first = plan.merges[:1]
@@ -421,7 +436,7 @@ def test_workers_share_the_merges_of_a_long_history(
     plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
     assert len(plan.merges) == _LONG
     sides = selfcheck._seeded(engine)
-    stamped = merges.stamp(oracle.load(), engine.name)
+    stamped = merges.stamp(oracle.load(), engine.name, selfcheck._seeded(engine)[0])
     store = tmp_path / 'cache'
     done = list(
         merges.run(
@@ -486,7 +501,7 @@ def test_cache_follows_the_engine_files_and_not_the_version(
             builds={'oracle': build},
             unmerged={},
         )
-        return merges.stamp(named, 'oracle')
+        return merges.stamp(named, 'oracle', side.Side(name='kept', argv=('wiki',)))
 
     base = stamped({})
     released = {'wiki/__init__.py': "__version__ = '1.1.0'\nname = 'wiki'\n"}
@@ -501,148 +516,347 @@ def test_cache_follows_the_engine_files_and_not_the_version(
     assert (moved.engine, moved.constraints != base.constraints) == (base.engine, True)
 
 
-@_needs_git
 @pytest.mark.parametrize(
-    argnames=('item', 'change', 'moves'),
+    argnames=('name', 'value', 'moves'),
     argvalues=[
-        # what a pass runs and records, and how it is compared and stored
-        ('merges._pass', 'statement', True),
-        ('merges._replay', 'statement', True),
-        ('side.run', 'statement', True),
-        ('runner._stage_report', 'statement', True),
-        ('compare.stage', 'statement', True),
-        ('manifest.scan', 'statement', True),
-        ('cache.view', 'statement', True),
-        ('matrix.Case', 'statement', True),
-        # the reference side: its program, how it is made and its hash seed
-        ('launcher.main', 'statement', True),
-        ('oracle.side', 'statement', True),
-        ('selfcheck._seeded', 'statement', True),
-        # what a name of a module outside the harness stands for, and how
-        # every statement of a module runs
-        ('merges.json', 'swap', True),
-        ('side.subprocess', 'swap', True),
-        ('merges', 'future', True),
-        # no change to what a definition does
-        ('merges._pass', 'comment', False),
-        ('merges._pass', 'docstring', False),
-        ('runner', 'definition', False),
-        ('merges', 'import', False),
-        ('matrix', 'import', False),
-        # what no pass of v1 runs, records or stores
-        ('merges.run', 'statement', False),
-        ('runner.run', 'statement', False),
-        ('classify.apply', 'statement', False),
-        ('judge.main', 'statement', False),
-        ('ported.load', 'statement', False),
-        ('ported.takes', 'statement', False),
-        ('perturb.run', 'statement', False),
+        # what git and v1 are handed: the commands that make the tree, the
+        # driver's line, the merge, a wiki's commands, the variables, the home
+        ('merges._REPOSITORY', (('config', 'gc.auto', '1'),), True),
+        ('merges._checkout', lambda first: (('checkout', '-f', first),), True),
+        ('merges._DRIVER_ARGS', '_merge %O %A %B', True),
+        ('merges._IDENTITY', {'GIT_AUTHOR_NAME': 'other'}, True),
+        ('merges._merge_command', lambda parents: ['merge', *parents], True),
+        ('merges._command', lambda case, wiki: [*case.args, f'{wiki}'], True),
+        ('side._TZ', 'UTC', True),
+        ('merges._HOME_FILES', {'.gitconfig': b'[core]\n'}, True),
+        ('merges._HOLDS', 0, True),
+        # how a pass is compared, reported and dealt out
+        ('compare.stage', lambda stage, runs, folder: [], False),
+        ('merges._report', lambda *args, **kwargs: {}, False),
+        ('runner._stage_report', lambda *args, **kwargs: {}, False),
+        ('classify.apply', lambda stage, runs, found, judge: (found, []), False),
+        ('merges._NEIGHBORS', 2, False),
+        ('side.TIMEOUT', 60, False),
     ],
 )
-def test_cache_follows_the_harness_definitions_of_a_pass(
+def test_cache_key_follows_what_v1_is_handed_and_nothing_else(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: Any,
+    moves: bool,
+) -> None:
+    """A key moves with what a pass hands git and v1, and with nothing else.
+
+    The key of a merge and the key of a wiki's input are made of the values
+    a pass runs with, so a change to one of those leaves no entry valid.
+    How the passes are compared, reported and dealt to the workers is no
+    part of an entry: it holds what v1 left, and a run compares it anew.
+    """
+    told = merges.History(label='example', checkout=tmp_path, roots=('hello',))
+    plan = merges.Plan(
+        history=told,
+        work=tmp_path / 'work',
+        at=tmp_path / 'at',
+        head='',
+        merges=(),
+    )
+    merge = merges.Merge(commit='a' * 40, parents=('b' * 40, 'c' * 40))
+    stamped = _stamped()
+
+    def keys() -> tuple[dict[str, Any], dict[str, Any], str]:
+        """Return the key of the merge, the key of an input of its wiki, and the fingerprint."""
+        return (
+            merges._key(plan, merge, stamped, now=NOW),
+            merges._input_key(plan, 'hello', 'd' * 64, stamped, now=NOW),
+            merges.fingerprint(stamped),
+        )
+
+    base = keys()
+    module, _, attribute = name.partition('.')
+    monkeypatch.setattr(sys.modules[f'parity.{module}'], attribute, value)
+    moved = keys()
+    if not moves:
+        assert moved == base
+        return
+    # the commands of the merge itself are no part of a wiki's input
+    merged = ('_REPOSITORY', '_checkout', '_DRIVER_ARGS', '_IDENTITY', '_merge_command')
+    assert moved[0] != base[0]
+    assert (moved[1] != base[1]) == (attribute not in merged)
+    assert moved[2] != base[2]
+
+
+def test_cache_key_follows_the_stamp_the_merge_and_the_run(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A key moves with every field of the stamp, with the merge and with the run.
+
+    The fingerprint moves with the stamp too, and with nothing of a run.
+    """
+    told = merges.History(label='example', checkout=tmp_path, roots=('hello',))
+    plan = merges.Plan(
+        history=told,
+        work=tmp_path / 'work',
+        at=tmp_path / 'at',
+        head='',
+        merges=(),
+    )
+    merge = merges.Merge(commit='a' * 40, parents=('b' * 40, 'c' * 40))
+    stamped = _stamped()
+    base = merges._key(plan, merge, stamped, now=NOW)
+    seeded = dataclasses.replace(stamped.side, env={'PYTHONHASHSEED': '2'})
+    others = [
+        dataclasses.replace(stamped, engine='other'),
+        dataclasses.replace(stamped, constraints='other'),
+        dataclasses.replace(stamped, python='3.13.0'),
+        dataclasses.replace(stamped, git='git version 0'),
+        dataclasses.replace(stamped, system='other'),
+        dataclasses.replace(stamped, umask=0o077),
+        dataclasses.replace(stamped, launch=('python', 'other.py')),
+        dataclasses.replace(stamped, launcher='other'),
+        dataclasses.replace(stamped, side=seeded),
+    ]
+    for other in others:
+        assert merges._key(plan, merge, other, now=NOW) != base
+        assert merges.fingerprint(other) != merges.fingerprint(stamped)
+    # the merge, the instant, the path it runs at and the roots of the history
+    assert merges._key(plan, merge, stamped, now='2026-01-02T03:04:06Z') != base
+    parents = dataclasses.replace(merge, parents=('b' * 40, 'e' * 40))
+    assert merges._key(plan, parents, stamped, now=NOW) != base
+    elsewhere = dataclasses.replace(plan, at=tmp_path / 'elsewhere')
+    assert merges._key(elsewhere, merge, stamped, now=NOW) != base
+    rooted = dataclasses.replace(told, roots=('hello', 'other'))
+    wider = dataclasses.replace(plan, history=rooted)
+    assert merges._key(wider, merge, stamped, now=NOW) != base
+    # a side whose name alone differs is handed the same
+    named = dataclasses.replace(stamped.side, name='other')
+    renamed = dataclasses.replace(stamped, side=named)
+    assert merges._key(plan, merge, renamed, now=NOW) == base
+    assert merges.fingerprint(renamed) == merges.fingerprint(stamped)
+
+
+def test_stamp_follows_what_the_launcher_runs_and_not_where_it_lies(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stamp names the side's command line by what it holds.
+
+    The launcher counts as the source Python writes back from it, so a
+    comment leaves the stamp and a statement moves it. A harness folder or
+    an oracle checkout that lies elsewhere holds the same, and keeps it.
+    """
+    source = pathlib.Path(merges.__file__).with_name('launcher.py')
+    named = oracle.load()
+
+    def stamped(folder: str, text: str) -> merges.Stamp:
+        """Return the stamp of a side whose launcher holds ``text`` in ``folder``."""
+        harness = tmp_path / folder / 'parity'
+        checkout = tmp_path / folder / 'oracle'
+        harness.mkdir(parents=True, exist_ok=True)
+        (harness / 'launcher.py').write_text(text, encoding='utf-8')
+        monkeypatch.setattr(merges, '_HARNESS', harness)
+        python = f'{checkout / "bin" / "python"}'
+        kept = side.Side(name='kept', argv=(python, '-P', f'{harness / "launcher.py"}'))
+        moved = dataclasses.replace(named, checkout=checkout)
+        # the engine files are read from the real checkout, at its commit
+        engine = merges.stamp(named, 'oracle', kept).engine
+        found = merges._launch(kept, moved)
+        return dataclasses.replace(
+            merges.stamp(named, 'oracle', kept),
+            engine=engine,
+            launch=found[0],
+            launcher=found[1],
+            side=side.Side(name='kept', argv=()),
+        )
+
+    text = source.read_text(encoding='utf-8')
+    base = stamped('one', text)
+    assert base.launch == ('<oracle>/bin/python', '-P', '<harness>/launcher.py')
+    assert stamped('two', text) == base
+    assert stamped('one', f'# a note\n{text}\n\n\n# another\n') == base
+    assert stamped('one', f'{text}\n_ = 0\n').launcher != base.launcher
+
+
+@_needs_git
+def test_entries_outlive_a_change_to_the_comparison_and_not_one_to_a_command(
+    history: runner.Corpus,
     engine: side.Side,
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
-    item: str,
-    change: str,
-    moves: bool,
 ) -> None:
-    """The cache key moves with a definition that makes a pass of v1, and with no other.
+    """A filled cache answers after the comparison changed, and not after a command did.
 
-    A change to what a pass runs, how it records and compares the sides, or
-    what an entry holds leaves no entry valid. The rest of a module that
-    holds such a definition, the dealing of merges to workers, the matrix,
-    the classifiers and the perturbation are no part of an entry.
+    The workers run in the test's own process, where a changed definition
+    reaches them. With another comparison and another report every merge
+    still comes from the cache, and its row is made anew. With another
+    driver line no entry is read: v1 would be handed another command.
     """
-    harness = tmp_path / 'parity'
-    ignore = shutil.ignore_patterns('tests', '__pycache__')
-    shutil.copytree(pathlib.Path(merges.__file__).parent, harness, ignore=ignore)
-    monkeypatch.setattr(merges, '_HARNESS', harness)
-    base = merges.stamp(oracle.load(), engine.name)
-    _change(harness, item, change)
-    moved = merges.stamp(oracle.load(), engine.name)
-    assert (moved.harness != base.harness) == moves
-    assert dataclasses.replace(moved, harness=base.harness) == base
+    context = types.SimpleNamespace(Queue=queue.Queue, Process=_InProcess)
+    monkeypatch.setattr(multiprocessing, 'get_context', lambda method: context)
+    (told,) = merges.histories([history])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    sides = selfcheck._seeded(engine)
+    stamped = merges.stamp(oracle.load(), engine.name, sides[0])
+    store = tmp_path / 'cache'
+    known = {'now': NOW, 'store': store, 'stamped': stamped}
+    filled = list(merges.run(plan, plan.merges, sides, **known))
+    assert [item.differences for item in filled] == [(), (), ()]
+    # another comparison and another report: the entries stand
+    report = runner._stage_report
+
+    def reported(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {**report(*args, **kwargs), 'added': True}
+
+    monkeypatch.setattr(compare, 'stage', lambda stage, runs, folder: [])
+    monkeypatch.setattr(runner, '_stage_report', reported)
+    again = list(merges.run(plan, plan.merges, sides, **known))
+    assert [item.cached for item in again] == [True, True, True]
+    assert all(stage['added'] for item in again for stage in item.report['stages'])
+    # another driver line: no entry is v1's answer to it
+    monkeypatch.setattr(merges, '_DRIVER_ARGS', '_merge %O %A %B %L %P ')
+    assert merges.stored(plan, plan.merges, now=NOW, store=store, stamped=stamped) == []
 
 
 @_needs_git
-def test_fill_runs_only_harness_definitions_the_key_holds(
-    history: runner.Corpus,
+def test_wiki_a_merge_leaves_as_another_left_it_shares_the_replay(
+    corpus: runner.Corpus,
+    engine: side.Side,
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A fill of the cache calls no definition of the harness that its key leaves out.
+    """Merges that hand a wiki the same input share one replay of its commands.
 
-    The key follows the names a definition spells, so this holds it to what
-    a fill runs: every definition called under a root, and under nothing
-    beyond the walk, is one the key holds. The worker runs in the test's
-    own process, where a profile of the calls sees it.
+    The first two merges each add a file outside the wiki, in a folder
+    beside it and in the folder above it: the second shares the replay of
+    the first on both sides. The third adds a file to the wiki and the
+    fourth the ignore rules of the folder above it, which git reads for
+    the wiki, so each hands the wiki an input of its own and replays. A
+    shared wiki is recorded on its merge as the replay left it, and the
+    cache then holds the input once.
     """
-    harness = pathlib.Path(merges.__file__).resolve().parent
-    roots = {_split(item) for item in merges._ROOTS}
-    beyond = {_split(item) for item in merges._BEYOND}
-    # run each worker in this process, at its start
-    context = types.SimpleNamespace(Queue=queue.Queue, Process=_InProcess)
-    monkeypatch.setattr(multiprocessing, 'get_context', lambda method: context)
-    # record each definition of the harness a root calls, on any thread
-    main = threading.get_ident()
-    called: set[tuple[str, str]] = set()
-    held: dict[types.CodeType, Optional[tuple[str, str]]] = {}
+    added = ('src/one.txt', 'top.txt', f'{corpus.root}/guides/raw.txt', '.gitignore')
+    (told,) = merges.histories([_grown(tmp_path, corpus, added)])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    sides = selfcheck._seeded(engine)
+    names = [item.name for item in sides]
+    stamped = merges.stamp(oracle.load(), engine.name, sides[0])
+    store = tmp_path / 'cache'
+    known = {'now': NOW, 'store': store, 'stamped': stamped}
+    done = list(merges.run(plan, plan.merges, sides, **known))
+    assert [(item.error, item.differences) for item in done] == [(None, ())] * 4
+    reports = {item.commit: item.report for item in done}
+    wikis = [reports[merge.commit]['stages'][1] for merge in plan.merges]
+    assert [wiki['shared'] for wiki in wikis] == [[], names, [], []]
+    inputs = [wiki['input'] for wiki in wikis]
+    assert inputs[0] == inputs[1]
+    assert len(set(inputs)) == 3
+    assert all(len(digest) == 64 for digest in inputs)
+    # the shared wiki is recorded as the replay left it
+    assert wikis[1]['cases'] == wikis[0]['cases']
+    counts = merges.summary(done)
+    assert (counts['wikis'], counts['shared']) == (4, 1)
+    assert list((tmp_path / 'at').iterdir()) == []
+    # four merges and three inputs
+    assert len([path for path in store.rglob('*') if path.is_file()]) == 7
+    # a whole replay runs every command again, and finds what the cache and
+    # the run's first replay of the input held
+    whole = list(merges.run(plan, plan.merges, sides, whole=True, **known))
+    assert [(item.error, item.differences) for item in whole] == [(None, ())] * 4
+    assert merges.summary(whole)['shared'] == 0
+    # an engine takes v1's part from the cache, and shares its own replay
+    other = dataclasses.replace(engine, name='other')
+    replayed = merges.run(
+        plan=plan,
+        merges=plan.merges,
+        sides=[engine, other],
+        second=True,
+        lone=[replay.threaded(other)],
+        one_in=2**160,
+        **known,
+    )
+    held = list(replayed)
+    assert [(item.cached, item.differences) for item in held] == [(True, ())] * 4
+    rows = {item.commit: item.report['stages'][1] for item in held}
+    assert rows[plan.merges[1].commit]['shared'] == ['other']
+    # no commit is a multiple of that many, so the lone side took no merge
+    assert {tuple(item.report['seconds']) for item in held} == {('oracle', 'other')}
 
-    def definition(code: types.CodeType) -> Optional[tuple[str, str]]:
-        if code not in held:
-            held[code] = _definition(code, harness)
-        return held[code]
 
-    def profile(frame: types.FrameType, event: str, arg: Any) -> None:
-        found = definition(frame.f_code)
-        if (event != 'call') or (found is None):
-            return
-        # a thread a definition started goes on from the stack of this one
-        starts: list[Optional[types.FrameType]] = [frame]
-        if threading.get_ident() != main:
-            starts.append(sys._current_frames()[main])
-        under = False
-        for start in starts:
-            caller = start
-            while caller is not None:
-                above = definition(caller.f_code)
-                if above is not None:
-                    module, _ = above
-                    if {above, (module, '')} & beyond:
-                        return
-                under = under or (above in roots)
-                caller = caller.f_back
-        if under:
-            called.add(found)
+@_needs_git
+def test_input_is_replayed_once_across_runs_and_workers(
+    corpus: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+) -> None:
+    """The cache answers for an input another run stored, and two workers replay one once.
 
-    sys.setprofile(profile)
-    threading.setprofile(profile)
-    try:
-        reference = oracle.side(oracle.load(), 'oracle')
-        (told,) = merges.histories([history])
-        plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
-        sides = selfcheck._seeded(reference)
-        stamped = merges.stamp(oracle.load(), reference.name)
-        store = tmp_path / 'cache'
-        replayed = merges.run(
-            plan=plan,
-            merges=plan.merges,
-            sides=sides,
-            now=NOW,
-            store=store,
-            stamped=stamped,
-        )
-        done = list(replayed)
-    finally:
-        sys.setprofile(None)
-        threading.setprofile(None)
-    assert [item.error for item in done] == [None, None, None]
-    assert {_split('merges._replay'), _split('side.run')} <= called
-    keyed = {
-        _split(item) for item in reach.reached(merges._ROOTS, beyond=merges._BEYOND)
-    }
-    assert called - keyed == set()
+    Every merge of the history adds a file beside the wiki, so all hand
+    it one input. A run stores the first merge. A second run, with a work
+    folder of its own and so no replay of its own, replays the second
+    merge and takes the wiki's commands from the cache on both sides. Two
+    workers of a run with no cache then come to the input at once: they
+    take turns at its path, and the one that waited takes what the other
+    left, unless the other was done before it looked.
+    """
+    added = [f'src/{number}.txt' for number in range(6)]
+    (told,) = merges.histories([_grown(tmp_path, corpus, added)])
+    sides = selfcheck._seeded(engine)
+    stamped = merges.stamp(oracle.load(), engine.name, sides[0])
+    store = tmp_path / 'cache'
+    known = {'now': NOW, 'store': store, 'stamped': stamped}
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    first, second, *rest = plan.merges
+    list(merges.run(plan, [first], sides, **known))
+    # the cache holds the input, and not the second merge
+    later = merges.prepare(told, work=tmp_path / 'later', at=tmp_path / 'at')
+    (done,) = merges.run(later, [second], sides, **known)
+    assert (done.cached, done.error, done.differences) == (False, None, ())
+    assert done.report['stages'][1]['shared'] == [item.name for item in sides]
+    held = merges.stored(later, plan.merges, now=NOW, store=store, stamped=stamped)
+    assert held == [first, second]
+    # two workers, each with two merges of the one input
+    apart = merges.prepare(told, work=tmp_path / 'apart', at=tmp_path / 'at')
+    ended = list(merges.run(apart, rest, sides, now=NOW, jobs=2))
+    assert {(item.error, item.differences) for item in ended} == {(None, ())}
+    counts = merges.summary(ended)
+    assert counts['wikis'] - counts['shared'] in (1, 2)
+    assert list((tmp_path / 'at').iterdir()) == []
+
+
+@_needs_git
+def test_whole_replay_reports_an_entry_that_is_not_what_v1_does(
+    history: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A whole replay holds the cache against v1 as it runs, and reports a stale entry.
+
+    The entry of the first merge is written again with another stdout for
+    its wiki's first command. A run that reads the cache alone answers
+    from it. A whole replay runs v1 and reports that command under the
+    run ``cache``, and leaves the entry as it found it.
+    """
+    (told,) = merges.histories([history])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    sides = selfcheck._seeded(engine)
+    stamped = merges.stamp(oracle.load(), engine.name, sides[0])
+    store = tmp_path / 'cache'
+    first = plan.merges[:1]
+    list(merges.run(plan, first, sides, now=NOW, store=store, stamped=stamped))
+    entry = merges._load_merge(store, plan, first[0], stamped, now=NOW)
+    assert entry is not None
+    (row,) = entry['stages']
+    held = merges._input_key(plan, row['root'], row['input'], stamped, now=NOW)
+    check, *rest = row['cases']
+    stale = ({**check, 'stdout': b'stale\n'}, *rest)
+    merges._write(store, {'key': held, 'cases': stale})
+    (again,) = merges.run(plan, first, sides, now=NOW, store=store, stamped=stamped)
+    assert again.cached
+    known = {'now': NOW, 'store': store, 'stamped': stamped}
+    (whole,) = merges.run(plan, first, sides, whole=True, **known)
+    name = 'update --check --full'
+    expected = merges.Difference(history.root, 'cache', name, 'stdout')
+    assert expected in whole.differences
+    assert merges._load(store, held)['cases'] == stale
 
 
 @_needs_git
@@ -677,13 +891,8 @@ def test_merges_command_replays_a_history(
     assert document['counts']['merges'] == 3
     assert (document['counts']['driven'], document['counts']['conflicted']) == (2, 1)
     assert [row['cached'] for row in document['merges']] == [False, False, False]
-    assert sorted(document['cache']) == [
-        'constraints',
-        'engine',
-        'git',
-        'harness',
-        'python',
-    ]
+    keyed = 'constraints engine fingerprint git launch launcher python system umask'
+    assert sorted(document['cache']) == keyed.split()
     assert not (tmp_path / 'work' / 'merges').exists()
     # a second run names one merge, and the cache holds it
     commit = document['merges'][1]['commit']
@@ -818,28 +1027,42 @@ class _InProcess:
         """Return at once: the target ended when it was started."""
 
 
-def _split(item: str) -> tuple[str, str]:
-    """Return the module and the name of ``item``; no name for a whole module."""
-    module, _, name = item.partition('.')
-    return module, name
+def _stamped() -> merges.Stamp:
+    """Return a stamp made by hand, of a side that runs nothing."""
+    return merges.Stamp(
+        engine='engine',
+        constraints='constraints',
+        python='3.14.0',
+        git='git version 2',
+        system='system',
+        umask=0o022,
+        launch=('python', 'launcher.py'),
+        launcher='launcher',
+        side=side.Side(name='kept', argv=('python', 'launcher.py')),
+    )
 
 
-def _definition(
-    code: types.CodeType,
-    harness: pathlib.Path,
-) -> Optional[tuple[str, str]]:
-    """Return the definition of the harness at ``harness`` that runs ``code``.
+def _grown(
+    folder: pathlib.Path,
+    corpus: runner.Corpus,
+    added: Sequence[str],
+) -> runner.Corpus:
+    """Return a copy of ``corpus`` whose history merges one branch for each path of ``added``.
 
-    A function inside a definition runs as part of it, and the code of a
-    module's own statements runs as its body.
+    Each branch adds its file and is merged at once, so git makes every
+    merge alone and the main line holds one file more after each.
     """
-    path = pathlib.Path(code.co_filename)
-    if path.parent != harness:
-        return None
-    name, *_ = code.co_qualname.split('.')
-    if name.startswith('<'):
-        name = '(body)'
-    return path.stem, name
+    checkout = folder / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    for number, relpath in enumerate(added):
+        _git(checkout, 'checkout', '-q', '-b', f'branch-{number}')
+        (checkout / relpath).parent.mkdir(exist_ok=True)
+        (checkout / relpath).write_text(f'{number}\n', encoding='utf-8')
+        _git(checkout, 'add', '-A')
+        _git(checkout, 'commit', '-q', '-m', relpath)
+        _git(checkout, 'checkout', '-q', 'main')
+        _git(checkout, 'merge', '-q', '--no-ff', '-m', relpath, f'branch-{number}')
+    return runner.Corpus(label='grown', checkout=checkout, root=corpus.root)
 
 
 def _doctored(engine: side.Side, folder: pathlib.Path, text: str) -> side.Side:
@@ -848,48 +1071,3 @@ def _doctored(engine: side.Side, folder: pathlib.Path, text: str) -> side.Side:
     script.write_text(text, encoding='utf-8')
     argv = (sys.executable, '-P', f'{script}', *engine.argv)
     return dataclasses.replace(engine, name='doctored', argv=argv)
-
-
-def _change(harness: pathlib.Path, item: str, change: str) -> None:
-    """Make ``change`` to ``item`` in the copy of the harness at ``harness``.
-
-    A ``statement``, a ``comment`` or a ``docstring`` changes the
-    definition ``item`` (``<module>.<name>``) at the head of its body, and a
-    ``swap`` binds the name ``item`` imports to another module. A
-    ``definition`` or an ``import`` adds a new function or an unread import
-    to the end of the module ``item``, and ``future`` drops its import of
-    ``__future__``.
-    """
-    module, _, name = item.partition('.')
-    path = harness / f'{module}.py'
-    text = path.read_text(encoding='utf-8')
-    appended = {
-        'definition': '\n\ndef _added() -> None:\n    pass\n',
-        'import': '\nimport zipfile\n',
-    }
-    if change in appended:
-        path.write_text(f'{text}{appended[change]}', encoding='utf-8')
-        return
-    replaced = {
-        'swap': (f'\nimport {name}\n', f'\nimport {name}_ as {name}\n'),
-        'future': ('\nfrom __future__ import annotations\n', '\n'),
-    }
-    if change in replaced:
-        old, new = replaced[change]
-        assert text.count(old) == 1
-        path.write_text(text.replace(old, new), encoding='utf-8')
-        return
-    lines = text.splitlines(keepends=True)
-    (node,) = [
-        node
-        for node in ast.parse(text).body
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and (node.name == name)
-    ]
-    docstring, first, *_ = node.body
-    if change == 'docstring':
-        line = lines[docstring.lineno - 1]
-        lines[docstring.lineno - 1] = line.replace('"""', '"""A note. ', 1)
-    else:
-        added = {'statement': '_ = 0', 'comment': '# a note'}[change]
-        lines.insert(first.lineno - 1, f'{" " * first.col_offset}{added}\n')
-    path.write_text(''.join(lines), encoding='utf-8')

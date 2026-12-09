@@ -56,8 +56,8 @@ python -m parity interpreters --corpora CORPORA --work DIR --out DIR
 
 # replay the merges of each corpus's history and compare the sides on each
 python -m parity merges [--engine NAME] [--sides SIDES] --corpora CORPORA \
-    [--cache DIR] [--new] [--sample N] [--commit COMMIT] [--jobs N] [--at DIR] \
-    --work DIR --out DIR
+    [--cache DIR] [--new] [--sample N] [--whole] [--one-thread N] \
+    [--commit COMMIT] [--jobs N] [--at DIR] --work DIR --out DIR
 
 # run a gate: the layers of the harness on the corpora, each timed
 python -m parity gate {full,daily} [--engine NAME] [--sides SIDES] --corpora CORPORA \
@@ -1397,7 +1397,9 @@ replay is `parity/merges.py`.
   clean, at the run's instant and under a fixed identity, and leaves one with
   conflicts in progress, as a merge in a working copy does. Last, each wiki of
   the history that the merged tree declares runs three commands from the neutral
-  folder: `update --check --full`, `update --full` and `update --check`.
+  folder: `update --check --full`, `update --full` and `update --check`. The
+  home and the neutral folder are made anew before the merge and before each
+  wiki, so no wiki's commands find what another's left there.
 - **The merge.** The merge is a stage of one case, `merge`. Git's stdout, its
   stderr, which holds what the driver printed there with every notice line, and
   its exit code are compared as they are. The exit code may be 0 or 1. The tree
@@ -1429,6 +1431,11 @@ replay is `parity/merges.py`.
   `PYTHONHASHSEED=2`, and a command the registry excuses fails the run. With
   one, the runs are v1, the engine, and the engine with `WIKI_THREADS=1`, and
   what the registry excuses passes.
+- **One thread.** `--one-thread N` runs the engine with `WIKI_THREADS=1` only on
+  the merges of the fixed sample of `N` (Sample); without it that side replays
+  every merge. A gate names its own sample, so a thread fault that only a merged
+  tree shows is looked for on one merge in twenty, and on every tree of every
+  other layer.
 - **Partial engine.** An engine holds the ported commands alone (Partial
   Engine), and a pass of it is v1's wherever it holds none. The merge's one case
   names the driver's command, `_merge`: until the list holds it, the driver git
@@ -1450,93 +1457,167 @@ replay is `parity/merges.py`.
   read as a number, is a multiple of `N`. A merge is in the sample of every run
   or of none, however far the history has grown.
 
+### Shared Replays
+
+Most merges of a history are made by git alone, and leave a wiki as another
+merge left it. The commands of such a wiki run once: the first merge that hands
+a wiki an input replays it, and every later merge that hands a wiki the same
+input takes that replay, on each side.
+
+- **Which merges.** A merge shares the replays of its wikis when git made it
+  alone: it called no driver, left no index entry unmerged and exited 0, and no
+  wiki of the merged tree lies inside another. A merge that reached the driver
+  or was left with a conflict runs every command, at its own path, and so does a
+  merge on a side that leaves no identity record, whose driver calls cannot be
+  counted.
+- **Input.** The input of a wiki is all that `update` reads of a merge, in v1
+  and in an engine that follows it, and a digest names it. It covers the wiki's
+  path in the tree and every path below it (kind, mode, size, content). In each
+  folder above the wiki, up to the top of the tree, it covers the entries a
+  command reads there: `.gitignore`, `.gitattributes`, `.gitmodules` and `.git`,
+  which git reads for its ignore rules, its attributes, its submodules and the
+  bounds of the repository, and `_index.md` and `.wiki` with everything below
+  it, where a command looks for an index and a settings marker above its root.
+  And it covers what git holds of the wiki, which is the tree `HEAD` names at
+  its path and the index entries below it, since the commands ask git for the
+  paths it ignores, the files that differ from `HEAD` and the text `HEAD` holds
+  of them, each below the wiki alone.
+- **What the input leaves out.** Everything else a command reads is the same for
+  every merge of a run: the config and `info/exclude` of the worker's
+  repository, which the harness makes; the home and the neutral folder, which
+  are new for each wiki; and the path, the arguments and the variables, which
+  the digest gives (Path, below). The rest of the tree, the other files of the
+  folders above the wiki, the other wikis and the folders `links.external` names
+  among them, the commit `HEAD` names and the history behind it are no part of
+  the input: `update` reads none of them. A generated row that names a path
+  outside the wiki is tested for a file there and then kept as it is, whatever
+  the test finds, unless the path leads back into the wiki through a link
+  (Links). File times are no part of the input either, as they are none of a
+  cache entry (Times, below).
+- **Links.** A wiki shares no replay where a symbolic link could lead a command
+  to a path the digest does not hold: where its root is reached through a link,
+  where a link, or a path that is neither file nor folder, is among what the
+  digest reads, and where a link anywhere else in the tree leads into the wiki.
+  Such a wiki runs at its merge's own path.
+- **Path.** A wiki that shares a replay runs at `<at>/<digest>`: the worker
+  moves its slot there for the three commands and back. So every replay of one
+  input is handed the same arguments, working folder and variables, and what a
+  side prints there holds no commit. Two workers never stand at one path: a
+  worker that finds the path of an input taken waits, and then takes the replay
+  the other left.
+- **What a merge records.** A wiki's stage names its input (`input`, or `null`
+  where it shares none) and the runs that took their commands from a replay of
+  it (`shared`). Its cases are the replay's, and the stage is compared as on the
+  merge that ran it: the tree it started from, then what each command changed. A
+  history's summary line says how many wikis took the replay of the same input
+  on every side.
+- **Whole.** `--whole` replays every command of every merge on every side that
+  runs: no wiki's commands are taken from a replay, and a run with no engine
+  replays the merges the cache holds too. Where the run already holds a replay
+  of a wiki's input, the first one stands beside the new one as a run named for
+  the side and `earlier`, and the two are compared as two sides are. Where the
+  cache holds the merge, a run with no engine compares what it holds with v1's
+  first side as a run named `cache` (History Cache). So a whole replay shows
+  that a wiki's result follows from its input alone: the proof to run over a
+  whole history when the input's definition changes.
+
 ### History Cache
 
 v1 does the same on a merge every time, so what it did is kept. `--cache DIR`
-names the folder, and an entry holds the reference side's pass over one merge:
-the streams, the exit code, the touched set, the changed manifest content and
-the cache view of every command, the unmerged entries, the count of driver
-calls, a digest of the tree the merge started from, and the merge's part of the
-result file.
+names the folder, and an entry holds what v1 left, as its processes and its
+trees left it: for the merge and for each command of each wiki, stdout, stderr
+with the notice line, the exit code, whether the identity records were v1's, the
+touched set, the changed manifest content and the cache view; then the unmerged
+entries, the count of driver calls and a digest of the tree the merge started
+from. It holds no verdict and no part of a result file: a run reads the streams
+as it reads a live side's, compares the pass anew and makes the merge's row from
+it. So a change to the comparison, the registry or the report needs no fill.
 
-- **Key.** An entry is keyed on what its pass depends on. Of v1: a digest of the
-  engine files of the oracle commit, which are the mode, blob and path of every
-  file under `wiki/` outside `wiki/skills`, with the file that states the
-  version counted without that line; a digest of the reference side's
-  constraints file; and the version of its interpreter. Of the host:
-  `git --version` and the platform. Of the run: the merge commit, the instant,
-  the path the merge ran at, and the wiki roots of the history. Of the harness:
-  a digest of its definitions that make a pass of the reference side and an
-  entry (Harness key). So a merge commit on the branch v1 lives on, a change to
-  its docs or a release that only moves the version keeps every entry; a change
-  to an engine file, to a package pin or to one of those definitions leaves
-  none, and the next run replays every merge on v1.
-- **Harness key.** The definitions are what the roots of `parity/merges.py`
-  reach (`_ROOTS`): the reference side and its hash seed, the snapshot, and a
-  worker's replay of its merges, which runs and records each pass, compares the
-  sides and stores the entry. `parity/reach.py` walks them. A definition reaches
-  each definition of the harness it names, the whole of a module it runs as a
-  program (it names the module's `__file__`), and a file of the harness's folder
-  it names by its file name. A class counts whole, and the harness annotates
-  every parameter, so a definition names the class of each object it takes. A
-  name a function binds is its own. A name of a module outside the harness
-  counts by the import that binds it, so a swap of what it stands for moves the
-  key and an import no reached definition reads does not. An import of the
-  harness inside a module-level statement (`try:`, `if TYPE_CHECKING:`) is
-  followed like any other. The statements of a module that bind no name, and its
-  import of `__future__`, count with each of its definitions; docstrings,
-  comments and layout are no part of one, since each definition counts as the
-  source Python writes back from it (`ast.unparse`). The walk stops at what
-  makes no entry (`_BEYOND`): the classifiers of the registry, which a run asks
-  only about a difference, where nothing is stored; the routing of the ported
-  commands, which only a run with an engine asks; and the programs of a side
-  that no pass runs. So the rest of a module that holds such a definition, the
-  matrix, the perturbation, the classifiers, the routing and the dealing of
-  merges to workers leave every entry.
-- **Harness key limits.** The walk follows names a definition spells. A name it
-  builds at run time (`getattr`, `importlib`) and a registry a decorator fills
-  are not followed: a definition a pass reaches only that way joins `_ROOTS`.
-  The walk refuses what it cannot read rather than skip it: an import of every
-  name of a harness module (`from .x import *`), an import of the harness that
-  binds no module of it by its own name (`import parity.x` with no `as`), an
-  import of a used name from a part of the harness the walk does not read (a
-  subpackage, `from .plugins import x` or `from .plugins.x import y`, or a name
-  of the package itself, `from . import NAME`, which reads as a module), and a
-  string in an annotation outside `Literal[...]`. What a caller hands a root is
-  not keyed: a change to the sides that `__main__._sides`, `__main__._merges` or
-  `merges.run` pass on keeps every entry, so the commit that makes one says the
-  cache must be moved aside before the next fill.
-- **Self-check.** A test changes a copy of the harness. A statement added to
-  each kind of definition the key holds moves the key: the replay, what is
-  stored, the run of a side's command, the comparison, the scan, the cache view,
-  the result rows, a class an entry holds, the launcher of v1, the reference
-  side and its hash seed; so does a swap of what an outside name a reached
-  definition reads stands for, or a dropped import of `__future__`. A comment, a
-  docstring, a new definition, an import no reached definition reads, or a
-  statement in a definition that is beyond the walk or that no root reaches
-  leaves it. A second test fills the cache from the three-merge history with its
-  worker in the test's own process, and every harness definition it calls under
-  a root, and under nothing beyond the walk, is one the key holds. A root or a
-  stop that names nothing of the harness, and each form the walk refuses, is
-  refused. A change to a rule of the walk changes this rule and the tests of
-  `parity/tests/test_reach.py` in the same commit.
+- **Two kinds of entry.** The entry of a merge holds the merge itself, and the
+  commands of each wiki that ran at the merge's own path. A wiki that shares a
+  replay (Shared Replays) is held once, in the entry of its input, and the
+  merge's entry names the digest. A merge is held when its entry and the entry
+  of every input it names are there.
+
+- **Key.** An entry is keyed on what v1 was handed, and on nothing of the
+  harness that v1 is not handed. Of v1: a digest of the engine files of the
+  oracle commit, which are the mode, blob and path of every file under `wiki/`
+  outside `wiki/skills`, with the file that states the version counted without
+  that line; a digest of the reference side's constraints file; the version of
+  its interpreter; and its command line, with the oracle checkout and the
+  harness's folder named by what they hold and not by where they lie, and a
+  digest of the harness's files it names (the launcher), each as the source
+  Python writes back from it. Of the host: `git --version`, a digest of git's
+  system config, which v1's git commands read, the platform and the file mode
+  mask. Of the run: the instant, and the shape of what an entry holds. Of a
+  merge: its commit and its parents, the wiki roots of the history, the git
+  commands that make the worker's repository and check out the first parent, the
+  two that register the driver, the merge's command and variables, and for each
+  root the arguments of the three commands, their working folder, their
+  variables and the files of their home, all at `<at>/<commit>`. Of an input:
+  its digest, and the same four things of its wiki at `<at>/<digest>`.
+
+- **Made of what runs.** Each of those values is the one the pass itself runs
+  with: the key and the pass call the same definitions for the commands, the
+  variables and the home. So a change to the harness that changes what v1 is
+  handed moves the key, and a change that does not (a comment, the comparison,
+  the report, the dealing of merges to workers) leaves it. A step added to a
+  pass beside those definitions is not keyed: it joins them. A change to what an
+  entry holds (a field of a manifest's content, of a cache view or of an entry)
+  moves the number `_HOLDS` in `parity/merges.py`, which is in every key.
+
+- **Fixed by the run.** What v1 reads that no key names is the same on a host
+  for every run: the worker's repository beside the commands above (git's own
+  `init`, with the `info/exclude` its templates write), the zone data of the
+  interpreter, and the file system below the folder the merges run in, which the
+  path names. File times are the moment's (Times, below).
+
+- **Stale entries.** A full gate replays the fixed sample whole on v1 with the
+  cache (`merges --sample N --cache DIR --whole`): each merge of the sample runs
+  on both seeded sides, and what the cache holds of it stands beside the first
+  as a run named `cache`, compared with nothing registered. A difference there
+  is an entry that is no longer what v1 does, and fails the gate. The entry
+  stays as it is.
+
 - **v1 alone.** A run with no `--engine` does not replay a merge the cache
-  holds: its row comes from the entry and says `cached`. A merge it replays is
-  stored when the two sides show no difference and no excused command. Only this
-  run stores, because it alone holds v1 against itself.
+  holds: its row is made from the entry and says `cached`. On a merge it
+  replays, a wiki whose input the cache holds takes its commands from there on
+  both sides. A merge is stored when the two sides show no difference and no
+  excused command: the entry of each input the cache does not hold yet, then the
+  entry of the merge. Only this run stores, because it alone holds v1 against
+  itself; its first side, v1 under `PYTHONHASHSEED=1`, is the side the key
+  names.
+
 - **With an engine.** The reference side's pass comes from the cache where the
-  cache holds it, and only the engine runs. The cached pass stands on the tree
-  the engine's pass started the merge from, and each later stage on what the
-  entry's own commands made of it. Where the digest of that first tree is not
-  the entry's, the merge shows a `tree` difference at `(baseline)` with no path:
-  git checked out another tree than when the entry was made. A merge the cache
-  does not hold runs v1 beside the engine, and nothing is stored.
+  cache holds the merge, and only the engine runs. The cached pass stands on the
+  tree the engine's pass started the merge from, and each later stage on what
+  the entry's own commands made of it. Where the digest of that first tree is
+  not the entry's, the merge shows a `tree` difference at `(baseline)` with no
+  path: git checked out another tree than when the entry was made. A merge the
+  cache does not hold runs v1 beside the engine, taking from the cache the wikis
+  whose inputs it holds, and nothing is stored.
+
 - **New merges.** `--new` replays only the merges the cache does not hold. With
   an engine that is each merge v1 has not run yet, against v1 as it runs there.
-- **Same folder.** The path a merge ran at is part of its key, so a run finds
-  the entries of another only where both replay their merges in the same folder.
-  Two runs with the same `--work` do; runs with work folders of their own, as
-  the layers of a gate have, name one folder with `--at`.
+
+- **Fingerprint.** `merges.fingerprint` is a digest of the key of a merge and
+  the key of an input that no history holds, at a path and an instant of no run:
+  it moves with the stamp and with every value of the harness a key is made of,
+  and with nothing else. A run with a cache records it under `cache` in its
+  result file. Two checkouts whose fingerprints agree on one host read each
+  other's entries, so a change that must not move the keys is checked with:
+
+  ```bash
+  python -c "from parity import merges, oracle, selfcheck, suite; \
+      named = oracle.load(); \
+      kept = selfcheck._seeded(oracle.side(named, suite.REFERENCE))[0]; \
+      print(merges.fingerprint(merges.stamp(named, suite.REFERENCE, kept)))"
+  ```
+
+- **Same folder.** The path a merge or an input ran at is part of its key, so a
+  run finds the entries of another only where both replay their merges in the
+  same folder. Two runs with the same `--work` do; runs with work folders of
+  their own, as the layers of a gate have, name one folder with `--at`.
 
 Limits of the replay:
 
@@ -2731,12 +2812,13 @@ an output folder and a log below the gate's.
 - **Full gate.** It first checks the harness with v1 alone: the self-check and
   the registry check, the replay of v1's tests with its controls, the function
   differential, the fixture families, the perturbation in both modes, and the
-  fixed sample of the merge history with no cache. With an engine it then
-  compares v1 with the engine on the corpora, on the fixture families and on the
-  perturbation in both modes, and function by function on the blocks, the
-  indexes and every page of the corpora: both runs of the function differential
-  pass `--pages`. It ends with the whole merge history: v1 alone on every merge
-  the cache does not hold, which stores them, then the engine on every merge.
+  fixed sample of the merge history, replayed whole against the cache. With an
+  engine it then compares v1 with the engine on the corpora, on the fixture
+  families and on the perturbation in both modes, and function by function on
+  the blocks, the indexes and every page of the corpora: both runs of the
+  function differential pass `--pages`. It ends with the whole merge history: v1
+  alone on every merge the cache does not hold, which stores them, then the
+  engine on every merge.
 - **Daily gate.** The comparison with the engine on fresh snapshots, without the
   loop of fresh seeds and without the function differential, so it reads no page
   as a case, and the merges made since the last gate: the engine on every merge
@@ -2791,15 +2873,15 @@ an output folder and a log below the gate's.
 | `fixtures`              | `self-check` | full                  | `fixtures`                                                     |
 | `perturb-corpus`        | `self-check` | full                  | `perturb corpus`, a step for each corpus                       |
 | `perturb-loop`          | `self-check` | full, with `--loop`   | `perturb loop --corpora` on the loop's corpora, with `--fresh` |
-| `merges-sample`         | `self-check` | full                  | `merges --sample`, with no cache                               |
+| `merges-sample`         | `self-check` | full                  | `merges --sample --cache --whole`                              |
 | `matrix`                | `corpora`    | both, with an engine  | `matrix --engine ENGINE`, a step for each corpus               |
 | `fixtures-engine`       | `corpora`    | both, with an engine  | `fixtures --engine`                                            |
 | `perturb-corpus-engine` | `corpora`    | both, with an engine  | `perturb corpus --engine`, a step for each corpus              |
 | `perturb-loop-engine`   | `corpora`    | full, with both       | `perturb loop --engine --corpora` on the loop's corpora        |
 | `probe-engine`          | `corpora`    | full, with an engine  | `probe --engine --corpora`                                     |
-| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --cache --new`, before `merges`               |
+| `merges-engine`         | `history`    | daily, with an engine | `merges --engine --one-thread --cache --new`, before `merges`  |
 | `merges`                | `history`    | both                  | `merges --cache`                                               |
-| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --cache`, after `merges`                      |
+| `merges-engine`         | `history`    | full, with an engine  | `merges --engine --one-thread --cache`, after `merges`         |
 
 The cache of the merge history is keyed on the path a merge ran at. Every step
 of a gate that replays merges is therefore handed one folder, `--at <work>/at`,

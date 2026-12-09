@@ -10,7 +10,7 @@ usage: python -m parity matrix {--a NAME --b NAME [--registered] | --engine NAME
        python -m parity perturb corpus [--engine NAME] [--sides FILE] --corpora FILE [--seed N] --work DIR --out DIR
        python -m parity perturb loop [--engine NAME] [--sides FILE] [--corpora FILE] [--seed N | --fresh N] --work DIR --out DIR
        python -m parity interpreters --corpora FILE --work DIR --out DIR
-       python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] --work DIR --out DIR
+       python -m parity merges [--engine NAME] [--sides FILE] --corpora FILE [--cache DIR] [--at DIR] [--whole] [--one-thread N] --work DIR --out DIR
        python -m parity gate {full,daily} [--engine NAME] [--sides FILE] --corpora FILE --cache DIR --work DIR --out DIR
        python -m parity daily {--corpora FILE | --rerun FILE --commit COMMIT} [--engine NAME] --repo DIR --cache DIR --work DIR --out FILE
        python -m parity contracts --wheel FILE --sdist FILE [--check NAME] --work DIR --out DIR
@@ -117,12 +117,15 @@ side it checks out the first parent of a merge in a repository of its own,
 merges the other parents with the side's merge driver, and runs ``update
 --check``, ``update`` and ``update --check`` again on each wiki the merged
 tree declares. With no ``--engine`` both sides are v1, under two hash seeds;
-with one it compares v1 with that side, and with that side on one thread.
+with one it compares v1 with that side, and with that side on one thread,
+which ``--one-thread N`` runs on one merge in N alone. A wiki that a merge
+leaves as another merge of the run left it shares that merge's replay.
 ``--cache`` keeps what v1 did on each merge: a run of v1 alone stores it and
 skips the merges the cache holds, and a run with an engine reads v1's part
-from it. An entry is keyed on the path its merge ran at, so the runs that
-share a cache name one folder with ``--at``. It exits 0 when no merge shows
-a difference, and 1 otherwise. It exits 2, before it snapshots a repository,
+from it. ``--whole`` replays every command and holds what the cache and the
+run held against the replay. An entry is keyed on the path its merge ran at,
+so the runs that share a cache name one folder with ``--at``. It exits 0 when
+no merge shows a difference, and 1 otherwise. It exits 2, before it snapshots a repository,
 as ``matrix`` does, on a corpus whose checkout is no repository, and on a
 ``--commit`` that names no merge of the histories. A merge that ends in an
 error is printed and recorded, the others run on, and the run then exits 2.
@@ -705,6 +708,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # sample option
     sample_help = 'Replay the fixed sample: one merge in N, chosen by its commit.'
     command.add_argument('--sample', type=int, help=sample_help)
+    # whole replay flag
+    whole_help = (
+        'Replay every command of every merge, and compare what the cache and'
+        ' the run held of it with the replay.'
+    )
+    command.add_argument('--whole', action='store_true', help=whole_help)
+    # one thread option
+    thread_help = (
+        'Run the engine on one thread on the merges of the fixed sample alone:'
+        ' one merge in N (default: on every merge).'
+    )
+    command.add_argument('--one-thread', type=int, help=thread_help)
     # commit option
     commit_help = 'A merge commit to replay (repeatable; default: every merge).'
     command.add_argument('--commit', action='append', help=commit_help)
@@ -767,8 +782,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     command.add_argument('--fresh', type=int, default=200, help=fresh_help)
     # sample option
     sample_help = (
-        'The fixed sample of merges a full gate replays with no cache: one'
-        ' merge in N (default: 20).'
+        'The fixed sample of merges: a full gate replays it whole on v1 and'
+        ' holds the cache against it, and an engine runs on one thread there:'
+        ' one merge in N (default: 20).'
     )
     command.add_argument('--sample', type=int, default=20, help=sample_help)
     # cache folder option
@@ -2128,6 +2144,10 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
         parser.error(f'{options.corpora} declares no corpus.')
     if (options.sample is not None) and (options.sample < 1):
         parser.error(f'--sample must be at least 1, got {options.sample}.')
+    if (options.one_thread is not None) and (options.one_thread < 1):
+        parser.error(f'--one-thread must be at least 1, got {options.one_thread}.')
+    if (options.one_thread is not None) and (options.engine is None):
+        parser.error('--one-thread names the merges an engine runs on one thread.')
     if (options.jobs is not None) and (options.jobs < 1):
         parser.error(f'--jobs must be at least 1, got {options.jobs}.')
     if options.new and (options.cache is None):
@@ -2179,15 +2199,20 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             )
     header['registry'] = {id: entry.status for id, entry in entries.items()}
     # v1 against itself under two hash seeds, or v1 against the engine, which
-    # also runs on one thread
+    # also runs on one thread, on every merge or on those of the sample
     reference, *engines = chosen
-    sides = selfcheck._seeded(reference)
+    seeded = selfcheck._seeded(reference)
+    sides = seeded
+    lone: list[Side] = []
     if engines:
-        sides = [reference, engines[0], replay.threaded(engines[0])]
+        sides = [reference, engines[0]]
+        lone = [replay.threaded(engines[0])]
+    # the cache holds the passes of the first seeded side, which the run of
+    # v1 alone stores
     stamped = None
     if options.cache is not None:
-        stamped = merges.stamp(oracle.load(), suite.REFERENCE)
-        header['cache'] = dataclasses.asdict(stamped)
+        stamped = merges.stamp(oracle.load(), suite.REFERENCE, seeded[0])
+        header['cache'] = {**stamped.keyed, 'fingerprint': merges.fingerprint(stamped)}
     # replay each history and write its result file
     options.out.mkdir(parents=True, exist_ok=True)
     failed = False
@@ -2229,6 +2254,9 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             stamped=stamped,
             jobs=options.jobs or os.cpu_count() or 1,
             commands=commands,
+            whole=options.whole,
+            lone=lone,
+            one_in=options.one_thread or 1,
         )
         for done in tried:
             replayed[done.commit] = done
@@ -2259,7 +2287,8 @@ def _merges(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int
             f' {counts["driven"]} reached the merge driver, {counts["conflicted"]}'
             f' left conflicts, {counts["refused"]} hold a wiki update refused,'
             f' {counts["unconverged"]} hold a wiki one update did not converge;'
-            f' {seconds:.0f} s'
+            f' {counts["shared"]} of {counts["wikis"]} wikis took the replay of'
+            f' the same input; {seconds:.0f} s'
         )
         # a run in which the engine took no case compared v1 with itself
         if commands is not None:
