@@ -1037,6 +1037,8 @@ app([name])
         ('public', 'says', 'exit-1', 0),
         ('public', 'says', 'error', 0),
         ('public', 'says', 'interrupt', 1),
+        ('public', 'says', 'closes-stream', 0),
+        ('public', 'says', 'closes-buffer', 0),
         ('public', 'says', 'closes-descriptor', 0),
         ('public', 'silent', 'error', 1),
         ('public', 'silent', 'interrupt', 1),
@@ -1048,6 +1050,8 @@ app([name])
         'public-exits-1',
         'public-fails',
         'public-interrupted',
+        'public-closes-stream',
+        'public-closes-buffer',
         'public-closes-descriptor',
         'public-fails-silently-before',
         'public-interrupted-silently-before',
@@ -1064,10 +1068,11 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
     """A command whose stderr reader has gone ends its run as the reader's loss decides.
 
     A public command that said a line into the closed pipe runs to its
-    end and exits 0 whatever its outcome, save an interrupt, whose own
-    line meets the closed pipe and exits 1; so does an ``Error:`` line
-    that is the first write to meet it. A private command keeps its own
-    exit code, which its caller reads.
+    end and exits 0 whatever its outcome, even one that closed its own
+    stdout, save an interrupt, whose own line meets the closed pipe and
+    exits 1; so does an ``Error:`` line that is the first write to meet
+    it. A private command keeps its own exit code, which its caller
+    reads.
     """
     reader, writer = os.pipe()
     os.close(reader)

@@ -864,8 +864,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     if (not private) and stderr.closed_pipe:
         # the body's own failed write to stdout is dropped above, and the text
         # stdout still holds fails again at the interpreter's exit flush,
-        # which exits 120: point it at devnull, as the wrapper does
-        if sys.stdout is not None:
+        # which exits 120: point it at devnull, as the wrapper does; a stdout
+        # that is None or closed holds nothing to flush
+        if (sys.stdout is not None) and (not sys.stdout.closed):
             try:
                 sys.stdout.flush()
             except OSError:
