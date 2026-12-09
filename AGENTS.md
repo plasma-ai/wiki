@@ -85,8 +85,9 @@ The test suite uses `pytest` with `--doctest-modules` enabled.
 
 `.github/workflows/nightly.yaml` is a fifth workflow beside the four CI
 workflows: a schedule fires only on the default branch, so it dispatches the
-tests workflow on `v2` each night, and `dev` carries `main`'s copy byte for
-byte, so a release merge changes nothing.
+tests workflow and `v2`'s lint workflow, whose dispatch runs only the advisories
+check, on `v2` each night, and `dev` carries `main`'s copy byte for byte, so a
+release merge changes nothing.
 
 ## Consistency
 
