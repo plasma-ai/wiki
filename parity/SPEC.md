@@ -3109,14 +3109,14 @@ files must be.
   `lint --json` prints, two phrases of stderr, flags and variables. A check of
   the command line holds two `wiki`s to one of them: the `wiki` of a venv that
   holds the wheel, and the `wiki` of a venv that holds v1's wheel. The checks of
-  the command line share one build of v1's wheel, made as the `upgrade` check
-  makes its own, below `<work>/contracts/shared`, and each such check installs
-  it under the constraints file of the `oracle` side. Each `wiki` runs on wikis
-  the check writes below its own folder, outside every repository: a small
-  converged wiki of a root index, a page, and a folder with its index and a
-  page, with what the contract needs over it. A contract v1 does not keep is a
-  finding as much as one the wheel does not keep, under the side that breaks it,
-  for the contract is v1's.
+  the command line and the `upgrade` check share one build of v1's wheel, below
+  `<work>/contracts/shared`, and each check of the command line installs it
+  under the constraints file of the `oracle` side. Each `wiki` runs on wikis the
+  check writes below its own folder, outside every repository: a small converged
+  wiki of a root index, a page, and a folder with its index and a page, with
+  what the contract needs over it. A contract v1 does not keep is a finding as
+  much as one the wheel does not keep, under the side that breaks it, for the
+  contract is v1's.
 - **Waiting.** A check of the command line names the command lines it runs.
   While the list of ported commands (CLI Suite, Ported Commands) does not take
   each of them, by the dispatcher's rule, the check waits: it runs nothing and
