@@ -228,12 +228,11 @@ struct Held(Option<&'static AtomicI32>);
 impl Held {
     /// Holds the pid `pid` in the first free slot.
     fn new(pid: u32) -> Self {
-        let Ok(pid) = i32::try_from(pid) else {
-            return Self(None);
-        };
-        Self(LIVE.iter().find(|slot| {
-            slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
+        Self(i32::try_from(pid).ok().and_then(|pid| {
+            LIVE.iter().find(|slot| {
+                slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            })
         }))
     }
 }
@@ -604,5 +603,57 @@ mod tests {
             failed,
             Some(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::InvalidInput
         ));
+    }
+
+    /// Checks that a run lists its child for a second signal's kill while
+    /// the child runs, and drops it from the list once the run has stopped
+    /// and reaped it. The kill runs in a process the signal then ends, whose lines no
+    /// coverage counts, so the test reads the list in its own process.
+    #[test]
+    fn a_run_lists_its_child_until_it_reaps_it() -> anyhow::Result<()> {
+        let env = [(OsString::from("PATH"), OsString::from("/bin:/usr/bin"))];
+        let interrupted = AtomicBool::new(false);
+
+        let (listed, stopped) = thread::scope(|scope| {
+            let running =
+                scope.spawn(|| run("sleep", &["60"], &env, None, Context::new(&interrupted)));
+            let begun = Instant::now();
+            let mut listed = live().next();
+            while listed.is_none() && begun.elapsed() < Duration::from_secs(10) {
+                thread::sleep(POLL);
+                listed = live().next();
+            }
+            // The interrupt stops the child whether or not it was listed, so
+            // the scope never waits out its sleep.
+            interrupted.store(true, Ordering::Release);
+            (listed, running.join())
+        });
+        let pid = listed.ok_or_else(|| anyhow::anyhow!("the run should list its child"))?;
+        assert!(matches!(stopped, Ok(Err(RunChildError::Interrupted(_)))));
+        assert!(!live().any(|live| live == pid));
+        Ok(())
+    }
+
+    /// Checks that a child past the slots goes unlisted, and that the end of
+    /// its hold frees no slot of another.
+    #[test]
+    fn a_child_past_the_slots_goes_unlisted() {
+        let pids: Vec<u32> = (4_000_000..).take(LIVE_SLOTS + 1).collect();
+        let listed = || {
+            live()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .collect::<Vec<_>>()
+        };
+
+        let held: Vec<Held> = pids[..LIVE_SLOTS]
+            .iter()
+            .map(|&pid| Held::new(pid))
+            .collect();
+        let past = Held::new(pids[LIVE_SLOTS]);
+        assert!(!listed().contains(&pids[LIVE_SLOTS]));
+        drop(past);
+        assert_eq!(listed(), pids[..LIVE_SLOTS]);
+        drop(held);
+        assert!(listed().is_empty());
     }
 }
