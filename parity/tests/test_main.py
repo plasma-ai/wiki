@@ -1426,8 +1426,9 @@ def test_fixtures_command_runs_the_families_on_v1_and_on_an_engine(
             assert [run['side'] for run in case['runs'].values()] == runs
     assert stages['nested'] == ['fixture']
     if 'control' in stages:
-        assert stages['control'][:5] == list(matrix.STAGES)
-        assert stages['control'][5:] == ['fixture', 'fixture forced']
+        held = len(matrix.STAGES)
+        assert stages['control'][:held] == list(matrix.STAGES)
+        assert stages['control'][held:] == ['fixture', 'fixture forced']
     assert not (work / 'fixtures').exists()
 
 
