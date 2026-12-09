@@ -12,7 +12,7 @@ from typing import Optional
 import pytest
 
 from tests._helpers import WIKI, _env
-from wiki.constants import WIKI_FREEZE_TIME
+from wiki.constants import OFFLINE_MODE, WIKI_FREEZE_TIME
 
 from .conftest import _needs_wiki, _wiki
 
@@ -23,6 +23,7 @@ __all__ = [
     'test_help_that_stdout_cannot_take_exits_1_silently',
     'test_error_with_stdout_closed_fails_on_one_line',
     'test_closed_stderr_never_stops_a_command',
+    'test_closed_stderr_with_stdout_lost_too_exits_quietly',
 ]
 
 pytestmark = _needs_wiki
@@ -187,28 +188,38 @@ def test_error_with_stdout_closed_fails_on_one_line(tmp_path: pathlib.Path) -> N
     assert result.stderr == opened.stderr
 
 
+# the instant every planted stamp and every frozen clock holds
+_INSTANT = '2026-01-02T03:04:05Z'
+
+
 @pytest.mark.parametrize(
-    argnames=('stderr', 'args', 'frozen', 'code'),
+    argnames=('stderr', 'args', 'overlay', 'code', 'writes'),
     argvalues=[
-        ('closed-pipe', ('update', '--full'), False, 0),
-        ('closed-pipe', ('update', '--full'), True, 0),
-        ('closed-pipe', ('update', '--check'), False, 0),
-        ('closed-pipe', ('lint',), False, 0),
-        ('closed-pipe', ('read', 'nosuch'), True, 0),
-        ('closed-pipe', ('read', 'nosuch'), False, 1),
-        ('closed-pipe', ('read', '--bogus'), False, 1),
-        ('closed-pipe', (), False, 1),
-        ('closed', ('update', '--full'), False, 0),
-        ('closed', ('read', '--bogus'), False, 2),
-        ('unwritable', ('update', '--full'), False, 0),
-        ('unwritable', ('lint',), False, 1),
-        ('unwritable', ('read', 'nosuch'), False, 2),
-        ('unwritable', ('read', '--bogus'), False, 2),
-        ('unwritable', (), False, 2),
+        # a pipe whose reader has gone
+        ('closed-pipe', ('update', '--full'), {}, 0, True),
+        ('closed-pipe', ('update', '--full'), {WIKI_FREEZE_TIME: _INSTANT}, 0, True),
+        ('closed-pipe', ('update', '--full'), {'PYTHONIOENCODING': 'ascii'}, 0, True),
+        ('closed-pipe', ('update', '--check'), {}, 0, False),
+        ('closed-pipe', ('lint',), {}, 0, False),
+        ('closed-pipe', ('read', 'nosuch'), {WIKI_FREEZE_TIME: _INSTANT}, 0, False),
+        ('closed-pipe', ('read', 'nosuch'), {}, 1, False),
+        ('closed-pipe', ('read', '--bogus'), {}, 1, False),
+        ('closed-pipe', (), {}, 1, False),
+        # a descriptor closed at startup
+        ('closed', ('update', '--full'), {}, 0, True),
+        ('closed', ('config',), {}, 0, False),
+        ('closed', ('read', '--bogus'), {}, 2, False),
+        # a descriptor open only for reading
+        ('unwritable', ('update', '--full'), {}, 0, True),
+        ('unwritable', ('lint',), {}, 1, False),
+        ('unwritable', ('read', 'nosuch'), {}, 2, False),
+        ('unwritable', ('read', '--bogus'), {}, 2, False),
+        ('unwritable', (), {}, 2, False),
     ],
     ids=[
         'closed-pipe-update-full',
         'closed-pipe-update-full-frozen',
+        'closed-pipe-update-full-ascii',
         'closed-pipe-update-check',
         'closed-pipe-lint',
         'closed-pipe-error-frozen',
@@ -216,6 +227,7 @@ def test_error_with_stdout_closed_fails_on_one_line(tmp_path: pathlib.Path) -> N
         'closed-pipe-usage-error',
         'closed-pipe-no-command',
         'closed-update-full',
+        'closed-config',
         'closed-usage-error',
         'unwritable-update-full',
         'unwritable-lint',
@@ -228,8 +240,9 @@ def test_closed_stderr_never_stops_a_command(
     tmp_path: pathlib.Path,
     stderr: str,
     args: tuple[str, ...],
-    frozen: bool,
+    overlay: dict[str, str],
     code: int,
+    writes: bool,
 ) -> None:
     """A stderr that takes no write leaves the command's work and stdout whole.
 
@@ -239,37 +252,23 @@ def test_closed_stderr_never_stops_a_command(
     after a closed stdout; the line that reports how a run ended, a
     usage error included, exits 1 when it is the write that finds the
     pipe closed. A closed or unwritable descriptor changes no exit code.
+    HOME is the test's tmp dir, so no real global settings reach the run.
     """
     root = tmp_path / 'wiki'
     argv = [WIKI, *args, '--path', str(root)] if args else [WIKI]
-    instant = '2026-01-02T03:04:05Z'
-    env = _env(overlay={'HOME': str(tmp_path), WIKI_FREEZE_TIME: None})
-    if frozen:
-        env[WIKI_FREEZE_TIME] = instant
-
-    def plant() -> None:
-        """Lay out a wiki whose index lacks a page that holds a stale link."""
-        shutil.rmtree(root, ignore_errors=True)
-        # one instant for every stamp, so both trees are the same bytes
-        planted = _wiki(
-            tmp_path,
-            'init',
-            '--path',
-            str(root),
-            env={WIKI_FREEZE_TIME: instant},
-        )
-        assert planted.returncode == 0
-        frontmatter = (
-            'name: page\ntitle: Page\ndesc: A page.\ntags: []\nsources: []\n'
-            f'created: {instant}\nupdated: {instant}\n'
-        )
-        page = f'---\n{frontmatter}---\n\n# Page\n\nSee [[nosuch]].\n'
-        (root / 'page.md').write_text(page, encoding='utf-8')
-
+    env = _env(
+        overlay={
+            'HOME': str(tmp_path),
+            OFFLINE_MODE: 'true',
+            WIKI_FREEZE_TIME: None,
+            **overlay,
+        },
+    )
     # the same run with stderr open: its stdout is the one the run keeps
-    plant()
+    _plant_stale_link(tmp_path, root)
     opened = subprocess.run(argv, capture_output=True, text=True, env=env)
-    plant()
+    _plant_stale_link(tmp_path, root)
+    # open the stderr the case names
     if stderr == 'closed':
         argv = ['bash', '-c', 'exec "$@" 2>&-', 'bash', *argv]
         target = None
@@ -290,13 +289,107 @@ def test_closed_stderr_never_stops_a_command(
     finally:
         if target is not None:
             os.close(target)
-    assert result.returncode == code
+    assert result.returncode == code, result.stdout
     assert result.stdout == opened.stdout
-    if args[:1] == ('update',) and '--check' not in args:
+    if writes:
         assert '[[page|page]]' in (root / '_index.md').read_text(encoding='utf-8')
 
 
+@pytest.mark.parametrize(
+    argnames=('stdout', 'stderr', 'args', 'code'),
+    argvalues=[
+        # stdout lost too, after the run says a line into stderr's closed pipe
+        ('same-pipe', 'closed-pipe', ('lint',), 0),
+        ('read-only', 'closed-pipe', ('lint',), 0),
+        ('full-pipe', 'closed-pipe', ('lint',), 0),
+        # stdout closed at startup, the line that ends the run meeting the pipe
+        ('closed', 'closed-pipe', ('read', 'nosuch'), 1),
+        ('closed', 'closed-pipe', (), 1),
+        # help into a closed stdout pipe, stderr closed at startup
+        ('closed-pipe', 'closed', ('read', '--help'), 1),
+    ],
+    ids=[
+        'same-pipe-lint',
+        'read-only-lint',
+        'full-pipe-lint',
+        'closed-error',
+        'closed-no-command',
+        'closed-pipe-command-help',
+    ],
+)
+def test_closed_stderr_with_stdout_lost_too_exits_quietly(
+    tmp_path: pathlib.Path,
+    stdout: str,
+    stderr: str,
+    args: tuple[str, ...],
+    code: int,
+) -> None:
+    """A run that loses stdout as well as stderr ends on its exit code alone.
+
+    Neither stream fails again at the interpreter's flush at exit, which
+    would exit 120: a command that said a line into stderr's closed pipe
+    exits 0 whatever stdout refused, as ``wiki lint 2>&1 | head`` does,
+    and a line that ends the run, help included, exits 1 when it meets a
+    closed pipe. HOME is the test's tmp dir, so no real global settings
+    reach the run.
+    """
+    root = tmp_path / 'wiki'
+    argv = [WIKI, *args, '--path', str(root)] if args else [WIKI]
+    env = _env(overlay={'HOME': str(tmp_path), WIKI_FREEZE_TIME: None})
+    _plant_stale_link(tmp_path, root)
+    # open the two streams the case names: a closed one at startup by the
+    # shell, a pipe with its read end closed, or one that refuses a write
+    redirects = ''
+    held = None
+    reader, pipe = os.pipe()
+    os.close(reader)
+    if stdout == 'closed':
+        redirects, target = ' >&-', None
+    elif stdout in ('same-pipe', 'closed-pipe'):
+        target = pipe
+    else:
+        held, target = _stdout_that_refuses(tmp_path, stdout)
+    if stderr == 'closed':
+        redirects += ' 2>&-'
+    if redirects:
+        argv = ['bash', '-c', f'exec "$@"{redirects}', 'bash', *argv]
+    try:
+        result = subprocess.run(argv, stdout=target, stderr=pipe, env=env)
+    finally:
+        os.close(pipe)
+        if target not in (None, pipe):
+            os.close(target)
+        if held is not None:
+            os.close(held)
+    assert result.returncode == code
+
+
 # ------ helpers
+
+
+def _plant_stale_link(tmp_path: pathlib.Path, root: pathlib.Path) -> None:
+    """Lay out a wiki at ``root`` whose index lacks a page that holds a stale link.
+
+    Every stamp is ``_INSTANT``, so two plantings are the same bytes, and
+    the wiki names no plugin to download, so an offline ``wiki config``
+    warns of none.
+    """
+    shutil.rmtree(root, ignore_errors=True)
+    planted = _wiki(
+        tmp_path,
+        'init',
+        '--path',
+        str(root),
+        env={WIKI_FREEZE_TIME: _INSTANT},
+    )
+    assert planted.returncode == 0
+    shutil.rmtree(root / '.wiki' / 'obsidian' / 'plugins')
+    frontmatter = (
+        'name: page\ntitle: Page\ndesc: A page.\ntags: []\nsources: []\n'
+        f'created: {_INSTANT}\nupdated: {_INSTANT}\n'
+    )
+    page = f'---\n{frontmatter}---\n\n# Page\n\nSee [[nosuch]].\n'
+    (root / 'page.md').write_text(page, encoding='utf-8')
 
 
 def _stdout_that_refuses(

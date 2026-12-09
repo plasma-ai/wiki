@@ -1065,7 +1065,7 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
         )
     finally:
         os.close(writer)
-    assert result.returncode == code
+    assert result.returncode == code, result.stdout
     assert result.stdout == ''
 
 

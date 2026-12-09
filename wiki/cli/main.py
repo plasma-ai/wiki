@@ -44,9 +44,16 @@ def cli(**kwargs: Any) -> None:
     cmd.map(app)
     cmd.merge(app)
     # run app
+    stdout = sys.stdout
     guard_stderr()
     try:
         app()
+    except SystemExit:
+        # typer's own closed-pipe path wraps stdout to quiet the exit flush,
+        # and the wrapper of a stdout closed at startup (None) fails that flush
+        if stdout is None:
+            sys.stdout = None
+        raise
     except BrokenPipeError:
         # a usage error that meets stderr's closed pipe ends the run with 1,
         # as typer ends one whose other lines meet it

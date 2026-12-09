@@ -371,13 +371,15 @@ may include breaking changes, each listed under a Breaking heading.
   exited 120.
 - A stderr that takes no write no longer stops a command, which does its work
   and writes its stdout as with stderr open. Where a reader closed stderr's
-  pipe, the command runs to its end and exits 0, as with a closed stdout. A
-  usage error, a run with no command, and an `Error:` line that meets the closed
-  pipe first exit 1. A stderr closed at startup (`2>&-`) or open only for
-  reading drops every line and changes no exit code. Before, a closed pipe
-  stopped a command at its first line on stderr, so `wiki update --full` wrote
-  nothing, and the run exited 120; a stderr open only for reading did the same;
-  and with stderr closed at startup, a usage error was printed on stdout.
+  pipe, the command runs to its end and exits 0, as with a closed stdout, and so
+  does one that loses stdout too, as `wiki lint 2>&1 | head -n 1` can. A usage
+  error, a run with no command, and an `Error:` line that meets the closed pipe
+  first exit 1. A stderr closed at startup (`2>&-`) or open only for reading
+  drops every line and changes no exit code. Before, a closed pipe stopped a
+  command at its first line on stderr, so `wiki update --full` wrote nothing,
+  and the run exited 120; a stderr open only for reading did the same; and with
+  stderr closed at startup, a usage error was printed on stdout, and `wiki init`
+  and `wiki config` exited 2 after a setup with nothing to warn of.
 - `wiki new` refuses a folder name on its path that is blank or that opens or
   ends with white space, such as
   `Invalid folder name 'notes ': opens or ends with white space`, and writes

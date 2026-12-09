@@ -786,8 +786,8 @@ class ResolverNoticeEvent(Event):
 class _Stderr:
     """The run's stderr, which drops a write its descriptor cannot take.
 
-    Every other attribute is the wrapped stream's (see
-    :func:`guard_stderr`).
+    Every other attribute is the wrapped stream's, save its ``buffer``,
+    which would let a writer past the guard (see :func:`guard_stderr`).
     """
 
     def __init__(self: _Stderr, stream: TextIO) -> None:
@@ -813,6 +813,10 @@ class _Stderr:
 
     def __getattr__(self: _Stderr, name: str) -> Any:
         """Return the wrapped stream's attribute ``name``."""
+        # click writes to the buffer of a stream it holds misconfigured (an
+        # ASCII encoding); with none, it writes to the stream
+        if name == 'buffer':
+            raise AttributeError(name)
         return getattr(self._stream, name)
 
     def _guard(self: _Stderr, call: Callable[..., Any], *args: Any) -> None:
@@ -860,6 +864,16 @@ def _past_closed_stderr(*, private: bool) -> Iterator[None]:
     finally:
         stderr.carry_on = False
     if (not private) and stderr.closed_pipe:
+        # the body's own failed write to stdout is dropped above, and the text
+        # stdout still holds fails again at the interpreter's exit flush,
+        # which exits 120: point it at devnull, as the wrapper does
+        if sys.stdout is not None:
+            try:
+                sys.stdout.flush()
+            except OSError:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
         raise SystemExit(0)
 
 
