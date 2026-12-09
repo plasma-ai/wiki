@@ -167,7 +167,12 @@ is compared with the oracle on all corpora instead.\
 """
 
 [D8]
-scope = "Outcomes while another process edits the tree during a run."
+scope = """
+Outcomes while another process edits the tree during a run. Among them, \
+`lint` lists the tree once, where v1 lists it again after its walk, so a \
+page or folder added, renamed or put in a page's place in between is \
+reported by v1 alone.\
+"""
 reason = "They depend on timing in v1 too. The safety rules are tested instead."
 status = "approved"
 question = [7]

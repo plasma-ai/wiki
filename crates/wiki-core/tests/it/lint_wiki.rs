@@ -1055,12 +1055,87 @@ impl Sandbox {
     }
 }
 
+/// What a lint raced at the walk ends with: the first line of each issue
+/// it reports, in order, or its failure, where `<top>` stands for the top
+/// folder of the sandbox.
+#[derive(Debug, Clone, Copy)]
+enum Raced {
+    /// The issues, each by its first line.
+    Issues(&'static [&'static str]),
+    /// The failure.
+    Failure(&'static str),
+}
+
+/// Checks what a lint reports of a change of a kind v1's routed tests do not
+/// make, made once its walk has listed the tree, on one thread and on four:
+/// v1's measured answer for each change but three. A page that becomes a
+/// folder, a folder renamed and a page and a folder added are reported by
+/// v1 alone, which lists the tree again after its walk; for those the
+/// engine's own answer is pinned (D8).
+#[test_case(Change::PageToFolder, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Broken link [[notes/alpha|alpha]]"]) ; "a page that becomes a folder (the engine)")]
+#[test_case(Change::PageToInnerLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link inside")]
+#[test_case(Change::PageToOuterLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link outside")]
+#[test_case(Change::PageToDanglingLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a dangling link")]
+#[test_case(Change::PageUnreadable, Raced::Failure("[Errno 13] Permission denied: '<top>/wiki/notes/alpha.md'") ; "a page that becomes unreadable")]
+#[test_case(Change::PageEmptied, Raced::Issues(&["notes/alpha.md: Requires update", "notes/alpha.md: Bare page (no frontmatter); update will adopt it"]) ; "a page cut to no bytes")]
+#[test_case(Change::PageConflicted, Raced::Issues(&["notes/alpha.md: Merge conflict markers"]) ; "a page given conflict markers")]
+#[test_case(Change::PageNotUtf8, Raced::Failure("notes/alpha.md: not valid UTF-8 at byte 21; re-save the file as UTF-8") ; "a page given bytes that are no UTF-8")]
+#[test_case(Change::PageCrlf, Raced::Issues(&[]) ; "a page given CR LF line ends")]
+#[test_case(Change::PageToFifo, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Broken link [[notes/alpha|alpha]]"]) ; "a page that becomes a FIFO")]
+#[test_case(Change::FolderToInnerLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link inside")]
+#[test_case(Change::FolderToOuterLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link outside")]
+#[test_case(Change::FolderRenamed, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder renamed (the engine)")]
+#[test_case(Change::IndexToLink, Raced::Issues(&["_index.md: Requires update", "notes/_index.md: Requires update", "notes/_index.md: Broken link [[other/gamma|gamma]]"]) ; "an index that becomes a link")]
+#[test_case(Change::IndexToFolder, Raced::Failure("[Errno 21] Is a directory: '<top>/wiki/notes/_index.md'") ; "an index that becomes a folder")]
+#[test_case(Change::IndexUndelimited, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Index missing *** delimiter"]) ; "an index with no delimiter")]
+#[test_case(Change::Added, Raced::Issues(&[]) ; "a page and a folder added (the engine)")]
+#[test_case(Change::SettingsDeleted, Raced::Issues(&[]) ; "the settings deleted")]
+#[test_case(Change::SettingsBroken, Raced::Issues(&[]) ; "the settings broken")]
+#[test_case(Change::GitRemoved, Raced::Issues(&[]) ; "the repository removed")]
+fn lint_at_the_walk_reports_v1s_issues(change: Change, raced: Raced) -> TestResult {
+    for threads in [1, 4] {
+        let sandbox = committed()?;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()?;
+        let found = pool.install(|| {
+            sandbox.lint_in_turn(|at| {
+                if at == Seam::Walked {
+                    sandbox.change(change)?;
+                }
+                Ok(())
+            })
+        });
+        match raced {
+            Raced::Issues(expected) => {
+                let issues = found?;
+                let heads: Vec<&str> = issues
+                    .iter()
+                    .map(|issue| issue.text().split('\n').next().unwrap_or_default())
+                    .collect();
+                assert_eq!(heads, expected, "{change:?} on {threads}");
+            }
+            Raced::Failure(expected) => {
+                let Err(error) = found else {
+                    anyhow::bail!("{change:?} on {threads} should fail");
+                };
+                let top = sandbox.top.display().to_string();
+                assert_eq!(
+                    format!("{error:#}"),
+                    expected.replace("<top>", &top),
+                    "{change:?} on {threads}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks that a change of a kind v1's routed tests do not make, at each
-/// seam of a run on one and on four threads, ends the run without a panic
-/// or a hang, with issues or with a failure that names a path (D8). Which
-/// issues a raced run reports is not pinned: v1's were not measured for
-/// these changes. A FIFO in a page's place is never read, since the read
-/// checks the file's type first.
+/// seam of a run past its walk, on one and on four threads, ends the run
+/// without a panic or a hang, with issues or with a failure that names a
+/// path (D8). A FIFO in a page's place is never read, since the read checks
+/// the file's type first.
 #[test_case(Change::PageToFolder ; "a page that becomes a folder")]
 #[test_case(Change::PageToInnerLink ; "a page that becomes a link inside")]
 #[test_case(Change::PageToOuterLink ; "a page that becomes a link outside")]
@@ -1082,20 +1157,9 @@ impl Sandbox {
 #[test_case(Change::SettingsBroken ; "the settings broken")]
 #[test_case(Change::GitRemoved ; "the repository removed")]
 fn lint_survives_a_change_at_each_seam(change: Change) -> TestResult {
-    for seam in [Seam::Walked, Seam::PagesStaged, Seam::BlocksStaged] {
+    for seam in [Seam::PagesStaged, Seam::BlocksStaged] {
         for threads in [1, 4] {
-            let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("other", &["gamma"])])?;
-            sandbox.git(&["init", "-q"])?;
-            sandbox.git(&["add", "-A"])?;
-            sandbox.git(&[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "tree",
-            ])?;
+            let sandbox = committed()?;
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()?;
@@ -1117,6 +1181,24 @@ fn lint_survives_a_change_at_each_seam(change: Change) -> TestResult {
         }
     }
     Ok(())
+}
+
+/// Makes a sandbox whose wiki holds two pages in `notes` and one in
+/// `other`, committed to a repository at its top.
+fn committed() -> TestResult<Sandbox> {
+    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("other", &["gamma"])])?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["add", "-A"])?;
+    sandbox.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "tree",
+    ])?;
+    Ok(sandbox)
 }
 
 /// Writes `text` to `path`, a file outside the wiki.
