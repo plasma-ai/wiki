@@ -210,9 +210,9 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     })
 }
 
-/// Returns the pid of each child [`run`] has started and not reaped yet, for
-/// a handler of a second signal to kill before the process ends, as
-/// Python's `subprocess` kills its child on the way out. It loads atomics
+/// Returns the pid of each child the engine has started and not reaped
+/// yet, for a handler of a second signal to kill before the process ends,
+/// as Python's `subprocess` kills its child on the way out. It loads atomics
 /// alone and allocates nothing, so a signal handler may call it.
 pub fn live() -> impl Iterator<Item = i32> {
     LIVE.iter()
