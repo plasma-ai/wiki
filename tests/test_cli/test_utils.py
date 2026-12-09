@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import errno
 import fcntl
 import json
 import os
@@ -1018,6 +1019,10 @@ def body() -> None:
         wrapper = io.TextIOWrapper(sys.stdout.buffer)
         del wrapper
         raise ValueError('failed')
+    if ending == 'closes-descriptor':
+        sys.stdout.flush()
+        os.close(sys.stdout.fileno())
+        typer.echo('A line.')
 
 
 guard_stderr()
@@ -1032,6 +1037,7 @@ app([name])
         ('public', 'says', 'exit-1', 0),
         ('public', 'says', 'error', 0),
         ('public', 'says', 'interrupt', 1),
+        ('public', 'says', 'closes-descriptor', 0),
         ('public', 'silent', 'error', 1),
         ('public', 'silent', 'interrupt', 1),
         ('_private', 'says', 'exit-1', 1),
@@ -1042,6 +1048,7 @@ app([name])
         'public-exits-1',
         'public-fails',
         'public-interrupted',
+        'public-closes-descriptor',
         'public-fails-silently-before',
         'public-interrupted-silently-before',
         'private-exits-1',
@@ -1065,8 +1072,10 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
     reader, writer = os.pipe()
     os.close(reader)
     try:
+        # stdin open, so a descriptor the body closes is the lowest free one
         result = subprocess.run(
             [sys.executable, '-c', _ENDING, name, says, ending],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=writer,
             text=True,
@@ -1080,25 +1089,40 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
 
 
 @pytest.mark.parametrize(
-    argnames='ending',
-    argvalues=['closes-stream', 'closes-buffer'],
+    argnames=('ending', 'line'),
+    argvalues=[
+        ('closes-stream', 'Error: failed\n'),
+        ('closes-buffer', 'Error: failed\n'),
+        (
+            'closes-descriptor',
+            f'Error: [Errno {errno.EBADF}] {os.strerror(errno.EBADF)}\n',
+        ),
+    ],
+    ids=['closes-stream', 'closes-buffer', 'closes-descriptor'],
 )
-def test_command_that_loses_its_stdout_fails_on_one_line(ending: str) -> None:
+def test_command_that_loses_its_stdout_fails_on_one_line(
+    ending: str,
+    line: str,
+) -> None:
     """A command that closes its own stdout and then fails prints one ``Error:`` line.
 
     The stream it closed, directly or through a second wrapper around its
     buffer, holds nothing to flush, so the run ends as any command error
-    does: one line and exit 2.
+    does: one line and exit 2. A descriptor it closed refuses its next
+    write, and the null device that takes the descriptor's number stays
+    open for the interpreter's flush at exit.
     """
+    # stdin open, so a descriptor the body closes is the lowest free one
     result = subprocess.run(
         [sys.executable, '-c', _ENDING, 'public', 'silent', ending],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         env=_env(),
         timeout=60,
     )
     assert result.returncode == 2, result.stderr
-    assert result.stderr == 'Error: failed\n'
+    assert result.stderr == line
 
 
 # ------ pattern_hints

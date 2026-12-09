@@ -880,8 +880,12 @@ def _point_at_null_device(stream: TextIO) -> None:
     write nor the interpreter's flush at exit fails on the same bytes.
     """
     devnull = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(devnull, stream.fileno())
-    os.close(devnull)
+    fd = stream.fileno()
+    os.dup2(devnull, fd)
+    # os.open hands back the stream's own descriptor when that one was
+    # closed under the stream: it then holds the null device and stays open
+    if devnull != fd:
+        os.close(devnull)
 
 
 def _append_attributes(
