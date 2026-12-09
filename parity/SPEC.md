@@ -642,7 +642,11 @@ tree a side runs on is a clone of that snapshot, placed at one path:
 ## Comparison
 
 The harness scans the whole slot (the clone outside its top-level `.git`, the
-home and the neutral folder) before the first command and after each one.
+home and the neutral folder) before the first command. After each command it
+scans the folders a command can write in: the wiki root, each folder of the
+clone that `links.external` names in the settings the command found, the home
+and the neutral folder. After the last command it scans the whole slot again
+(Scans).
 
 - **Streams and exit code.** stdout, stderr (after the notice rule of Sides and
   the rule of printed names of Caches) and the exit code are compared as they
@@ -676,8 +680,12 @@ home and the neutral folder) before the first command and after each one.
   every file whose size, mode and mtime are the snapshot's. A later scan hashes
   a file again when its inode, size, mode, mtime or ctime changed; no write
   leaves the ctime as it was, so a write that puts the old mtime back is still
-  seen. After the last command every file is hashed again, and the tree must
-  hold exactly what the commands left.
+  seen. After the last command the whole slot is scanned by the same rule, and
+  the tree must hold exactly what the commands left. A path changed or touched
+  outside the folders scanned after each command is a `tree` difference at
+  `(end)` of each run that changed it, even where both sides changed it alike,
+  since no wiki command writes there; a folder a symlink leads to is scanned at
+  the end alone.
 
 Each difference names the stage, the run that differs from the first run, the
 case, an aspect and a detail:
@@ -699,7 +707,8 @@ case, an aspect and a detail:
 The last four rows are checked on each run by itself, and the run they name is
 the one that breaks the rule. Paths are relative to the slot, so a page reads
 `tree/<root>/<page>`. The case is `(baseline)` for a difference before the first
-command and `(end)` for a tree that does not hold what its commands left.
+command and `(end)` for a tree that does not hold what its commands left, or a
+path changed outside the folders scanned after each command.
 
 ## Caches
 

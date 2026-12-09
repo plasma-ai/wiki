@@ -3,7 +3,8 @@
 The matrix runs themselves are covered through the self-check and the
 command line; this module carries the planning refusals, the rules that
 hold for one side by itself, and what the runner gives each stage: a
-cold start, a run per pair of sides, a scan of the whole slot, settings
+cold start, a run per pair of sides, a scan after each command of the
+folders it can write in and a check of the whole slot at the end, settings
 that stay inside its tree, and a snapshot without what git ignores.
 """
 
@@ -17,7 +18,7 @@ import sys
 
 import pytest
 
-from parity import cache, matrix, runner, side
+from parity import cache, compare, matrix, runner, side
 
 from .conftest import NOW, _needs_git
 
@@ -31,6 +32,7 @@ __all__ = [
     'test_engine_with_cache_files_of_its_own_is_compared_in_them',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_write_outside_the_tree_is_reported',
+    'test_write_is_reported_where_the_scans_see_it',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
     'test_run_records_what_its_snapshot_left_out',
 ]
@@ -64,6 +66,24 @@ _STRAYING = (
     '-c',
     f'import os, pathlib; pathlib.Path(os.environ["HOME"], {_STRAY!r}).write_text("x")',
 )
+# a side that changes, on every command, the file at the path below its slot
+# its first argument names: it writes the file anew, writes other bytes over
+# it and puts its times back, or puts the same bytes under a new inode
+_CHANGING = """
+import os, pathlib, sys
+how, relpath = sys.argv[1:3]
+path = pathlib.Path(os.environ['HOME']).parent / relpath
+if how == 'new':
+    path.write_bytes(b'stray\\n')
+elif how == 'quiet':
+    status = os.stat(path)
+    path.write_bytes(b'x' * status.st_size)
+    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+else:
+    spare = path.with_name('spare')
+    spare.write_bytes(path.read_bytes())
+    os.replace(spare, path)
+"""
 
 
 def test_work_folder_below_a_wiki_is_refused(tmp_path: pathlib.Path) -> None:
@@ -324,6 +344,58 @@ def test_write_outside_the_tree_is_reported(
     }
     path = f'home/{_STRAY}'
     assert {('straying', 'tree', path), ('straying', 'touched', path)} <= found
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('how', 'relpath', 'scanned'),
+    argvalues=[
+        ('new', 'tree/other/stray', True),
+        ('new', 'tree/stray', False),
+        ('quiet', 'tree/notes.txt', False),
+        ('same', 'tree/notes.txt', False),
+    ],
+    ids=['link folder', 'new file', 'quiet write', 'new inode'],
+)
+def test_write_is_reported_where_the_scans_see_it(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    how: str,
+    relpath: str,
+    scanned: bool,
+) -> None:
+    """A write after each case is reported on its case, or else at the end.
+
+    After each command only the wiki, the folders its settings let pages
+    link into, the home and the neutral folder are scanned. A write
+    anywhere else in the slot is still reported, against the stage: the
+    check at its end catches a new file, other bytes behind the old
+    times, and the same bytes under a new inode.
+    """
+    checkout = tmp_path / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    (checkout / 'other').mkdir()
+    (checkout / 'notes.txt').write_text('Notes.\n', encoding='utf-8')
+    settings = checkout / corpus.root / runner.WIKI_SETTINGS
+    settings.write_text('{"links": {"external": ["../other"]}}\n', encoding='utf-8')
+    idle = side.Side(name='idle', argv=_IDLE, notice=False)
+    argv = (sys.executable, '-c', _CHANGING, how, relpath)
+    changing = side.Side(name='changing', argv=argv, notice=False)
+    linked = dataclasses.replace(corpus, checkout=checkout)
+    plan = runner.prepare(linked, work=tmp_path / 'work')
+    result = runner.run(plan, [idle, changing], now=NOW, only=['full'])
+    found = {
+        (difference.case, difference.aspect)
+        for difference in result.differences
+        if (difference.run, difference.detail) == ('changing', relpath)
+    }
+    (full,) = (stage for stage in plan.stages if stage.name == 'full')
+    first = full.cases[0].name
+    if scanned:
+        assert {(first, 'tree'), (first, 'touched')} <= found
+        assert (compare.END, 'tree') not in found
+    else:
+        assert found == {(compare.END, 'tree')}
 
 
 @_needs_git

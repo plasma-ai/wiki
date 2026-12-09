@@ -59,8 +59,8 @@ class Run:
         baseline: Manifest content before the first command, by path.
         view: The caches before the first command.
         records: One record per case of the stage.
-        final: Manifest content after the last command, from a scan that
-            hashed every file again.
+        final: Manifest content after the last command, from a scan of the
+            whole slot.
         names: The names of the cache files the run's side keeps, under
             which its tree holds the caches.
 

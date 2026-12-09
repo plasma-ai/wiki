@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import pathlib
+import posixpath
 import shutil
 import subprocess
 import time
@@ -281,6 +282,7 @@ def run(
         if stage.base is not None:
             producers = list(sides)
         runs = []
+        strays = []
         for runner in sides:
             for producer in producers:
                 # resolve the tree the run starts from
@@ -294,7 +296,7 @@ def run(
                 # run the stage and log how it ended
                 routed = None if runner is sides[0] else commands
                 started = time.monotonic()
-                done, last = _run_stage(
+                done, last, stray = _run_stage(
                     stage=stage,
                     runner=runner,
                     name=name,
@@ -315,6 +317,7 @@ def run(
                 logger.info(message)
                 # keep the slot for a later stage or the caller, or remove it
                 runs.append(done)
+                strays.append(stray)
                 if stage.name in continued:
                     ended[(stage.name, name)] = last
                 if keep or (stage.name in continued):
@@ -325,6 +328,19 @@ def run(
         # compare the runs of the stage
         folder = manifest_path(plan.corpus, CACHE)
         found = compare.stage(stage, runs, folder=folder)
+        # a write outside the folders scanned after each case shows at the end
+        # of the stage, on the run that made it
+        for ran, stray in zip(runs, strays):
+            for relpath in stray:
+                difference = Difference(
+                    stage=stage.name,
+                    run=ran.name,
+                    case=compare.END,
+                    aspect='tree',
+                    detail=relpath,
+                )
+                if difference not in found:
+                    found.append(difference)
         found, explained = classify.apply(stage, runs, found, judge=judge)
         differences.extend(found)
         excused.extend(explained)
@@ -441,7 +457,7 @@ def _run_stage(
     reference: Side,
     commands: Optional[Sequence[str]] = None,
     declared: Sequence[Names] = (),
-) -> tuple[Run, dict[str, Entry]]:
+) -> tuple[Run, dict[str, Entry], tuple[str, ...]]:
     """Run every case of ``stage`` on a fresh clone of ``origin``.
 
     With ``commands`` the runner takes the cases an entry of them takes,
@@ -450,8 +466,14 @@ def _run_stage(
     every side: it starts with the caches its tree came with, and a case
     of ``reference`` is lent them.
 
+    The whole slot is scanned before the first case. After each case only
+    the folders a command can write in are scanned (:func:`_parts`), and
+    after the last the whole slot is checked once more by each file's
+    stat, which no write leaves as it was.
+
     Returns:
-        The run, and the manifest the clone ended with.
+        The run, the manifest the clone ended with, and the paths that
+        changed outside the folders scanned after each case.
 
     Raises:
         ValueError: If the settings file the stage writes leads out of the
@@ -483,8 +505,8 @@ def _run_stage(
         shutil.rmtree(plan.root / CACHE)
     cache.seed(plan.root, runner.caches, declared)
     others = cache.foreign(runner.caches, declared)
-    # scan everything a command could write, the clone's own repository aside;
-    # a tree the stage changed holds files no manifest answers for
+    # scan the whole slot, the clone's own repository aside; a tree the stage
+    # changed holds files no manifest answers for
     skip = frozenset({f'{_TREE}/.git'})
     known = entries if stage.change is None else None
     before = manifest.scan(slot, skip=skip, origin=known)
@@ -504,6 +526,7 @@ def _run_stage(
         settings = None
         if (plan.root / WIKI_SETTINGS).is_file():
             settings = (plan.root / WIKI_SETTINGS).read_bytes()
+        parts = _parts(plan.corpus, settings)
         args = command(case, plan.root)
         # the reference side runs a case the runner does not hold
         taker = runner
@@ -518,9 +541,10 @@ def _run_stage(
                 notice=case.notice,
                 roots=[plan.root],
             )
-        after = manifest.scan(slot, skip=skip, previous=before)
-        touched = manifest.touched(before, after)
-        changes = manifest.changes(before, after)
+        # scan where a command can write
+        old, new, after = _rescan(slot, before, parts, skip=skip)
+        touched = manifest.touched(old, new)
+        changes = manifest.changes(old, new)
         # a write that kept a file's times still changed its content
         if touched or changes:
             view = cache.view(
@@ -540,20 +564,93 @@ def _run_stage(
         )
         records.append(record)
         before = after
-    # hash every file again: the scans above trust a clone and a file's stat
-    final = {
-        relpath: entry.content
-        for relpath, entry in manifest.scan(slot, skip=skip).items()
-    }
+    # check the whole slot once more: a write anywhere moves a file's stat
+    last = manifest.scan(slot, skip=skip, previous=before)
+    stray = sorted({*manifest.touched(before, last), *manifest.changes(before, last)})
     done = Run(
         name=name,
         baseline=baseline,
         view=first,
         records=tuple(records),
-        final=final,
+        final={relpath: entry.content for relpath, entry in last.items()},
         names=runner.caches,
     )
-    return done, before
+    return done, last, tuple(stray)
+
+
+def _parts(corpus: Corpus, settings: Optional[bytes]) -> tuple[str, ...]:
+    """Return the folders of the slot a command on the wiki of ``corpus`` can write in.
+
+    They are the wiki root, the folders its ``links.external`` names inside
+    the clone, the home and the neutral folder, as slot paths, none of them
+    inside another. ``settings`` is the settings file as the command finds
+    it; one that names no folder, or that a wiki refuses, adds none.
+    """
+    root = posixpath.normpath(posixpath.join(_TREE, corpus.root))
+    found = [root, _HOME, _CWD]
+    try:
+        external = json.loads(settings or b'')['links']['external']
+    except (ValueError, KeyError, TypeError):
+        external = []
+    for entry in external if isinstance(external, list) else []:
+        if isinstance(entry, str):
+            folder = posixpath.normpath(posixpath.join(root, entry))
+            if folder.startswith(f'{_TREE}/'):
+                found.append(folder)
+    # a folder inside another is scanned with it
+    kept = {
+        folder
+        for folder in found
+        if not any(folder.startswith(f'{other}/') for other in found)
+    }
+    return tuple(sorted(kept))
+
+
+def _rescan(
+    slot: pathlib.Path,
+    held: Mapping[str, Entry],
+    parts: Sequence[str],
+    *,
+    skip: frozenset[str],
+) -> tuple[dict[str, Entry], dict[str, Entry], dict[str, Entry]]:
+    """Scan the folders ``parts`` of the slot again, leaving ``skip`` out.
+
+    A part a symlink leads to is left to the check at the end of the stage:
+    a scan lists a link and follows none.
+
+    Returns:
+        What ``held`` lists below the folders, what they hold now, and
+        ``held`` with the one in place of the other.
+
+    """
+    real = pathlib.Path(os.path.realpath(slot))
+    parts = [
+        part
+        for part in parts
+        if pathlib.Path(os.path.realpath(slot / part)) == real / part
+    ]
+    below = tuple(f'{part}/' for part in parts)
+    old = {}
+    rest = {}
+    for relpath, entry in held.items():
+        if relpath.startswith(below):
+            old[relpath] = entry
+        else:
+            rest[relpath] = entry
+    new = {}
+    for part in parts:
+        prefix = f'{part}/'
+        known = {
+            relpath[len(prefix) :]: entry
+            for relpath, entry in old.items()
+            if relpath.startswith(prefix)
+        }
+        left = frozenset(
+            relpath[len(prefix) :] for relpath in skip if relpath.startswith(prefix)
+        )
+        scanned = manifest.scan(slot / part, skip=left, previous=known)
+        new.update({f'{prefix}{relpath}': entry for relpath, entry in scanned.items()})
+    return old, new, {**rest, **new}
 
 
 def _below(
