@@ -160,7 +160,8 @@ pub enum WalkError {
         /// The error of the listing.
         error: io::Error,
     },
-    /// git is found but cannot be run, or a pipe to it fails.
+    /// git cannot be run for a reason other than a missing file (see
+    /// [`Git::run`]), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
     /// The settings' exclude block fails its check, which the walk meets

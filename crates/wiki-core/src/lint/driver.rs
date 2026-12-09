@@ -95,7 +95,8 @@ pub enum LintError {
     /// fails.
     #[error(transparent)]
     Sweep(SweepError),
-    /// git is found but cannot be run to read the merge driver's wiring.
+    /// git cannot be run, for a reason other than a missing file (see
+    /// [`Git::run`](crate::git::Git::run)), to read the merge driver's wiring.
     #[error(transparent)]
     Git(RunChildError),
     /// The walk of the scope fails, or the cause of a row's target cannot
@@ -559,8 +560,9 @@ fn walk(
 ///
 /// # Errors
 ///
-/// Returns [`LintError::Git`] where git is found but cannot be run, and the
-/// errors of the fence's probe.
+/// Returns [`LintError::Git`] where git cannot be run for a reason other than a
+/// missing file (see [`Git::run`](crate::git::Git::run)), and the errors of the
+/// fence's probe.
 fn warn_merge_wiring(
     listing: &mut Listing<'_>,
     context: Context<'_>,

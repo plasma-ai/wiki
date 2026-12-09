@@ -43,6 +43,7 @@ use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::link;
+use crate::marker::DELIMITER;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::notice::Notice;
@@ -64,9 +65,6 @@ use crate::update::UpdateError;
 use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::WalkError;
-
-/// The line that ends an index's rows, v1's `index_delimiter`.
-const DELIMITER: &str = "***";
 
 /// The text that stands in for an authored desc or content, which `new`
 /// refuses as none.

@@ -73,7 +73,8 @@ pub enum SweepError {
         the file is recreated with default settings only when git does not hold it."
     )]
     LostSettings,
-    /// git is found but cannot be run, or a pipe to it fails.
+    /// git cannot be run for a reason other than a missing file (see
+    /// [`Git::run`]), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
     /// git numbers the line of a pattern otherwise than in decimal, as
@@ -208,8 +209,9 @@ pub fn ensure_settings(
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started, where
-/// a pipe fails, or where `context` asks the run to stop.
+/// Returns [`RunChildError`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]), where a pipe fails, or where
+/// `context` asks the run to stop.
 pub fn settings_in_git(
     git: &Git,
     root: &Path,
@@ -273,11 +275,11 @@ pub fn settings_in_git(
 ///
 /// # Errors
 ///
-/// Returns [`SweepError::Git`] where git is found but cannot be started or
-/// where a pipe fails, [`SweepError::PatternLine`] where git numbers a
-/// line otherwise than in decimal, after the notices of the hits before
-/// it, and [`SweepError::Interrupted`] where `context` asks the run to
-/// stop.
+/// Returns [`SweepError::Git`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]) or where a pipe fails,
+/// [`SweepError::PatternLine`] where git numbers a line otherwise than in
+/// decimal, after the notices of the hits before it, and
+/// [`SweepError::Interrupted`] where `context` asks the run to stop.
 pub fn untrackable_rows(
     git: &Git,
     root: &Path,
