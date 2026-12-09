@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,10 @@ CONSTRAINTS = pathlib.Path(__file__).with_name('constraints') / 'mdformat.txt'
 ARGS = ('--wrap', '80', '--number')
 #: the findings of a run of a formatted tree, in the order the rules state them
 FINDINGS = ('undone', 'unchecked', 'unformatted', 'overwritten', 'unsettled')
+#: the writes of ``update --full`` to a file the formatter changed that the
+#: result lists apart and that fail nothing; a write of a kind left out of
+#: here is ``undone`` or ``overwritten``
+LISTED = ('restamped', 'retitled')
 
 # the v1 side whose interpreter the formatter's venv takes
 _SIDE = 'oracle'
@@ -55,6 +60,11 @@ _DOT = '.'
 # the fence of a frontmatter block, and how the line a restamp writes opens
 _FENCE = b'---'
 _STAMP = b'updated:'
+# how v1 reads a page's heading: the fences that open and close a code block,
+# and the line of a heading, each on one line of the body
+_CODE_OPEN = re.compile(r'^ {0,3}(`{3,}(?=[^`]*$)|~{3,})')
+_CODE_CLOSE = re.compile(r'^ {0,3}(`+|~+)[ \t]*$')
+_HEADING = re.compile(r'^ {0,3}# (.+)$')
 # the stages of a corpus: `update` on each tree, then each side's commands on
 # each tree the formatter changed
 _UPDATE = 'update'
@@ -390,6 +400,7 @@ def run(
                 formatted=answer,
                 stage=stage.name,
                 wrote=wrote[(stage.base, producer)],
+                source=plan.kept / stage.base / producer / _TREE / corpus.root,
                 plan=plan,
                 formatter=formatter,
             )
@@ -528,6 +539,7 @@ def _judge(
     *,
     stage: str,
     wrote: frozenset[str],
+    source: pathlib.Path,
     plan: Plan,
     formatter: Formatter,
 ) -> tuple[list[Finding], dict[str, Any]]:
@@ -539,6 +551,7 @@ def _judge(
         stage: Name of the stage.
         wrote: The files the first ``update`` wrote on that tree, relative
             to the wiki root.
+        source: The wiki root of the tree the formatter ran over.
         plan: The plan of the run.
         formatter: The formatter, which holds what it wrote.
 
@@ -549,10 +562,10 @@ def _judge(
     tree = plan.kept / stage / run.name / _TREE / plan.corpus.root
     changed = set(formatted.changed)
     first, full, last = run.records
-    # sort each write of `update --full`: a restamp of a file the formatter
-    # changed, or a finding
+    # sort each write of `update --full`: a listed write to a file the
+    # formatter changed, or a finding
     findings = []
-    restamped = []
+    listed: dict[str, list[str]] = {kind: [] for kind in LISTED}
     for relpath in sorted(_written(full, plan)):
         path = tree / relpath
         after = None
@@ -562,8 +575,11 @@ def _judge(
             findings.append(Finding('unformatted', stage, run.name, relpath))
             continue
         before = formatter.written(formatted.changed[relpath])
-        if (after is not None) and _restamped(before, after):
-            restamped.append(relpath)
+        kind = None
+        if after is not None:
+            kind = _rewrite(before, after, source=(source / relpath).read_bytes())
+        if kind in listed:
+            listed[kind].append(relpath)
             continue
         kind = 'undone' if relpath in wrote else 'overwritten'
         findings.append(Finding(kind, stage, run.name, relpath))
@@ -577,7 +593,7 @@ def _judge(
         'formatted': len(changed),
         'reformatted': sorted(changed & wrote),
         'refused': dict(formatted.refused),
-        'restamped': restamped,
+        **listed,
         'findings': [dataclasses.asdict(finding) for finding in findings],
     }
     return findings, row
@@ -596,20 +612,73 @@ def _written(record: Record, plan: Plan) -> frozenset[str]:
     return frozenset(relpaths - cached)
 
 
-def _restamped(before: bytes, after: bytes) -> bool:
-    """Return whether ``after`` differs from ``before`` in stamps alone.
+def _rewrite(before: bytes, after: bytes, *, source: bytes) -> Optional[str]:
+    """Return the kind of a write that turned ``before`` into ``after``.
 
-    The lines that differ must each be an ``updated`` line of the
-    frontmatter, in both texts.
+    The write is ``restamped`` where the lines that differ are each an
+    ``updated`` line of the frontmatter, in both texts. It is ``retitled``
+    where one line of the body differs besides: the first heading v1 reads
+    in ``before``, a heading in ``after`` too, where the first heading v1
+    reads in ``source``, the file before the formatter ran, is absent or
+    stands unchanged below it. The formatter made that heading, and
+    ``update`` read it as the page's heading and wrote the page's own over
+    it.
+
+    Returns:
+        The kind, or ``None`` for any other write.
+
     """
     old, new = before.split(b'\n'), after.split(b'\n')
     if (len(old) != len(new)) or (old[0].strip() != _FENCE):
-        return False
+        return None
     end = next((at for at, line in enumerate(old) if at and line.strip() == _FENCE), 0)
     stamped = {at for at, line in enumerate(old[:end]) if line.startswith(_STAMP)}
     stamped &= {at for at, line in enumerate(new) if line.startswith(_STAMP)}
     differing = {at for at, (one, two) in enumerate(zip(old, new)) if one != two}
-    return bool(differing) and (differing <= stamped)
+    if not differing:
+        return None
+    body = differing - stamped
+    if not body:
+        return 'restamped'
+    if len(body) > 1:
+        return None
+    (at,) = body
+    made, read = _headings(before), _headings(source)
+    if (not made) or (made[0] != at) or (at not in _headings(after)):
+        return None
+    # the heading update read before the formatter ran, if any, stands below
+    if read and (source.split(b'\n')[read[0]] not in {old[line] for line in made[1:]}):
+        return None
+    return 'retitled'
+
+
+def _headings(text: bytes) -> list[int]:
+    """Return the lines of ``text`` that v1 reads as a heading, in order.
+
+    v1 reads the body below the frontmatter block, as it finds the block,
+    and walks it as its ``find_heading`` does: a line ``# Text`` up to
+    three spaces in, outside a fenced code block, is a heading, and the
+    first is the page's.
+    """
+    lines = text.decode('utf-8', 'surrogateescape').split('\n')
+    start = 0
+    if lines[0].lstrip('\ufeff').strip() == '---':
+        ends = (at for at, line in enumerate(lines) if at and (line.rstrip() == '---'))
+        start = next(ends, -1) + 1
+    found = []
+    fence = None
+    for at, line in enumerate(lines[start:], start=start):
+        if fence is not None:
+            close = _CODE_CLOSE.match(line)
+            if close and close.group(1).startswith(fence):
+                fence = None
+            continue
+        opened = _CODE_OPEN.match(line)
+        if opened:
+            fence = opened.group(1)
+        elif _HEADING.match(line):
+            found.append(at)
+    return found
 
 
 def _digest(content: bytes) -> str:

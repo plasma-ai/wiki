@@ -2139,13 +2139,14 @@ of them doctored in one contract.
 
 `python -m parity mdformat` holds `update` and the repository's mdformat hook to
 a fixed point on each corpus (`parity/mdformat.py`, and Formatter Fixed Point in
-the spec): `update` may write a file the formatter changed only to restamp it.
-The formatter runs from a venv the run makes below its work folder, through
-`parity/formatter.py`, which imports nothing from `parity`.
-`parity/constraints/mdformat.txt` pins every package of that venv, and
-`parity/tests/test_mdformat.py` holds the pins and the arguments to the hook in
-`.pre-commit-config.yaml`; a change to the hook changes the pins in the same
-commit.
+the spec): `update` may write a file the formatter changed only to restamp it,
+or to write the page's heading over a `#` heading the formatter made; `LISTED`
+in that module names these writes, which fail nothing. The formatter runs from a
+venv the run makes below its work folder, through `parity/formatter.py`, which
+imports nothing from `parity`. `parity/constraints/mdformat.txt` pins every
+package of that venv, and `parity/tests/test_mdformat.py` holds the pins and the
+arguments to the hook in `.pre-commit-config.yaml`; a change to the hook changes
+the pins in the same commit.
 
 `python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
 Fixtures in the spec): a converged wiki of a given count of managed files, drawn
