@@ -225,9 +225,8 @@ def ignored(checkout: pathlib.Path, paths: Sequence[str]) -> tuple[str, ...]:
     # NOTE: git ends 1 where it ignores none of them
     if result.returncode not in (0, 1):
         error = result.stderr.decode('utf-8', 'replace').strip()
-        raise RuntimeError(
-            f'git check-ignore failed (exit {result.returncode}): {error!r}'
-        )
+        code = result.returncode
+        raise RuntimeError(f'git check-ignore failed (exit {code}): {error!r}')
     found = {os.fsdecode(item) for item in result.stdout.split(b'\0') if item}
     return tuple(path for path in paths if path in found)
 

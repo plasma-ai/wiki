@@ -1805,7 +1805,8 @@ def _file_modes(tree: _Tree, generator: random.Random) -> None:
     tree.write(page, _join(fields, rest), generator=generator)
     folder = tree.folder(generator)
     relpath = posixpath.join(folder, f'{tree.name()}.txt')
-    tree.write(relpath, f'{_body("file")}\n', generator=generator)
+    body = _body('file')
+    tree.write(relpath, f'{body}\n', generator=generator)
     for path in (page, posixpath.join(folder, _INDEX)):
         os.chmod(tree.root / path, generator.choice(_MODES))
     tree.expect(notices=['link_add'], issues=['requires_update'])

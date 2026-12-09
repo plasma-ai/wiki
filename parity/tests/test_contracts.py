@@ -145,9 +145,8 @@ def _forwarding(
         before=before,
         after=after,
     )
-    return _archive(
-        folder, name='plasma-wiki', version=RECORDED, scripts={'wiki': script}
-    )
+    scripts = {'wiki': script}
+    return _archive(folder, name='plasma-wiki', version=RECORDED, scripts=scripts)
 
 
 def _forwarded(

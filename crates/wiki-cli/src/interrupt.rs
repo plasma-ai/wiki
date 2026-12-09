@@ -114,6 +114,9 @@ fn kill_children_again(signal: c_int, received: Arc<AtomicBool>) -> io::Result<(
             }
         }
     };
+    // NOTE: a hand-written action, which the org's signal conventions leave to
+    // `signal-hook`'s flags: no flag can kill a child before the action that
+    // ends the process runs, and v1 leaves no child behind.
     // SAFETY: the action loads atomics and calls `kill`, each safe in a
     // signal handler, and allocates nothing.
     unsafe { low_level::register(signal, action) }?;

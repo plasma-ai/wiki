@@ -161,9 +161,8 @@ def prepare(
         for folder in folders
     }
     ignored = [paths[path] for path in snapshot.ignored(source, list(paths))]
-    drawn = matrix.sample(
-        source / corpus.root, seed=seed, refused=refused, ignored=ignored
-    )
+    wiki = source / corpus.root
+    drawn = matrix.sample(wiki, seed=seed, refused=refused, ignored=ignored)
     # hash the snapshot once: every clone of it starts from these digests
     entries = manifest.scan(source, skip=frozenset({'.git'}))
     stages = corpus.stages

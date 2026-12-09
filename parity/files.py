@@ -6,6 +6,8 @@ import os
 import pathlib
 import tempfile
 
+__all__ = []
+
 
 def replace(path: pathlib.Path, data: bytes) -> None:
     """Write ``data`` to ``path``, whole or not at all.

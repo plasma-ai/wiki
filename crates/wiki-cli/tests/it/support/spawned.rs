@@ -97,7 +97,10 @@ impl Drop for Spawned {
         // A group that has ended already makes `kill` fail, which is no
         // failure here.
         let _ = command.status();
+        // A run outside its group, or one that has ended, is killed here or
+        // needs no kill.
         let _ = child.kill();
+        // The wait reaps the run; one that cannot be waited for is gone.
         let _ = child.wait();
     }
 }

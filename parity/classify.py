@@ -387,9 +387,8 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
     if any(field.encode('utf-8') in second.stderr for field in settings['fields']):
         return True
     if first.code == 2:
-        return _rejected(
-            first.stderr, second.stderr, settings, _pattern(command.args, judge)
-        )
+        pattern = _pattern(command.args, judge)
+        return _rejected(first.stderr, second.stderr, settings, pattern)
     pattern = _pattern(command.args, judge)
     return bool(pattern and pattern['outside'])
 

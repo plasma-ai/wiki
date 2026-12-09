@@ -131,7 +131,7 @@ def test_scoped_cases_run_on_a_folder_the_wiki_takes(tmp_path: pathlib.Path) -> 
 def test_folder_the_repository_ignores_is_refused_by_every_scoped_case(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A scope the repository ignores is refused; the writes of one folder run on another.
+    """A scope git ignores is refused; the writes of one folder run on another.
 
     Every side refuses a folder the repository's ignore rules exclude as a
     scope, so its ``lint`` and ``update --check`` are built to fail, as its
@@ -157,12 +157,13 @@ def test_folder_the_repository_ignores_is_refused_by_every_scoped_case(
     )
     assert pristine[('lint', 'topic')] == {0, 1}
     writes = [(case.args, case.inside) for case in stages['scoped'] if case.writes]
-    assert writes == [
+    expected = [
         (('update', 'topic'), None),
         (('update', '--full', 'topic'), None),
         (('update',), 'topic'),
         (('update', 'topic'), ''),
     ]
+    assert writes == expected
     # with no scope the wiki takes there are no writes of one folder
     only = matrix.sample(root, seed=0, ignored=['build', 'topic'])
     assert 'scoped' not in {stage.name for stage in matrix.stages(only)}

@@ -1303,17 +1303,13 @@ fn an_index_linked_to_a_page_the_run_writes_draws_no_skip() -> TestResult {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, and runs `setfacl` from its own `PATH`"
+    reason = "the test writes the files of the tree it builds"
 )]
 fn a_new_index_takes_the_mode_a_default_acl_gives() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let fresh = sandbox.path("fresh");
     fs::create_dir(&fresh)?;
-    let set = std::process::Command::new("setfacl")
-        .args(["-d", "-m", "u::rwx,g::rwx,o::---"])
-        .arg(&fresh)
-        .status()?;
-    anyhow::ensure!(set.success(), "setfacl should set the default ACL");
+    support::default_acl(&fresh, "u::rwx,g::rwx,o::---")?;
     fs::write(fresh.join("bare.md"), "Text.\n")?;
     let Run { result, .. } = sandbox.write("");
     assert!(texts(&result?).contains(&"fresh/_index.md"));

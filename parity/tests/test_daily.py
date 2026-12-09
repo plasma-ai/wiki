@@ -115,7 +115,8 @@ if step == 'gate':
     # a merge's row lists the differences of its stages again
     folder = out / 'merges-engine'
     folder.mkdir()
-    row = {{'commit': {merge!r}, 'stages': [{{'differences': found}}], 'differences': found}}
+    rows = [{{'differences': found}}]
+    row = {{'commit': {merge!r}, 'stages': rows, 'differences': found}}
     (folder / 'history.json').write_text(json.dumps({{'merges': [row]}}))
     stages = {{'stages': [{{'differences': found}}]}}
     folder = out / 'matrix' / labels[0]

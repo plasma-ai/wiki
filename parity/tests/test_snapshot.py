@@ -185,8 +185,8 @@ def test_symlink_into_a_left_out_folder_is_refused(tmp_path: pathlib.Path) -> No
 
 @_needs_git
 @pytest.mark.parametrize(
-    'page',
-    ['fifo', 'unreadable', 'nul'],
+    argnames='page',
+    argvalues=['fifo', 'unreadable', 'nul'],
     ids=['a FIFO', 'a page no one may read', 'a link that holds a NUL'],
 )
 def test_page_the_scan_cannot_read_reaches_nothing(
@@ -209,11 +209,8 @@ def test_page_the_scan_cannot_read_reaches_nothing(
     else:
         path.write_text('[[a\x00b]]\n', encoding='utf-8')
     try:
-        assert snapshot.left_out(checkout, root='wiki') == (
-            'bare/out',
-            'build',
-            'tools/cache',
-        )
+        left = snapshot.left_out(checkout, root='wiki')
+        assert left == ('bare/out', 'build', 'tools/cache')
     finally:
         path.chmod(0o644)
 
