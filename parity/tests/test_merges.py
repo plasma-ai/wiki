@@ -52,6 +52,8 @@ __all__ = [
     'test_whole_replay_reports_an_entry_that_is_not_what_v1_does',
     'test_whole_replay_reports_a_side_that_answers_one_input_two_ways',
     'test_input_holds_what_a_command_on_the_wiki_reads_and_nothing_else',
+    'test_path_of_an_input_that_stays_taken_ends_the_merge_in_an_error',
+    'test_run_that_stores_the_passes_of_another_side_is_refused',
     'test_engine_that_holds_the_dry_run_is_compared_on_the_trees_v1_merged',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_merges_command_replays_a_history',
@@ -151,10 +153,11 @@ def test_history_replays_alike_on_one_engine_and_fills_the_cache(
 
     The three merges are what the history was built to hold: one that
     reaches no driver, one whose driver merges an index clean, and one
-    whose driver leaves a page in conflict, which ``update`` refuses. A
-    second run reads all three from the cache and runs no side: it makes
-    each row again from what v1 left. A run at another instant finds none
-    there.
+    whose driver leaves a page in conflict, which ``update`` refuses. Only
+    the first, which git made alone, names an input its wiki could share a
+    replay on. A second run reads all three from the cache and runs no
+    side: it makes each row again from what v1 left. A run at another
+    instant finds none there.
     """
     (told,) = merges.histories([history])
     plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
@@ -174,6 +177,8 @@ def test_history_replays_alike_on_one_engine_and_fills_the_cache(
     # one path in three stages, and a tree no update takes
     assert (third['driver_calls'], third['unmerged']) == (1, 3)
     assert third['refused'] == [history.root]
+    inputs = [report['stages'][1]['input'] for report in (first, second, third)]
+    assert [digest is None for digest in inputs] == [False, True, True]
     counts = merges.summary(done)
     assert (counts['merges'], counts['cached'], counts['driven']) == (3, 0, 2)
     assert (counts['conflicted'], counts['refused']) == (1, 1)
@@ -1032,6 +1037,56 @@ def test_input_holds_what_a_command_on_the_wiki_reads_and_nothing_else(
 
 
 @_needs_git
+def test_path_of_an_input_that_stays_taken_ends_the_merge_in_an_error(
+    history: runner.Corpus,
+    engine: side.Side,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker waits for the path of an input for as long as its commands may run.
+
+    The merge git makes alone hands its wiki an input. Once a folder stands
+    at that path and nothing frees it, a run with no replay of the input
+    gives up when the three commands would have timed out, and the merge
+    ends in an error.
+    """
+    context = types.SimpleNamespace(Queue=queue.Queue, Process=_InProcess)
+    monkeypatch.setattr(multiprocessing, 'get_context', lambda method: context)
+    (told,) = merges.histories([history])
+    plan = merges.prepare(told, work=tmp_path / 'work', at=tmp_path / 'at')
+    sides = selfcheck._seeded(engine)
+    first = plan.merges[:1]
+    (done,) = merges.run(plan, first, sides, now=NOW)
+    digest = done.report['stages'][1]['input']
+    (tmp_path / 'at' / digest / 'held').mkdir(parents=True)
+    # a run of its own holds no replay of the input, and goes to its path
+    later = merges.prepare(told, work=tmp_path / 'later', at=tmp_path / 'at')
+    monkeypatch.setattr(side, 'TIMEOUT', 2)
+    (stuck,) = merges.run(later, first, sides, now=NOW)
+    place = tmp_path / 'at' / digest
+    expected = f'RuntimeError: The path of input {digest} stayed taken: {place}.'
+    assert stuck.error == expected
+
+
+def test_run_that_stores_the_passes_of_another_side_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run stores its passes only where its first side is the side the key names."""
+    told = merges.History(label='example', checkout=tmp_path, roots=('hello',))
+    plan = merges.Plan(
+        history=told,
+        work=tmp_path / 'work',
+        at=tmp_path / 'at',
+        head='',
+        merges=(),
+    )
+    other = side.Side(name='other', argv=('python', 'other.py'))
+    known = {'now': NOW, 'store': tmp_path / 'cache', 'stamped': _stamped()}
+    with pytest.raises(ValueError, match="keyed on side 'kept'"):
+        list(merges.run(plan, [], [other], **known))
+
+
+@_needs_git
 def test_merges_command_replays_a_history(
     history: runner.Corpus,
     tmp_path: pathlib.Path,
@@ -1039,7 +1094,9 @@ def test_merges_command_replays_a_history(
     """The command replays every merge, writes the result file and exits 0.
 
     The fixed sample is drawn by commit, so a sample of one merge in one
-    is the whole history. A run that passed removes its work folder.
+    is the whole history. A run that passed removes its work folder. A
+    second run reads a merge from the cache, and a whole replay of it runs
+    v1 again and finds the entry is what v1 does.
     """
     corpora = _declare(tmp_path, history)
     argv = [
@@ -1074,6 +1131,12 @@ def test_merges_command_replays_a_history(
     assert [(row['commit'], row['cached']) for row in document['merges']] == [
         (commit, True)
     ]
+    argv[argv.index('--out') + 1] = f'{tmp_path / "whole"}'
+    assert cli.main([*argv, '--commit', commit[:12], '--whole']) == 0
+    document = json.loads((tmp_path / 'whole' / 'example.json').read_text('utf-8'))
+    rows = [(row['commit'], row['cached']) for row in document['merges']]
+    assert rows == [(commit, False)]
+    assert document['counts']['differing'] == 0
 
 
 @_needs_git
@@ -1128,6 +1191,8 @@ def test_merge_that_ends_in_an_error_costs_no_other_result(
     ('extra', 'message'),
     [
         (['--sample', '0'], '--sample must be at least 1'),
+        (['--one-thread', '0'], '--one-thread must be at least 1'),
+        (['--one-thread', '20'], 'names the merges an engine runs on one thread'),
         (['--jobs', '0'], '--jobs must be at least 1'),
         (['--corpus', 'missing'], 'declares no corpus named'),
         (['--corpus', 'example', '--corpus', 'example'], 'names a corpus twice'),

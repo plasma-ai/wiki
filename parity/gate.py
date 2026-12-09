@@ -161,12 +161,12 @@ def layers(
     A full gate checks the harness with v1 alone first: the self-check and
     the registry check, the replay of v1's tests, the function differential,
     the fixture families, the perturbation in both modes and a sample of the
-    merges, replayed whole against what the cache holds. With an engine it then compares v1 with the engine over the
-    corpora, the families and the perturbation, and function by function on
-    the blocks, the indexes and every page of the corpora, and it ends with
-    the merge history. A daily gate holds the comparison of the commands with the
-    engine, without the loop of fresh seeds, and the merges the cache does
-    not hold yet.
+    merges, replayed whole against what the cache holds. With an engine it
+    then compares v1 with the engine over the corpora, the families and the
+    perturbation, and function by function on the blocks, the indexes and
+    every page of the corpora, and it ends with the merge history. A daily
+    gate holds the comparison of the commands with the engine, without the
+    loop of fresh seeds, and the merges the cache does not hold yet.
 
     Args:
         kind: :data:`FULL` or :data:`DAILY`.
