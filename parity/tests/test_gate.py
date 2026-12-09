@@ -22,6 +22,7 @@ __all__ = [
     'test_daily_gate_with_no_engine_fills_the_cache_and_times_its_layers',
     'test_layers_of_the_merge_history_share_the_cache',
     'test_full_gate_holds_the_functions_on_the_corpora',
+    'test_gate_holds_the_cache_and_the_engine_on_one_thread_to_its_sample',
     'test_full_gate_with_an_engine_holds_the_formatter_on_each_corpus',
     'test_layer_runs_every_step_and_times_each',
     'test_layer_ends_as_the_worst_of_its_steps',
@@ -178,6 +179,48 @@ def test_full_gate_holds_the_functions_on_the_corpora(tmp_path: pathlib.Path) ->
     }
     assert planned(gate.FULL) == full
     assert planned(gate.DAILY) == {'matrix': compared}
+
+
+def test_gate_holds_the_cache_and_the_engine_on_one_thread_to_its_sample(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The fixed sample of the merges is where a gate checks the cache and one thread.
+
+    A full gate replays the sample whole on v1 against what the cache
+    holds, so an entry that is no longer what v1 does fails it. Either
+    gate replays the sample whole on the engine too, and runs the engine
+    on one thread there alone; the layer that fills the cache takes none
+    of these.
+    """
+
+    def planned(kind: str) -> dict[str, tuple[str, ...]]:
+        """Return the command of each layer of a gate that replays merges."""
+        layers = gate.layers(
+            kind,
+            corpora=tmp_path / 'corpora.toml',
+            labels=['one'],
+            loop=[],
+            work=tmp_path / 'work',
+            out=tmp_path / 'out',
+            cache=tmp_path / 'cache',
+            engine='rust',
+            sample=7,
+        )
+        return {
+            layer.name: layer.steps[0].argv[:-4]
+            for layer in layers
+            if layer.name.startswith('merges')
+        }
+
+    cache = ('--cache', f'{tmp_path / "cache"}')
+    full = planned(gate.FULL)
+    assert full['merges-sample'][-5:] == ('--sample', '7', *cache, '--whole')
+    sampled = ('--whole-sample', '7', '--one-thread', '7')
+    assert full['merges-engine'][-6:] == (*sampled, *cache)
+    assert full['merges'][-2:] == cache
+    assert not {'--one-thread', '--whole', '--whole-sample'} & {*full['merges']}
+    daily = planned(gate.DAILY)
+    assert daily['merges-engine'][-7:] == (*sampled, *cache, '--new')
 
 
 @pytest.mark.parametrize(

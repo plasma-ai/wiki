@@ -2083,19 +2083,25 @@ each wiki the merged tree declares. A merge runs at a path its commit names, so
 the paths a side prints are those of every other run. `--cache` keeps what v1
 did on each merge: a run of v1 alone stores a merge that shows no difference and
 skips the ones the cache holds, and a run with an engine reads v1's part from
-it. An entry is keyed on the oracle's engine files, its constraints file, the
-interpreter, git, the merge, the instant and the path, so a release that changes
-no engine file keeps the cache. It is keyed on the harness's definitions that
-make a pass of v1 and an entry too: `parity/reach.py` walks what `_ROOTS` in
-`parity/merges.py` reach, short of what `_BEYOND` names, so a change to one of
-those definitions empties the cache and a change anywhere else in the harness
-keeps it. Fill it again with a run of v1 alone before the next gate with an
-engine. A definition a pass reaches only by a name built at run time or through
-a registry a decorator fills joins `_ROOTS`, and a stop joins `_BEYOND` with the
-reason it makes no entry. The sides a caller hands a root (`merges.run`,
-`__main__._merges`, `__main__._sides`) are not keyed: after a change to them,
-move the cache aside by hand. The runs that share a cache replay their merges in
-one folder, which `--at` names.
+it. An entry holds what v1's processes and trees left, and a run compares it
+anew, so a change to the comparison or the report needs no fill. An entry is
+keyed on what v1 was handed and on nothing else of the harness: the oracle's
+engine files, its constraints file, the interpreter, the side's command line
+with the launcher, git and its system config, the platform, the file mode mask,
+the merge and its parents, the instant, the path, and every command, variable
+and home file of the pass. The key is made of the values the pass runs with
+(`_key` and `_pass` in `parity/merges.py` call the same definitions), so a
+change to what v1 is handed moves it and a release that changes no engine file
+keeps the cache. A step added to a pass goes through those definitions, and a
+change to what an entry holds moves `_HOLDS`. A wiki that a merge git made alone
+leaves as another merge left it shares that merge's replay: its commands run
+once, at a path the digest of their input names (`_input`), and `--whole`
+replays every command and compares it with what the cache and the run held,
+which a full gate does on its sample of the merges, with v1 and with the engine
+(`--whole-sample`). A change to what `_input` covers, and an engine change that
+adds a read of git or of a path outside the wiki, owes a whole replay of a
+history. The runs that share a cache replay their merges in one folder, which
+`--at` names.
 
 `python -m parity gate` runs a gate (`parity/gate.py`): the layers of the
 harness on the corpora, one after the other, each step a harness command in a
