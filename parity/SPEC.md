@@ -180,14 +180,15 @@ Each corpus gets one result file, `<out>/<label>.json`. It records the host
 (platform, Python, SQLite, git, the system git config), the instant, each side's
 argv, variables, identity, reported version and description, for the Rust side
 the paths that differ from its commit (`dirty`), the status of every registry
-entry, the sample, for every stage how many commands of each run ended with each
-exit code, which searches found nothing and which commands a registry entry
-excused, and for every case the side that ran it, the exit code, the size and
-sha256 of both streams, and the touched count on every run. A run with a second
-engine also records the ported commands, and for every stage how many cases the
-engine took and which it left to v1 (Partial Engine). `matrix` saves the streams
-of a case under `<out>/<label>/<stage>/` when they differ, an excused case
-included, and `selfcheck` and `registry` save those of a failed check under
+entry, the sample, the folders the snapshot left out (Snapshots), for every
+stage how many commands of each run ended with each exit code, which searches
+found nothing and which commands a registry entry excused, and for every case
+the side that ran it, the exit code, the size and sha256 of both streams, and
+the touched count on every run. A run with a second engine also records the
+ported commands, and for every stage how many cases the engine took and which it
+left to v1 (Partial Engine). `matrix` saves the streams of a case under
+`<out>/<label>/<stage>/` when they differ, an excused case included, and
+`selfcheck` and `registry` save those of a failed check under
 `<out>/<label>/<check>/<stage>/`. `selfcheck` and `registry` both write
 `<out>/<label>.json`, so each takes an `--out` folder of its own. Result files
 hold corpus paths and text, so they stay outside the repository too.
@@ -572,8 +573,9 @@ The side's own variables are applied last. stdin is the null device.
 
 ## Snapshots
 
-`prepare` clones the checkout once into `<work>/<label>/snapshot` and hashes it.
-Every tree a side runs on is a clone of that snapshot, placed at one path:
+`prepare` clones the checkout once into `<work>/<label>/snapshot`, without the
+folders git ignores outside every wiki (Left out, below), and hashes it. Every
+tree a side runs on is a clone of that snapshot, placed at one path:
 
 ```text
 <work>/<label>/
@@ -590,6 +592,27 @@ Every tree a side runs on is a clone of that snapshot, placed at one path:
   elsewhere. Files and folders keep their modes and modification times, so both
   sides see the same tree. The hand-edit check of `update` reads mtimes and
   `git status`, so both must match.
+- **Left out.** The snapshot leaves out each folder that the repository's own
+  ignore rules match whole, read under no config but the repository's own as a
+  side's git reads them, when it lies outside every wiki root and holds none:
+  build output and environments, which no wiki command reads and every tree
+  would otherwise clone and scan. The roots are the corpus's own, which counts
+  whether or not it holds a settings file, and each root whose settings file git
+  lists; git lists no file of a nested repository. A folder on the way to one is
+  made anew with its source's mode and times. The result names the folders under
+  `snapshot_left_out`. A corpus whose wiki reaches into such a folder is
+  refused, since a snapshot without it would show the wiki another tree: a page
+  that links into it, its target joined onto the wiki root and onto the page's
+  folder, with and without `.md`; a relative symlink below the root that leads
+  into it; or a `links.external` entry that names it. A reach is judged where
+  the file system resolves it: every symlink on it is followed, and a folder is
+  known by its device and inode, so a reach spelled in another case on a volume
+  that folds case is refused too. An absolute target names the live checkout,
+  which keeps the folder. Each command refuses such a corpus before its first
+  corpus runs, and the snapshot judges the checkout again as it copies it. A
+  checkout with no `.git` leaves nothing out. Only `prepare` leaves anything
+  out: the merge replay clones the repository alone, and the probe and the daily
+  job copy a checkout whole.
 - **Index.** A copy has new inodes, which makes every git index entry stale, and
   git would hash every tracked file on each call. Each clone therefore runs
   `git update-index -q --refresh` before the first command.
@@ -627,7 +650,11 @@ Every tree a side runs on is a clone of that snapshot, placed at one path:
 ## Comparison
 
 The harness scans the whole slot (the clone outside its top-level `.git`, the
-home and the neutral folder) before the first command and after each one.
+home and the neutral folder) before the first command. After each command it
+scans the folders a command can write in: the wiki root, each folder of the
+clone that `links.external` names in the settings the command found, the home
+and the neutral folder. After the last command it scans the whole slot again
+(Scans).
 
 - **Streams and exit code.** stdout, stderr (after the notice rule of Sides and
   the rule of printed names of Caches) and the exit code are compared as they
@@ -661,8 +688,13 @@ home and the neutral folder) before the first command and after each one.
   every file whose size, mode and mtime are the snapshot's. A later scan hashes
   a file again when its inode, size, mode, mtime or ctime changed; no write
   leaves the ctime as it was, so a write that puts the old mtime back is still
-  seen. After the last command every file is hashed again, and the tree must
-  hold exactly what the commands left.
+  seen. After the last command the whole slot is scanned by the same rule, and
+  the tree must hold exactly what the commands left. A path outside the folders
+  scanned after each command whose inode, size, mode or either time moved, a
+  folder's included, is a `tree` difference at `(end)` of each run that moved
+  it, even where both sides moved it alike, since no command of the matrix
+  writes there; a file that came and went shows on its folder. A folder a
+  symlink leads to is scanned at the end alone.
 
 Each difference names the stage, the run that differs from the first run, the
 case, an aspect and a detail:
@@ -684,7 +716,8 @@ case, an aspect and a detail:
 The last four rows are checked on each run by itself, and the run they name is
 the one that breaks the rule. Paths are relative to the slot, so a page reads
 `tree/<root>/<page>`. The case is `(baseline)` for a difference before the first
-command and `(end)` for a tree that does not hold what its commands left.
+command and `(end)` for a tree that does not hold what its commands left, or a
+path moved outside the folders scanned after each command.
 
 ## Caches
 

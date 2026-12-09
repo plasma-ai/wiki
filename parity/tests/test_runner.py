@@ -3,8 +3,9 @@
 The matrix runs themselves are covered through the self-check and the
 command line; this module carries the planning refusals, the rules that
 hold for one side by itself, and what the runner gives each stage: a
-cold start, a run per pair of sides, a scan of the whole slot, and settings
-that stay inside its tree.
+cold start, a run per pair of sides, a scan after each command of the
+folders it can write in and a check of the whole slot at the end, settings
+that stay inside its tree, and a snapshot without what git ignores.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import sys
 
 import pytest
 
-from parity import cache, matrix, runner, side
+from parity import cache, compare, matrix, runner, side
 
 from .conftest import NOW, _needs_git
 
@@ -31,7 +32,10 @@ __all__ = [
     'test_engine_with_cache_files_of_its_own_is_compared_in_them',
     'test_engine_names_its_own_cache_file_on_stderr_where_v1_names_its',
     'test_write_outside_the_tree_is_reported',
+    'test_write_is_reported_where_the_scans_see_it',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
+    'test_run_records_what_its_snapshot_left_out',
+    'test_corpus_that_reaches_into_a_left_out_folder_is_refused_up_front',
 ]
 
 # the names a second side keeps its two caches under
@@ -63,6 +67,28 @@ _STRAYING = (
     '-c',
     f'import os, pathlib; pathlib.Path(os.environ["HOME"], {_STRAY!r}).write_text("x")',
 )
+# a side that changes, on every command, the path below its slot its first
+# argument names: it writes the file anew, writes other bytes over it and puts
+# its times back, puts the same bytes under a new inode, or makes a file in
+# the folder and removes it again
+_CHANGING = """
+import os, pathlib, sys
+how, relpath = sys.argv[1:3]
+path = pathlib.Path(os.environ['HOME']).parent / relpath
+if how == 'new':
+    path.write_bytes(b'stray\\n')
+elif how == 'gone':
+    (path / 'stray').write_bytes(b'stray\\n')
+    (path / 'stray').unlink()
+elif how == 'quiet':
+    status = os.stat(path)
+    path.write_bytes(b'x' * status.st_size)
+    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+else:
+    spare = path.with_name('spare')
+    spare.write_bytes(path.read_bytes())
+    os.replace(spare, path)
+"""
 
 
 def test_work_folder_below_a_wiki_is_refused(tmp_path: pathlib.Path) -> None:
@@ -326,6 +352,60 @@ def test_write_outside_the_tree_is_reported(
 
 
 @_needs_git
+@pytest.mark.parametrize(
+    argnames=('how', 'relpath', 'scanned'),
+    argvalues=[
+        ('new', 'tree/other/stray', True),
+        ('new', 'tree/stray', False),
+        ('quiet', 'tree/notes.txt', False),
+        ('same', 'tree/notes.txt', False),
+        ('gone', 'tree', False),
+    ],
+    ids=['link folder', 'new file', 'quiet write', 'new inode', 'file come and gone'],
+)
+def test_write_is_reported_where_the_scans_see_it(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+    how: str,
+    relpath: str,
+    scanned: bool,
+) -> None:
+    """A write after each case is reported on its case, or else at the end.
+
+    After each command only the wiki, the folders its settings let pages
+    link into, the home and the neutral folder are scanned. A write
+    anywhere else in the slot is still reported, against the stage: the
+    check at its end catches a new file, other bytes behind the old
+    times, the same bytes under a new inode, and a file that came and
+    went, on its folder.
+    """
+    checkout = tmp_path / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    (checkout / 'other').mkdir()
+    (checkout / 'notes.txt').write_text('Notes.\n', encoding='utf-8')
+    settings = checkout / corpus.root / runner.WIKI_SETTINGS
+    settings.write_text('{"links": {"external": ["../other"]}}\n', encoding='utf-8')
+    idle = side.Side(name='idle', argv=_IDLE, notice=False)
+    argv = (sys.executable, '-c', _CHANGING, how, relpath)
+    changing = side.Side(name='changing', argv=argv, notice=False)
+    linked = dataclasses.replace(corpus, checkout=checkout)
+    plan = runner.prepare(linked, work=tmp_path / 'work')
+    result = runner.run(plan, [idle, changing], now=NOW, only=['full'])
+    found = {
+        (difference.case, difference.aspect)
+        for difference in result.differences
+        if (difference.run, difference.detail) == ('changing', relpath)
+    }
+    (full,) = (stage for stage in plan.stages if stage.name == 'full')
+    first = full.cases[0].name
+    if scanned:
+        assert {(first, 'tree'), (first, 'touched')} <= found
+        assert (compare.END, 'tree') not in found
+    else:
+        assert found == {(compare.END, 'tree')}
+
+
+@_needs_git
 def test_settings_that_lead_out_of_the_tree_are_not_written(
     tmp_path: pathlib.Path,
     corpus: runner.Corpus,
@@ -351,3 +431,53 @@ def test_settings_that_lead_out_of_the_tree_are_not_written(
     with pytest.raises(ValueError, match='leads out of'):
         runner.run(dataclasses.replace(plan, stages=(stage,)), [idle], now=NOW)
     assert outside.read_bytes() == held
+
+
+@_needs_git
+def test_run_records_what_its_snapshot_left_out(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+) -> None:
+    """A run's report names the folders its snapshot left out.
+
+    A folder git ignores outside the wiki is no part of any tree, so the
+    record says which the comparison never saw.
+    """
+    checkout = tmp_path / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    (checkout / '.gitignore').write_text('build/\n', encoding='utf-8')
+    (checkout / 'build').mkdir()
+    (checkout / 'build' / 'output').write_text('Output.\n', encoding='utf-8')
+    idle = side.Side(name='idle', argv=_IDLE, notice=False)
+    linked = dataclasses.replace(corpus, checkout=checkout)
+    plan = runner.prepare(linked, work=tmp_path / 'work')
+    result = runner.run(plan, [idle], now=NOW, only=['full'])
+    assert result.report['snapshot_left_out'] == ['build']
+    assert not (plan.work / 'snapshot' / 'build').exists()
+
+
+@_needs_git
+def test_corpus_that_reaches_into_a_left_out_folder_is_refused_up_front(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+) -> None:
+    """A wiki that links into a folder its snapshot leaves out fails the check.
+
+    The check every command makes before its first corpus runs carries
+    the refusal, so no corpus runs for hours before a later one is
+    refused, and no work folder is left to block the next run.
+    """
+    checkout = tmp_path / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    (checkout / '.gitignore').write_text('build/\n', encoding='utf-8')
+    (checkout / 'build').mkdir()
+    (checkout / 'build' / 'report.md').write_text('A report.\n', encoding='utf-8')
+    page = checkout / corpus.root / 'reaching.md'
+    page.write_text('See [[../build/report]].\n', encoding='utf-8')
+    linked = dataclasses.replace(corpus, checkout=checkout)
+    work = tmp_path / 'work'
+    with pytest.raises(ValueError, match='which git ignores'):
+        runner.validate(linked, work=work)
+    with pytest.raises(ValueError, match='which git ignores'):
+        runner.prepare(linked, work=work)
+    assert not work.exists()

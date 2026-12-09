@@ -59,8 +59,8 @@ class Run:
         baseline: Manifest content before the first command, by path.
         view: The caches before the first command.
         records: One record per case of the stage.
-        final: Manifest content after the last command, from a scan that
-            hashed every file again.
+        final: Manifest content after the last command, from a scan of the
+            whole slot.
         names: The names of the cache files the run's side keeps, under
             which its tree holds the caches.
 
@@ -241,7 +241,8 @@ def _alone(
             if not _within(relpath, folder):
                 found.append((case.name, 'wrote', relpath))
     # the tree holds what the commands left: the scans between commands hash
-    # only the files whose stat changed, and the last scan hashes them all
+    # only the files whose stat changed, and the last scan checks the whole
+    # slot by each path's stat
     live = {
         relpath: content for relpath, content in state.items() if content is not None
     }
