@@ -817,7 +817,7 @@ which either side wrote anything.
 ## Matrix
 
 A stage is a list of commands that every side runs on one fresh tree. The matrix
-has five stages:
+has six stages:
 
 | Stage      | Tree                                         | Commands                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -825,6 +825,7 @@ has five stages:
 | `query`    | the snapshot, with the caches it holds       | `map` with each view option and scoped; `search` in text and JSON, with two terms, `--limit`, `--prefix`, `--raw`, `--tag`, scoped, with a word no page holds and with an invalid query; `match` in each output mode, with `--ignore-case`, `--all` and `--field`, scoped, for a line that is a fence alone, with no hit and with an invalid pattern; `read` of the root index, a folder, a refused folder if the sample names one, a missing page, each sampled page, and line, word and character slices of one, and a slice of it with neither bound. |
 | `write`    | the snapshot without `<root>/.wiki/cache`    | `search` and `map` (both caches built from nothing), `update`, `update --check`, `new` at the root, under a sampled folder and under a refused folder if the sample names one, `update --check`, `lint`, `map`, `search`.                                                                                                                                                                                                                                                                                                                                |
 | `full`     | the snapshot                                 | `update --check --full`, `update --full`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `scoped`   | the snapshot                                 | `update --check`, `update`, `update --full` and `update --check` of the first sampled folder that is not refused; from inside it, `update --check` and `update`; from the wiki root, `update` of it; then `update --check` and `lint`.                                                                                                                                                                                                                                                                                                                   |
 | `cross`    | each tree that `write` left, caches included | `map`, `search`, `lint`, `update --check`, `update`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 - **Runs.** A stage that starts from the snapshot has one run per side. `cross`
@@ -858,7 +859,8 @@ has five stages:
   stage of the result file. It is no difference, but a clean run with such a
   line compared less than the matrix names.
 - **Where commands run.** From `<slot>/cwd` with `--path <root>`, except the
-  group at the end of `pristine`, which runs from inside the wiki.
+  group at the end of `pristine` and three cases of `scoped`, which run from
+  inside the wiki.
 - **Left out.** The matrix has no `--help` call and no usage error. Their layout
   belongs to the version of the argument parser, not to the engine.
 - **Refusals.** Three cases are built to fail: an invalid search query, an
@@ -877,10 +879,14 @@ has five stages:
   two more cases, built to fail, and that `new` may write nothing. A run then
   compares the two refusals wherever the sample holds such a folder, first or
   not, and loses no scoped case to it. A sample whose folders are all refused
-  has the two refusals and no other scoped case. The scoped `lint` and
-  `update --check` of `pristine` run on every sampled folder, refused or not.
-  The draw finds no refused folder by itself; a perturbation names the folders
-  it adds that way (Perturbation, Names).
+  has the two refusals and no other scoped case, and no `scoped` stage. The
+  scoped `lint` and `update --check` of `pristine` run on every sampled folder,
+  refused or not. The draw finds no refused folder by itself; a perturbation
+  names the folders it adds that way (Perturbation, Names), and the harness asks
+  git which top-level and second-level folders the repository's own ignore rules
+  exclude before the draw. Every side refuses such a folder as a scope, so the
+  sample lists it under `ignored` as well as `refused`, and its `lint` and
+  `update --check` in `pristine` are built to fail too.
 
 ## Partial Engine
 
@@ -1215,6 +1221,7 @@ edits is what the run compares.
 | `symlink-row`       | adds a symlink to a page, and a row for it                                                                                                                                                                                                                                                           | `symlink_skip`           | `symlink_link_target`    |
 | `excluded-row`      | adds a page, a row for it, and an exclude pattern that names the page to the wiki's settings, which it makes if absent                                                                                                                                                                               | `exclude_skip`           | `excluded_link_target`   |
 | `gitignored-row`    | adds a page, a row for it, and a pattern that names the page to the `.gitignore` at the top of the checkout; needs a repository                                                                                                                                                                      | `gitignore_skip`         | `gitignored_link_target` |
+| `file-modes`        | blanks a page's stamps and adds a file that is no page to a folder, and gives the page and the folder's index each a mode the seed draws (0600, 0640, 0664 or 0755), which `update` keeps as it writes them again                                                                                    | `link_add`               | `requires_update`        |
 | `delete-indexes`    | deletes every index; staged, on `unindexed`                                                                                                                                                                                                                                                          | `index_create`           | `missing_index`          |
 | `conflict-markers`  | ends a page and an index in the lines a merge leaves around a conflict; staged, on `conflicted`                                                                                                                                                                                                      |                          | `conflict_markers`       |
 
@@ -1848,12 +1855,12 @@ harness did not choose: D1, D2 and D3.
   with no judge leaves every such question unanswered, and the difference stays
   a difference.
 
-| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                                              |
-| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help`, `-h` or a short cluster with `h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's keeps what v1's page says (D2, help). The exit code: one of the three shapes of the parser's order, below. |
-| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field.                           |
-| D20   | the exit code with either stream or both, where the parsers read a valued option in another order                       | One of the two shapes of D20, below.                                                                                                                                                                                                                                                                                                                                                                       |
+| Entry | Excuses                                                                                                                 | Holds when                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1    | `stderr` alone                                                                                                          | The two streams are equal up to the end of one wiki-written prefix, and each then ends with one line of text.                                                                                                                                                                                                                                                                                                          |
+| D2    | `stderr` alone, or `stdout` alone; or the exit code with either stream or both, where the parsers read in another order | `stderr`: both sides exit 2 with an empty stdout, and v1's stderr is a usage error, or the help page of a command line that is empty or `--`. `stdout`: the arguments hold `--help`, `-h` or a short cluster with `h`, both sides exit 0, v1's stdout opens with `Usage: ` and the other side's keeps what v1's page says (D2, help). The exit code: one of the three shapes of the parser's order, below.             |
+| D3    | every aspect that compares two runs, and the refusal's `unexpected`                                                     | The other side exits 2, touches nothing, prints nothing on stdout and one `Error: ` line on stderr. Either v1 exits 0 or 1 and the judge calls an input of the command unsupported, or v1 exits 2 with its line for an invalid pattern last on stderr and the judge calls that pattern outside the set whatever `re` makes of it. A refusal of a settings field names the field, whatever v1 exits with of 0, 1 and 2. |
+| D20   | the exit code with either stream or both, where the parsers read a valued option in another order                       | One of the two shapes of D20, below.                                                                                                                                                                                                                                                                                                                                                                                   |
 
 - **D1, prefixes.** A text may follow four prefixes.
   `Error: Invalid regex <the pattern's repr>: ` on a `match` command, where the
@@ -2994,9 +3001,10 @@ an output folder and a log below the gate's.
   a step runs: on a corpora or sides file of the wrong shape, on an unknown
   corpus or side, on a corpus named twice, on a `--loop` corpus the gate does
   not run on, on a count below one, on a work folder that exists, and on a Rust
-  side whose checkout differs from its commit (Sides, Uncommitted edits). A gate
-  that passed removes its work folder; one that did not leaves the trees its
-  steps kept.
+  side whose checkout differs from its commit (Sides, Uncommitted edits). It
+  claims its work folder by making it in one step, once the layers are planned,
+  so two gates started together never share one. A gate that passed removes its
+  work folder; one that did not leaves the trees its steps kept.
 
 | Layer                   | Part         | Gate                              | Command                                                                      |
 | ----------------------- | ------------ | --------------------------------- | ---------------------------------------------------------------------------- |
@@ -3063,8 +3071,9 @@ cache, the work root and the result file.
   each step with its command, its folder, its start, its end, its seconds, its
   exit code and its log; each layer of the gate with its exit code, its seconds
   and its steps; the count of differences, which is the length of every list of
-  differences in the result files of the day; and the disk the day takes. It is
-  written after each step, so a job that is cut short leaves the steps it ran.
+  differences in the result files of the day, a merge's own list standing for
+  those of its stages; and the disk the day takes. It is written after each
+  step, so a job that is cut short leaves the steps it ran.
 - **Status.** `passed` when every command of the day exits 0, `differences` when
   one exits 1 and none ends any other way, `error` when a step of the job or of
   the gate ends in an error (a command a signal ended among them), and `skipped`
@@ -3079,9 +3088,10 @@ cache, the work root and the result file.
   only when the step made its results folder in the day (`gate/` or `merges/`),
   which the harness makes only once it has found no work folder in its way; a
   folder another gate made stays where it is. A rerun's merges do not run while
-  another gate holds `ROOT/gate`, and their step ends in an error. The gates of
-  a host share no lock, so a gate that starts in the seconds between the job's
-  check and its gate's own still meets it there.
+  another gate holds `ROOT/gate`, and their step ends in an error. A gate claims
+  `ROOT/gate` in one step, so two gates never share it; a rerun's merges only
+  look for it, so a gate that starts in the seconds between that look and their
+  start still meets them there.
 - **Rerun.** `--rerun RESULT --commit COMMIT` runs a stored day again on the
   build of another commit: the gate on the day's clones at the day's instant,
   then `perturb corpus` at each stored seed and `merges --commit` on the day's
@@ -3198,14 +3208,14 @@ files must be.
   `lint --json` prints, two phrases of stderr, flags and variables. A check of
   the command line holds two `wiki`s to one of them: the `wiki` of a venv that
   holds the wheel, and the `wiki` of a venv that holds v1's wheel. The checks of
-  the command line share one build of v1's wheel, made as the `upgrade` check
-  makes its own, below `<work>/contracts/shared`, and each such check installs
-  it under the constraints file of the `oracle` side. Each `wiki` runs on wikis
-  the check writes below its own folder, outside every repository: a small
-  converged wiki of a root index, a page, and a folder with its index and a
-  page, with what the contract needs over it. A contract v1 does not keep is a
-  finding as much as one the wheel does not keep, under the side that breaks it,
-  for the contract is v1's.
+  the command line and the `upgrade` check share one build of v1's wheel, below
+  `<work>/contracts/shared`, and each check of the command line installs it
+  under the constraints file of the `oracle` side. Each `wiki` runs on wikis the
+  check writes below its own folder, outside every repository: a small converged
+  wiki of a root index, a page, and a folder with its index and a page, with
+  what the contract needs over it. A contract v1 does not keep is a finding as
+  much as one the wheel does not keep, under the side that breaks it, for the
+  contract is v1's.
 - **Waiting.** A check of the command line names the command lines it runs.
   While the list of ported commands (CLI Suite, Ported Commands) does not take
   each of them, by the dispatcher's rule, the check waits: it runs nothing and

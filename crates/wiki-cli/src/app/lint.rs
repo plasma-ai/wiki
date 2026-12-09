@@ -1,6 +1,7 @@
 //! The `lint` command: the issues of a wiki on stdout, which set the exit
 //! status, and its notes on stderr, which never do.
 
+use std::ffi::c_int;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -24,6 +25,7 @@ use wiki_pytext::json::Value;
 
 use crate::app::clock;
 use crate::app::condense;
+use crate::app::condense::Said;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -84,8 +86,8 @@ pub(crate) struct LintArgs {
 /// either. The run's notes print on stderr before the issues, a failure
 /// after them: each as it is under `--full`, and otherwise condensed, as v1
 /// condenses them, but under `--count` and `--json`, which print none.
-/// After SIGTERM no condensed note prints, since SIGTERM ends v1 before it
-/// prints the notes it holds. The notes of the wiki's resolution, printed
+/// Once a signal has arrived it prints no answer ([`said`]). The notes of
+/// the wiki's resolution, printed
 /// as it resolves, count among the notes of the summary and of the JSON
 /// document, ahead of the run's.
 pub(crate) fn run(
@@ -134,18 +136,12 @@ pub(crate) fn run(
         pinned,
         context,
     );
-    // NOTE: v1 streams each note under `--full`, and otherwise holds them
-    // until the command ends, which SIGTERM, with no handler in v1, never
-    // lets it reach.
-    let lines = if args.full {
-        notices.iter().map(Notice::description).collect()
-    } else if args.count || args.json || (interrupt.signal() == Some(SIGTERM)) {
-        Vec::new()
-    } else {
-        condense::condense_notes(&notices)
-    };
-    for line in lines {
-        output.notice(&line)?;
+    let said = said(&notices, args, interrupt.signal());
+    for line in &said.lines {
+        output.notice(line)?;
+    }
+    if said.ended {
+        return Err(CommandError::Interrupted);
     }
     let issues = result?;
     let mut notes = resolved.notices;
@@ -190,6 +186,31 @@ pub(crate) fn run(
     Ok(CommandOutcome::Negative)
 }
 
+/// Returns what `lint` run with `args` prints on stderr of its run's
+/// `notices`, and whether it ends there, with `signal` the signal that
+/// arrived, if one has.
+///
+/// Under `--full` each note prints as its description says it; under
+/// `--count` or `--json`, or after SIGTERM, none prints; and otherwise they
+/// are condensed, as v1 condenses them. A command ends once a signal has
+/// arrived ([`Interrupt::ends`]).
+fn said(notices: &[Notice], args: &LintArgs, signal: Option<c_int>) -> Said {
+    // NOTE: v1 streams each note under `--full`, and otherwise holds them
+    // until the command ends, which SIGTERM, with no handler in v1, never
+    // lets it reach.
+    let lines = if args.full {
+        notices.iter().map(Notice::description).collect()
+    } else if args.count || args.json || (signal == Some(SIGTERM)) {
+        Vec::new()
+    } else {
+        condense::condense_notes(notices)
+    };
+    Said {
+        lines,
+        ended: Interrupt::ends(signal),
+    }
+}
+
 /// Returns the document `lint --json` writes for `issues` and `notes`, as
 /// v1's `_lint_document` builds it: the row of each issue and each note, in
 /// order, and the count of each.
@@ -220,5 +241,41 @@ fn outcome(issues: &[Issue]) -> CommandOutcome {
         CommandOutcome::Success
     } else {
         CommandOutcome::Negative
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use signal_hook::consts::SIGINT;
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Checks that a signal ends the command once its notes are said: after
+    /// SIGTERM none prints but under `--full`, which v1 streams, and after
+    /// SIGINT they print condensed, as v1 prints what it holds.
+    #[test_case(None, false, false ; "no signal")]
+    #[test_case(Some(SIGINT), false, false ; "sigint")]
+    #[test_case(Some(SIGTERM), false, true ; "sigterm")]
+    #[test_case(Some(SIGTERM), true, false ; "sigterm under full")]
+    fn a_signal_ends_the_command_after_its_notes(signal: Option<c_int>, full: bool, silent: bool) {
+        let args = LintArgs {
+            name: None,
+            path: None,
+            full,
+            count: false,
+            json: false,
+        };
+        let notes = [Notice::DescMissing {
+            path: "a.md".to_owned(),
+        }];
+        let said = said(&notes, &args, signal);
+        let lines = if silent {
+            Vec::new()
+        } else {
+            vec![notes[0].description()]
+        };
+        assert_eq!(said.lines, lines);
+        assert_eq!(said.ended, signal.is_some());
     }
 }

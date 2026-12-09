@@ -19,7 +19,7 @@ import sys
 
 import pytest
 
-from parity import fixtures, manifest, runner, side
+from parity import fixtures, manifest, matrix, runner, side
 
 from .conftest import NOW, _needs_bytes, _needs_git
 
@@ -176,7 +176,7 @@ def test_family_runs_its_own_stages_after_the_matrix(tmp_path: pathlib.Path) -> 
     plan = runner.prepare(control, work=tmp_path / 'control')
     names = [stage.name for stage in plan.stages]
     assert names[-2:] == ['fixture', 'fixture forced']
-    assert set(names[:-2]) == {'pristine', 'query', 'write', 'full', 'cross'}
+    assert set(names[:-2]) == set(matrix.STAGES)
     # a side that prints one variable shows what each stage ran under
     echo = side.Side(name='echo', argv=_ECHO, notice=False)
     result = runner.run(plan, [echo], now=NOW, only=['fixture', 'fixture forced'])

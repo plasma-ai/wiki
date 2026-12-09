@@ -25,6 +25,7 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::git;
 use crate::support::signal;
+use crate::support::spawned::Spawned;
 
 /// The instant the runs that are compared are stamped at.
 const FROZEN: &str = "2026-03-04T05:06:07Z";
@@ -39,9 +40,21 @@ const PAGES: usize = 60;
 /// The text of each of its pages.
 const BARE: &str = "Text.\n";
 
+/// The notices a write of the wiki [`wiki`] makes prints, condensed.
+const CONDENSED: &str = "Adopted 2 bare pages (frontmatter added)\nPruned 1 broken link\nAdded 2 new links\nRecreated .wiki/cache/ (derived counts cache)\n";
+
 /// The index of a folder with a row to a page that is gone and with none to
 /// the pages it holds.
 const NOTES: &str = "---\nname: notes\ndesc: The notes.\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/gone|gone]]: Gone.\n\n***\n";
+
+/// The stream a test closes before the run writes to it.
+#[derive(Debug, Clone, Copy)]
+enum Closed {
+    /// The run's stdout.
+    Stdout,
+    /// The run's stderr.
+    Stderr,
+}
 
 /// Checks that the options are checked in v1's order before the wiki is
 /// found, in a write and in a check: an empty `--path`, then `--full` with
@@ -203,46 +216,36 @@ fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
 /// notices, and a closed stderr before the count, which then never prints.
 /// Under `--full` too the files are written before the closed stderr is met,
 /// where v1 meets it at the first notice it streams and writes none (D21).
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the files the run wrote"
-)]
-fn a_stream_closed_after_the_writes_ends_the_run_silently() -> TestResult {
-    let condensed = "Adopted 2 bare pages (frontmatter added)\nPruned 1 broken link\nAdded 2 new links\nRecreated .wiki/cache/ (derived counts cache)\n";
-    for (closed, full, shown) in [
-        ("stdout", false, condensed),
-        ("stderr", false, ""),
-        ("stderr", true, ""),
-    ] {
-        let sandbox = Sandbox::new()?;
-        let root = wiki(&sandbox)?;
-        let (reader, writer) = io::pipe()?;
-        drop(reader);
-        let path = root.display().to_string();
-        let mut args = vec!["update", "--path", &path];
-        if full {
-            args.push("--full");
-        }
-        let mut command = sandbox.command(&args);
-        if closed == "stdout" {
-            command.stdout(writer).stderr(Stdio::piped());
-        } else {
-            command.stderr(writer).stdout(Stdio::piped());
-        }
-        let output = command.output()?;
-        assert_eq!(output.status.code(), Some(0), "{closed} {full}");
-        let open = if closed == "stdout" {
-            output.stderr
-        } else {
-            output.stdout
-        };
-        assert_eq!(String::from_utf8(open)?, shown, "{closed} {full}");
-        assert!(
-            fs::read_to_string(root.join("notes/beta.md"))?.starts_with("---\n"),
-            "{closed} {full}"
-        );
+#[test_case(Closed::Stdout, false, CONDENSED ; "stdout")]
+#[test_case(Closed::Stderr, false, "" ; "stderr")]
+#[test_case(Closed::Stderr, true, "" ; "stderr under full")]
+fn a_stream_closed_after_the_writes_ends_the_run_silently(
+    closed: Closed,
+    full: bool,
+    shown: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let path = root.display().to_string();
+    let mut args = vec!["update", "--path", &path];
+    if full {
+        args.push("--full");
     }
+    let mut command = sandbox.command(&args);
+    match closed {
+        Closed::Stdout => command.stdout(writer).stderr(Stdio::piped()),
+        Closed::Stderr => command.stderr(writer).stdout(Stdio::piped()),
+    };
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(0));
+    let open = match closed {
+        Closed::Stdout => output.stderr,
+        Closed::Stderr => output.stdout,
+    };
+    assert_eq!(String::from_utf8(open)?, shown);
+    assert!(fs::read(root.join("notes/beta.md"))?.starts_with(b"---\n"));
     Ok(())
 }
 
@@ -251,77 +254,69 @@ fn a_stream_closed_after_the_writes_ends_the_run_silently() -> TestResult {
 /// with no temporary file left: after SIGINT the run prints the notices it
 /// holds and `Interrupted.` and exits 130, and SIGTERM ends it by the signal
 /// with nothing but the clock's notice on stderr. Nothing reaches stdout.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test builds a tree, copies it and reads the files the run wrote"
-)]
-fn a_signal_while_the_files_are_written_leaves_each_file_whole() -> TestResult {
-    for (name, code, signal) in [
-        ("INT", Some(130), None),
-        ("TERM", None, Some(signal::SIGTERM)),
-    ] {
-        let sandbox = Sandbox::new()?;
-        let root = many_pages(&sandbox, "w")?;
-        let whole = many_pages(&sandbox, "whole")?;
-        let finished = sandbox
-            .command(&["update", "--path", &whole.display().to_string()])
-            .env("WIKI_FREEZE_TIME", FROZEN)
-            .output()?;
-        assert!(finished.status.success(), "{name}");
-        let folders: Vec<PathBuf> = (0..FOLDERS)
-            .map(|folder| root.join(format!("f{folder:02}")))
-            .collect();
-        let listed =
-            |folder: &PathBuf| fs::metadata(folder).and_then(|metadata| metadata.modified());
-        let before = folders.iter().map(listed).collect::<Result<Vec<_>, _>>()?;
-        let mut command = sandbox.command(&["update", "--path", &root.display().to_string()]);
-        command
-            .env("WIKI_FREEZE_TIME", FROZEN)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let begun = Instant::now();
-        let child = command.spawn()?;
-        // A folder's listing changes once the first file of it is written.
-        while folders.iter().map(listed).collect::<Result<Vec<_>, _>>()? == before {
-            anyhow::ensure!(
-                begun.elapsed() < signal::DEADLINE,
-                "the writes should start"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
-        signal::send(&child, name)?;
-        let output = child.wait_with_output()?;
-        assert_eq!(output.status.code(), code, "{name}");
-        assert_eq!(output.status.signal(), signal, "{name}");
-        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
-        let stderr = String::from_utf8(output.stderr)?;
-        let ending = if code.is_some() {
-            "Interrupted.\n"
-        } else {
-            "the clock.\n"
-        };
-        assert!(stderr.ends_with(ending), "{name}: {stderr}");
-        let mut written = 0;
-        let mut kept = 0;
-        for folder in 0..FOLDERS {
-            for page in 0..PAGES {
-                let relative = format!("f{folder:02}/p{page:03}.md");
-                let text = fs::read_to_string(root.join(&relative))?;
-                if text == BARE {
-                    kept += 1;
-                } else {
-                    assert_eq!(text, fs::read_to_string(whole.join(&relative))?, "{name}");
-                    written += 1;
-                }
+#[test_case("INT", Some(130), None ; "sigint")]
+#[test_case("TERM", None, Some(signal::SIGTERM) ; "sigterm")]
+fn a_signal_while_the_files_are_written_leaves_each_file_whole(
+    name: &str,
+    code: Option<i32>,
+    killed: Option<i32>,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = many_pages(&sandbox, "w")?;
+    let whole = many_pages(&sandbox, "whole")?;
+    let finished = sandbox
+        .command(&["update", "--path", &whole.display().to_string()])
+        .env("WIKI_FREEZE_TIME", FROZEN)
+        .output()?;
+    assert!(finished.status.success());
+    let folders: Vec<PathBuf> = (0..FOLDERS)
+        .map(|folder| root.join(format!("f{folder:02}")))
+        .collect();
+    let listed = |folder: &PathBuf| fs::metadata(folder).and_then(|metadata| metadata.modified());
+    let before = folders.iter().map(listed).collect::<Result<Vec<_>, _>>()?;
+    let mut command = sandbox.command(&["update", "--path", &root.display().to_string()]);
+    command
+        .env("WIKI_FREEZE_TIME", FROZEN)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let begun = Instant::now();
+    let mut run = Spawned::new(command)?;
+    // A folder's listing changes once the first file of it is written.
+    while folders.iter().map(listed).collect::<Result<Vec<_>, _>>()? == before {
+        anyhow::ensure!(
+            begun.elapsed() < signal::DEADLINE,
+            "the writes should start"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    signal::send(run.child(), name)?;
+    let output = run.finish()?;
+    assert_eq!(output.status.code(), code);
+    assert_eq!(output.status.signal(), killed);
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    let stderr = String::from_utf8(output.stderr)?;
+    let ending = if code.is_some() {
+        "Interrupted.\n"
+    } else {
+        "the clock.\n"
+    };
+    assert!(stderr.ends_with(ending), "{stderr}");
+    let mut written = 0;
+    let mut kept = 0;
+    for folder in 0..FOLDERS {
+        for page in 0..PAGES {
+            let relative = format!("f{folder:02}/p{page:03}.md");
+            let bytes = fs::read(root.join(&relative))?;
+            if bytes == BARE.as_bytes() {
+                kept += 1;
+            } else {
+                assert_eq!(bytes, fs::read(whole.join(&relative))?, "{relative}");
+                written += 1;
             }
         }
-        assert!(
-            written > 0 && kept > 0,
-            "{name}: {written} written, {kept} kept"
-        );
-        assert_eq!(temporary_files(&root)?, Vec::<PathBuf>::new(), "{name}");
     }
+    assert!(written > 0 && kept > 0, "{written} written, {kept} kept");
+    assert_eq!(temporary_files(&root)?, Vec::<PathBuf>::new());
     Ok(())
 }
 
@@ -450,53 +445,94 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
 /// after SIGINT the run prints the notice it holds and `Interrupted.` and
 /// exits 130, and SIGTERM, which ends v1 before it prints what it holds,
 /// ends the run by the signal with nothing on stderr.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test waits for a file the stand-in `git` writes"
+#[test_case(
+    "INT",
+    Some(130),
+    None,
+    ".wiki/settings.json: unknown key 'bogus' (ignored)\nInterrupted.\n" ;
+    "sigint"
 )]
-fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1() -> TestResult {
+#[test_case("TERM", None, Some(signal::SIGTERM), "" ; "sigterm")]
+fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1(
+    name: &str,
+    code: Option<i32>,
+    killed: Option<i32>,
+    stderr: &str,
+) -> TestResult {
     let real = git::real_git()?;
-    for (name, code, signal, stderr) in [
-        (
-            "INT",
-            Some(130),
-            None,
-            ".wiki/settings.json: unknown key 'bogus' (ignored)\nInterrupted.\n",
-        ),
-        ("TERM", None, Some(signal::SIGTERM), ""),
-    ] {
-        let sandbox = Sandbox::new()?;
-        let root = wiki(&sandbox)?;
-        fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
-        sandbox.git(&root, &["init", "-q"])?;
-        let bin = sandbox.work().join("bin");
-        let started = sandbox.work().join("started");
-        git::stand_in(&bin, &real, &started, "status")?;
-        let path = root.display().to_string();
-        let mut command = sandbox.command(&["update", "--check", "--path", &path]);
-        let mut search = bin.into_os_string();
-        search.push(":/usr/bin:/bin");
-        command
-            .env("PATH", search)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let begun = Instant::now();
-        let child = command.spawn()?;
-        while !started.exists() {
-            anyhow::ensure!(
-                begun.elapsed() < signal::DEADLINE,
-                "git status should start"
-            );
-            thread::sleep(signal::POLL);
-        }
-        signal::send(&child, name)?;
-        let output = child.wait_with_output()?;
-        assert!(begun.elapsed() < signal::DEADLINE, "{:?}", begun.elapsed());
-        assert_eq!(output.status.code(), code, "{name}");
-        assert_eq!(output.status.signal(), signal, "{name}");
-        assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
-        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    write(&root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
+    sandbox.git(&root, &["init", "-q"])?;
+    let bin = sandbox.work().join("bin");
+    let started = sandbox.work().join("started");
+    git::stand_in(&bin, &real, &started, "status")?;
+    let path = root.display().to_string();
+    let mut command = sandbox.command(&["update", "--check", "--path", &path]);
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    command
+        .env("PATH", search)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let begun = Instant::now();
+    let mut run = Spawned::new(command)?;
+    while !started.exists() {
+        anyhow::ensure!(
+            begun.elapsed() < signal::DEADLINE,
+            "git status should start"
+        );
+        thread::sleep(signal::POLL);
+    }
+    signal::send(run.child(), name)?;
+    let output = run.finish()?;
+    assert!(begun.elapsed() < signal::DEADLINE, "{:?}", begun.elapsed());
+    assert_eq!(output.status.code(), code);
+    assert_eq!(output.status.signal(), killed);
+    assert_eq!(String::from_utf8(output.stderr)?, stderr);
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    Ok(())
+}
+
+/// Checks that a second SIGINT, sent while the run gives the `git status`
+/// it stops after the first the grace to end, kills git as the process
+/// ends, as v1 kills its child on the way out, so no git is left running.
+#[test]
+fn a_second_signal_leaves_no_git_running() -> TestResult {
+    let real = git::real_git()?;
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    sandbox.git(&root, &["init", "-q"])?;
+    let bin = sandbox.work().join("bin");
+    let started = sandbox.work().join("started");
+    git::stand_in(&bin, &real, &started, "status")?;
+    let path = root.display().to_string();
+    let mut command = sandbox.command(&["update", "--check", "--path", &path]);
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    command
+        .env("PATH", search)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let begun = Instant::now();
+    let mut run = Spawned::new(command)?;
+    while !started.exists() {
+        anyhow::ensure!(
+            begun.elapsed() < signal::DEADLINE,
+            "git status should start"
+        );
+        thread::sleep(signal::POLL);
+    }
+    signal::send(run.child(), "INT")?;
+    // The second signal comes well inside the grace the run gives git.
+    thread::sleep(Duration::from_millis(50));
+    signal::send(run.child(), "INT")?;
+    run.finish()?;
+    let pid = String::from_utf8(fs::read(&started)?)?;
+    let pid = pid.strip_suffix('\n').unwrap_or(&pid);
+    while signal::alive(pid)? {
+        anyhow::ensure!(begun.elapsed() < signal::DEADLINE, "git should be killed");
+        thread::sleep(signal::POLL);
     }
     Ok(())
 }
@@ -546,6 +582,16 @@ fn many_pages(sandbox: &Sandbox, name: &str) -> TestResult<PathBuf> {
         }
     }
     Ok(root)
+}
+
+/// Writes `text` to the file `path` of a tree a test builds.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn write(path: &Path, text: &str) -> TestResult {
+    fs::write(path, text)?;
+    Ok(())
 }
 
 /// Returns each file below `root` whose name opens with a dot, outside the

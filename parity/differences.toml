@@ -167,7 +167,12 @@ is compared with the oracle on all corpora instead.\
 """
 
 [D8]
-scope = "Outcomes while another process edits the tree during a run."
+scope = """
+Outcomes while another process edits the tree during a run. Among them, \
+`lint` lists the tree once, where v1 lists it again after its walk, so a \
+page or folder added, renamed or put in a page's place in between is \
+reported by v1 alone.\
+"""
 reason = "They depend on timing in v1 too. The safety rules are tested instead."
 status = "approved"
 question = [7]
@@ -420,4 +425,50 @@ question = []
 check = "test"
 tests = [
     "wiki-cli::it update::a_stream_closed_after_the_writes_ends_the_run_silently",
+]
+
+
+[D22]
+scope = """
+`update` on a folder whose `_index.md` reads the file of a page the same run \
+writes: a link to the page, or, on a file system that folds case, a page \
+named `_Index.md` or `_INDEX.md`. Where the index's own plan changes \
+nothing, v1 reads it again before its write, finds the run's write of the \
+page, and prints its `write_skip` notice, `Skipping <folder>/_index.md: \
+changed during update`; the engine prints nothing for it. Files, stdout and \
+the exit code match.\
+"""
+reason = """
+The engine reads again only a file with a pending change (Q37), and the \
+change here is the run's own, not another process's (D8). No real wiki \
+holds such an index: the page's plan and the index's overwrite each other \
+on alternate runs in both versions, and a refusal in both is put to the \
+lead (Q30).\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-core::it update::an_index_linked_to_a_page_the_run_writes_draws_no_skip",
+]
+
+[D23]
+scope = """
+The mode of a file a write makes new, on Linux, in a folder with a default \
+ACL: the engine keeps the mode an ordinary create gives under the ACL, where \
+v1 sets `0o666 & ~umask` over it. With the default ACL \
+`u::rwx,g::rwx,o::---` and umask 022 the engine's new file is 0660 and \
+v1's 0644. Without a default ACL both give `0o666 & ~umask`.\
+"""
+reason = """
+An ordinary create honors the folder's default ACL, as the org's file \
+conventions ask, where v1's chmod opens the file to others against the \
+folder's default. The 1.x fix that creates the file the same way is in the \
+lead's dev batch.\
+"""
+status = "proposed"
+question = []
+check = "test"
+tests = [
+    "wiki-core::it update::a_new_index_takes_the_mode_a_default_acl_gives",
 ]

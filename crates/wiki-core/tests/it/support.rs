@@ -1,9 +1,13 @@
 //! Helpers shared by the tests in this binary.
 
+#[cfg(target_os = "linux")]
+mod acl;
 mod context;
 mod fifo;
 mod git;
 
+#[cfg(target_os = "linux")]
+pub(crate) use acl::default_acl;
 pub(crate) use context::running;
 pub(crate) use fifo::fifo;
 pub(crate) use git::git;

@@ -368,7 +368,8 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
     the command unsupported; or v1 rejected a pattern as invalid, in its
     last line, and the judge calls that pattern outside the set whatever
     ``re`` makes of it. A settings field is refused in a line that names
-    the field.
+    the field, whether v1 ran the command or ended 2 on an error of its
+    own, which it meets after the field it takes.
     """
     first, second = command.first.outcome, command.second.outcome
     if second.code != 2:
@@ -377,18 +378,17 @@ def refusal(command: Command, judge: Optional[Judge]) -> bool:
         return False
     if _REFUSAL.match(second.stderr) is None:
         return False
-    settings = _settings(command.first.settings, judge)
-    if first.code == 2:
-        return _rejected(
-            first.stderr, second.stderr, settings, _pattern(command.args, judge)
-        )
-    if first.code not in (0, 1):
+    if first.code not in (0, 1, 2):
         return False
+    settings = _settings(command.first.settings, judge)
     # hold the refusal of a settings field to the field's name: v1 checks the
     # fields in every command that reads policy, so any other error of those
     # commands would pass for one
     if any(field.encode('utf-8') in second.stderr for field in settings['fields']):
         return True
+    if first.code == 2:
+        pattern = _pattern(command.args, judge)
+        return _rejected(first.stderr, second.stderr, settings, pattern)
     pattern = _pattern(command.args, judge)
     return bool(pattern and pattern['outside'])
 

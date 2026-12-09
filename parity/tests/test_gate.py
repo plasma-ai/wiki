@@ -34,6 +34,7 @@ __all__ = [
     'test_step_hashes_in_its_share_of_the_jobs',
     'test_layer_ends_as_the_worst_of_its_steps',
     'test_gate_that_would_run_nothing_is_refused',
+    'test_gate_whose_work_folder_exists_is_refused',
 ]
 
 
@@ -576,4 +577,35 @@ def test_gate_that_would_run_nothing_is_refused(
         cli.main(argv)
     assert exited.value.code == 2
     assert message in capsys.readouterr().err
+    assert not (tmp_path / 'out').exists()
+
+
+@_needs_git
+def test_gate_whose_work_folder_exists_is_refused(
+    history: runner.Corpus,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A gate claims its work folder in one step, before a step starts.
+
+    A folder that exists is another gate's, or the trees a failed gate
+    left, so the gate exits 2 and writes no result.
+    """
+    (tmp_path / 'work').mkdir()
+    argv = [
+        'gate',
+        'full',
+        '--corpora',
+        f'{_declare(tmp_path, history)}',
+        '--cache',
+        f'{tmp_path / "cache"}',
+        '--work',
+        f'{tmp_path / "work"}',
+        '--out',
+        f'{tmp_path / "out"}',
+    ]
+    with pytest.raises(SystemExit) as exited:
+        cli.main(argv)
+    assert exited.value.code == 2
+    assert 'exists; the gate makes it new' in capsys.readouterr().err
     assert not (tmp_path / 'out').exists()

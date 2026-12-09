@@ -14,6 +14,7 @@ from parity import matrix
 __all__ = [
     'test_sample_draws_plain_pages_and_the_words_their_commands_read',
     'test_scoped_cases_run_on_a_folder_the_wiki_takes',
+    'test_folder_the_repository_ignores_is_refused_by_every_scoped_case',
 ]
 
 #: a managed page with words in its body and in each field a match reads
@@ -125,3 +126,44 @@ def test_scoped_cases_run_on_a_folder_the_wiki_takes(tmp_path: pathlib.Path) -> 
     assert ('read', 'alpha[') in scoped
     assert ('read', 'topic') not in scoped
     assert ('map', 'topic') not in scoped
+
+
+def test_folder_the_repository_ignores_is_refused_by_every_scoped_case(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A scope git ignores is refused; the writes of one folder run on another.
+
+    Every side refuses a folder the repository's ignore rules exclude as a
+    scope, so its ``lint`` and ``update --check`` are built to fail, as its
+    ``read`` and the ``new`` below it are, and the scoped cases, the writes
+    of one folder and from inside the wiki among them, run on the first
+    scope the wiki takes. A sample with no such scope has no stage of
+    scoped writes.
+    """
+    # a wiki holding an indexed folder and, before it, one git ignores
+    root = tmp_path / 'wiki'
+    for folder in ('build', 'topic'):
+        (root / folder).mkdir(parents=True)
+        (root / folder / '_index.md').write_text('# Index\n', encoding='utf-8')
+    (root / '_index.md').write_text('# Index\n', encoding='utf-8')
+    (root / 'topic' / 'entry.md').write_text(PAGE, encoding='utf-8')
+    assert matrix.folders(root) == ['build', 'topic']
+    drawn = matrix.sample(root, seed=0, ignored=['build'])
+    assert (drawn.refused, drawn.ignored) == (('build',), ('build',))
+    stages = {stage.name: stage.cases for stage in matrix.stages(drawn)}
+    pristine = {case.args: case.codes for case in stages['pristine']}
+    assert (
+        pristine[('lint', 'build')] == pristine[('update', '--check', 'build')] == {2}
+    )
+    assert pristine[('lint', 'topic')] == {0, 1}
+    writes = [(case.args, case.inside) for case in stages['scoped'] if case.writes]
+    expected = [
+        (('update', 'topic'), None),
+        (('update', '--full', 'topic'), None),
+        (('update',), 'topic'),
+        (('update', 'topic'), ''),
+    ]
+    assert writes == expected
+    # with no scope the wiki takes there are no writes of one folder
+    only = matrix.sample(root, seed=0, ignored=['build', 'topic'])
+    assert 'scoped' not in {stage.name for stage in matrix.stages(only)}

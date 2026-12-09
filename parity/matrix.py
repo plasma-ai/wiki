@@ -16,7 +16,7 @@ from typing import Any, Optional
 __all__ = []
 
 #: the names of the stages, in the order they run
-STAGES = ('pristine', 'query', 'write', 'full', 'cross')
+STAGES = ('pristine', 'query', 'write', 'full', 'scoped', 'cross')
 #: the commands the cases of a stage name
 COMMANDS = ('lint', 'update', 'map', 'search', 'match', 'read', 'new')
 
@@ -137,10 +137,13 @@ class Sample:
         label: A word of one page's ``name`` or ``tags`` field.
         tagged: A body word and a tag of one page that has tags.
         refused: The scopes that hold no index, under a name the wiki takes
-            no folder below: ``read`` of one and ``new`` below one end in
-            an error, and the cases built on the first of them allow
-            nothing else. The draw finds none by itself: whoever puts such
-            a folder into the tree names it to the draw.
+            no folder below, or that the repository's ignore rules exclude:
+            ``read`` of one and ``new`` below one end in an error, and the
+            cases built on the first of them allow nothing else. The draw
+            finds none by itself: whoever puts such a folder into the tree,
+            or finds what the repository ignores, names it to the draw.
+        ignored: The refused scopes the repository's ignore rules exclude,
+            which ``lint`` and ``update --check`` refuse too.
 
     """
 
@@ -152,6 +155,7 @@ class Sample:
     label: Optional[str] = None
     tagged: tuple[str, ...] = ()
     refused: tuple[str, ...] = ()
+    ignored: tuple[str, ...] = ()
 
 
 def sample(
@@ -159,6 +163,7 @@ def sample(
     *,
     seed: int,
     refused: Collection[str] = (),
+    ignored: Collection[str] = (),
 ) -> Sample:
     """Draw the matrix sample of the wiki at ``root``.
 
@@ -176,12 +181,16 @@ def sample(
             wiki takes no folder below, relative to the root. The sample
             lists those it drew, and draws its scoped word below the first
             scope that is none of them.
+        ignored: Folders of the tree the repository's ignore rules exclude,
+            relative to the root, which every side refuses as a scope. They
+            are refused as ``refused`` are, and listed apart too.
 
     """
     generator = random.Random(seed)
     tops = _folders(root, [''])
     deeps = _folders(root, tops)
     scopes = _draw(generator, tops, _TOP_SCOPES) + _draw(generator, deeps, _DEEP_SCOPES)
+    refused = {*refused, *ignored}
     # list every page of an indexed folder, in walk order
     candidates = []
     pending = ['']
@@ -240,8 +249,20 @@ def sample(
         pages=pages,
         terms=terms,
         refused=tuple(scope for scope in scopes if scope in refused),
+        ignored=tuple(scope for scope in scopes if scope in ignored),
         **drawn,
     )
+
+
+def folders(root: pathlib.Path) -> list[str]:
+    """Return the folders of the wiki at ``root`` the sample draws scopes from.
+
+    They are the plain top-level and second-level folders, relative to the
+    root, as :func:`sample` lists them, so a caller can find which of them
+    the repository ignores before the draw.
+    """
+    tops = _folders(root, [''])
+    return [*tops, *_folders(root, tops)]
 
 
 def stages(sample: Sample) -> tuple[Stage, ...]:
@@ -249,12 +270,14 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
 
     Read-only commands run on the snapshot (``pristine``, ``query``).
     Mutating commands run on a tree with no caches (``write``) and on the
-    snapshot (``full``). ``cross`` then runs each side on the tree and
-    caches each side left after ``write``. Where the sample lacks a kind
-    of word, its command takes a body word and may find nothing. The
-    scoped cases run on the first scope the sample does not name as
-    refused; on the first one it does, ``read`` and ``new`` run once more,
-    built to fail.
+    snapshot (``full``, and ``scoped``, the writes of one folder and from
+    inside the wiki). ``cross`` then runs each side on the tree and caches
+    each side left after ``write``. Where the sample lacks a kind of word,
+    its command takes a body word and may find nothing. The scoped cases
+    run on the first scope the sample does not name as refused; on the
+    first one it does, ``read`` and ``new`` run once more, built to fail,
+    and ``lint`` and ``update --check`` on a scope the repository ignores
+    are built to fail.
     """
     term = sample.terms[0] if sample.terms else _ABSENT
     other = sample.terms[-1] if sample.terms else _ABSENT
@@ -276,8 +299,9 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         _case(['update', '--check', '--count']),
     ]
     for folder in sample.scopes:
-        pristine.append(_case(['lint', folder]))
-        pristine.append(_case(['update', '--check', folder]))
+        codes = _FAILS if folder in sample.ignored else None
+        pristine.append(_case(['lint', folder], codes=codes))
+        pristine.append(_case(['update', '--check', folder], codes=codes))
     pristine.append(_case(['lint'], inside=''))
     pristine.append(_case(['update', '--check'], inside=''))
     if scope is not None:
@@ -350,6 +374,19 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         _case(['update', '--check', '--full']),
         _case(['update', '--full'], writes=True),
     ]
+    scoped = []
+    if scope is not None:
+        scoped = [
+            _case(['update', '--check', scope]),
+            _case(['update', scope], writes=True),
+            _case(['update', '--full', scope], writes=True),
+            _case(['update', '--check', scope]),
+            _case(['update', '--check'], inside=scope),
+            _case(['update'], inside=scope, writes=True),
+            _case(['update', scope], inside='', writes=True),
+            _case(['update', '--check']),
+            _case(['lint']),
+        ]
     cross = [
         _case(['map']),
         _case(['search', term, '--json']),
@@ -357,13 +394,16 @@ def stages(sample: Sample) -> tuple[Stage, ...]:
         _case(['update', '--check']),
         _case(['update'], writes=True),
     ]
-    return (
+    built = [
         Stage(name='pristine', cases=_named(pristine)),
         Stage(name='query', cases=_named(query)),
         Stage(name='write', cases=_named(write), cold=True),
         Stage(name='full', cases=_named(full)),
-        Stage(name='cross', cases=_named(cross), base='write'),
-    )
+    ]
+    if scoped:
+        built.append(Stage(name='scoped', cases=_named(scoped)))
+    built.append(Stage(name='cross', cases=_named(cross), base='write'))
+    return tuple(built)
 
 
 # ------ helper functions

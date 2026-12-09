@@ -2487,10 +2487,7 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
                 f'Side {binary.NAME!r} may be no build of its commit: {repo}'
                 f' differs from HEAD at {differs!r}; commit and build first.'
             )
-    # a gate that failed leaves its trees in its work folder
     work = options.work.resolve()
-    if os.path.lexists(work):
-        parser.error(f'Work folder {work} exists; the gate makes it new.')
     out = options.out.resolve()
     # the doctored checks run on every corpus while the comparison code is
     # not the one they last passed on every corpus with
@@ -2521,6 +2518,12 @@ def _gate(parser: argparse.ArgumentParser, options: argparse.Namespace) -> int:
             f' code is {reached}, and {gate.PROVEN.name} records {recorded}',
             flush=True,
         )
+    # claim the work folder in one step, so two gates never share one; a gate
+    # that failed leaves its trees there
+    try:
+        work.mkdir(parents=True)
+    except FileExistsError:
+        parser.error(f'Work folder {work} exists; the gate makes it new.')
     # run each layer, and write the result file again as each one ends
     out.mkdir(parents=True, exist_ok=True)
     document: dict[str, Any] = {

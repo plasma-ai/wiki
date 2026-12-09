@@ -38,3 +38,21 @@ pub(crate) fn send(child: &Child, name: &str) -> TestResult {
     anyhow::ensure!(status.success(), "kill failed: {status}");
     Ok(())
 }
+
+/// Returns whether the process `pid` is still there, as `kill -0` finds it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the harness finds `kill` on its own `PATH`"
+)]
+pub(crate) fn alive(pid: &str) -> TestResult<bool> {
+    let mut command = Command::new("kill");
+    command
+        .args(["-0", pid])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear();
+    if let Some(path) = env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    Ok(command.status()?.success())
+}

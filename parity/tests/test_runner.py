@@ -358,7 +358,8 @@ def test_engine_with_cache_files_of_its_own_is_compared_in_them(
     plan = runner.prepare(corpus, work=work)
     result = runner.run(plan, [engine, second], now=NOW, keep=True, commands=[])
     assert result.differences == ()
-    assert [stage['engine']['took'] for stage in result.report['stages']] == [0] * 5
+    took = [stage['engine']['took'] for stage in result.report['stages']]
+    assert took == [0] * len(plan.stages)
     folder = pathlib.PurePath('tree', corpus.root, cache.CACHE)
     cold = plan.kept / 'write'
     held = sorted(os.listdir(cold / engine.name / folder))

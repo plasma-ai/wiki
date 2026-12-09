@@ -3,8 +3,9 @@
 //! The crate exports one function, [`main`], which the `wiki` binary
 //! calls.
 
-// The one unsafe item, under its own `#[expect]`, reads a signal's action
-// (`interrupt::ignored`).
+// The two unsafe items, each under its own `#[expect]`, read a signal's
+// action (`interrupt::ignored`) and register the action that kills the
+// run's children on a second signal (`interrupt::kill_children_again`).
 #![deny(unsafe_code)]
 
 use std::ffi::c_int;

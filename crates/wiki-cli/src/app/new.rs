@@ -2,6 +2,7 @@
 //! and content, and wired into the wiki by a sweep of its parent.
 
 use std::ffi::OsString;
+use std::ffi::c_int;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -19,6 +20,7 @@ use wiki_core::walk::PatternSource;
 
 use crate::app::clock;
 use crate::app::condense;
+use crate::app::condense::Said;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -87,9 +89,8 @@ pub(crate) struct NewArgs {
 /// path or the failure, condensed as a write's. Where a kind that changes no
 /// file is counted, a closing line names the check that lists each notice,
 /// unless the only such kind is the files edited during the run: only a
-/// write meets those, and their count line names its own remedy. After
-/// SIGTERM it prints no notices, since SIGTERM ends v1 before it prints the
-/// notices it holds.
+/// write meets those, and their count line names its own remedy. Once a
+/// signal has arrived it prints no answer ([`said`]).
 pub(crate) fn run(
     output: &mut Output,
     args: &NewArgs,
@@ -124,24 +125,42 @@ pub(crate) fn run(
         pinned,
         context,
     );
+    let said = said(&notices, interrupt.signal());
+    for line in &said.lines {
+        output.notice(line)?;
+    }
+    if said.ended {
+        return Err(CommandError::Interrupted);
+    }
+    let created = result?;
+    output.status(&format!("Created {created}."))?;
+    Ok(CommandOutcome::Success)
+}
+
+/// Returns what `new` prints on stderr of its run's `notices`, and whether
+/// it ends there, with `signal` the signal that arrived, if one has.
+///
+/// The notices are condensed as a write's, closed by the line that names
+/// the check that lists each notice, which a count of the files edited
+/// during the run alone does not draw; after SIGTERM none prints. A command
+/// ends once a signal has arrived ([`Interrupt::ends`]).
+fn said(notices: &[Notice], signal: Option<c_int>) -> Said {
     // NOTE: v1 holds the notices until the command ends, which SIGTERM, with
     // no handler in v1, never lets it reach.
-    let lines = if interrupt.signal() == Some(SIGTERM) {
+    let lines = if signal == Some(SIGTERM) {
         Vec::new()
     } else {
         condense::condense(
-            &notices,
+            notices,
             condense::CHECK_POINTER,
             |notice| matches!(notice, Notice::WriteSkip { .. }),
             false,
         )
     };
-    for line in lines {
-        output.notice(&line)?;
+    Said {
+        lines,
+        ended: Interrupt::ends(signal),
     }
-    let created = result?;
-    output.status(&format!("Created {created}."))?;
-    Ok(CommandOutcome::Success)
 }
 
 /// Returns `value`, the argument `option` names, as text.
@@ -151,4 +170,70 @@ pub(crate) fn run(
 /// Returns [`CommandError::NotUtf8`] where it is not UTF-8.
 fn utf8<'v>(option: &'static str, value: &'v OsString) -> Result<&'v str, CommandError> {
     value.to_str().ok_or(CommandError::NotUtf8 { option })
+}
+
+#[cfg(test)]
+mod tests {
+    use signal_hook::consts::SIGINT;
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Returns a notice that the file `path` changed during the sweep.
+    fn skipped(path: &str) -> Notice {
+        Notice::WriteSkip {
+            path: path.to_owned(),
+        }
+    }
+
+    /// Returns a notice that the page `path` is skipped for its name.
+    fn invalid(path: &str) -> Notice {
+        Notice::NameSkip {
+            path: path.to_owned(),
+            reason: "spaces".to_owned(),
+        }
+    }
+
+    /// Checks that a lone file edited during the sweep keeps its own line,
+    /// that two count into one line that draws no pointer, since the check
+    /// it names never meets such a file, and that another counted kind
+    /// beside them draws it, as v1's `new` prints them.
+    #[test_case(
+        &[skipped("a.md")],
+        &["Skipping a.md: changed during update; re-run `wiki update`"] ;
+        "one skip"
+    )]
+    #[test_case(
+        &[skipped("a.md"), skipped("b.md")],
+        &["Skipped 2 concurrently-edited files (re-run `wiki update`)"] ;
+        "two skips"
+    )]
+    #[test_case(
+        &[skipped("a.md"), invalid("a b.md"), skipped("b.md"), invalid("c d.md")],
+        &[
+            "Skipped 2 concurrently-edited files (re-run `wiki update`)",
+            "Skipped 2 invalid names",
+            condense::CHECK_POINTER,
+        ] ;
+        "two skips and two invalid names"
+    )]
+    fn a_skip_is_counted_but_not_pointed_to(notices: &[Notice], lines: &[&str]) {
+        assert_eq!(said(notices, None).lines, lines);
+    }
+
+    /// Checks that a signal ends the command once its notices are said:
+    /// after SIGTERM none prints, and after SIGINT they print condensed, as
+    /// v1 prints what it holds.
+    #[test_case(None, &["Skipping a.md: changed during update; re-run `wiki update`"], false ; "no signal")]
+    #[test_case(Some(SIGINT), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigint")]
+    #[test_case(Some(SIGTERM), &[], true ; "sigterm")]
+    fn a_signal_ends_the_command_after_its_notices(
+        signal: Option<c_int>,
+        lines: &[&str],
+        ended: bool,
+    ) {
+        let said = said(&[skipped("a.md")], signal);
+        assert_eq!(said.lines, lines);
+        assert_eq!(said.ended, ended);
+    }
 }

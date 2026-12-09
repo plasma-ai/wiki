@@ -131,8 +131,9 @@ impl Git {
     ///
     /// # Errors
     ///
-    /// Returns [`RunChildError`] where git is found but cannot be started,
-    /// where a pipe fails, or where `context` asks the run to stop.
+    /// Returns [`RunChildError`] where git cannot be started for a reason other
+    /// than a missing file (see [`Git::run`]), where a pipe fails, or where
+    /// `context` asks the run to stop.
     pub fn read<A: AsRef<OsStr>>(
         &self,
         cwd: &Path,
@@ -236,8 +237,9 @@ pub struct FolderFence {
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started,
-/// where a pipe fails, or where `context` asks the run to stop.
+/// Returns [`RunChildError`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]), where a pipe fails, or where
+/// `context` asks the run to stop.
 pub fn check_ignore<C: AsRef<[u8]>>(
     git: &Git,
     root: &Path,
@@ -266,8 +268,9 @@ pub fn check_ignore<C: AsRef<[u8]>>(
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started,
-/// where a pipe fails, or where `context` asks the run to stop.
+/// Returns [`RunChildError`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]), where a pipe fails, or where
+/// `context` asks the run to stop.
 pub fn gitignore_matches<C: AsRef<[u8]>>(
     git: &Git,
     root: &Path,
@@ -295,8 +298,9 @@ pub fn gitignore_matches<C: AsRef<[u8]>>(
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git is found but cannot be started,
-/// where a pipe fails, or where `context` asks the run to stop.
+/// Returns [`RunChildError`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]), where a pipe fails, or where
+/// `context` asks the run to stop.
 pub fn probe_gitignore_fence(
     git: &Git,
     root: &Path,

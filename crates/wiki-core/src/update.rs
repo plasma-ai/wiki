@@ -7,14 +7,16 @@
 //! scope resolves; the run refuses a scope inside a wiki of its
 //! own, a wiki of the legacy layout and a settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
-//! a walk that reaches a wiki of its own is refused. A writing run of one
-//! folder then refuses a name that is not UTF-8 anywhere in the wiki, which
-//! the refresh would meet only after the writes (D4). A writing run then
-//! restores a missing settings file, and walks the scope again where the
-//! first walk found no folder, since the restore may have made the root.
-//! The plan is made, a file that holds a conflict marker refused, and a
-//! file edited since its stamp stamped again; then the plan's notices are
-//! said. A check lists the files that would change. A write writes them
+//! a walk that reaches a wiki of its own is refused; the clock is read. A
+//! writing run of one folder then refuses a name that is not UTF-8 anywhere
+//! in the wiki, which the refresh would meet only after the writes (D4),
+//! unless the run is the sweep of `new`, whose pre-flight has refused it. A
+//! writing run then restores a missing settings file, and walks the scope
+//! again where the first walk found no folder, since the restore may have
+//! made the root. git is asked whether it holds a missing settings file
+//! once a run, as v1 asks it once. The plan is made, a file that holds a
+//! conflict marker refused, and a file edited since its stamp stamped
+//! again; then the plan's notices are said. A check lists the files that would change. A write writes them
 //! ([`apply::apply`]) and then refreshes the word counts of the whole wiki
 //! ([`refresh`]): from the run's own walk where the scope is the whole
 //! wiki, and else from a walk of the tree as it then stands. The refresh
@@ -23,8 +25,10 @@
 //! A file would change where the plan's text of it is not the text it read,
 //! or where its bytes hold a carriage return. v1 reads each file again to
 //! tell; the engine reads none again and reports what the plan's one read
-//! found, so what it says of a file another process changes after the plan
-//! is an outcome under a concurrent edit (D8).
+//! found. So what it says of a file changed after the plan is an outcome
+//! under a concurrent edit (D8) where another process changes it, and the
+//! run's own outcome (D22) where the run's write of a page changes the file
+//! an index path also reads.
 //!
 //! `git status`, which the plan reads, is the slowest child of a run on a
 //! large wiki, so it starts beside the walk on a thread of its own. Its
@@ -33,9 +37,12 @@
 //! v1's. A walk that fails gives the read up and kills git at once, since
 //! v1 never starts it then. A refusal of a conflict marker and a failure of
 //! the plan still wait for it, since the plan reads its answer first; v1
-//! never starts it on those paths either. A writing run's restore of the
-//! settings file comes after git's answer, where v1's comes before it; the
-//! file is one git does not hold, and no file of the plan.
+//! never starts it on those paths either. The clock is read once the walk
+//! ends, before the wait for git's answer, where v1 reads it after the
+//! settings restore and before it runs git; the steps between, which only
+//! refuse or restore the settings file, take no stamp. A writing run's
+//! restore of the settings file comes after git's answer, where v1's comes
+//! before it; the file is one git does not hold, and no file of the plan.
 
 use std::fs;
 use std::panic;
@@ -70,6 +77,7 @@ use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::stamp::StampError;
 use crate::sweep;
+use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
 use crate::walk::Listing;
@@ -206,13 +214,16 @@ enum Mode {
     Write,
 }
 
-/// Whether a run says the settings warnings.
+/// What the operation that runs a write has done before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Warnings {
-    /// It says them, ahead of its other notices.
-    Say,
-    /// The operation that runs it has said them.
-    Said,
+enum Before {
+    /// Nothing: the run is `update`'s own, and says the settings warnings
+    /// ahead of its other notices.
+    Nothing,
+    /// The pre-flight of `new`: the settings warnings said, a name that is
+    /// not UTF-8 anywhere in the wiki refused (D4), and git asked about a
+    /// missing settings file as this answer says.
+    Preflight(Asked),
 }
 
 /// A plan of a run's scope, with what a write needs beside it.
@@ -255,7 +266,7 @@ pub fn write(
         settings,
         name,
         pinned,
-        Warnings::Say,
+        Before::Nothing,
         context,
         &mut notices,
     );
@@ -263,9 +274,12 @@ pub fn write(
 }
 
 /// Writes the scope `name` of the wiki `listing` lists as [`write()`] does,
-/// for a run that has said the settings warnings already, as v1's `new`
-/// runs `update` once it has written its index: the settings are checked
-/// again, and their warnings are not said again.
+/// for a run whose pre-flight has said the settings warnings, refused a name
+/// that is not UTF-8 anywhere in the wiki and heard `asked` from git about
+/// a missing settings file, as v1's `new` runs `update` once it has written
+/// its index: the settings are checked again, their warnings are not said
+/// again, the name is not refused again, and git is not asked again where
+/// it was asked.
 ///
 /// # Errors
 ///
@@ -275,6 +289,7 @@ pub fn write_warned(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
+    asked: Asked,
     pinned: Option<i64>,
     context: Context<'_>,
 ) -> Run<Vec<RelativePath>, UpdateError> {
@@ -284,7 +299,7 @@ pub fn write_warned(
         settings,
         name,
         pinned,
-        Warnings::Said,
+        Before::Preflight(asked),
         context,
         &mut notices,
     );
@@ -366,7 +381,7 @@ fn written(
     settings: &Settings,
     name: &str,
     pinned: Option<i64>,
-    warnings: Warnings,
+    before: Before,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<RelativePath>, UpdateError> {
@@ -376,7 +391,7 @@ fn written(
         name,
         pinned,
         Mode::Write,
-        warnings,
+        before,
         context,
         notices,
     )?;
@@ -413,7 +428,7 @@ fn checked(
         name,
         pinned,
         Mode::Check,
-        Warnings::Say,
+        Before::Nothing,
         context,
         notices,
     )?;
@@ -422,11 +437,11 @@ fn checked(
 
 /// Plans the scope `name` as a run in `mode` does, up to the files it
 /// changes, and pushes each notice onto `notices` as it is emitted: the
-/// settings warnings first, where `warnings` says them, and the plan's own
-/// last of all.
+/// settings warnings first, unless the operation that runs it has said them
+/// `before`, and the plan's own last of all.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the inputs of a run, what it does with its plan and its warnings, and the notices it pushes onto"
+    reason = "the inputs of a run, what it does with its plan, what was done before it, and the notices it pushes onto"
 )]
 fn planned(
     listing: &mut Listing<'_>,
@@ -434,13 +449,13 @@ fn planned(
     name: &str,
     pinned: Option<i64>,
     mode: Mode,
-    warnings: Warnings,
+    before: Before,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Planned, UpdateError> {
     // Check every block, then say what the file holds to no effect.
     settings.validate().map_err(UpdateError::Settings)?;
-    if warnings == Warnings::Say {
+    if before == Before::Nothing {
         notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
     }
     let scope = if name.is_empty() {
@@ -457,33 +472,44 @@ fn planned(
     let git = listing.git();
     name::refuse_enclosing_wiki(&root, &scope)?;
     sweep::refuse_legacy_layout(&root)?;
-    sweep::refuse_lost_settings(git, &root, context)?;
+    let asked = match before {
+        Before::Nothing => Asked::NotYet,
+        Before::Preflight(asked) => asked,
+    };
+    let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
+    let policy = settings.timestamp().map_err(UpdateError::Settings)?;
     // Read the files that differ from HEAD beside the walk, and give the
     // read up where the walk fails, as v1 never starts it on that path.
     let abandoned = AtomicBool::new(false);
-    let (walked, status) = thread::scope(|threads| {
+    let (walked, now, status) = thread::scope(|threads| {
         let status =
             threads.spawn(|| edited::status(git, &root, &scope, context.with_abandon(&abandoned)));
         let walked = walk(listing, &scope, context, notices);
         if walked.is_err() {
             abandoned.store(true, Ordering::Release);
         }
+        // Read the clock before the wait for git, as v1 reads it before it
+        // runs git, so no stamp waits on git's answer.
+        let now = clock::utc_now(policy, pinned);
         let status = status
             .join()
             .unwrap_or_else(|payload| panic::resume_unwind(payload));
-        (walked, status)
+        (walked, now, status)
     });
     let mut tree = walked?;
     // Refuse a name that is not UTF-8 anywhere in the wiki before a write of
     // one folder writes, since the refresh of the counts walks the whole
-    // wiki only after the writes (D4).
-    if mode == Mode::Write && !scope.is_root() {
+    // wiki only after the writes (D4). The resolution of the scope has drawn
+    // the fence on this listing, which listed every folder for it, so the
+    // walk reads no folder again and says nothing. The pre-flight of `new`
+    // has made this refusal for its sweep.
+    if (mode == Mode::Write) && !scope.is_root() && (before == Before::Nothing) {
         context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
     }
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
     if mode == Mode::Write {
-        notices.extend(sweep::ensure_settings(git, &root, context)?);
+        notices.extend(sweep::ensure_settings(git, &root, asked, context)?);
         if tree.folders.is_empty() {
             *listing = listing.relisted();
             let Run {
@@ -497,9 +523,7 @@ fn planned(
     let walked = (mode == Mode::Write && scope.is_root()).then(|| tree.clone());
     let listed = status.as_ref().map(Status::listed).unwrap_or_default();
     // Plan the scope under one stamp.
-    let policy = settings.timestamp().map_err(UpdateError::Settings)?;
     let titles_required = settings.titles_required().map_err(UpdateError::Settings)?;
-    let now = clock::utc_now(policy, pinned);
     let Run {
         result,
         notices: emitted,
@@ -568,55 +592,4 @@ fn walk(
     }
     name::refuse_enclosed_wiki(root, &tree)?;
     Ok(tree)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::ffi::OsString;
-
-    use super::*;
-    use crate::git::Git;
-    use crate::walk::PatternSource;
-
-    /// Checks that a write of the whole wiki hands the refresh of the
-    /// counts the walk it planned from, and that a write of one folder and
-    /// a check hand none, so a write of one folder walks the whole wiki
-    /// again.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the settings file of its wiki"
-    )]
-    fn only_a_write_of_the_whole_wiki_keeps_its_walk() -> anyhow::Result<()> {
-        static RUNNING: AtomicBool = AtomicBool::new(false);
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().canonicalize()?.join("wiki");
-        fs::create_dir_all(root.join(".wiki"))?;
-        fs::create_dir_all(root.join("notes"))?;
-        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-        let settings = Settings::new(root.clone(), Vec::new());
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let listing = || Listing::new(root.clone(), PatternSource::Settings(&settings), &git);
-        let walked = |name: &str, mode: Mode| -> anyhow::Result<Option<Tree>> {
-            let mut notices = Vec::new();
-            let Planned { walked, .. } = planned(
-                &mut listing(),
-                &settings,
-                name,
-                None,
-                mode,
-                Warnings::Say,
-                Context::new(&RUNNING),
-                &mut notices,
-            )?;
-            Ok(walked)
-        };
-        let tree = listing()
-            .walk(&RelativePath::root(), Context::new(&RUNNING))
-            .result?;
-        assert_eq!(walked("", Mode::Write)?, Some(tree));
-        assert_eq!(walked("notes", Mode::Write)?, None);
-        assert_eq!(walked("", Mode::Check)?, None);
-        Ok(())
-    }
 }

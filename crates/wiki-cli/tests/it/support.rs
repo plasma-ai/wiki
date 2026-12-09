@@ -14,6 +14,7 @@ mod build_script;
 pub(crate) mod git;
 mod shell;
 pub(crate) mod signal;
+pub(crate) mod spawned;
 
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;

@@ -61,6 +61,7 @@ use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::settings::ValidateNameError;
 use crate::sweep;
+use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
 use crate::walk::INDEX;
@@ -95,7 +96,8 @@ pub enum LintError {
     /// fails.
     #[error(transparent)]
     Sweep(SweepError),
-    /// git is found but cannot be run to read the merge driver's wiring.
+    /// git cannot be run, for a reason other than a missing file (see
+    /// [`Git::run`](crate::git::Git::run)), to read the merge driver's wiring.
     #[error(transparent)]
     Git(RunChildError),
     /// The walk of the scope fails, or the cause of a row's target cannot
@@ -266,7 +268,7 @@ fn linted(
     let git = listing.git();
     name::refuse_enclosing_wiki(&root, &scope)?;
     sweep::refuse_legacy_layout(&root)?;
-    sweep::refuse_lost_settings(git, &root, context)?;
+    sweep::refuse_lost_settings(git, &root, Asked::NotYet, context)?;
     warn_merge_wiring(listing, context, notices)?;
     // Inside a repository the untrackable check walks the scope, and the
     // plan reads that walk; outside one the walk comes with the plan.
@@ -559,8 +561,9 @@ fn walk(
 ///
 /// # Errors
 ///
-/// Returns [`LintError::Git`] where git is found but cannot be run, and the
-/// errors of the fence's probe.
+/// Returns [`LintError::Git`] where git cannot be run for a reason other than a
+/// missing file (see [`Git::run`](crate::git::Git::run)), and the errors of the
+/// fence's probe.
 fn warn_merge_wiring(
     listing: &mut Listing<'_>,
     context: Context<'_>,

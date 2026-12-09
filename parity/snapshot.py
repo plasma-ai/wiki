@@ -8,10 +8,11 @@ import pathlib
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import typing
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Literal, Optional
 
 __all__ = []
@@ -192,6 +193,44 @@ def refresh(tree: pathlib.Path, *, env: Mapping[str, str]) -> None:
     _git(['update-index', '-q', '--refresh'], cwd=tree, env=env)
 
 
+def ignored(checkout: pathlib.Path, paths: Sequence[str]) -> tuple[str, ...]:
+    """Return those of ``paths`` that the repository at ``checkout`` ignores.
+
+    Each path is relative to the checkout. The rules are the repository's
+    alone, as a side's git reads them under its scratch home; a folder
+    counts as the folder it is. A plain folder ignores nothing.
+
+    Raises:
+        RuntimeError: If git fails.
+
+    """
+    if (not paths) or not os.path.isdir(checkout / '.git'):
+        return ()
+    env = dict(os.environ)
+    env['GIT_CONFIG_GLOBAL'] = os.devnull
+    env['GIT_CONFIG_NOSYSTEM'] = '1'
+    cmd = [
+        'git',
+        '-C',
+        f'{checkout}',
+        '--no-optional-locks',
+        '-c',
+        f'core.excludesFile={os.devnull}',
+        'check-ignore',
+        '-z',
+        '--stdin',
+    ]
+    given = b''.join(os.fsencode(path) + b'\0' for path in paths)
+    result = subprocess.run(cmd, env=env, input=given, capture_output=True)
+    # NOTE: git ends 1 where it ignores none of them
+    if result.returncode not in (0, 1):
+        error = result.stderr.decode('utf-8', 'replace').strip()
+        code = result.returncode
+        raise RuntimeError(f'git check-ignore failed (exit {code}): {error!r}')
+    found = {os.fsdecode(item) for item in result.stdout.split(b'\0') if item}
+    return tuple(path for path in paths if path in found)
+
+
 # ------ helper functions
 
 
@@ -286,7 +325,12 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
         if path in seen:
             return
         seen.add(path)
-        folder = lies(os.path.realpath(path))
+        # NOTE: a target that holds a NUL names no file, so it reaches none
+        try:
+            place = os.path.realpath(path)
+        except ValueError:
+            return
+        folder = lies(place)
         if folder is not None:
             raise ValueError(
                 f'Refusing to snapshot {checkout}: {holder!r} {reach}, in'
@@ -319,8 +363,15 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
                 continue
             if (name in folders) or not name.endswith('.md'):
                 continue
-            with open(path, 'rb') as handle:
-                text = handle.read().decode('utf-8', 'replace')
+            # only a regular file is read, so a FIFO holds no run; a file that
+            # cannot be read reaches nothing
+            try:
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+                with open(path, 'rb') as handle:
+                    text = handle.read().decode('utf-8', 'replace')
+            except OSError:
+                continue
             for match in _LINK.finditer(text):
                 target = match.group(1).rstrip('\\').strip(' \t').partition('#')[0]
                 if (not target) or os.path.isabs(target):
