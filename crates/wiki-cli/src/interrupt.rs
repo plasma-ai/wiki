@@ -15,6 +15,7 @@ use signal_hook::consts::SIGTERM;
 use signal_hook::flag;
 use signal_hook::low_level;
 use wiki_core::Context;
+use wiki_core::child;
 
 /// The record of a signal that asked the process to stop.
 #[derive(Debug)]
@@ -36,7 +37,8 @@ impl Interrupt {
 
     /// Makes SIGINT and SIGTERM set this record instead of ending the process.
     ///
-    /// A second signal ends the process at once. A signal the process
+    /// A second signal kills each live child of the run and ends the process
+    /// at once, as v1 kills its child on the way out. A signal the process
     /// inherited as ignored stays ignored, as v1 leaves it: Python installs
     /// its SIGINT handler only over the default action and never touches
     /// SIGTERM, and a shell starts a background job with SIGINT ignored. It
@@ -48,9 +50,12 @@ impl Interrupt {
                 continue;
             }
             // NOTE: the actions run in the order they are registered. The
-            // conditional action goes first: after the flag, it would end the
-            // process on the first signal. The number goes before the flag, so
-            // a thread that sees the flag finds the number `main` reports.
+            // kill of the children and the conditional action go first: after
+            // the flag, they would act on the first signal; the kill goes
+            // before the action that ends the process. The number goes before
+            // the flag, so a thread that sees the flag finds the number `main`
+            // reports.
+            kill_children_again(signal, Arc::clone(&self.received))?;
             flag::register_conditional_default(signal, Arc::clone(&self.received))?;
             flag::register_usize(
                 signal,
@@ -79,6 +84,43 @@ impl Interrupt {
             signal => c_int::try_from(signal).ok(),
         }
     }
+
+    /// Returns whether a command whose run returned ends once it has said
+    /// the notices it prints, with no answer on stdout, where `signal` is
+    /// the signal that arrived: any signal. v1 meets a signal between any
+    /// two of its steps, so one that arrives before the answer prints keeps
+    /// it from printing, where the engine's run may have passed its last
+    /// check for one.
+    pub(crate) fn ends(signal: Option<c_int>) -> bool {
+        signal.is_some()
+    }
+}
+
+/// Registers for `signal` an action that kills each live child of the run
+/// ([`child::live`]) where `received` says a signal has arrived already, so a
+/// second signal, which ends the process before the run stops its children,
+/// leaves none running.
+#[expect(
+    unsafe_code,
+    reason = "no safe interface registers an action that kills a process; see AGENTS.md, Rust Workspace"
+)]
+fn kill_children_again(signal: c_int, received: Arc<AtomicBool>) -> io::Result<()> {
+    let action = move || {
+        if received.load(Ordering::Acquire) {
+            for pid in child::live() {
+                // SAFETY: `kill` takes plain values, and is safe in a signal
+                // handler.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    };
+    // NOTE: a hand-written action, which the org's signal conventions leave to
+    // `signal-hook`'s flags: no flag can kill a child before the action that
+    // ends the process runs, and v1 leaves no child behind.
+    // SAFETY: the action loads atomics and calls `kill`, each safe in a
+    // signal handler, and allocates nothing.
+    unsafe { low_level::register(signal, action) }?;
+    Ok(())
 }
 
 /// Returns whether the action the process holds for `signal` is to ignore it.

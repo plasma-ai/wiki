@@ -65,9 +65,9 @@ pub(crate) fn real_git() -> TestResult<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))
 }
 
-/// Writes to `bin` a stand-in `git` that, for a call of `subcommand`, makes
-/// the file `started` and then sleeps far past the test, and hands every
-/// other call to the real git at `real`.
+/// Writes to `bin` a stand-in `git` that, for a call of `subcommand`, writes
+/// its pid to the file `started` and then sleeps far past the test, and
+/// hands every other call to the real git at `real`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the stand-in it runs"
@@ -78,7 +78,7 @@ pub(crate) fn stand_in(bin: &Path, real: &Path, started: &Path, subcommand: &str
     fs::write(
         &program,
         format!(
-            "#!/bin/sh\nfor arg; do if [ \"$arg\" = {subcommand} ]; then : > '{}'; exec sleep 60; fi; done\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nfor arg; do if [ \"$arg\" = {subcommand} ]; then echo $$ > '{}'; exec sleep 60; fi; done\nexec '{}' \"$@\"\n",
             started.display(),
             real.display()
         ),

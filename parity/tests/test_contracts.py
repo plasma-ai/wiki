@@ -13,21 +13,17 @@ wheel.
 
 from __future__ import annotations
 
-import base64
 import dataclasses
-import hashlib
 import json
 import pathlib
-import stat
 import sys
-import zipfile
 from typing import Any
 
 import pytest
 
 from parity import __main__ as cli, contracts, oracle, ported, side
 
-from .conftest import RECORDED, VERSION, _git, _needs_git, _wheel, _workspace
+from .conftest import RECORDED, VERSION, _archive, _git, _needs_git, _wheel, _workspace
 
 __all__ = [
     'test_wheel_that_keeps_the_contracts_shows_only_that_its_wiki_is_a_script',
@@ -149,34 +145,8 @@ def _forwarding(
         before=before,
         after=after,
     )
-    stem = f'plasma_wiki-{RECORDED}'
-    files = {
-        f'{stem}.data/scripts/wiki': script,
-        f'{stem}.dist-info/METADATA': (
-            f'Metadata-Version: 2.4\nName: plasma-wiki\nVersion: {RECORDED}\n'
-        ),
-        f'{stem}.dist-info/WHEEL': (
-            'Wheel-Version: 1.0\nGenerator: stand-in\nRoot-Is-Purelib: false\n'
-            'Tag: py3-none-any\n'
-        ),
-    }
-    # the list an installer holds every file of the wheel to
-    rows = []
-    for path, text in files.items():
-        digest = hashlib.sha256(text.encode('utf-8')).digest()
-        encoded = base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')
-        rows.append(f'{path},sha256={encoded},{len(text.encode("utf-8"))}')
-    listing = f'{stem}.dist-info/RECORD'
-    files[listing] = '\n'.join([*rows, f'{listing},,']) + '\n'
-    folder.mkdir(parents=True)
-    wheel = folder / f'{stem}-py3-none-any.whl'
-    with zipfile.ZipFile(wheel, 'w') as archive:
-        for path, text in files.items():
-            item = zipfile.ZipInfo(path)
-            # a regular file that anyone may run: pip takes the mode whole
-            item.external_attr = (stat.S_IFREG | 0o755) << 16
-            archive.writestr(item, text)
-    return wheel
+    scripts = {'wiki': script}
+    return _archive(folder, name='plasma-wiki', version=RECORDED, scripts=scripts)
 
 
 def _forwarded(

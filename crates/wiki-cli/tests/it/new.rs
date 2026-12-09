@@ -15,17 +15,19 @@ use std::thread;
 use std::time::Instant;
 
 use insta::assert_snapshot;
+use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::git;
 use crate::support::signal;
+use crate::support::spawned::Spawned;
 
 /// The count of folders of the wiki whose sweep a signal stops.
-const FOLDERS: usize = 20;
+const FOLDERS: usize = 2;
 
-/// The count of bare pages in each of its folders: enough that the sweep
-/// outlasts the wait for the index and the signal's arrival.
-const PAGES: usize = 60;
+/// The count of bare pages in each of its folders.
+const PAGES: usize = 3;
 
 /// The text of each of its pages.
 const BARE: &str = "Text.\n";
@@ -158,65 +160,67 @@ fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
 /// index left whole and no temporary file left: after SIGINT the run prints
 /// the notices it holds and `Interrupted.` and exits 130, and SIGTERM ends it
 /// by the signal with nothing but the clock's notice on stderr. Nothing
-/// reaches stdout.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test builds a tree and reads the index the run wrote"
-)]
-fn a_signal_in_the_sweep_leaves_the_index_written() -> TestResult {
-    for (name, code, killed) in [
-        ("INT", Some(130), None),
-        ("TERM", None, Some(signal::SIGTERM)),
-    ] {
-        let sandbox = Sandbox::new()?;
-        let root = many_pages(&sandbox)?;
-        let index = root.join("fresh/_index.md");
-        let mut command = sandbox.command(&[
-            "new",
-            "fresh",
-            "--desc",
-            "A fresh folder.",
-            "--content",
-            "Its content.",
-            "--path",
-            &root.display().to_string(),
-        ]);
-        command
-            .env("WIKI_FREEZE_TIME", "2026-03-04T05:06:07Z")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let begun = Instant::now();
-        let child = command.spawn()?;
-        while !index.exists() {
-            anyhow::ensure!(
-                begun.elapsed() < signal::DEADLINE,
-                "the index should be written"
-            );
-            thread::sleep(signal::POLL);
-        }
-        signal::send(&child, name)?;
-        let output = child.wait_with_output()?;
-        assert_eq!(output.status.code(), code, "{name}");
-        assert_eq!(output.status.signal(), killed, "{name}");
-        assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
-        let stderr = String::from_utf8(output.stderr)?;
-        let ending = if code.is_some() {
-            "Interrupted.\n"
-        } else {
-            "the clock.\n"
-        };
-        assert!(stderr.ends_with(ending), "{name}: {stderr}");
-        assert!(
-            fs::read_to_string(&index)?.ends_with("***\n\nIts content.\n"),
-            "{name}"
+/// reaches stdout. The signal is sent while the sweep's `git status` runs,
+/// which starts only once the index is written.
+#[test_case("INT", Some(130), None ; "sigint")]
+#[test_case("TERM", None, Some(signal::SIGTERM) ; "sigterm")]
+fn a_signal_in_the_sweep_leaves_the_index_written(
+    name: &str,
+    code: Option<i32>,
+    killed: Option<i32>,
+) -> TestResult {
+    let real = git::real_git()?;
+    let sandbox = Sandbox::new()?;
+    let root = many_pages(&sandbox)?;
+    sandbox.git(&root, &["init", "-q"])?;
+    let bin = sandbox.work().join("bin");
+    let started = sandbox.work().join("started");
+    git::stand_in(&bin, &real, &started, "status")?;
+    let index = root.join("fresh/_index.md");
+    let mut command = sandbox.command(&[
+        "new",
+        "fresh",
+        "--desc",
+        "A fresh folder.",
+        "--content",
+        "Its content.",
+        "--path",
+        &root.display().to_string(),
+    ]);
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    command
+        .env("PATH", search)
+        .env("WIKI_FREEZE_TIME", "2026-03-04T05:06:07Z")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let begun = Instant::now();
+    let mut run = Spawned::new(command)?;
+    while !started.exists() {
+        anyhow::ensure!(
+            begun.elapsed() < signal::DEADLINE,
+            "git status should start"
         );
-        let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"."))
-            .collect();
-        assert!(temporary.is_empty(), "{name}: {temporary:?}");
+        thread::sleep(signal::POLL);
     }
+    signal::send(run.child(), name)?;
+    let output = run.finish()?;
+    assert_eq!(output.status.code(), code);
+    assert_eq!(output.status.signal(), killed);
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    let stderr = String::from_utf8(output.stderr)?;
+    let ending = if code.is_some() {
+        "Interrupted.\n"
+    } else {
+        "the clock.\n"
+    };
+    assert!(stderr.ends_with(ending), "{stderr}");
+    assert!(fs::read(&index)?.ends_with(b"***\n\nIts content.\n"));
+    let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"."))
+        .collect();
+    assert!(temporary.is_empty(), "{temporary:?}");
     Ok(())
 }
 

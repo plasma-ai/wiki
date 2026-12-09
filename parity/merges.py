@@ -48,7 +48,7 @@ import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional
 
-from . import cache, classify, compare, manifest, ported, runner, side, snapshot
+from . import cache, classify, compare, files, manifest, ported, runner, side, snapshot
 from .cache import CACHE, Names, View
 from .classify import Excused, Judge
 from .compare import BASELINE, END, Difference, Record, Run
@@ -912,7 +912,7 @@ def _load(store: pathlib.Path, key: Mapping[str, Any]) -> Optional[dict[str, Any
 def _write(store: pathlib.Path, entry: Mapping[str, Any]) -> None:
     """Write a cache entry, whole or not at all."""
     path = _entry_path(store, entry['key'])
-    _replace(path, zlib.compress(pickle.dumps(dict(entry))))
+    files.replace(path, zlib.compress(pickle.dumps(dict(entry))))
 
 
 def _load_merge(
@@ -1717,26 +1717,7 @@ def _remember(
 ) -> None:
     """Keep a side's replay of the input ``digest`` for the run, whole or not at all."""
     path = _replay_path(plan, name, digest)
-    _replace(path, pickle.dumps((tuple(records), tuple(raws))))
-
-
-def _replace(path: pathlib.Path, data: bytes) -> None:
-    """Write ``data`` to ``path``, whole or not at all.
-
-    Another worker, or another run on the same cache, may read the file
-    while it is written: a file written in place would be read half made.
-    So the data goes to a temporary file in the same folder, which then
-    takes the file's name, and a write that fails leaves no temporary file.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(handle, 'wb') as stream:
-            stream.write(data)
-        os.replace(temporary, path)
-    finally:
-        if os.path.lexists(temporary):
-            os.unlink(temporary)
+    files.replace(path, pickle.dumps((tuple(records), tuple(raws))))
 
 
 def _replay_path(plan: Plan, name: str, digest: str) -> pathlib.Path:

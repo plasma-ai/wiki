@@ -508,6 +508,22 @@ def _record(
             (),
             None,
         ),
+        (
+            ('read', 'page'),
+            _ZONE,
+            (b'', b'Error: Wiki entry not found: page\n', 2),
+            (b'', b'Error: timestamp.timezone: No.\n', 2),
+            (),
+            'D3',
+        ),
+        (
+            ('read', 'page'),
+            _ZONE,
+            (b'', b'Error: Wiki entry not found: page\n', 2),
+            (b'', b'Error: naming.pattern: No.\n', 2),
+            (),
+            None,
+        ),
         # D1: a text after the prefix, where v1's is what its own reader raises
         (
             ('lint',),
@@ -1145,6 +1161,8 @@ def _record(
         'pattern under a long flag',
         'field refused by name',
         'field refused under another name',
+        'field refused where v1 failed on its own',
+        'field unnamed where v1 failed on its own',
         'malformed text',
         'malformed with no text',
         'malformed with a line behind the text',

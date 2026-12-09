@@ -89,7 +89,8 @@ pub enum EditedError {
     /// Python's `OverflowError` words it.
     #[error("date value out of range")]
     OutOfRange(OutOfRangeError),
-    /// git is found but cannot be run, or a pipe to it fails.
+    /// git cannot be run for a reason other than a missing file (see
+    /// [`Git::run`]), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
     /// git's answer to `cat-file --batch` ends before the line that answers
@@ -123,9 +124,9 @@ impl From<RunChildError> for EditedError {
 ///
 /// # Errors
 ///
-/// Returns [`EditedError::Git`] where git is found but cannot be started or
-/// where a pipe fails, and [`EditedError::Interrupted`] where `context` asks
-/// the run to stop.
+/// Returns [`EditedError::Git`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]) or where a pipe fails, and
+/// [`EditedError::Interrupted`] where `context` asks the run to stop.
 pub fn status(
     git: &Git,
     root: &Path,
@@ -293,10 +294,11 @@ fn baseline(plan: &Plan, position: Position) -> Option<&str> {
 ///
 /// # Errors
 ///
-/// Returns [`EditedError::Git`] where git is found but cannot be started or
-/// where a pipe fails, [`EditedError::BatchCutShort`] where git's answer
-/// ends before the line that answers a name, and
-/// [`EditedError::Interrupted`] where `context` asks the run to stop.
+/// Returns [`EditedError::Git`] where git cannot be started for a reason other
+/// than a missing file (see [`Git::run`]) or where a pipe fails,
+/// [`EditedError::BatchCutShort`] where git's answer ends before the line that
+/// answers a name, and [`EditedError::Interrupted`] where `context` asks the
+/// run to stop.
 fn head_texts<'n>(
     git: &Git,
     root: &Path,

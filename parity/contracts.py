@@ -677,7 +677,7 @@ def _check_upgrade(host: _Host) -> list[str]:
     ``wiki`` of the version it installed.
     """
     package = host.package
-    previous = _v1_wheel(host)
+    previous = _shared_wheel(host)
     problems = []
     for installer in _INSTALLERS:
         pip = installer == 'pip'
@@ -1058,16 +1058,27 @@ def _v1(host: _Host) -> Side:
 
     """
     package = host.package
-    built = sorted((host.work / _SHARED / 'v1' / 'dist').glob('*.whl'))
-    if built:
-        (wheel,) = built
-    else:
-        wheel = _v1_wheel(dataclasses.replace(host, check=_SHARED))
+    wheel = _shared_wheel(host)
     venv = _venv(host, host.work / host.check / _V1)
     constraints = package.v1_constraints
     _install(host, 'v1-install', venv, wheel, constraints=constraints)
     installed = venv / 'bin' / 'wiki'
     return Side(name=_V1, argv=(f'{installed}',))
+
+
+def _shared_wheel(host: _Host) -> pathlib.Path:
+    """Return v1's wheel, built once in a run below the folder the checks share.
+
+    Raises:
+        RuntimeError: If git cannot hand out the commit, or if the build
+            fails.
+
+    """
+    built = sorted((host.work / _SHARED / 'v1' / 'dist').glob('*.whl'))
+    if built:
+        (wheel,) = built
+        return wheel
+    return _v1_wheel(dataclasses.replace(host, check=_SHARED))
 
 
 def _fixture(

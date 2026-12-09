@@ -37,7 +37,7 @@ from . import fixtures, matrix, replay, runner, snapshot
 from .compare import Run
 from .fixtures import Family
 from .kinds import FAMILIES, PERTURBATION
-from .matrix import _FAILS, _FIELD, Case, Stage, _case, _named
+from .matrix import _FAILS, _FIELD, Case, Stage
 from .replay import Finding
 from .runner import _SLOT, _TREE, WIKI_SETTINGS, Corpus, Plan
 from .side import Outcome, Side
@@ -67,6 +67,9 @@ _MOST = 2
 # holds with its stamp as edited since
 _EARLY = 1_000_000_000
 _LATE = 2_000_000_000
+# the modes the file-modes operator draws for a file update writes again:
+# each keeps the owner's write bit, so a later operator can write the file
+_MODES = (0o600, 0o640, 0o664, 0o755)
 # how many seconds after the instant of a stamp the Python engine still
 # reads a file's last write as the one that stamped it
 _GRACE = 60
@@ -427,46 +430,46 @@ def stages(done: Perturbation, *, root: str, loop: bool) -> tuple[Stage, ...]:
     """
     word, tag = done.tagged
     edited = [
-        _case(['lint', '--json']),
-        _case(['lint']),
-        _case(['update', '--check', '--full']),
-        _case(['map']),
-        _case(['search', WORD, '--json']),
-        _case(['search', word, '--tag', tag]),
-        _case(['match', WORD, '--lines']),
-        _case(['read', done.page]),
-        _case(['update', '--full'], writes=True),
-        _case(['update', '--check']),
-        _case(['lint', '--json']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['lint']),
+        matrix._case(['update', '--check', '--full']),
+        matrix._case(['map']),
+        matrix._case(['search', WORD, '--json']),
+        matrix._case(['search', word, '--tag', tag]),
+        matrix._case(['match', WORD, '--lines']),
+        matrix._case(['read', done.page]),
+        matrix._case(['update', '--full'], writes=True),
+        matrix._case(['update', '--check']),
+        matrix._case(['lint', '--json']),
     ]
     unindexed = [
-        _case(['lint', '--json']),
-        _case(['update', '--check', '--full']),
-        _case(['update', '--full'], writes=True),
-        _case(['update', '--check']),
-        _case(['lint', '--json']),
-        _case(['map']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['update', '--check', '--full']),
+        matrix._case(['update', '--full'], writes=True),
+        matrix._case(['update', '--check']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['map']),
     ]
     conflicted = [
-        _case(['lint', '--json']),
-        _case(['update', '--check'], codes=_FAILS),
-        _case(['update'], codes=_FAILS),
-        _case(['map']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['update', '--check'], codes=_FAILS),
+        matrix._case(['update'], codes=_FAILS),
+        matrix._case(['map']),
     ]
     result = [
         Stage(
             name=UNINDEXED,
-            cases=_named(unindexed),
+            cases=matrix._named(unindexed),
             change=functools.partial(unindex, root=root),
         ),
         Stage(
             name=CONFLICTED,
-            cases=_named(conflicted),
+            cases=matrix._named(conflicted),
             change=functools.partial(conflict, root=root, paths=done.conflicts),
         ),
     ]
     if loop:
-        result.insert(0, Stage(name=EDITED, cases=_named(edited)))
+        result.insert(0, Stage(name=EDITED, cases=matrix._named(edited)))
     return tuple(result)
 
 
@@ -953,6 +956,12 @@ def operators() -> tuple[Operator, ...]:
             notices=('gitignore_skip',),
             issues=('gitignored_link_target',),
             repository=True,
+        ),
+        Operator(
+            name='file-modes',
+            change=_file_modes,
+            notices=('link_add',),
+            issues=('requires_update',),
         ),
         Operator(
             name='delete-indexes',
@@ -1779,6 +1788,28 @@ def _gitignored_row(tree: _Tree, generator: random.Random) -> None:
         _write(path, text, moment=_EARLY, checkout=tree.checkout)
     _add_row(tree, generator, index=index, name=name, desc='A row for an ignored page.')
     tree.expect(notices=['gitignore_skip'], issues=['gitignored_link_target'])
+
+
+def _file_modes(tree: _Tree, generator: random.Random) -> None:
+    """Give a page and an index that ``update`` writes again a mode of their own.
+
+    The page's stamps lose their values and the index's folder gains a
+    file that is no page, so a write of each keeps the mode the seed drew:
+    one with the owner's write bit, as an operator after this one may
+    write the file again.
+    """
+    page = tree.page(generator)
+    fields, rest = _split(tree.read(page))
+    for key in ('created', 'updated'):
+        fields = [[f'{key}:'] if _key(field) == key else field for field in fields]
+    tree.write(page, _join(fields, rest), generator=generator)
+    folder = tree.folder(generator)
+    relpath = posixpath.join(folder, f'{tree.name()}.txt')
+    body = _body('file')
+    tree.write(relpath, f'{body}\n', generator=generator)
+    for path in (page, posixpath.join(folder, _INDEX)):
+        os.chmod(tree.root / path, generator.choice(_MODES))
+    tree.expect(notices=['link_add'], issues=['requires_update'])
 
 
 def _append(tree: _Tree, generator: random.Random, line: str) -> None:

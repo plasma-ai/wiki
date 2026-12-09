@@ -154,7 +154,15 @@ def prepare(
     refused: Sequence[str] = ()
     if change is not None:
         refused = change(source)
-    drawn = matrix.sample(source / corpus.root, seed=seed, refused=refused)
+    # a folder the repository ignores is no scope any side takes
+    folders = matrix.folders(source / corpus.root)
+    paths = {
+        posixpath.normpath(posixpath.join(corpus.root, folder)): folder
+        for folder in folders
+    }
+    ignored = [paths[path] for path in snapshot.ignored(source, list(paths))]
+    wiki = source / corpus.root
+    drawn = matrix.sample(wiki, seed=seed, refused=refused, ignored=ignored)
     # hash the snapshot once: every clone of it starts from these digests
     entries = manifest.scan(source, skip=frozenset({'.git'}))
     stages = corpus.stages

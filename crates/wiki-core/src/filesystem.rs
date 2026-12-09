@@ -204,10 +204,11 @@ pub(crate) fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
 pub(crate) fn make_folder(folder: &Path) -> Result<(), MakeFoldersError> {
     match fs::create_dir(folder) {
         Ok(()) => Ok(()),
-        // Python passes over only the failure that says the name is taken,
-        // and only where a folder takes it.
+        // Python passes over any failure but a missing parent where a folder
+        // stands at the name after the attempt, since a file system may
+        // report another error first for a folder that is there.
         Err(error)
-            if (error.kind() == io::ErrorKind::AlreadyExists)
+            if (error.kind() != io::ErrorKind::NotFound)
                 && fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()) =>
         {
             Ok(())

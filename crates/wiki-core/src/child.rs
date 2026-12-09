@@ -26,7 +26,9 @@ use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::ptr;
+use std::sync::atomic::AtomicI32;
 use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -56,6 +58,14 @@ const FIRST_PAUSE: Duration = Duration::from_micros(50);
 /// How long a child the run stops has to end by itself before it is killed,
 /// as Python's `subprocess` waits after a `KeyboardInterrupt`.
 const GRACE: Duration = Duration::from_millis(250);
+
+/// The count of children [`run`] holds a pid of at once for [`live`]: more
+/// than a run ever runs together.
+const LIVE_SLOTS: usize = 16;
+
+/// The pid of each child [`run`] has started and not reaped yet, zero in a
+/// free slot.
+static LIVE: [AtomicI32; LIVE_SLOTS] = [const { AtomicI32::new(0) }; LIVE_SLOTS];
 
 /// A child that ran to its end.
 #[derive(Debug)]
@@ -149,6 +159,8 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     let mut child = command
         .spawn()
         .map_err(|error| spawn_failure(program, error))?;
+    // The slot is freed as the run returns, once the child is reaped.
+    let _held = Held::new(child.id());
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
@@ -196,6 +208,42 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         stdout,
         stderr,
     })
+}
+
+/// Returns the pid of each child the engine has started and not reaped
+/// yet, for a handler of a second signal to kill before the process ends,
+/// as Python's `subprocess` kills its child on the way out. It loads atomics
+/// alone and allocates nothing, so a signal handler may call it.
+pub fn live() -> impl Iterator<Item = i32> {
+    LIVE.iter()
+        .map(|slot| slot.load(Ordering::Acquire))
+        .filter(|&pid| pid > 0)
+}
+
+/// A slot of [`LIVE`] that holds a child's pid until it is dropped, once the
+/// child is reaped or given up. A child finds no slot only where more run
+/// at once than [`LIVE_SLOTS`], and is then not killed by a second signal.
+struct Held(Option<&'static AtomicI32>);
+
+impl Held {
+    /// Holds the pid `pid` in the first free slot.
+    fn new(pid: u32) -> Self {
+        Self(i32::try_from(pid).ok().and_then(|pid| {
+            LIVE.iter().find(|slot| {
+                slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            })
+        }))
+    }
+}
+
+impl Drop for Held {
+    /// Frees the slot.
+    fn drop(&mut self) {
+        if let Some(slot) = self.0 {
+            slot.store(0, Ordering::Release);
+        }
+    }
 }
 
 /// Makes the child of `command` run Python's search of `exec`'s
@@ -555,5 +603,57 @@ mod tests {
             failed,
             Some(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::InvalidInput
         ));
+    }
+
+    /// Checks that a run lists its child for a second signal's kill while
+    /// the child runs, and drops it from the list once the run has stopped
+    /// and reaped it. The kill runs in a process the signal then ends, whose lines no
+    /// coverage counts, so the test reads the list in its own process.
+    #[test]
+    fn a_run_lists_its_child_until_it_reaps_it() -> anyhow::Result<()> {
+        let env = [(OsString::from("PATH"), OsString::from("/bin:/usr/bin"))];
+        let interrupted = AtomicBool::new(false);
+
+        let (listed, stopped) = thread::scope(|scope| {
+            let running =
+                scope.spawn(|| run("sleep", &["60"], &env, None, Context::new(&interrupted)));
+            let begun = Instant::now();
+            let mut listed = live().next();
+            while listed.is_none() && begun.elapsed() < Duration::from_secs(10) {
+                thread::sleep(POLL);
+                listed = live().next();
+            }
+            // The interrupt stops the child whether or not it was listed, so
+            // the scope never waits out its sleep.
+            interrupted.store(true, Ordering::Release);
+            (listed, running.join())
+        });
+        let pid = listed.ok_or_else(|| anyhow::anyhow!("the run should list its child"))?;
+        assert!(matches!(stopped, Ok(Err(RunChildError::Interrupted(_)))));
+        assert!(!live().any(|live| live == pid));
+        Ok(())
+    }
+
+    /// Checks that a child past the slots goes unlisted, and that the end of
+    /// its hold frees no slot of another.
+    #[test]
+    fn a_child_past_the_slots_goes_unlisted() {
+        let pids: Vec<u32> = (4_000_000..).take(LIVE_SLOTS + 1).collect();
+        let listed = || {
+            live()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .collect::<Vec<_>>()
+        };
+
+        let held: Vec<Held> = pids[..LIVE_SLOTS]
+            .iter()
+            .map(|&pid| Held::new(pid))
+            .collect();
+        let past = Held::new(pids[LIVE_SLOTS]);
+        assert!(!listed().contains(&pids[LIVE_SLOTS]));
+        drop(past);
+        assert_eq!(listed(), pids[..LIVE_SLOTS]);
+        drop(held);
+        assert!(listed().is_empty());
     }
 }

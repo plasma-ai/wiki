@@ -197,19 +197,31 @@ def _wheel(
     script = _WIKI.format(
         python=sys.executable, held=json.dumps(held), trace=side.TRACE
     )
+    files = {'wiki': script} if wiki else {}
+    return _archive(folder, name=name, version=version, scripts=files)
+
+
+def _archive(
+    folder: pathlib.Path,
+    *,
+    name: str,
+    version: str,
+    scripts: dict[str, str],
+) -> pathlib.Path:
+    """Write a stand-in wheel of ``name`` at ``version`` into ``folder``.
+
+    The wheel holds ``scripts``, each by its name, as a regular file anyone
+    may run, its metadata, and the record an installer holds every file to.
+    """
     stem = f'{name.replace("-", "_")}-{version}'
-    files = {
-        f'{stem}.data/scripts/wiki': script,
-        f'{stem}.dist-info/METADATA': (
-            f'Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n'
-        ),
-        f'{stem}.dist-info/WHEEL': (
-            'Wheel-Version: 1.0\nGenerator: stand-in\nRoot-Is-Purelib: false\n'
-            'Tag: py3-none-any\n'
-        ),
-    }
-    if not wiki:
-        del files[f'{stem}.data/scripts/wiki']
+    files = {f'{stem}.data/scripts/{script}': text for script, text in scripts.items()}
+    files[f'{stem}.dist-info/METADATA'] = (
+        f'Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n'
+    )
+    files[f'{stem}.dist-info/WHEEL'] = (
+        'Wheel-Version: 1.0\nGenerator: stand-in\nRoot-Is-Purelib: false\n'
+        'Tag: py3-none-any\n'
+    )
     # the list an installer holds every file of the wheel to
     rows = []
     for path, text in files.items():

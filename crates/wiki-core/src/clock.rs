@@ -4,8 +4,9 @@
 //!
 //! Every read of the wall clock is [`now`]'s, so the pinned instant governs
 //! each one; `clippy.toml` disallows the clock's other readers. A run reads
-//! the clock where v1 does: `update` once, after the walk and the checks
-//! that come before its plan, and every file it stamps carries that stamp.
+//! the clock where v1 does, up to steps that take no stamp: `update` once,
+//! after its walk and before it waits on git, where v1 reads it after the
+//! walk and the settings restore; every file it stamps carries that stamp.
 
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;

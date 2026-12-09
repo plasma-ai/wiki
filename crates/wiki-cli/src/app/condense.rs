@@ -23,6 +23,18 @@ pub(crate) const CHECK_POINTER: &str = "Run `wiki update --check --full` to list
 /// The line that closes `lint`'s condensed notes where a kind is counted.
 const NOTE_POINTER: &str = "Run with --full to list each note.";
 
+/// What a command prints on stderr of its run's notices, and whether it
+/// ends there.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// The lines, in the order they print.
+    pub(crate) lines: Vec<String>,
+    /// Whether the command ends once they are said, with no answer on
+    /// stdout, since a signal has arrived
+    /// ([`Interrupt::ends`](crate::interrupt::Interrupt::ends)).
+    pub(crate) ended: bool,
+}
+
 /// How the notices of a kind with a row read once they are counted.
 enum Row {
     /// A kind that changes a file, v1's row of `_UPDATE_CATEGORIES`.

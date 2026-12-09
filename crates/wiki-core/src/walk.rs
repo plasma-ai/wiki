@@ -160,7 +160,8 @@ pub enum WalkError {
         /// The error of the listing.
         error: io::Error,
     },
-    /// git is found but cannot be run, or a pipe to it fails.
+    /// git cannot be run for a reason other than a missing file (see
+    /// [`Git::run`]), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
     /// The settings' exclude block fails its check, which the walk meets
@@ -348,20 +349,21 @@ impl<'a> Listing<'a> {
 
     /// Refuses a wiki that manages a name that is not UTF-8 anywhere below
     /// its root (D4), for a write whose own walk covers one folder: a walk
-    /// of the whole tree as it stands, on a listing of its own. Its other
-    /// failures and its notices are dropped, so the run meets them where v1
-    /// does.
+    /// of the whole tree on this listing, which reads only the folders it
+    /// has not listed yet. Its other failures and its notices are dropped,
+    /// so the run meets them where v1 does; a caller draws the fence first,
+    /// where its notice must be said.
     ///
-    /// A name made after this walk is met only by the next walk of the whole
-    /// wiki, which may come after the run has written.
+    /// A name made after a folder is listed is met only by the next walk of
+    /// the whole wiki, which may come after the run has written.
     ///
     /// # Errors
     ///
     /// Returns [`WalkError::NotUtf8`] for the first such name in the walk's
     /// order, and [`WalkError::Interrupted`] where `context` asks the run to
     /// stop.
-    pub(crate) fn refuse_not_utf8(&self, context: Context<'_>) -> Result<(), WalkError> {
-        match self.relisted().walk(&RelativePath::root(), context).result {
+    pub(crate) fn refuse_not_utf8(&mut self, context: Context<'_>) -> Result<(), WalkError> {
+        match self.walk(&RelativePath::root(), context).result {
             Err(error @ (WalkError::NotUtf8 { .. } | WalkError::Interrupted(_))) => Err(error),
             Ok(_) | Err(_) => Ok(()),
         }

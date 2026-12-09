@@ -1,6 +1,7 @@
 //! The `update` command: the files a plan of the wiki changes, written, or
 //! listed under `--check`.
 
+use std::ffi::c_int;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -18,6 +19,7 @@ use wiki_core::walk::PatternSource;
 
 use crate::app::clock;
 use crate::app::condense;
+use crate::app::condense::Said;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -81,8 +83,7 @@ pub(crate) struct UpdateArgs {
 /// condensed, as v1 condenses them, worded for a write or for a check. A
 /// failure follows them, so the notices of a write that fails after some
 /// files are written, such as that of a restored settings file, are still
-/// said. After SIGTERM it prints no condensed notices, since SIGTERM ends
-/// v1 before it prints the notices it holds.
+/// said. Once a signal has arrived it prints no answer ([`said`]).
 pub(crate) fn run(
     output: &mut Output,
     args: &UpdateArgs,
@@ -117,20 +118,12 @@ pub(crate) fn run(
     } else {
         update::write(&mut listing, &settings, name, pinned, context)
     };
-    // NOTE: v1 streams each notice under `--full`, and otherwise holds them
-    // until the command ends, which SIGTERM, with no handler in v1, never
-    // lets it reach.
-    let lines = if args.full && args.check {
-        notices.iter().map(condense::check_line).collect()
-    } else if args.full {
-        notices.iter().map(Notice::description).collect()
-    } else if interrupt.signal() == Some(SIGTERM) {
-        Vec::new()
-    } else {
-        condense::condense(&notices, condense::POINTER, |_| false, args.check)
-    };
-    for line in lines {
-        output.notice(&line)?;
+    let said = said(&notices, args.full, args.check, interrupt.signal());
+    for line in &said.lines {
+        output.notice(line)?;
+    }
+    if said.ended {
+        return Err(CommandError::Interrupted);
     }
     let files = result?;
     let count = files.len();
@@ -154,4 +147,78 @@ pub(crate) fn run(
         "\n{count} file{plural} would change (run without --check to apply)."
     ))?;
     Ok(CommandOutcome::Negative)
+}
+
+/// Returns what `update` prints on stderr of its run's `notices`, under
+/// `--full` where `full` is set and in a check where `check` is set, and
+/// whether it ends there, with `signal` the signal that arrived, if one has.
+///
+/// Under `--full` each notice prints as its description says it, worded as
+/// pending in a check, and otherwise they are condensed, as v1 condenses
+/// them; after SIGTERM none prints but under `--full`. A command ends once a
+/// signal has arrived ([`Interrupt::ends`]).
+fn said(notices: &[Notice], full: bool, check: bool, signal: Option<c_int>) -> Said {
+    // NOTE: v1 streams each notice under `--full`, and otherwise holds them
+    // until the command ends, which SIGTERM, with no handler in v1, never
+    // lets it reach.
+    let lines = if full && check {
+        notices.iter().map(condense::check_line).collect()
+    } else if full {
+        notices.iter().map(Notice::description).collect()
+    } else if signal == Some(SIGTERM) {
+        Vec::new()
+    } else {
+        condense::condense(notices, condense::POINTER, |_| false, check)
+    };
+    Said {
+        lines,
+        ended: Interrupt::ends(signal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use signal_hook::consts::SIGINT;
+    use test_case::test_case;
+
+    use super::*;
+
+    /// Returns a notice that the file `path` changed during the write.
+    fn skipped(path: &str) -> Notice {
+        Notice::WriteSkip {
+            path: path.to_owned(),
+        }
+    }
+
+    /// Checks that a lone file edited during a write keeps its own line, and
+    /// that two count into one line the pointer to `--full` closes, as v1's
+    /// `update` prints them.
+    #[test_case(&["a.md"], &["Skipping a.md: changed during update; re-run `wiki update`"] ; "one")]
+    #[test_case(
+        &["a.md", "b.md"],
+        &["Skipped 2 concurrently-edited files (re-run `wiki update`)", condense::POINTER] ;
+        "two"
+    )]
+    fn a_skip_is_counted_and_pointed_to(paths: &[&str], lines: &[&str]) {
+        let notices: Vec<Notice> = paths.iter().map(|path| skipped(path)).collect();
+        assert_eq!(said(&notices, false, false, None).lines, lines);
+    }
+
+    /// Checks that a signal ends the command once its notices are said: after
+    /// SIGTERM none prints but under `--full`, which v1 streams, and after
+    /// SIGINT they print condensed, as v1 prints what it holds.
+    #[test_case(None, false, &["Skipping a.md: changed during update; re-run `wiki update`"], false ; "no signal")]
+    #[test_case(Some(SIGINT), false, &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigint")]
+    #[test_case(Some(SIGTERM), false, &[], true ; "sigterm")]
+    #[test_case(Some(SIGTERM), true, &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigterm under full")]
+    fn a_signal_ends_the_command_after_its_notices(
+        signal: Option<c_int>,
+        full: bool,
+        lines: &[&str],
+        ended: bool,
+    ) {
+        let said = said(&[skipped("a.md")], full, false, signal);
+        assert_eq!(said.lines, lines);
+        assert_eq!(said.ended, ended);
+    }
 }

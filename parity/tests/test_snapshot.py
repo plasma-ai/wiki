@@ -24,6 +24,8 @@ __all__ = [
     'test_ignored_name_that_is_no_utf8_is_listed',
     'test_wiki_that_reaches_into_a_left_out_folder_is_refused',
     'test_symlink_into_a_left_out_folder_is_refused',
+    'test_page_the_scan_cannot_read_reaches_nothing',
+    'test_folders_the_repository_ignores_are_found',
 ]
 
 # what the repository ignores: build output beside the wiki, one inside it, a
@@ -179,6 +181,51 @@ def test_symlink_into_a_left_out_folder_is_refused(tmp_path: pathlib.Path) -> No
     with pytest.raises(ValueError, match=r"is a symlink to '\.\./build'"):
         snapshot.slim(checkout, tmp_path / 'copy', root='wiki')
     assert not (tmp_path / 'copy').exists()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames='page',
+    argvalues=['fifo', 'unreadable', 'nul'],
+    ids=['a FIFO', 'a page no one may read', 'a link that holds a NUL'],
+)
+def test_page_the_scan_cannot_read_reaches_nothing(
+    tmp_path: pathlib.Path,
+    page: str,
+) -> None:
+    """A page the reach scan cannot read, or a NUL in a target, reaches nothing.
+
+    The scan reads a regular file alone, so a FIFO holds no run in its
+    open; a page no one may read, and a link whose target holds a NUL,
+    reach no folder. The folders are listed as they would be without it.
+    """
+    checkout = _checkout(tmp_path)
+    path = checkout / 'wiki' / 'odd.md'
+    if page == 'fifo':
+        os.mkfifo(path)
+    elif page == 'unreadable':
+        path.write_text('[[../build/report]]\n', encoding='utf-8')
+        path.chmod(0)
+    else:
+        path.write_text('[[a\x00b]]\n', encoding='utf-8')
+    try:
+        left = snapshot.left_out(checkout, root='wiki')
+        assert left == ('bare/out', 'build', 'tools/cache')
+    finally:
+        path.chmod(0o644)
+
+
+@_needs_git
+def test_folders_the_repository_ignores_are_found(tmp_path: pathlib.Path) -> None:
+    """The folders the repository's own ignore rules exclude are found, in order.
+
+    A plain folder, which no repository holds, ignores nothing.
+    """
+    checkout = _checkout(tmp_path)
+    paths = ['wiki', 'wiki/out', 'build', 'tools']
+    assert snapshot.ignored(checkout, paths) == ('wiki/out', 'build')
+    assert snapshot.ignored(checkout, ['tools']) == ()
+    assert snapshot.ignored(tmp_path, ['checkout/build']) == ()
 
 
 # ------ helper functions
