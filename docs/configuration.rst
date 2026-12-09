@@ -218,7 +218,9 @@ Seeding a stricter policy at scaffold time:
 Controls which page and folder names the wiki accepts. The default policy is
 lenient: spaces, dashes, mixed case, and unicode are all valid. Stricter
 rules are opt-in. An entry whose name breaks the policy is skipped by
-``wiki update`` (with a warning) and flagged by ``wiki lint``.
+``wiki update`` (with a warning) and flagged by ``wiki lint``. ``wiki new``
+also refuses a folder name that is blank or that opens or ends with white
+space, whatever the policy (see :doc:`/guide/structure`).
 
 ``naming.validate``
    List of strings, default ``[]``. Predicate names applied to a candidate
@@ -291,12 +293,11 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    day or more from UTC, one in which a local time is both skipped and
    repeated, such as a clock set forward an hour and back a second later,
    and one Python's ``zoneinfo`` reads otherwise than RFC 8536 specifies.
-   The error names the reason. No zone of the current
-   IANA data is refused, as the ``tzdata`` package holds it or as ``zic``
-   builds it in full. Two that ``zic`` builds otherwise are, since
-   ``zoneinfo`` writes some stamps from them with the wrong time: a zone
-   whose rules end in daylight time all year, and ``America/Ojinaga`` as
-   ``zic`` 2022g builds it slim.
+   The error names the reason. No zone of the current IANA data is refused,
+   as the ``tzdata`` package holds it or as ``zic`` builds it in full. Two
+   that ``zic`` builds otherwise are, since ``zoneinfo`` writes some stamps
+   from them with the wrong time: a zone whose rules end in daylight time
+   all year, and ``America/Ojinaga`` as ``zic`` 2022g builds it slim.
 
 ``timestamp.format``
    strftime string, default ``%Y-%m-%dT%H:%M:%SZ``. When a ``timezone`` is
@@ -311,8 +312,8 @@ are rendered (see :doc:`/guide/generation` for when they are written).
      whatever bytes each takes: far longer than any real format, and well
      within what every reader of the stamps takes. A longer one is rejected
      before any other rule is checked: ``timestamp.format must be 1024
-     characters or fewer, got "%Y-%m-%d xxx..." in .wiki/settings.json.``,
-     the value cut after 80 characters.
+     characters or fewer, got "%Y-%m-%d xxxxxxxx..." in
+     .wiki/settings.json.`` (the value shortened here).
    - The format renders a single non-empty line: empty or whitespace-only
      values and literal line breaks are rejected. A NUL character is
      rejected too: a stamp that holds one never reads back.
