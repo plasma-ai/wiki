@@ -24,6 +24,7 @@ use insta::assert_snapshot;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::signal;
+use crate::support::spawned::Spawned;
 
 /// How long a search is given to be under way before SIGINT.
 const PATIENCE: Duration = Duration::from_millis(300);
@@ -334,7 +335,8 @@ fn sigterm_in_the_middle_of_a_long_line_ends_the_run_by_the_signal() -> TestResu
 /// The run pins the clock, so it opens stderr with the line that says so,
 /// which it prints once it watches for signals: a binary built anew takes
 /// longer to start than any fixed wait on macOS. The search is then given
-/// [`PATIENCE`] to be under way.
+/// [`PATIENCE`] to be under way. The run, which would search for ever, is
+/// killed however the test ends.
 fn search_until(sandbox: &Sandbox, page: &str, pattern: &str, name: &str) -> TestResult<Output> {
     let path = wiki(sandbox, &[("long.md", page.as_bytes())])?
         .display()
@@ -344,9 +346,9 @@ fn search_until(sandbox: &Sandbox, page: &str, pattern: &str, name: &str) -> Tes
         .env("WIKI_FREEZE_TIME", FROZEN)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
+    let mut run = Spawned::new(command)?;
     let mut stderr = BufReader::new(
-        child
+        run.child()
             .stderr
             .take()
             .ok_or_else(|| anyhow::anyhow!("no stderr"))?,
@@ -356,10 +358,10 @@ fn search_until(sandbox: &Sandbox, page: &str, pattern: &str, name: &str) -> Tes
     assert_eq!(first, PINNED_CLOCK_NOTICE);
     let watched = Instant::now();
     thread::sleep(PATIENCE);
-    signal::send(&child, name)?;
+    signal::send(run.child(), name)?;
+    let output = run.finish()?;
     let mut rest = Vec::new();
     stderr.read_to_end(&mut rest)?;
-    let output = child.wait_with_output()?;
     assert!(watched.elapsed() < PATIENCE * 10, "{:?}", watched.elapsed());
     Ok(Output {
         stderr: rest,
