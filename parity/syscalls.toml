@@ -5,10 +5,8 @@
 # the allowance, either way. The counts are CI's runner's, copied from what
 # the job prints, or written by `python -m parity syscalls --write` on the
 # runner's platform, which keeps this comment; a new git on the runner moves
-# them, and is recorded again, not fixed. `lint` and `update --check` are of
-# x86-64 `ubuntu-latest` (Ubuntu 26.04), git 2.56.1 and strace 6.19. The four
-# counts of `update` are of arm64 Ubuntu 26.04 in a container, git 2.53.0 and
-# strace 6.19, and stand until the job's first run prints the runner's.
+# them, and is recorded again, not fixed. These are of x86-64 `ubuntu-latest`
+# (Ubuntu 26.04), git 2.56.1 and strace 6.19.
 
 # the scale fixture the commands run on
 files = 2000
@@ -25,17 +23,17 @@ calls = 34842
 children = 3
 
 [commands."update, no cache"]
-calls = 45672
+calls = 47090
 children = 3
 
 [commands.update]
-calls = 35658
+calls = 37076
 children = 3
 
 [commands."update, every index deleted"]
-calls = 36645
+calls = 37425
 children = 4
 
 [commands."update, every page edited"]
-calls = 179719
+calls = 197191
 children = 5
