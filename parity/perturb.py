@@ -37,7 +37,7 @@ from . import fixtures, matrix, replay, runner, snapshot
 from .compare import Run
 from .fixtures import Family
 from .kinds import FAMILIES, PERTURBATION
-from .matrix import _FAILS, _FIELD, Case, Stage, _case, _named
+from .matrix import _FAILS, _FIELD, Case, Stage
 from .replay import Finding
 from .runner import _SLOT, _TREE, WIKI_SETTINGS, Corpus, Plan
 from .side import Outcome, Side
@@ -427,46 +427,46 @@ def stages(done: Perturbation, *, root: str, loop: bool) -> tuple[Stage, ...]:
     """
     word, tag = done.tagged
     edited = [
-        _case(['lint', '--json']),
-        _case(['lint']),
-        _case(['update', '--check', '--full']),
-        _case(['map']),
-        _case(['search', WORD, '--json']),
-        _case(['search', word, '--tag', tag]),
-        _case(['match', WORD, '--lines']),
-        _case(['read', done.page]),
-        _case(['update', '--full'], writes=True),
-        _case(['update', '--check']),
-        _case(['lint', '--json']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['lint']),
+        matrix._case(['update', '--check', '--full']),
+        matrix._case(['map']),
+        matrix._case(['search', WORD, '--json']),
+        matrix._case(['search', word, '--tag', tag]),
+        matrix._case(['match', WORD, '--lines']),
+        matrix._case(['read', done.page]),
+        matrix._case(['update', '--full'], writes=True),
+        matrix._case(['update', '--check']),
+        matrix._case(['lint', '--json']),
     ]
     unindexed = [
-        _case(['lint', '--json']),
-        _case(['update', '--check', '--full']),
-        _case(['update', '--full'], writes=True),
-        _case(['update', '--check']),
-        _case(['lint', '--json']),
-        _case(['map']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['update', '--check', '--full']),
+        matrix._case(['update', '--full'], writes=True),
+        matrix._case(['update', '--check']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['map']),
     ]
     conflicted = [
-        _case(['lint', '--json']),
-        _case(['update', '--check'], codes=_FAILS),
-        _case(['update'], codes=_FAILS),
-        _case(['map']),
+        matrix._case(['lint', '--json']),
+        matrix._case(['update', '--check'], codes=_FAILS),
+        matrix._case(['update'], codes=_FAILS),
+        matrix._case(['map']),
     ]
     result = [
         Stage(
             name=UNINDEXED,
-            cases=_named(unindexed),
+            cases=matrix._named(unindexed),
             change=functools.partial(unindex, root=root),
         ),
         Stage(
             name=CONFLICTED,
-            cases=_named(conflicted),
+            cases=matrix._named(conflicted),
             change=functools.partial(conflict, root=root, paths=done.conflicts),
         ),
     ]
     if loop:
-        result.insert(0, Stage(name=EDITED, cases=_named(edited)))
+        result.insert(0, Stage(name=EDITED, cases=matrix._named(edited)))
     return tuple(result)
 
 

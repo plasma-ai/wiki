@@ -16,6 +16,7 @@ from . import (
     dispatch,
     doctor,
     facts,
+    files,
     fixtures,
     formatmap,
     formatter,

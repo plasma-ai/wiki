@@ -24,13 +24,12 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
-from . import fixtures, oracle, perturb, runner, snapshot
+from . import fixtures, matrix, oracle, perturb, runner, selfcheck, snapshot
 from .cache import CACHE
 from .compare import Difference, Record, Run
 from .fixtures import Family
-from .matrix import Stage, _case, _named
+from .matrix import Stage
 from .runner import _SLOT, _TREE, Corpus, Plan
-from .selfcheck import _seeded
 from .side import Side
 
 __all__ = []
@@ -306,13 +305,13 @@ def stages(root: str, *, change: Callable[[pathlib.Path], None]) -> tuple[Stage,
     side then runs ``update --check --full``, ``update --full`` and
     ``update --check`` there.
     """
-    update = _named([_case(['update'], writes=True)])
+    update = matrix._named([matrix._case(['update'], writes=True)])
     checked = [
-        _case(['update', '--check', '--full']),
-        _case(['update', '--full'], writes=True),
-        _case(['update', '--check']),
+        matrix._case(['update', '--check', '--full']),
+        matrix._case(['update', '--full'], writes=True),
+        matrix._case(['update', '--check']),
     ]
-    fixed = _named(checked)
+    fixed = matrix._named(checked)
     return (
         Stage(name=_UPDATE, cases=update),
         Stage(name=_FIXED, cases=fixed, base=_UPDATE, cold=True, change=change),
@@ -466,7 +465,7 @@ def control(
     corpus = Corpus(label=_CONTROL, checkout=work / _CONTROL, root=_ROOT)
     # wrap the second side in the doctor, which acts on the root index every
     # tree of the run holds at one path
-    one, two = _seeded(base)
+    one, two = selfcheck._seeded(base)
     index = work / _RUNS / _CONTROL / _SLOT / _TREE / _ROOT / _INDEX
     argv = (
         sys.executable,
