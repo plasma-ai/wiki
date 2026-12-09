@@ -825,15 +825,18 @@ def _count(day: pathlib.Path) -> int:
 
     Every result file of the harness lists the differences of a stage, a
     run or a merge under ``differences``; a count under that key sums a
-    list another file holds, and is left out.
+    list another file holds, and is left out. A merge's row lists each
+    difference of its stages again, so its stages add none.
     """
 
     def walk(item: Any) -> int:
         """Return the length of every list of differences in ``item``."""
         if isinstance(item, dict):
             here = item.get('differences')
-            found = len(here) if isinstance(here, list) else 0
-            return found + sum(walk(value) for value in item.values())
+            if not isinstance(here, list):
+                return sum(walk(value) for value in item.values())
+            rest = (value for key, value in item.items() if key != 'stages')
+            return len(here) + sum(walk(value) for value in rest)
         if isinstance(item, list):
             return sum(walk(value) for value in item)
         return 0

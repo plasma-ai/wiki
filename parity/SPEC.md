@@ -2971,8 +2971,9 @@ cache, the work root and the result file.
   each step with its command, its folder, its start, its end, its seconds, its
   exit code and its log; each layer of the gate with its exit code, its seconds
   and its steps; the count of differences, which is the length of every list of
-  differences in the result files of the day; and the disk the day takes. It is
-  written after each step, so a job that is cut short leaves the steps it ran.
+  differences in the result files of the day, a merge's own list standing for
+  those of its stages; and the disk the day takes. It is written after each
+  step, so a job that is cut short leaves the steps it ran.
 - **Status.** `passed` when every command of the day exits 0, `differences` when
   one exits 1 and none ends any other way, `error` when a step of the job or of
   the gate ends in an error (a command a signal ended among them), and `skipped`

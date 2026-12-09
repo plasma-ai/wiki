@@ -111,11 +111,12 @@ if step == 'gate':
         folder.mkdir(parents=True)
         drawn = {{'seeds': [{seed} + index], 'differences': 9}}
         (folder / 'perturb.json').write_text(json.dumps(drawn))
+    found = [{{'path': 'page.md'}}] * held['differences']
+    # a merge's row lists the differences of its stages again
     folder = out / 'merges-engine'
     folder.mkdir()
-    merges = {{'merges': [{{'commit': {merge!r}}}]}}
-    (folder / 'history.json').write_text(json.dumps(merges))
-    found = [{{'path': 'page.md'}}] * held['differences']
+    row = {{'commit': {merge!r}, 'stages': [{{'differences': found}}], 'differences': found}}
+    (folder / 'history.json').write_text(json.dumps({{'merges': [row]}}))
     stages = {{'stages': [{{'differences': found}}]}}
     folder = out / 'matrix' / labels[0]
     folder.mkdir(parents=True)
@@ -335,8 +336,9 @@ def test_status_of_a_day_follows_every_command_it_ran(
     """A day is an error when any command ended so, or a signal ended it.
 
     It shows differences when one exited 1 and none ended otherwise. The
-    count sums every list of differences in the result files; a count a
-    summary holds is not counted again. The trees a failed gate left move
+    count sums every list of differences in the result files, here a
+    matrix's and a merge's; a count a summary holds, and a merge's stages,
+    are not counted again. The trees a failed gate left move
     into the day, so the next day's gate can start.
     """
     place = _place(tmp_path, monkeypatch)
@@ -351,7 +353,7 @@ def test_status_of_a_day_follows_every_command_it_ran(
     _answer(place, runs=_passed(*place['commits']), **answers)
     assert cli.main(argv) == daily.CODES[status]
     document = json.loads(out.read_text('utf-8'))
-    differences = answers.get('differences', 0)
+    differences = 2 * answers.get('differences', 0)
     assert (document['status'], document['differences']) == (status, differences)
     assert not (place['root'] / 'gate').exists()
     left = place['root'] / 'daily' / 'days' / out.stem / 'gate-work'
