@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from typing import Any
 
 import typer
 
 from . import cmd
-from .utils import guard_stderr
+from .utils import _point_at_null_device, guard_stderr
 
 __all__ = ['cli']
 
@@ -67,9 +66,7 @@ def cli(**kwargs: Any) -> None:
             try:
                 sys.stdout.flush()
             except OSError:
-                devnull = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull, sys.stdout.fileno())
-                os.close(devnull)
+                _point_at_null_device(sys.stdout)
                 raise SystemExit(1) from None
         raise
 

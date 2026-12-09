@@ -136,7 +136,7 @@ def command(
         @functools.wraps(f)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
-                with _past_closed_stderr(private=private):
+                with _run_past_closed_stderr(private=private):
                     # NOTE: a private command's exit code is its caller's
                     #   protocol (git reads the merge driver's as the merge
                     #   outcome), so a WIKI_FREEZE_TIME the command never
@@ -153,8 +153,7 @@ def command(
                 # a downstream reader closed the pipe (not an error):
                 # point stdout at devnull so the interpreter's exit
                 # flush stays quiet, and end the pipeline successfully
-                devnull = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull, sys.stdout.fileno())
+                _point_at_null_device(sys.stdout)
                 raise SystemExit(0) from None
             except Exception as e:
                 # a stdout that cannot take what it holds (a full device, a
@@ -166,8 +165,7 @@ def command(
                     try:
                         sys.stdout.flush()
                     except OSError:
-                        devnull = os.open(os.devnull, os.O_WRONLY)
-                        os.dup2(devnull, sys.stdout.fileno())
+                        _point_at_null_device(sys.stdout)
                 error = type(e).__name__ if private else 'Error'
                 typer.echo(f'{error}: {e}', err=True)
                 raise SystemExit(2) from None
@@ -192,7 +190,8 @@ def guard_stderr() -> None:
     stream = sys.stderr
     if stream is None:
         # the lowest free descriptor: 2 itself, unless stdin or stdout was
-        # closed too, so no file the run opens later takes stderr's place
+        # closed too, so no file the run opens later takes stderr's place;
+        # held open for the whole run, as stderr is
         stream = open(os.devnull, 'w', encoding='utf-8')  # noqa: SIM115
     sys.stderr = _Stderr(stream)
 
@@ -827,9 +826,7 @@ class _Stderr:
             if e.errno not in (errno.EPIPE, errno.EBADF):
                 raise
             # the bytes the stream still holds drain into the null device
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, self._stream.fileno())
-            os.close(devnull)
+            _point_at_null_device(self._stream)
             if e.errno == errno.EPIPE:
                 self.closed_pipe = True
                 if not self.carry_on:
@@ -840,7 +837,7 @@ class _Stderr:
 
 
 @contextlib.contextmanager
-def _past_closed_stderr(*, private: bool) -> Iterator[None]:
+def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     """Run a command's body on past a stderr whose reader has gone.
 
     The body's lines to such a stderr are dropped. A public command's
@@ -871,10 +868,19 @@ def _past_closed_stderr(*, private: bool) -> Iterator[None]:
             try:
                 sys.stdout.flush()
             except OSError:
-                devnull = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull, sys.stdout.fileno())
-                os.close(devnull)
+                _point_at_null_device(sys.stdout)
         raise SystemExit(0)
+
+
+def _point_at_null_device(stream: TextIO) -> None:
+    """Point the descriptor under ``stream`` at the null device.
+
+    What the stream still holds then drains there, so neither a later
+    write nor the interpreter's flush at exit fails on the same bytes.
+    """
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, stream.fileno())
+    os.close(devnull)
 
 
 def _append_attributes(
