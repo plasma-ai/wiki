@@ -118,15 +118,15 @@ def command(
     A command error prints ``Error: <message>`` on stderr and exits 2,
     beside typer's own usage errors, so exit 1 is left to mean exactly
     the command's own nonzero outcome and a script gating on one can
-    never read a failed run as the other. A failed write to stdout is a
-    command error too, apart from a reader closing the pipe, which ends
-    the run with 0. A reader closing stderr's pipe never stops a
-    command: under :func:`guard_stderr`, the command runs to its end
-    without stderr, and a public command's run then exits 0, as after a
-    closed stdout. A command run under a set ``WIKI_FREEZE_TIME`` opens
-    stderr with one fixed line; an invalid value is a command error,
-    raised before the command does anything. A private command never
-    reads the variable.
+    never read a failed run as the other. A write to stdout that fails
+    in the command is a command error too, apart from a reader closing
+    the pipe, which ends the run with 0. A reader closing stderr's pipe
+    never stops a command: under :func:`guard_stderr`, the command runs
+    to its end without stderr, and a public command's run then exits 0,
+    as after a closed stdout. A command run under a set
+    ``WIKI_FREEZE_TIME`` opens stderr with one fixed line; an invalid
+    value is a command error, raised before the command does anything.
+    A private command never reads the variable.
     """
 
     def decorator(f: Callable, /) -> Callable:
@@ -160,8 +160,9 @@ def command(
                 # descriptor not open for writing, a full non-blocking pipe)
                 # fails again at the interpreter's exit flush, which reports
                 # it after the error line and exits 120: point it at devnull;
-                # a stdout closed at startup is None, with nothing to flush
-                if sys.stdout is not None:
+                # a stdout closed at startup is None and one the command
+                # closed is closed, both with nothing to flush
+                if (sys.stdout is not None) and (not sys.stdout.closed):
                     try:
                         sys.stdout.flush()
                     except OSError:

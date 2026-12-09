@@ -64,6 +64,7 @@ __all__ = [
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
+    'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
     'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
@@ -980,6 +981,7 @@ def test_interrupt_reports_and_exits_130() -> None:
 # a wrapped command that may say a line on stderr and then ends one way,
 # run as the CLI runs one: under the stderr guard, through typer
 _ENDING = """
+import io
 import os
 import signal
 import sys
@@ -1008,6 +1010,14 @@ def body() -> None:
         raise ValueError('failed')
     if ending == 'interrupt':
         os.kill(os.getpid(), signal.SIGINT)
+    if ending == 'closes-stream':
+        sys.stdout.close()
+        raise ValueError('failed')
+    if ending == 'closes-buffer':
+        # a second wrapper closes the buffer it shares when it is collected
+        wrapper = io.TextIOWrapper(sys.stdout.buffer)
+        del wrapper
+        raise ValueError('failed')
 
 
 guard_stderr()
@@ -1067,6 +1077,28 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
         os.close(writer)
     assert result.returncode == code, result.stdout
     assert result.stdout == ''
+
+
+@pytest.mark.parametrize(
+    argnames='ending',
+    argvalues=['closes-stream', 'closes-buffer'],
+)
+def test_command_that_loses_its_stdout_fails_on_one_line(ending: str) -> None:
+    """A command that closes its own stdout and then fails prints one ``Error:`` line.
+
+    The stream it closed, directly or through a second wrapper around its
+    buffer, holds nothing to flush, so the run ends as any command error
+    does: one line and exit 2.
+    """
+    result = subprocess.run(
+        [sys.executable, '-c', _ENDING, 'public', 'silent', ending],
+        capture_output=True,
+        text=True,
+        env=_env(),
+        timeout=60,
+    )
+    assert result.returncode == 2, result.stderr
+    assert result.stderr == 'Error: failed\n'
 
 
 # ------ pattern_hints
