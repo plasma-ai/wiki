@@ -494,6 +494,49 @@ fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1(
     Ok(())
 }
 
+/// Checks that a second SIGINT, sent while the run gives the `git status`
+/// it stops after the first the grace to end, kills git as the process
+/// ends, as v1 kills its child on the way out, so no git is left running.
+#[test]
+fn a_second_signal_leaves_no_git_running() -> TestResult {
+    let real = git::real_git()?;
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    sandbox.git(&root, &["init", "-q"])?;
+    let bin = sandbox.work().join("bin");
+    let started = sandbox.work().join("started");
+    git::stand_in(&bin, &real, &started, "status")?;
+    let path = root.display().to_string();
+    let mut command = sandbox.command(&["update", "--check", "--path", &path]);
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    command
+        .env("PATH", search)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let begun = Instant::now();
+    let mut run = Spawned::new(command)?;
+    while !started.exists() {
+        anyhow::ensure!(
+            begun.elapsed() < signal::DEADLINE,
+            "git status should start"
+        );
+        thread::sleep(signal::POLL);
+    }
+    signal::send(run.child(), "INT")?;
+    // The second signal comes well inside the grace the run gives git.
+    thread::sleep(Duration::from_millis(50));
+    signal::send(run.child(), "INT")?;
+    run.finish()?;
+    let pid = String::from_utf8(fs::read(&started)?)?;
+    let pid = pid.strip_suffix('\n').unwrap_or(&pid);
+    while signal::alive(pid)? {
+        anyhow::ensure!(begun.elapsed() < signal::DEADLINE, "git should be killed");
+        thread::sleep(signal::POLL);
+    }
+    Ok(())
+}
+
 /// Makes a declared wiki at `w` in the sandbox's working folder, whose
 /// folder `notes` holds an index with a row to a page that is gone, and two
 /// bare pages, the first with a heading; and returns its root.

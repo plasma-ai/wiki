@@ -42,10 +42,10 @@ about wikis, and each of the three others depends only on crates listed before
 it, so no crate depends on `wiki-cli`.
 
 - `wiki-yaml` reads YAML as libyaml 0.2.5 does, the parser under v1's
-  frontmatter loader. It is the crate that holds `unsafe` (`wiki-cli` holds one
-  read of a signal's action besides), and it keeps the translation of libyaml it
-  wraps beside it, in `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its
-  own that is no member of the workspace.
+  frontmatter loader. It is the crate that holds `unsafe` (`wiki-cli` holds two
+  signal actions besides), and it keeps the translation of libyaml it wraps
+  beside it, in `crates/wiki-yaml/unsafe-libyaml-norway/`, a crate of its own
+  that is no member of the workspace.
 - `wiki-pytext` is Python's text behavior as the oracle's interpreter has it:
   the character tables, the rules of `str` and `re`, `repr`, the messages of the
   UTF-8 codec and of an `OSError`, JSON and float text, `difflib`, paths and
@@ -1030,11 +1030,11 @@ full-text table, so a binary whose C code does not work leaves none.
   change that breaks a target fails its pull request, and the `fuzz` job runs
   each target for an hour on the schedule and on a dispatch, one leg of its
   matrix for each.
-- **One crate holds `unsafe`, and four functions besides.** The template's lint
+- **One crate holds `unsafe`, and five functions besides.** The template's lint
   table forbids `unsafe_code`, and a crate cannot relax `forbid`, so the root
   manifest lowers it to `deny`: `wiki-yaml` wraps libyaml's translation, whose
   interface is C's. The library of `wiki-core` declares `#![deny(unsafe_code)]`
-  for three functions and that of `wiki-cli` for one, and every other crate root
+  for three functions and that of `wiki-cli` for two, and every other crate root
   declares `#![forbid(unsafe_code)]` (the library and test binary of
   `wiki-format` and `wiki-pytext`, the test binaries and build script of
   `wiki-core`, the binary, the test binary and the build script of `wiki-cli`,
@@ -1045,24 +1045,29 @@ full-text table, so a binary whose C code does not work leaves none.
   same form. `wiki-cli`'s `interrupt::ignored` reads the action a signal holds
   through `libc`'s `sigaction`, since no crate of the lock file reads it safely,
   so a signal the process inherited as ignored stays ignored, as v1 leaves it.
-  `wiki-core`'s `child::search_in_child` searches the `PATH` as Python's
-  `subprocess` does, in the forked child, by a `pre_exec` closure that runs
-  `child::Exec::search`, which calls `libc`'s `execve` on each candidate. libc's
-  own search, which std's spawn uses, runs a file with no `#!` line through `sh`
-  and reports another entry's error than Python's, and on macOS a spawn of each
-  candidate's path in turn still runs such a file through `sh`. The closure
-  allocates nothing and passes its own environment, and `pre_exec` makes std
-  fork where it would otherwise call `posix_spawn`. The search returns its
-  failure with the number negated, so `run` tells it from std's own failures to
-  start the child, which name no program, as Python's fork and pipe failures
-  name no file. Miri runs no child process, so the `miri` job leaves `wiki-core`
-  out; the git tests run the search over each kind of entry, and a unit test
-  runs `Exec::search` in the test's own process over candidates none of which
-  starts, so coverage sees its lines. `wiki-core`'s `filesystem::close` closes
-  the temporary file of a write through `libc`'s `close`, since std's drop of a
-  file passes over the failure a close reports, which a network file system may
-  report in place of a failed write, and v1 fails such a write before its
-  rename.
+  Its `interrupt::kill_children_again` registers, through `signal-hook`'s
+  `low_level::register`, an action that kills each child `wiki_core::child::run`
+  has started and not reaped (`child::live`, a fixed array of atomic pids) once
+  a signal has arrived before: the second signal ends the process at once,
+  before the run stops its children, and v1 kills its child on the way out. The
+  action loads atomics and calls `kill`, and allocates nothing. `wiki-core`'s
+  `child::search_in_child` searches the `PATH` as Python's `subprocess` does, in
+  the forked child, by a `pre_exec` closure that runs `child::Exec::search`,
+  which calls `libc`'s `execve` on each candidate. libc's own search, which
+  std's spawn uses, runs a file with no `#!` line through `sh` and reports
+  another entry's error than Python's, and on macOS a spawn of each candidate's
+  path in turn still runs such a file through `sh`. The closure allocates
+  nothing and passes its own environment, and `pre_exec` makes std fork where it
+  would otherwise call `posix_spawn`. The search returns its failure with the
+  number negated, so `run` tells it from std's own failures to start the child,
+  which name no program, as Python's fork and pipe failures name no file. Miri
+  runs no child process, so the `miri` job leaves `wiki-core` out; the git tests
+  run the search over each kind of entry, and a unit test runs `Exec::search` in
+  the test's own process over candidates none of which starts, so coverage sees
+  its lines. `wiki-core`'s `filesystem::close` closes the temporary file of a
+  write through `libc`'s `close`, since std's drop of a file passes over the
+  failure a close reports, which a network file system may report in place of a
+  failed write, and v1 fails such a write before its rename.
 - **libyaml's translation is kept in the repository, with one line changed.**
   `crates/wiki-yaml/unsafe-libyaml-norway/` is the library source of that
   crate's 0.2.15 release, under its MIT license. It reads as libyaml 0.2.5 does

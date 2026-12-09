@@ -26,7 +26,9 @@ use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::ptr;
+use std::sync::atomic::AtomicI32;
 use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -56,6 +58,14 @@ const FIRST_PAUSE: Duration = Duration::from_micros(50);
 /// How long a child the run stops has to end by itself before it is killed,
 /// as Python's `subprocess` waits after a `KeyboardInterrupt`.
 const GRACE: Duration = Duration::from_millis(250);
+
+/// The count of children [`run`] holds a pid of at once for [`live`]: more
+/// than a run ever runs together.
+const LIVE_SLOTS: usize = 16;
+
+/// The pid of each child [`run`] has started and not reaped yet, zero in a
+/// free slot.
+static LIVE: [AtomicI32; LIVE_SLOTS] = [const { AtomicI32::new(0) }; LIVE_SLOTS];
 
 /// A child that ran to its end.
 #[derive(Debug)]
@@ -149,6 +159,8 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     let mut child = command
         .spawn()
         .map_err(|error| spawn_failure(program, error))?;
+    // The slot is freed as the run returns, once the child is reaped.
+    let _held = Held::new(child.id());
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
@@ -196,6 +208,43 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         stdout,
         stderr,
     })
+}
+
+/// Returns the pid of each child [`run`] has started and not reaped yet, for
+/// a handler of a second signal to kill before the process ends, as
+/// Python's `subprocess` kills its child on the way out. It loads atomics
+/// alone and allocates nothing, so a signal handler may call it.
+pub fn live() -> impl Iterator<Item = i32> {
+    LIVE.iter()
+        .map(|slot| slot.load(Ordering::Acquire))
+        .filter(|&pid| pid > 0)
+}
+
+/// A slot of [`LIVE`] that holds a child's pid until it is dropped, once the
+/// child is reaped or given up. A child finds no slot only where more run
+/// at once than [`LIVE_SLOTS`], and is then not killed by a second signal.
+struct Held(Option<&'static AtomicI32>);
+
+impl Held {
+    /// Holds the pid `pid` in the first free slot.
+    fn new(pid: u32) -> Self {
+        let Ok(pid) = i32::try_from(pid) else {
+            return Self(None);
+        };
+        Self(LIVE.iter().find(|slot| {
+            slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        }))
+    }
+}
+
+impl Drop for Held {
+    /// Frees the slot.
+    fn drop(&mut self) {
+        if let Some(slot) = self.0 {
+            slot.store(0, Ordering::Release);
+        }
+    }
 }
 
 /// Makes the child of `command` run Python's search of `exec`'s
