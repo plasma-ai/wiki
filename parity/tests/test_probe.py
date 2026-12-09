@@ -268,9 +268,6 @@ _ROWS = {
     'repair_frontmatter_checked': _REPAIR_ROW,
     'repaired': _REPAIR_ROW,
 }
-# the processes the command records v1's format tests in: each worker of
-# the suite takes about two processors at most
-_JOBS = 2
 # the names of the repair: its own, and the two that check it
 _REPAIRS = ('repair_frontmatter', 'repair_frontmatter_checked', 'repaired')
 # the request each of those calls makes, with every parameter by name
@@ -286,6 +283,9 @@ _REPAIR = {
         'order': False,
     },
 }
+# the processes the command records v1's format tests in: one, so the suite
+# stays within its share of the processors when every worker records at once
+_JOBS = 1
 
 
 def _engine(
