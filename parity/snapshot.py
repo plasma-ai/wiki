@@ -33,12 +33,12 @@ def snapshot(checkout: pathlib.Path, target: pathlib.Path) -> None:
     clone(checkout, target)
 
 
-def slim(checkout: pathlib.Path, target: pathlib.Path) -> tuple[str, ...]:
+def slim(checkout: pathlib.Path, target: pathlib.Path, *, root: str) -> tuple[str, ...]:
     """Snapshot the checkout at ``checkout`` to ``target`` without what it ignores.
 
-    The snapshot leaves out the folders :func:`left_out` names: build
-    output and environments that no wiki command reads, which every tree
-    of a run would otherwise clone and scan.
+    The snapshot leaves out the folders :func:`left_out` names for the
+    wiki at ``root``: build output and environments that no wiki command
+    reads, which every tree of a run would otherwise clone and scan.
 
     Returns:
         The folders left out, relative to the checkout.
@@ -49,7 +49,7 @@ def slim(checkout: pathlib.Path, target: pathlib.Path) -> tuple[str, ...]:
 
     """
     validate(checkout, target)
-    left = left_out(checkout)
+    left = left_out(checkout, root=root)
     if not left:
         clone(checkout, target)
         return left
@@ -57,23 +57,34 @@ def slim(checkout: pathlib.Path, target: pathlib.Path) -> tuple[str, ...]:
     return left
 
 
-def left_out(checkout: pathlib.Path) -> tuple[str, ...]:
-    """Return the folders of ``checkout`` that a snapshot of it leaves out.
+def left_out(checkout: pathlib.Path, *, root: str) -> tuple[str, ...]:
+    """Return the folders of ``checkout`` that a snapshot for ``root`` leaves out.
 
     A folder is left out when the repository's own ignore rules match it
-    whole and it lies outside every wiki root of the checkout and holds
-    none. The rules are the repository's alone, as a side's git reads
-    them under its scratch home. A plain folder leaves nothing out. The
-    command reads the repository and writes nothing there.
+    whole and it lies outside every wiki root and holds none: the root
+    ``root`` names, which counts whether or not it holds a settings file,
+    as a bare index tree runs too, and each root whose settings file git
+    lists. Git lists no file of a nested repository, so a wiki inside an
+    ignored one counts only as ``root``; a run reads another wiki only
+    through a reach of its own, which is refused. The rules are the
+    repository's alone, as a side's git reads them under its scratch home.
+    A plain folder leaves nothing out. The command reads the repository
+    and writes nothing there.
+
+    Args:
+        checkout: The checkout to snapshot.
+        root: The root of the wiki a run takes the snapshot for, relative
+            to the checkout.
 
     Returns:
         The folders, relative to the checkout, in sorted order.
 
     Raises:
-        ValueError: If a wiki of the checkout reaches into a folder that
-            would be left out: a page links into it, a symlink below the
-            wiki root leads into it, or ``links.external`` names it. A
-            wiki would then see another tree than the checkout holds.
+        ValueError: If the wiki at ``root`` reaches into a folder that would
+            be left out, where the file system resolves the reach: a page
+            links into it, a symlink below the root leads into it, or
+            ``links.external`` names it. The wiki would then see another
+            tree than the checkout holds.
         RuntimeError: If git cannot list the repository.
 
     """
@@ -84,16 +95,16 @@ def left_out(checkout: pathlib.Path) -> tuple[str, ...]:
     ignored = [item[:-1] for item in _listed(checkout, args) if item.endswith('/')]
     pattern = f':(glob)**/{_SETTINGS}'
     settings = _listed(checkout, ['--cached', '--others', '--', pattern])
-    roots = sorted({posixpath.dirname(posixpath.dirname(item)) for item in settings})
+    roots = {posixpath.dirname(posixpath.dirname(item)) for item in settings}
+    roots.add(posixpath.normpath(root))
     # keep a folder that lies in a wiki root or holds one
     kept = [
         folder
         for folder in ignored
-        if not any(_overlaps(folder, root) for root in roots)
+        if not any(_overlaps(folder, other) for other in roots)
     ]
     left = tuple(sorted(kept))
-    for root in roots:
-        _refuse_reach(checkout, root, left=left)
+    _refuse_reach(checkout, root, left=left)
     return left
 
 
@@ -188,7 +199,9 @@ def _listed(checkout: pathlib.Path, args: list[str]) -> list[str]:
     """Return the paths ``git ls-files -z`` lists in ``checkout`` with ``args``.
 
     The listing reads the repository's own config and ignore rules alone,
-    and takes no lock: it writes nothing in the checkout.
+    and takes no lock: it writes nothing in the checkout. A path is decoded
+    as ``os.listdir`` decodes a name, so a name that is no valid UTF-8
+    compares equal to the one a walk of the checkout gives.
 
     Raises:
         RuntimeError: If git fails.
@@ -208,11 +221,13 @@ def _listed(checkout: pathlib.Path, args: list[str]) -> list[str]:
         '-z',
         *args,
     ]
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    # NOTE: the listing is file names, which are bytes; `_git` decodes its
+    # output as text and strips it, so it cannot carry one
+    result = subprocess.run(cmd, env=env, capture_output=True)
     if result.returncode != 0:
-        error = result.stderr.strip()
+        error = result.stderr.decode('utf-8', 'replace').strip()
         raise RuntimeError(f'git ls-files failed (exit {result.returncode}): {error!r}')
-    return [item for item in result.stdout.split('\0') if item]
+    return [os.fsdecode(item) for item in result.stdout.split(b'\0') if item]
 
 
 def _overlaps(one: str, two: str) -> bool:
@@ -228,9 +243,13 @@ def _overlaps(one: str, two: str) -> bool:
 def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -> None:
     """Refuse a wiki at ``root`` that reaches into a folder of ``left``.
 
-    Every path is read against the checkout lexically, as a wiki joins a
-    link onto its root; an absolute target names the live checkout,
-    which keeps the folder, and is passed over.
+    A reach is judged where the file system resolves it, as a wiki's own
+    reads land: every symlink on it is followed, and a folder is known by
+    its device and inode, so a reach spelled in another case on a volume
+    that folds case still lands in it. A page link is joined onto the root
+    and onto the page's folder, with and without ``.md``, as a wiki joins
+    one. An absolute target names the live checkout, which keeps the
+    folder, and is passed over.
 
     Raises:
         ValueError: If a page links into a folder of ``left``, a symlink
@@ -239,16 +258,42 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
     """
     if not left:
         return
+    held = {}
+    for folder in left:
+        status = os.stat(checkout / folder)
+        held[(status.st_dev, status.st_ino)] = folder
+    top = os.path.realpath(checkout)
+    # the folder of left each resolved path lies in, or None
+    within: dict[str, Optional[str]] = {}
+    seen: set[str] = set()
 
-    def refuse(relpath: str, holder: str, reach: str) -> None:
-        """Refuse ``relpath``, below the checkout, if it lies in a folder left out."""
-        for folder in left:
-            if (relpath == folder) or relpath.startswith(f'{folder}/'):
-                raise ValueError(
-                    f'Refusing to snapshot {checkout}: {holder} {reach}, in'
-                    f' {folder}, which git ignores and a snapshot leaves out.'
-                )
+    def lies(place: str) -> Optional[str]:
+        """Return the folder of ``left`` the resolved path ``place`` lies in."""
+        if place not in within:
+            try:
+                status = os.stat(place)
+                folder = held.get((status.st_dev, status.st_ino))
+            except OSError:
+                folder = None
+            parent = os.path.dirname(place)
+            if (folder is None) and (place != top) and (parent != place):
+                folder = lies(parent)
+            within[place] = folder
+        return within[place]
 
+    def refuse(path: str, holder: str, reach: str) -> None:
+        """Refuse ``path`` if, once resolved, it lies in a folder of ``left``."""
+        if path in seen:
+            return
+        seen.add(path)
+        folder = lies(os.path.realpath(path))
+        if folder is not None:
+            raise ValueError(
+                f'Refusing to snapshot {checkout}: {holder!r} {reach}, in'
+                f' {folder!r}, which git ignores and a snapshot leaves out.'
+            )
+
+    base = os.path.join(checkout, root)
     # the folders the wiki's settings let a page link into
     try:
         settings = json.loads((checkout / root / _SETTINGS).read_bytes())
@@ -256,12 +301,13 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
     except (OSError, ValueError, KeyError, TypeError):
         external = []
     for entry in external if isinstance(external, list) else []:
-        if isinstance(entry, str):
-            relpath = posixpath.normpath(posixpath.join(root, entry))
-            refuse(relpath, f'{root}/{_SETTINGS}', f'names {entry!r} in links.external')
+        if isinstance(entry, str) and not os.path.isabs(entry):
+            path = os.path.normpath(os.path.join(base, entry))
+            holder = posixpath.join(root, _SETTINGS)
+            refuse(path, holder, f'names {entry!r} in links.external')
     # the links of every page, read from the root and from the page's folder,
     # and the symlinks below the root
-    for folder, folders, names in os.walk(checkout / root):
+    for folder, folders, names in os.walk(base):
         here = os.path.relpath(folder, checkout).replace(os.sep, '/')
         for name in (*folders, *names):
             path = os.path.join(folder, name)
@@ -269,8 +315,7 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
             if os.path.islink(path):
                 target = os.readlink(path)
                 if not os.path.isabs(target):
-                    relpath = posixpath.normpath(posixpath.join(here, target))
-                    refuse(relpath, holder, f'is a symlink to {target!r}')
+                    refuse(path, holder, f'is a symlink to {target!r}')
                 continue
             if (name in folders) or not name.endswith('.md'):
                 continue
@@ -280,9 +325,10 @@ def _refuse_reach(checkout: pathlib.Path, root: str, *, left: tuple[str, ...]) -
                 target = match.group(1).rstrip('\\').strip(' \t').partition('#')[0]
                 if (not target) or os.path.isabs(target):
                     continue
-                for base in (root, here):
-                    relpath = posixpath.normpath(posixpath.join(base, target))
-                    refuse(relpath, holder, f'links to [[{target}]]')
+                for start in (base, folder):
+                    joined = os.path.normpath(os.path.join(start, target))
+                    for candidate in (joined, f'{joined}.md'):
+                        refuse(candidate, holder, f'links to [[{target}]]')
 
 
 def _clone_except(

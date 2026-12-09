@@ -142,14 +142,15 @@ def prepare(
         The plan to hand to :func:`run`, and to :func:`discard` at the end.
 
     Raises:
-        ValueError: If :func:`validate` refuses the corpus or the folder,
-            or if :func:`parity.snapshot.left_out` refuses the checkout.
+        ValueError: If :func:`validate` refuses the corpus or the folder.
 
     """
     validate(corpus, work=work)
     work.mkdir(parents=True)
     source = work / _SNAPSHOT
-    left = snapshot.slim(corpus.checkout, source)
+    # the snapshot judges the checkout again as it copies it: a live wiki can
+    # change between a check and the copy
+    left = snapshot.slim(corpus.checkout, source, root=corpus.root)
     refused: Sequence[str] = ()
     if change is not None:
         refused = change(source)
@@ -180,9 +181,11 @@ def validate(corpus: Corpus, *, work: pathlib.Path) -> None:
         ValueError: If a folder above ``work`` declares a wiki (a side runs
             under a scratch home, so even the user's own ``~/.wiki`` reads
             as one, and a command run from inside the snapshot's wiki
-            would be refused as nested in it), if ``work`` exists, or if
-            the checkout cannot be snapshotted (see
-            :func:`parity.snapshot.validate`).
+            would be refused as nested in it), if ``work`` exists, if the
+            checkout cannot be snapshotted (see
+            :func:`parity.snapshot.validate`), or if the wiki reaches into
+            a folder the snapshot leaves out (see
+            :func:`parity.snapshot.left_out`).
 
     """
     for parent in work.resolve().parents:
@@ -193,7 +196,8 @@ def validate(corpus: Corpus, *, work: pathlib.Path) -> None:
             )
     if os.path.lexists(work):
         raise ValueError(f'Work folder {work} exists; the harness makes it new.')
-    return snapshot.validate(corpus.checkout, work / _SNAPSHOT)
+    snapshot.validate(corpus.checkout, work / _SNAPSHOT)
+    snapshot.left_out(corpus.checkout, root=corpus.root)
 
 
 def run(
@@ -468,8 +472,8 @@ def _run_stage(
 
     The whole slot is scanned before the first case. After each case only
     the folders a command can write in are scanned (:func:`_parts`), and
-    after the last the whole slot is checked once more by each file's
-    stat, which no write leaves as it was.
+    after the last the whole slot is checked once more by the stat of each
+    path, a folder's included, which no write leaves as it was.
 
     Returns:
         The run, the manifest the clone ended with, and the paths that
@@ -519,6 +523,7 @@ def _run_stage(
     )
     first = view
     records = []
+    scanned: set[str] = set()
     for case in stage.cases:
         cwd = slot / _CWD
         if case.inside is not None:
@@ -527,6 +532,7 @@ def _run_stage(
         if (plan.root / WIKI_SETTINGS).is_file():
             settings = (plan.root / WIKI_SETTINGS).read_bytes()
         parts = _parts(plan.corpus, settings)
+        scanned.update(parts)
         args = command(case, plan.root)
         # the reference side runs a case the runner does not hold
         taker = runner
@@ -542,7 +548,7 @@ def _run_stage(
                 roots=[plan.root],
             )
         # scan where a command can write
-        old, new, after = _rescan(slot, before, parts, skip=skip)
+        old, new, after = _rescan(slot, before, parts)
         touched = manifest.touched(old, new)
         changes = manifest.changes(old, new)
         # a write that kept a file's times still changed its content
@@ -564,9 +570,13 @@ def _run_stage(
         )
         records.append(record)
         before = after
-    # check the whole slot once more: a write anywhere moves a file's stat
+    # check the whole slot once more: a write anywhere moves the stat of a
+    # path or of its folder, but for the folders scanned after each case,
+    # whose own times move with every entry a command makes in them
     last = manifest.scan(slot, skip=skip, previous=before)
-    stray = sorted({*manifest.touched(before, last), *manifest.changes(before, last)})
+    held = {*manifest.touched(before, last), *manifest.changes(before, last)}
+    moved = set(manifest.moved(before, last)) - scanned
+    stray = sorted(held | moved)
     done = Run(
         name=name,
         baseline=baseline,
@@ -584,7 +594,10 @@ def _parts(corpus: Corpus, settings: Optional[bytes]) -> tuple[str, ...]:
     They are the wiki root, the folders its ``links.external`` names inside
     the clone, the home and the neutral folder, as slot paths, none of them
     inside another. ``settings`` is the settings file as the command finds
-    it; one that names no folder, or that a wiki refuses, adds none.
+    it; one that names no folder, or that a wiki refuses, adds none. No
+    command of the matrix writes elsewhere; ``init`` and ``config`` also
+    write the ``.gitattributes`` at the top of the repository, so a stage
+    that runs one must scan that file after each case too.
     """
     root = posixpath.normpath(posixpath.join(_TREE, corpus.root))
     found = [root, _HOME, _CWD]
@@ -610,10 +623,8 @@ def _rescan(
     slot: pathlib.Path,
     held: Mapping[str, Entry],
     parts: Sequence[str],
-    *,
-    skip: frozenset[str],
 ) -> tuple[dict[str, Entry], dict[str, Entry], dict[str, Entry]]:
-    """Scan the folders ``parts`` of the slot again, leaving ``skip`` out.
+    """Scan the folders ``parts`` of the slot again.
 
     A part a symlink leads to is left to the check at the end of the stage:
     a scan lists a link and follows none.
@@ -645,10 +656,7 @@ def _rescan(
             for relpath, entry in old.items()
             if relpath.startswith(prefix)
         }
-        left = frozenset(
-            relpath[len(prefix) :] for relpath in skip if relpath.startswith(prefix)
-        )
-        scanned = manifest.scan(slot / part, skip=left, previous=known)
+        scanned = manifest.scan(slot / part, previous=known)
         new.update({f'{prefix}{relpath}': entry for relpath, entry in scanned.items()})
     return old, new, {**rest, **new}
 

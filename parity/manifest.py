@@ -183,6 +183,23 @@ def changes(
     return result
 
 
+def moved(before: Mapping[str, Entry], after: Mapping[str, Entry]) -> list[str]:
+    """Return the paths whose stat moved between two scans.
+
+    A path moved when it was created or deleted, or when its inode, size,
+    mode or either time changed, a folder's included. A folder's times
+    move with every entry made in it or removed from it, so a file that
+    came and went between the scans still shows on its folder.
+    """
+    result = []
+    for relpath in sorted(set(before) | set(after)):
+        old = before.get(relpath)
+        new = after.get(relpath)
+        if (old is None) or (new is None) or (_signature(old) != _signature(new)):
+            result.append(relpath)
+    return result
+
+
 # ------ helper functions
 
 

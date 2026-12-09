@@ -241,7 +241,8 @@ def _alone(
             if not _within(relpath, folder):
                 found.append((case.name, 'wrote', relpath))
     # the tree holds what the commands left: the scans between commands hash
-    # only the files whose stat changed, and the last scan hashes them all
+    # only the files whose stat changed, and the last scan checks the whole
+    # slot by each path's stat
     live = {
         relpath: content for relpath, content in state.items() if content is not None
     }

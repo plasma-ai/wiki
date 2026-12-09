@@ -35,6 +35,7 @@ __all__ = [
     'test_write_is_reported_where_the_scans_see_it',
     'test_settings_that_lead_out_of_the_tree_are_not_written',
     'test_run_records_what_its_snapshot_left_out',
+    'test_corpus_that_reaches_into_a_left_out_folder_is_refused_up_front',
 ]
 
 # the names a second side keeps its two caches under
@@ -66,15 +67,19 @@ _STRAYING = (
     '-c',
     f'import os, pathlib; pathlib.Path(os.environ["HOME"], {_STRAY!r}).write_text("x")',
 )
-# a side that changes, on every command, the file at the path below its slot
-# its first argument names: it writes the file anew, writes other bytes over
-# it and puts its times back, or puts the same bytes under a new inode
+# a side that changes, on every command, the path below its slot its first
+# argument names: it writes the file anew, writes other bytes over it and puts
+# its times back, puts the same bytes under a new inode, or makes a file in
+# the folder and removes it again
 _CHANGING = """
 import os, pathlib, sys
 how, relpath = sys.argv[1:3]
 path = pathlib.Path(os.environ['HOME']).parent / relpath
 if how == 'new':
     path.write_bytes(b'stray\\n')
+elif how == 'gone':
+    (path / 'stray').write_bytes(b'stray\\n')
+    (path / 'stray').unlink()
 elif how == 'quiet':
     status = os.stat(path)
     path.write_bytes(b'x' * status.st_size)
@@ -354,8 +359,9 @@ def test_write_outside_the_tree_is_reported(
         ('new', 'tree/stray', False),
         ('quiet', 'tree/notes.txt', False),
         ('same', 'tree/notes.txt', False),
+        ('gone', 'tree', False),
     ],
-    ids=['link folder', 'new file', 'quiet write', 'new inode'],
+    ids=['link folder', 'new file', 'quiet write', 'new inode', 'file come and gone'],
 )
 def test_write_is_reported_where_the_scans_see_it(
     tmp_path: pathlib.Path,
@@ -370,7 +376,8 @@ def test_write_is_reported_where_the_scans_see_it(
     link into, the home and the neutral folder are scanned. A write
     anywhere else in the slot is still reported, against the stage: the
     check at its end catches a new file, other bytes behind the old
-    times, and the same bytes under a new inode.
+    times, the same bytes under a new inode, and a file that came and
+    went, on its folder.
     """
     checkout = tmp_path / 'checkout'
     shutil.copytree(corpus.checkout, checkout, symlinks=True)
@@ -447,3 +454,30 @@ def test_run_records_what_its_snapshot_left_out(
     result = runner.run(plan, [idle], now=NOW, only=['full'])
     assert result.report['snapshot_left_out'] == ['build']
     assert not (plan.work / 'snapshot' / 'build').exists()
+
+
+@_needs_git
+def test_corpus_that_reaches_into_a_left_out_folder_is_refused_up_front(
+    tmp_path: pathlib.Path,
+    corpus: runner.Corpus,
+) -> None:
+    """A wiki that links into a folder its snapshot leaves out fails the check.
+
+    The check every command makes before its first corpus runs carries
+    the refusal, so no corpus runs for hours before a later one is
+    refused, and no work folder is left to block the next run.
+    """
+    checkout = tmp_path / 'checkout'
+    shutil.copytree(corpus.checkout, checkout, symlinks=True)
+    (checkout / '.gitignore').write_text('build/\n', encoding='utf-8')
+    (checkout / 'build').mkdir()
+    (checkout / 'build' / 'report.md').write_text('A report.\n', encoding='utf-8')
+    page = checkout / corpus.root / 'reaching.md'
+    page.write_text('See [[../build/report]].\n', encoding='utf-8')
+    linked = dataclasses.replace(corpus, checkout=checkout)
+    work = tmp_path / 'work'
+    with pytest.raises(ValueError, match='which git ignores'):
+        runner.validate(linked, work=work)
+    with pytest.raises(ValueError, match='which git ignores'):
+        runner.prepare(linked, work=work)
+    assert not work.exists()
