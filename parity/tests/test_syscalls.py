@@ -57,13 +57,24 @@ _RECORDED = syscalls.Recorded(
     allowance=0.05,
     counts={'lint': syscalls.Count(calls=20_000, children=4)},
 )
-# a strace that runs nothing: it notes what it was given, writes the table
-# beside it where the count reads strace's, and exits with the code beside it
+# a strace that runs nothing: it notes what it was given, whether the root it
+# was given holds its index and whether every page there ends with the line
+# the count adds, writes the table beside it where the count reads strace's,
+# and exits with the code beside it
 _STRACE = f"""#!{sys.executable}
 import json, os, pathlib, sys
 here = pathlib.Path(__file__).parent
+root = pathlib.Path(sys.argv[-1])
+pages = [page for page in root.rglob('*.md') if page.name != '_index.md']
+edited = all(page.read_text().endswith('A line added.' + chr(10)) for page in pages)
+call = {{
+    'argv': sys.argv[1:],
+    'env': dict(os.environ),
+    'indexed': (root / '_index.md').is_file(),
+    'edited': bool(pages) and edited,
+}}
 with open(here / 'calls.jsonl', 'a') as handle:
-    handle.write(json.dumps({{'argv': sys.argv[1:], 'env': dict(os.environ)}}) + chr(10))
+    handle.write(json.dumps(call) + chr(10))
 table = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])
 table.write_text((here / 'table.txt').read_text())
 sys.exit(int((here / 'code.txt').read_text()))
@@ -179,7 +190,10 @@ def test_syscalls_command_holds_the_counts_to_the_record(
 
     Each command runs once under strace, on the fixture written below the
     work folder, with the harness's git first on the PATH, no system git
-    config and the clock its own.
+    config and the clock its own, in their order: every index is deleted
+    before the writing ``update`` runs, and a line is added to every page
+    before the last (the stand-in strace runs nothing, so writes no index
+    back).
     """
     strace = _counting(tmp_path, monkeypatch)
     level = syscalls.count(_TABLE)
@@ -187,14 +201,28 @@ def test_syscalls_command_holds_the_counts_to_the_record(
     work = tmp_path / 'work'
     assert cli.main(['syscalls', '--work', f'{work}']) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[-1] == f'syscalls: syscalls.toml holds 2 counts on {_FILES} files'
-    # each command ran on the fixture, as every side runs
+    held = f'{len(syscalls.COMMANDS)} counts on {_FILES} files'
+    assert printed[-1] == f'syscalls: syscalls.toml holds {held}'
+    # each command ran in order, on the tree its count is of
     root = work.resolve() / 'syscalls' / f'scale-{_FILES}' / 'wiki'
-    assert (root / '_index.md').is_file()
-    calls = (strace / 'calls.jsonl').read_text(encoding='utf-8').splitlines()
-    assert len(calls) == len(syscalls.COMMANDS)
-    for call, args in zip(map(json.loads, calls), syscalls.COMMANDS.values()):
-        assert call['argv'][-len(args) - 2 :] == [*args, '--path', f'{root}']
+    notes = (strace / 'calls.jsonl').read_text(encoding='utf-8').splitlines()
+    calls = [json.loads(note) for note in notes]
+    ran = []
+    for call in calls:
+        argv = call['argv'][call['argv'].index('--') + 2 :]
+        ran.append((argv, call['indexed'], call['edited']))
+    path = ['--path', f'{root}']
+    expected = [
+        (['lint', *path], True, False),
+        (['update', '--check', *path], True, False),
+        (['update', *path], True, False),
+        (['update', *path], True, False),
+        (['update', *path], False, False),
+        (['update', *path], False, True),
+    ]
+    assert ran == expected
+    # each command ran as every side runs
+    for call in calls:
         assert shutil.which('git', path=call['env']['PATH']) == shutil.which('git')
         assert call['env']['GIT_CONFIG_NOSYSTEM'] == '1'
         assert 'WIKI_FREEZE_TIME' not in call['env']
@@ -205,7 +233,7 @@ def test_syscalls_command_holds_the_counts_to_the_record(
     printed = capsys.readouterr().out.splitlines()
     above = f'syscalls: lint: {level.calls} calls, 1.00 a file above the recorded'
     assert any(line.startswith(above) for line in printed)
-    assert printed[-1] == f'syscalls: 2 findings on 2 counts on {_FILES} files'
+    assert printed[-1] == f'syscalls: {len(syscalls.COMMANDS)} findings on {held}'
 
 
 @_needs_git

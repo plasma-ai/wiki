@@ -1016,14 +1016,24 @@ A time needs a quiet machine, and a stage that lost its threads or a subprocess
 run for each file can hide in a time's spread. A count of system calls needs
 neither: an extra stat, open or child for each managed file is one call more a
 file on any host. `python -m parity syscalls --work DIR` runs the Rust side's
-`lint` and `update --check` on a scale fixture under `strace -c -f` and holds
-each count to the record in `parity/syscalls.toml`; the module is
+`lint`, `update --check` and `update` on a scale fixture under `strace -c -f`
+and holds each count to the record in `parity/syscalls.toml`; the module is
 `parity/syscalls.py`. CI's `syscalls` job runs it on Linux, the one platform
 with strace.
 
 - **Fixture.** The scale fixture the record names by size and seed (Scale
   Fixtures), written below the work folder: the same bytes and the same commit
-  on every host. Both commands exit 0 there, as on any converged wiki.
+  on every host. The commands run in the record's order, each on the tree the
+  one before it leaves. `lint` and `update --check` run on it as written.
+  `update` runs on it next (`update, no cache`): it writes the engine's cache
+  and nothing the fixture commits. It runs again on that tree, a converged wiki
+  updated before, where it writes nothing (`update`). Then every `_index.md` of
+  the wiki is deleted and `update` writes each again
+  (`update, every index deleted`). Last, a line is added to every page and
+  `update` reads each against the commit and stamps it again
+  (`update, every page edited`). So a count holds the build of the cache, the
+  converged run, the writes of every index and the restamp of every page. Each
+  run exits 0.
 - **Run.** The binary of a release build of the checkout (Sides), in the
   environment every side runs in (a scratch home, git's folder first on `PATH`,
   no system git config) with the clock its own, at the default thread count.
