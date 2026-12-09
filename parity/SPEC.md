@@ -797,7 +797,7 @@ which either side wrote anything.
 ## Matrix
 
 A stage is a list of commands that every side runs on one fresh tree. The matrix
-has five stages:
+has six stages:
 
 | Stage      | Tree                                         | Commands                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -805,6 +805,7 @@ has five stages:
 | `query`    | the snapshot, with the caches it holds       | `map` with each view option and scoped; `search` in text and JSON, with two terms, `--limit`, `--prefix`, `--raw`, `--tag`, scoped, with a word no page holds and with an invalid query; `match` in each output mode, with `--ignore-case`, `--all` and `--field`, scoped, for a line that is a fence alone, with no hit and with an invalid pattern; `read` of the root index, a folder, a refused folder if the sample names one, a missing page, each sampled page, and line, word and character slices of one, and a slice of it with neither bound. |
 | `write`    | the snapshot without `<root>/.wiki/cache`    | `search` and `map` (both caches built from nothing), `update`, `update --check`, `new` at the root, under a sampled folder and under a refused folder if the sample names one, `update --check`, `lint`, `map`, `search`.                                                                                                                                                                                                                                                                                                                                |
 | `full`     | the snapshot                                 | `update --check --full`, `update --full`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `scoped`   | the snapshot                                 | `update --check`, `update`, `update --full` and `update --check` of the first sampled folder that is not refused; from inside it, `update --check` and `update`; from the wiki root, `update` of it; then `update --check` and `lint`.                                                                                                                                                                                                                                                                                                                   |
 | `cross`    | each tree that `write` left, caches included | `map`, `search`, `lint`, `update --check`, `update`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 - **Runs.** A stage that starts from the snapshot has one run per side. `cross`
@@ -834,7 +835,8 @@ has five stages:
   stage of the result file. It is no difference, but a clean run with such a
   line compared less than the matrix names.
 - **Where commands run.** From `<slot>/cwd` with `--path <root>`, except the
-  group at the end of `pristine`, which runs from inside the wiki.
+  group at the end of `pristine` and three cases of `scoped`, which run from
+  inside the wiki.
 - **Left out.** The matrix has no `--help` call and no usage error. Their layout
   belongs to the version of the argument parser, not to the engine.
 - **Refusals.** Three cases are built to fail: an invalid search query, an
@@ -853,10 +855,14 @@ has five stages:
   two more cases, built to fail, and that `new` may write nothing. A run then
   compares the two refusals wherever the sample holds such a folder, first or
   not, and loses no scoped case to it. A sample whose folders are all refused
-  has the two refusals and no other scoped case. The scoped `lint` and
-  `update --check` of `pristine` run on every sampled folder, refused or not.
-  The draw finds no refused folder by itself; a perturbation names the folders
-  it adds that way (Perturbation, Names).
+  has the two refusals and no other scoped case, and no `scoped` stage. The
+  scoped `lint` and `update --check` of `pristine` run on every sampled folder,
+  refused or not. The draw finds no refused folder by itself; a perturbation
+  names the folders it adds that way (Perturbation, Names), and the harness asks
+  git which top-level and second-level folders the repository's own ignore rules
+  exclude before the draw. Every side refuses such a folder as a scope, so the
+  sample lists it under `ignored` as well as `refused`, and its `lint` and
+  `update --check` in `pristine` are built to fail too.
 
 ## Partial Engine
 

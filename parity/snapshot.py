@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 import typing
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Literal, Optional
 
 __all__ = []
@@ -191,6 +191,45 @@ def refresh(tree: pathlib.Path, *, env: Mapping[str, str]) -> None:
     if not os.path.isdir(tree / '.git'):
         return
     _git(['update-index', '-q', '--refresh'], cwd=tree, env=env)
+
+
+def ignored(checkout: pathlib.Path, paths: Sequence[str]) -> tuple[str, ...]:
+    """Return those of ``paths`` that the repository at ``checkout`` ignores.
+
+    Each path is relative to the checkout. The rules are the repository's
+    alone, as a side's git reads them under its scratch home; a folder
+    counts as the folder it is. A plain folder ignores nothing.
+
+    Raises:
+        RuntimeError: If git fails.
+
+    """
+    if (not paths) or not os.path.isdir(checkout / '.git'):
+        return ()
+    env = dict(os.environ)
+    env['GIT_CONFIG_GLOBAL'] = os.devnull
+    env['GIT_CONFIG_NOSYSTEM'] = '1'
+    cmd = [
+        'git',
+        '-C',
+        f'{checkout}',
+        '--no-optional-locks',
+        '-c',
+        f'core.excludesFile={os.devnull}',
+        'check-ignore',
+        '-z',
+        '--stdin',
+    ]
+    given = b''.join(os.fsencode(path) + b'\0' for path in paths)
+    result = subprocess.run(cmd, env=env, input=given, capture_output=True)
+    # NOTE: git ends 1 where it ignores none of them
+    if result.returncode not in (0, 1):
+        error = result.stderr.decode('utf-8', 'replace').strip()
+        raise RuntimeError(
+            f'git check-ignore failed (exit {result.returncode}): {error!r}'
+        )
+    found = {os.fsdecode(item) for item in result.stdout.split(b'\0') if item}
+    return tuple(path for path in paths if path in found)
 
 
 # ------ helper functions

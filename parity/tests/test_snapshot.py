@@ -25,6 +25,7 @@ __all__ = [
     'test_wiki_that_reaches_into_a_left_out_folder_is_refused',
     'test_symlink_into_a_left_out_folder_is_refused',
     'test_page_the_scan_cannot_read_reaches_nothing',
+    'test_folders_the_repository_ignores_are_found',
 ]
 
 # what the repository ignores: build output beside the wiki, one inside it, a
@@ -215,6 +216,19 @@ def test_page_the_scan_cannot_read_reaches_nothing(
         )
     finally:
         path.chmod(0o644)
+
+
+@_needs_git
+def test_folders_the_repository_ignores_are_found(tmp_path: pathlib.Path) -> None:
+    """The folders the repository's own ignore rules exclude are found, in order.
+
+    A plain folder, which no repository holds, ignores nothing.
+    """
+    checkout = _checkout(tmp_path)
+    paths = ['wiki', 'wiki/out', 'build', 'tools']
+    assert snapshot.ignored(checkout, paths) == ('wiki/out', 'build')
+    assert snapshot.ignored(checkout, ['tools']) == ()
+    assert snapshot.ignored(tmp_path, ['checkout/build']) == ()
 
 
 # ------ helper functions
