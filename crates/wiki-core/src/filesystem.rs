@@ -575,6 +575,59 @@ mod tests {
         Ok(())
     }
 
+    /// Checks that a temporary name another file holds is drawn again, as
+    /// v1 draws it: the write lands, and each file that held a name it drew
+    /// is left as it was, never taken for its own temporary file.
+    ///
+    /// The thread's generator is seeded, and `tempfile` draws a write's
+    /// names from a fork of it, so the names are known before the write.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files that hold the names, which nothing reads yet"
+    )]
+    fn a_taken_temporary_name_is_drawn_again() -> anyhow::Result<()> {
+        const SEED: u64 = 7;
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let top = TempDir::new()?;
+        let target = top.path().join("page.md");
+        let prefix = prefix_of(&target);
+        fastrand::seed(SEED);
+        let mut forked = fastrand::Rng::new();
+        let mut drawn = Vec::new();
+        for _ in 0..3 {
+            let mut name = prefix.clone();
+            name.push(
+                std::iter::repeat_with(|| forked.alphanumeric())
+                    .take(RANDOM_CHARACTERS)
+                    .collect::<String>(),
+            );
+            drawn.push(top.path().join(name));
+        }
+        // The first two names are taken, so a make draws the third.
+        for taken in &drawn[..2] {
+            fs::write(taken, "another file\n")?;
+        }
+        fastrand::seed(SEED);
+        assert_eq!(make(top.path(), &prefix, STAGED_MODE)?.path(), drawn[2]);
+        // The write draws the same names, and lands.
+        fastrand::seed(SEED);
+        write_atomic(&target, b"text\n", Context::new(&RUNNING))?;
+        assert_eq!(fs::read(&target)?, b"text\n");
+        for taken in &drawn[..2] {
+            assert_eq!(fs::read(taken)?, b"another file\n");
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(top.path())? {
+            names.push(entry?.path());
+        }
+        names.sort();
+        let mut expected = vec![target, drawn[0].clone(), drawn[1].clone()];
+        expected.sort();
+        assert_eq!(names, expected);
+        Ok(())
+    }
+
     /// Checks that the folders above a folder are made where they are
     /// missing, that a folder that is there is no failure, and that a
     /// failure names the folder whose making failed, as Python names it:

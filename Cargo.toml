@@ -17,6 +17,8 @@ anyhow = "1.0.105"
 clap = "4.6.10"
 clap_complete = "4.6.12"
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "perf"] }
+# The generator `tempfile` draws its names from: a test seeds it to know them.
+fastrand = "2.5.0"
 include_dir = "0.7.4"
 insta = "1.49.0"
 # Only the zone a file holds: jiff's own lookup of a zone is left out, since a

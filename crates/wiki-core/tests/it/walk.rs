@@ -460,6 +460,32 @@ fn an_index_that_is_no_file_of_its_own_is_refused(
     Ok(())
 }
 
+/// Checks that a page deleted after the walk lists it, before the walk
+/// asks whether an index is the same file as a page, is passed by there,
+/// and the index is still refused at the page it is.
+///
+/// The listing keeps the folder as it first read it, so the walk keeps the
+/// page it lists ahead of the one the index leads to, and finds it gone.
+#[test]
+fn a_page_deleted_before_the_index_check_is_passed_by() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/notes/doomed.md", ""), ("w/notes/readme.md", "")])?;
+    let root = sandbox.top.join("w");
+    unix::fs::symlink("readme.md", root.join("notes/_index.md"))?;
+    let exclusions = Exclusions::new(Vec::new());
+    let git = support::git();
+    let mut listing = Listing::new(root.clone(), PatternSource::Patterns(&exclusions), &git);
+    let context = support::running();
+    listing.find_entries(&relative("notes"), context).result?;
+    fs::remove_file(root.join("notes/doomed.md"))?;
+    let walked = listing.walk(&RelativePath::root(), context).result;
+    assert_eq!(
+        walked.err().map(|error| error.to_string()).as_deref(),
+        Some("Cannot read notes/_index.md (the same file as notes/readme.md).")
+    );
+    Ok(())
+}
+
 /// What a test makes at a path of its tree.
 #[derive(Debug)]
 enum Made {

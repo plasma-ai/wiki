@@ -512,7 +512,8 @@ other line of one is drift:
   with its `bundled` feature, `sha2`, which checks a downloaded Obsidian plugin
   against its pinned digest, `tempfile`, a dev-dependency in the seed,
   `wiki-format` and `wiki-pytext`; and the `[dev-dependencies]`, which take
-  `proptest` and `test-case`.
+  `fastrand`, whose seed fixes the temporary names `tempfile` draws, `proptest`
+  and `test-case`.
 - `crates/wiki-core/build.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`), and the `rerun-if-changed` line of `wiki/_assets`, the folders the
   `asset` module embeds.
