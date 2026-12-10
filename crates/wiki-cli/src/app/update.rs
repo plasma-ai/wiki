@@ -119,12 +119,7 @@ pub(crate) fn run(
         update::write(&mut listing, &settings, name, pinned, context)
     };
     let said = said(&notices, args.full, args.check, interrupt.signal());
-    for line in &said.lines {
-        output.notice(line)?;
-    }
-    if said.ended {
-        return Err(CommandError::Interrupted);
-    }
+    said.print(output, interrupt)?;
     let files = result?;
     let count = files.len();
     let plural = if count == 1 { "" } else { "s" };

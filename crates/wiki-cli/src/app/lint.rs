@@ -137,12 +137,7 @@ pub(crate) fn run(
         context,
     );
     let said = said(&notices, args, interrupt.signal());
-    for line in &said.lines {
-        output.notice(line)?;
-    }
-    if said.ended {
-        return Err(CommandError::Interrupted);
-    }
+    said.print(output, interrupt)?;
     let issues = result?;
     let mut notes = resolved.notices;
     notes.extend(notices);

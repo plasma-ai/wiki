@@ -916,22 +916,28 @@ full-text table, so a binary whose C code does not work leaves none.
   writes. A command that narrates each thing it does as it does it hands the
   engine a callback that writes the line (`skill::install`). A failure prints
   `Error: <message>`, with v1's message and the message of each cause after it,
-  and exits 2; a closed stdout or stderr in a command ends the run with exit 0,
-  and help, the version or the line of a failure that meets a failed write exits
-  1, as in v1. A command watches for SIGINT and SIGTERM from its start
-  (`src/interrupt.rs`), each but one the process inherited as ignored, which
-  stays ignored as in v1: the first sets a flag that `wiki_core::Context`
-  carries into the engine, which returns `Interrupted` at its next check, and a
-  second ends the process at once. The error of an operation that checks the
-  context has an `Interrupted(#[from] Interrupted)` variant of its own; where it
-  wraps a lower error that has one, its conversion from that error is written by
-  hand and lifts the interrupt to its own variant, and `CommandError`'s
-  conversion from it, written by hand too, sends the variant to
-  `CommandError::Interrupted` (`ResolveWikiError` is the first). `main` reads
-  the flag before it maps any result: after SIGINT the run prints `Interrupted.`
-  and exits 130, and after SIGTERM it ends by the signal. A public command then
-  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
-  what the parser answers itself and the probe read no clock.
+  and exits 2; a closed stdout in a command ends the run with exit 0, and help,
+  the version or the line of a failure that meets a failed write exits 1, as in
+  v1. A public command runs on past a stderr whose reader has gone, dropping its
+  lines, and then exits 0 however it ended, as v1 1.11 does; std's handle drops
+  a write to a stderr closed at startup or open only for reading. The binary
+  catches SIGXFSZ from its start, as Python ignores it, so a write past the
+  file-size limit fails with `EFBIG` and unwinds. Once a signal has arrived, a
+  command that prints its run's notices stops them at the next line and prints
+  no answer (`condense::Said::print`). A command watches for SIGINT and SIGTERM
+  from its start (`src/interrupt.rs`), each but one the process inherited as
+  ignored, which stays ignored as in v1: the first sets a flag that
+  `wiki_core::Context` carries into the engine, which returns `Interrupted` at
+  its next check, and a second ends the process at once. The error of an
+  operation that checks the context has an `Interrupted(#[from] Interrupted)`
+  variant of its own; where it wraps a lower error that has one, its conversion
+  from that error is written by hand and lifts the interrupt to its own variant,
+  and `CommandError`'s conversion from it, written by hand too, sends the
+  variant to `CommandError::Interrupted` (`ResolveWikiError` is the first).
+  `main` reads the flag before it maps any result: after SIGINT the run prints
+  `Interrupted.` and exits 130, and after SIGTERM it ends by the signal. A
+  public command then judges `WIKI_FREEZE_TIME` and opens stderr with v1's line
+  while it is set; what the parser answers itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line

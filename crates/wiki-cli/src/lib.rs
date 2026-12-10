@@ -13,8 +13,12 @@ use std::io;
 use std::io::Write as _;
 use std::panic;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use signal_hook::consts::SIGINT;
+use signal_hook::consts::SIGXFSZ;
+use signal_hook::flag;
 use wiki_core::timing::Timings;
 
 use crate::app::outcome::CommandError;
@@ -36,11 +40,13 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 ///
 /// A positive outcome exits 0 and a negative one 1. A failure prints
 /// `Error: <message>` and exits 2, as a usage error does; a reader that
-/// closed stdout or stderr early is not a failure and exits 0. A run that
+/// closed stdout early is not a failure and exits 0, and a command runs to
+/// its end past one that closed stderr, and then exits 0. A run that
 /// received SIGINT prints `Interrupted.` and exits 130, and one that received
 /// SIGTERM ends by that signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
+    catch_file_size_signal();
     let config = Config::from_env();
     // The record is owed on every run, and clap ends a run itself on a usage
     // error or a request for help, so the record comes before the parse.
@@ -60,6 +66,11 @@ pub fn main() -> ExitCode {
     }
     if let Some(signal) = interrupt.signal() {
         return interrupted(&mut output, signal);
+    }
+    // A public command that ran on past a stderr whose reader had gone ends
+    // with 0 however it ended, as after a closed stdout.
+    if output.dropped_stderr() {
+        return ExitCode::SUCCESS;
     }
     let result = match result {
         // NOTE: v1's parser ends with 1, silently, a run whose help or
@@ -94,6 +105,16 @@ fn interrupted(output: &mut Output, signal: c_int) -> ExitCode {
         };
     }
     interrupt::terminate(signal)
+}
+
+/// Keeps SIGXFSZ from ending the process, as Python ignores it, so a write
+/// past the file-size limit fails with `EFBIG` and the run unwinds as v1's
+/// does: it removes its temporary file and reports the failure. A handler
+/// does what Python's ignored action does for the run, and a child starts
+/// with the default action, as Python's `subprocess` restores it.
+fn catch_file_size_signal() {
+    // Where the action cannot be set, the run keeps the default one.
+    let _ = flag::register(SIGXFSZ, Arc::new(AtomicBool::new(false)));
 }
 
 /// Adds a line to the default panic message that says where to report it.
