@@ -83,13 +83,13 @@ Option values
 An option's value is the next argument (``--tag draft``, ``-l 0:5``) or is
 attached to the option after an ``=`` (``--tag=draft``, ``-l=0:5``); a short
 option also takes it straight after its letter (``-l0:5``). A next argument
-that opens with a dash is read as an option, not as the value, so
-``wiki search x --tag --json`` is a usage error (exit 2) rather than a search
-for the tag ``--json``. Give a value that opens with a dash attached:
-``--path=-notes``, ``--depth=-1``. The options whose value may open with a
-dash also take it as the next argument: the slices of ``wiki read``
+that opens with a dash, other than a lone ``-``, is read as an option, not as
+the value, so ``wiki search x --tag --json`` is a usage error (exit 2) rather
+than a search for the tag ``--json``. Give a value that opens with a dash
+attached: ``--path=-notes``, ``--tag=-draft``. The options whose value may open
+with a dash also take it as the next argument: the slices of ``wiki read``
 (``-l -5:``), ``--desc`` and ``--content`` of ``wiki new``, and a negative
-number for ``wiki map --desc-limit`` (``--desc-limit -1``).
+number for a number option (``--desc-limit -1``).
 
 Number arguments
 ~~~~~~~~~~~~~~~~

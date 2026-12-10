@@ -502,47 +502,107 @@ fn a_value_that_opens_with_a_dash_is_read_as_an_option() -> TestResult {
     For more information, try '--help'.
     [exit status: 2]
     ");
+    // Most commands also fail with exit 2 on the dash value taken as the
+    // value, so only clap's message shows that the parser refused it.
     let cases = [
-        &["search", "seal", "--limit", "-1"][..],
-        &["match", "seal", "--field", "-i"],
-        &["match", "seal", "-f", "-i"],
-        &["map", "--depth", "-1"],
-        &["map", "--category", "--stat"],
-        &["map", "--desc-limit", "--stat"],
-        &["init", "--settings", "--path", "w"],
-        &["init", "--path", "-w"],
-        &["config", "--path", "-w"],
-        &["read", "page", "--path", "-w"],
-        &["search", "seal", "--path", "-w"],
-        &["match", "seal", "--path", "-w"],
-        &["update", "--path", "--check"],
-        &[
-            "new",
-            "notes",
-            "--desc",
-            "D.",
-            "--content",
-            "C.",
-            "--path",
-            "-w",
-        ],
-        &["lint", "--path", "--json"],
-        &["map", "--path", "-w"],
+        (
+            &["search", "seal", "--limit", "--json"][..],
+            "error: a value is required for '--limit <INTEGER>' but none was supplied",
+        ),
+        (
+            &["match", "seal", "--field", "-i"],
+            "error: a value is required for '--field <FIELD>' but none was supplied",
+        ),
+        (
+            &["match", "seal", "-f", "-i"],
+            "error: a value is required for '--field <FIELD>' but none was supplied",
+        ),
+        (
+            &["map", "--depth", "--stat"],
+            "error: a value is required for '--depth <INTEGER>' but none was supplied",
+        ),
+        (
+            &["map", "--category", "--stat"],
+            "error: a value is required for '--category <CATEGORY>' but none was supplied",
+        ),
+        (
+            &["map", "--desc-limit", "--stat"],
+            "error: a value is required for '--desc-limit <INTEGER>' but none was supplied",
+        ),
+        (
+            &["init", "--settings", "--path", "w"],
+            "error: a value is required for '--settings <SETTINGS>' but none was supplied",
+        ),
+        (
+            &["init", "--path", "-w"],
+            "error: unexpected argument '-w' found",
+        ),
+        (
+            &["config", "--path", "-w"],
+            "error: unexpected argument '-w' found",
+        ),
+        (
+            &["read", "page", "--path", "-w"],
+            "error: a value is required for '--path <PATH>' but none was supplied",
+        ),
+        (
+            &["search", "seal", "--path", "-w"],
+            "error: unexpected argument '-w' found",
+        ),
+        (
+            &["match", "seal", "--path", "-w"],
+            "error: unexpected argument '-w' found",
+        ),
+        (
+            &["update", "--path", "--check"],
+            "error: a value is required for '--path <PATH>' but none was supplied",
+        ),
+        (
+            &[
+                "new",
+                "notes",
+                "--desc",
+                "D.",
+                "--content",
+                "C.",
+                "--path",
+                "-w",
+            ],
+            "error: unexpected argument '-w' found",
+        ),
+        (
+            &["lint", "--path", "--json"],
+            "error: a value is required for '--path <PATH>' but none was supplied",
+        ),
+        (
+            &["map", "--path", "-w"],
+            "error: unexpected argument '-w' found",
+        ),
     ];
-    for args in cases {
+    for (args, message) in cases {
         let output = sandbox.run(args)?;
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
         assert!(output.stdout.is_empty(), "{args:?}: {output}");
-        assert!(output.stderr.starts_with("error: "), "{args:?}: {output}");
+        assert_eq!(
+            output.stderr.split('\n').next(),
+            Some(message),
+            "{args:?}: {output}"
+        );
     }
+    // A negative number reaches the range check of a number option.
+    assert_snapshot!(sandbox.run(&["map", "--depth", "-1"])?, @"
+    ------- stderr -------
+    error: Invalid value: --depth must be >= 0.
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["search", "seal", "--limit", "-1"])?, @"
+    ------- stderr -------
+    error: Invalid value: --limit must be >= 1.
+    [exit status: 2]
+    ");
     assert_snapshot!(sandbox.run(&["read", "page", "--path=-w"])?, @"
     ------- stderr -------
     error: No wiki at: [ROOT]/work/-w (missing .wiki/settings.json and _index.md).
-    [exit status: 2]
-    ");
-    assert_snapshot!(sandbox.run(&["map", "--depth=-1"])?, @"
-    ------- stderr -------
-    error: Invalid value: --depth must be >= 0.
     [exit status: 2]
     ");
     Ok(())

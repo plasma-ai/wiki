@@ -50,6 +50,7 @@ pub(crate) struct MapArgs {
     path: Option<PathBuf>,
     #[arg(
         long,
+        allow_negative_numbers = true,
         value_name = "INTEGER",
         help = "Maximum tree depth (0 means top-level only)"
     )]

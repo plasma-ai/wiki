@@ -810,9 +810,10 @@ full-text table, so a binary whose C code does not work leaves none.
   option takes no value that opens with a dash from the next argument, so a
   missing value never swallows the option after it; only an option whose value
   may mean something with a dash takes one: the slices of `read` and the text of
-  `new --desc` and `--content` take `allow_hyphen_values`, and
-  `map --desc-limit` takes `allow_negative_numbers`, for its `-1`. An option
-  whose empty value the command refuses in v1's words takes it as an `OsString`
+  `new --desc` and `--content` take `allow_hyphen_values`, and each number
+  option takes `allow_negative_numbers`, so a negative number reaches the
+  command's range check (`--desc-limit -1` is valid). An option whose empty
+  value the command refuses in v1's words takes it as an `OsString`
   (`--path ""`). A parameter error that v1's command raises is a `CommandError`
   whose message opens with `Invalid value: `, printed with no usage lines (D2
   excuses them). stdout carries a command's product alone, through the writer's
