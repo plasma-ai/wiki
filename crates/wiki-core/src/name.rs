@@ -611,12 +611,14 @@ fn is_scope(
 }
 
 /// Returns `relative`, a folder below the listing's root, with each name in
-/// the spelling the disk gives it where only the case differs, as v1's
-/// `_true_case` does.
+/// the spelling the disk gives it where only the case and the composition of
+/// accents differ, as v1's `_true_case` does.
 ///
 /// A name the folder above it holds as spelled is kept. Otherwise the one
-/// name of that folder that is the same once both are case-folded takes its
-/// place; where none is, or several are, it is kept as typed.
+/// name of that folder whose canonical caseless form is the same takes its
+/// place; where none is, or several are, it is kept as typed. The forms
+/// ignore composition because a file system that folds case (APFS) also takes
+/// a composed and a decomposed accent as one name.
 pub(crate) fn true_case(
     listing: &mut Listing<'_>,
     relative: &[u8],
@@ -645,22 +647,34 @@ pub(crate) fn true_case(
     Ok(current)
 }
 
-/// Returns the code points of `name` case-folded, as `str.casefold` folds
-/// the name `os.fsdecode` reads: a byte that is not UTF-8 is its surrogate,
-/// which no folding changes.
+/// Returns the code points of `name`'s canonical caseless form,
+/// `NFD(casefold(NFD(name)))`, as v1 forms it from the name `os.fsdecode`
+/// reads: a byte that is not UTF-8 is its surrogate, which neither form
+/// changes and no mark combines with.
 fn casefolded(name: &[u8]) -> Vec<u32> {
     let mut folded = Vec::with_capacity(name.len());
+    let mut run = String::new();
     for point in wiki_pytext::codec::decode_surrogateescape(name) {
         match char::from_u32(point) {
-            Some(character) => folded.extend(
-                text::casefold(character.encode_utf8(&mut [0; 4]))
-                    .chars()
-                    .map(u32::from),
-            ),
-            None => folded.push(point),
+            Some(character) => run.push(character),
+            None => {
+                extend_caseless(&mut folded, &run);
+                run.clear();
+                folded.push(point);
+            }
         }
     }
+    extend_caseless(&mut folded, &run);
     folded
+}
+
+/// Adds the code points of `NFD(casefold(NFD(text)))` to `folded`.
+fn extend_caseless(folded: &mut Vec<u32>, text: &str) {
+    folded.extend(
+        unicode::nfd(&text::casefold(&unicode::nfd(text)))
+            .chars()
+            .map(u32::from),
+    );
 }
 
 /// Returns the name of `path`, a folder or page below the wiki's root
@@ -799,5 +813,18 @@ mod tests {
         assert_eq!(casefolded("Stra\u{df}e".as_bytes()), strasse);
         assert_eq!(casefolded(b"STRASSE"), strasse);
         assert_eq!(casefolded(b"A\xff"), [u32::from('a'), 0xdcff]);
+        assert_eq!(
+            casefolded("CAF\u{c9}".as_bytes()),
+            casefolded("cafe\u{301}".as_bytes())
+        );
+    }
+
+    /// Checks that a name the disk stores with a decomposed accent is found
+    /// from one typed composed in another case, as a file system that folds
+    /// case and composition (APFS) finds it.
+    #[test]
+    fn a_name_takes_its_spelling_whatever_the_composition() -> anyhow::Result<()> {
+        assert_eq!(true_cased(&["Cafe\u{301}"], "CAF\u{c9}")?, "Cafe\u{301}");
+        Ok(())
     }
 }

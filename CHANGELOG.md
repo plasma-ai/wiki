@@ -28,7 +28,8 @@ releases.
   parent folder, such as one another `wiki new` run or an editor writes. It
   refuses with `Index already exists: <path>` and exits 2, as it does for an
   index that was there from the start. An `_index.md` that is a dangling symlink
-  counts as an index too and is refused; 1.x replaced it with a file. 1.x now
+  counts as an index too and is refused; 1.x replaced it with a file. A later
+  `wiki update` still replaces such a link with a placeholder index. 1.x now
   refuses both the same way.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
@@ -36,6 +37,12 @@ releases.
   index's path and `name` all use that spelling. Before,
   `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`. 1.x now reads
   the target the same way.
+- On a file system that also takes a composed and a decomposed accent as one
+  name, such as APFS, a folder or scope typed in another case finds its folder
+  however the accents of either name are composed. Before, `wiki new café/x` or
+  `wiki update café` typed composed, for a folder `Café` stored decomposed,
+  rewrote the `name`, heading and links of the folder's pages as `café`. 1.x now
+  matches the name the same way.
 
 ## [2.0.0rc1] - 2026-12-10
 

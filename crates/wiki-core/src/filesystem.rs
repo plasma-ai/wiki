@@ -1,7 +1,8 @@
-//! The one way the engine writes a file of a wiki: whole or not at all, as
-//! v1's `wiki.util.filesystem.write_atomic` writes one; and the folders such
-//! a file needs, made as Python's `Path.mkdir` makes them with `exist_ok`
-//! set, with or without `parents`.
+//! The ways the engine writes a file of a wiki, whole or not at all, as v1's
+//! `wiki.util.filesystem` writes one: over the file at its name
+//! (`write_atomic`), or only where no entry holds the name (`write_new`); and
+//! the folders such a file needs, made as Python's `Path.mkdir` makes them
+//! with `exist_ok` set, with or without `parents`.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -151,6 +152,20 @@ pub fn write_new(
     bytes: &[u8],
     context: Context<'_>,
 ) -> Result<bool, WriteAtomicError> {
+    write_new_by(path, bytes, context, |staged, path| {
+        fs::hard_link(staged, path)
+    })
+}
+
+/// Does the work of [`write_new`] with `link` as the step that links the
+/// temporary file to `path`, so a test can stand in for a file system that
+/// makes no hard link.
+fn write_new_by(
+    path: &Path,
+    bytes: &[u8],
+    context: Context<'_>,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
     let prefix = prefix_of(path);
     // The guard removes the temporary file when it is dropped, on every
@@ -159,7 +174,7 @@ pub fn write_new(
     let written = (&file).write_all(bytes).and(close(file));
     written.map_err(|error| WriteAtomicError::Write { error })?;
     context.check_interrupt()?;
-    match fs::hard_link(&staged, path) {
+    match link(&staged, path) {
         Ok(()) => return Ok(true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         // No hard link on this file system, or a failure the rename reports
@@ -437,9 +452,65 @@ fn naming(path: &Path) -> impl FnOnce(io::Error) -> WriteAtomicError {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::AtomicBool;
+
     use tempfile::TempDir;
 
     use super::*;
+
+    /// Checks that where the file system makes no hard link, a free name is
+    /// written under a new file's mode, and a file or a link that leads
+    /// nowhere holding the name is left as it was, with no temporary file
+    /// left behind.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fn a_new_file_without_hard_links_never_replaces_a_name() -> anyhow::Result<()> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let unlinkable = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+        let top = TempDir::new()?;
+        let made = File::create(top.path().join("new"))?.metadata()?;
+        let new = made.permissions().mode();
+        // The name is free.
+        let free = top.path().join("free.md");
+        assert!(write_new_by(
+            &free,
+            b"text\n",
+            Context::new(&RUNNING),
+            unlinkable
+        )?);
+        assert_eq!(fs::read(&free)?, b"text\n");
+        assert_eq!(fs::metadata(&free)?.permissions().mode(), new);
+        // A file holds the name.
+        let file = top.path().join("file.md");
+        fs::write(&file, "kept\n")?;
+        assert!(!write_new_by(
+            &file,
+            b"text\n",
+            Context::new(&RUNNING),
+            unlinkable
+        )?);
+        assert_eq!(fs::read(&file)?, b"kept\n");
+        // A link that leads nowhere holds the name.
+        let dangling = top.path().join("dangling.md");
+        symlink(top.path().join("missing"), &dangling)?;
+        assert!(!write_new_by(
+            &dangling,
+            b"text\n",
+            Context::new(&RUNNING),
+            unlinkable
+        )?);
+        assert_eq!(fs::read_link(&dangling)?, top.path().join("missing"));
+        let mut names: Vec<_> = fs::read_dir(top.path())?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<io::Result<_>>()?;
+        names.sort();
+        assert_eq!(names, ["dangling.md", "file.md", "free.md", "new"]);
+        Ok(())
+    }
 
     /// Checks that the temporary file of a file that is there is made under
     /// mode 0600, before a byte of the new text is written, as v1 makes it,

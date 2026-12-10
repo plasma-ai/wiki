@@ -1274,26 +1274,30 @@ full-text table, so a binary whose C code does not work leaves none.
 - **`new` makes v1's refusals in v1's order, then writes and sweeps.**
   `wiki_core::new::new` runs three steps a test may run apart. `new::prepare`
   checks the settings and says their warnings, refuses a blank or placeholder
-  input, reads the target from the name as text alone (`link::joined`, which is
-  `os.path.normpath` of `pathlib`'s join), makes the target's refusals, renders
-  the index under the clock's first read, and makes the sweep's refusals against
-  the parent's scope with a plan it throws away, the plan's notices with it and
-  the walk's and the fence's kept. For a parent below the root it also draws the
-  fence, where the walk did not, and walks the whole wiki on its listing for a
-  name that is not UTF-8 (`Listing::refuse_not_utf8`, D4), as `update` does
-  before a write of one folder, since the counts refresh walks the whole wiki
-  only after the writes. The `Draft` it returns has private fields and carries
-  the root it was cleared against, so `new::write_index` writes only a draft
-  `prepare` made: it makes the folder without its parents
-  (`filesystem::make_folder`) and writes the index. `update::write_warned` then
-  sweeps the scope on the caller's listing, relisted, which keeps the fence: it
-  reads the clock again, says no settings warning, makes no second walk for D4,
-  and asks git nothing about the settings file that the pre-flight asked. A
-  cause that lands after the pre-flight fails the sweep with the index written,
-  as in v1. The command refuses an argument that is not UTF-8 in v1's words
-  after the empty `--path`, so `NAME`, `--desc` and `--content` are taken as
-  bytes; refuses a `--path` inside a wiki (`Inside::Refuse`); and condenses the
-  sweep's notices as a write's, closed by the line that names
+  input, reads the target from the name (`link::joined`, which is
+  `os.path.normpath` of `pathlib`'s join), gives the part of it that is a folder
+  on disk the disk's spelling (`new::true_cased`, over `name::true_case`, which
+  matches a name by its canonical caseless form, as APFS does), makes the
+  target's refusals, renders the index under the clock's first read, and makes
+  the sweep's refusals against the parent's scope with a plan it throws away,
+  the plan's notices with it and the walk's and the fence's kept. For a parent
+  below the root it also draws the fence, where the walk did not, and walks the
+  whole wiki on its listing for a name that is not UTF-8
+  (`Listing::refuse_not_utf8`, D4), as `update` does before a write of one
+  folder, since the counts refresh walks the whole wiki only after the writes.
+  The `Draft` it returns has private fields and carries the root it was cleared
+  against, so `new::write_index` writes only a draft `prepare` made: it makes
+  the folder without its parents (`filesystem::make_folder`) and writes the
+  index with `filesystem::write_new`, refusing a name any entry holds, a
+  dangling link among them (`NewError::IndexExists`). `update::write_warned`
+  then sweeps the scope on the caller's listing, relisted, which keeps the
+  fence: it reads the clock again, says no settings warning, makes no second
+  walk for D4, and asks git nothing about the settings file that the pre-flight
+  asked. A cause that lands after the pre-flight fails the sweep with the index
+  written, as in v1. The command refuses an argument that is not UTF-8 in v1's
+  words after the empty `--path`, so `NAME`, `--desc` and `--content` are taken
+  as bytes; refuses a `--path` inside a wiki (`Inside::Refuse`); and condenses
+  the sweep's notices as a write's, closed by the line that names
   `wiki update --check --full`, which a count of `write_skip` alone does not
   draw.
 - **A wiki's file is written whole or not at all.**
@@ -1318,10 +1322,14 @@ full-text table, so a binary whose C code does not work leaves none.
   both where the rename fails. The function opens the temporary file itself
   (`Builder::make_in`), since `tempfile`'s own open wraps the error and loses
   its number. The random part of the name is `tempfile`'s, of Python's length
-  and not its alphabet. `clippy.toml` disallows `std::fs::write`; a seed or test
-  function that writes a file of its own tree carries an `#[expect]`.
-  `test_case` keeps no attribute but `allow` on the body of the function it
-  expands, so there each write carries the `#[expect]`.
+  and not its alphabet. `filesystem::write_new` is v1's `write_new`, the one
+  other writer: it stages the bytes as for a new file, then hard-links the
+  temporary file to the name, which fails where any entry holds it, so it never
+  replaces a file; where the file system makes no hard link, it looks at the
+  name again just before the rename. `clippy.toml` disallows `std::fs::write`; a
+  seed or test function that writes a file of its own tree carries an
+  `#[expect]`. `test_case` keeps no attribute but `allow` on the body of the
+  function it expands, so there each write carries the `#[expect]`.
 - **The writer reads again only the files it writes, and writes them one at a
   time.** `wiki_core::apply::apply` is v1's `_apply_plan` over
   `Plan::changes()`, in v1's order, and `apply::write_file` is one turn of it. A
