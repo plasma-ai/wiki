@@ -13,7 +13,7 @@ use crate::unicode::WHITESPACE;
 
 /// A timestamp format, as `datetime.strftime` and `datetime.strptime` take
 /// one: literal text and the directives `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`,
-/// `%z` and `%%`.
+/// `%z`, `%:z` and `%%`.
 #[derive(Debug)]
 pub struct Format {
     items: Vec<Item>,
@@ -28,7 +28,7 @@ impl Format {
     /// # Errors
     ///
     /// Returns [`InvalidFormatError::Unsupported`] for a `%` that opens none
-    /// of the eight directives, a `%` that ends the text among them.
+    /// of the nine directives, a `%` that ends the text among them.
     pub fn new(text: &str) -> Result<Self, InvalidFormatError> {
         let mut items = Vec::new();
         let mut literal = String::new();
@@ -47,6 +47,10 @@ impl Format {
                 Some('M') => Directive::Minute,
                 Some('S') => Directive::Second,
                 Some('z') => Directive::Offset,
+                Some(':') if chars.clone().next() == Some('z') => {
+                    chars.next();
+                    Directive::ColonOffset
+                }
                 Some('%') => Directive::Percent,
                 _ => {
                     return Err(InvalidFormatError::Unsupported {
@@ -72,7 +76,8 @@ impl Format {
     /// CPython 3.14's `TimeRE.pattern` builds it: in the literal text, each
     /// character `re` takes for syntax is escaped, each run of white space
     /// reads as a run of white space, and an apostrophe reads as itself or as
-    /// U+02BC; each directive is the group `TimeRE` holds for it.
+    /// U+02BC; each directive is the group `TimeRE` holds for it, and `%:z`,
+    /// which `TimeRE` does not hold, is the group of `%z`.
     pub fn pattern(&self) -> String {
         let mut pattern = String::new();
         for item in &self.items {
@@ -89,16 +94,16 @@ impl Format {
         &self.items
     }
 
-    /// Returns the first directive the format names a second time, which
-    /// `re` rejects in its pattern as a group named twice; `%%` holds no
-    /// group, so it may repeat.
+    /// Returns the first directive whose group the format names a second
+    /// time, which `re` rejects in its pattern as a group named twice; `%%`
+    /// holds no group, so it may repeat, and `%z` and `%:z` share one.
     pub(crate) fn repeated(&self) -> Option<Directive> {
         let mut seen = Vec::new();
         self.items.iter().find_map(|item| match item {
             Item::Directive(Directive::Percent) | Item::Literal(_) => None,
-            Item::Directive(directive) if seen.contains(directive) => Some(*directive),
+            Item::Directive(directive) if seen.contains(&directive.group()) => Some(*directive),
             Item::Directive(directive) => {
-                seen.push(*directive);
+                seen.push(directive.group());
                 None
             }
         })
@@ -157,6 +162,11 @@ pub enum Directive {
     /// `%z`, the offset from UTC, as `+HHMM` with seconds and microseconds
     /// where it holds them.
     Offset,
+    /// `%:z`, the offset from UTC, as `+HH:MM` with seconds and microseconds
+    /// where it holds them, as Python 3.12's `strftime` writes it. It reads
+    /// as `%z` reads, with or without the colons, since `_strptime` does not
+    /// take it.
+    ColonOffset,
     /// `%%`, a percent sign.
     Percent,
 }
@@ -172,7 +182,9 @@ impl Directive {
             Self::Hour => r"(?P<H>2[0-3]|[0-1]\d|\d| \d)",
             Self::Minute => r"(?P<M>[0-5]\d|\d)",
             Self::Second => r"(?P<S>6[0-1]|[0-5]\d|\d)",
-            Self::Offset => r"(?P<z>[+-]\d\d:?[0-5]\d(:?[0-5]\d(\.\d{1,6})?)?|(?-i:Z))",
+            Self::Offset | Self::ColonOffset => {
+                r"(?P<z>[+-]\d\d:?[0-5]\d(:?[0-5]\d(\.\d{1,6})?)?|(?-i:Z))"
+            }
             Self::Percent => "%",
         }
     }
@@ -181,7 +193,7 @@ impl Directive {
 /// The reason a text is not a timestamp format.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidFormatError {
-    /// A `%` opens none of the eight directives.
+    /// A `%` opens none of the nine directives.
     #[error("unsupported directive {}", repr::py_repr(.directive))]
     Unsupported {
         /// The `%` and the character after it, or the `%` alone where it

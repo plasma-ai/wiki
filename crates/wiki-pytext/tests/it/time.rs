@@ -84,23 +84,28 @@ const TEXT_PARTS: &[&str] = &[
     "\u{2bc}", "(",
 ];
 
-/// Checks that the search path is read from `PYTHONTZPATH` as `zoneinfo`
-/// reads it: split at each colon, each relative folder left out, and the
-/// interpreter's own path where the variable is not set.
+/// Checks that the search path is the one folder `TZDIR` names, relative or
+/// not, and the interpreter's own path where the variable is not set or is
+/// empty.
 #[test_case(None, &["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo"]; "not set")]
-#[test_case(Some(""), &[]; "empty")]
-#[test_case(Some("/a::zones:/b/c"), &["/a", "/b/c"]; "relative and empty folders")]
-fn the_search_path_is_read_as_zoneinfo_reads_it(variable: Option<&str>, folders: &[&str]) {
+#[test_case(Some(""), &["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo"]; "empty")]
+#[test_case(Some("/a/b"), &["/a/b"]; "absolute")]
+#[test_case(Some("zones"), &["zones"]; "relative")]
+#[test_case(Some("/a:/b"), &["/a:/b"]; "with a colon")]
+fn the_search_path_is_the_folder_tzdir_names(variable: Option<&str>, folders: &[&str]) {
     let expected: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
     assert_eq!(time::tzpath(variable.map(OsStr::new)), expected);
 }
 
-/// Checks that a format v1 does not take names the first `%` that opens no
-/// directive of the eight, with what follows it, as v1's own check names it.
+/// Checks that a format wiki does not take names the first `%` that opens
+/// no directive of the nine, with what follows it, as the check of the
+/// settings names it.
 #[test_case("%Y-%j-%q", "%j"; "another directive")]
 #[test_case("%Y%", "%"; "a percent sign at the end")]
 #[test_case("%%%", "%"; "a percent sign after a doubled one")]
 #[test_case("%\n", "%\n"; "a line break")]
+#[test_case("%:x", "%:"; "a colon before another letter")]
+#[test_case("%Y%:", "%:"; "a colon at the end")]
 fn a_format_v1_does_not_take_names_its_directive(text: &str, directive: &str) {
     assert_eq!(
         Format::new(text).err(),
@@ -132,6 +137,31 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
         Some((offset, written.as_str())),
         expected.map(|(microseconds, written)| (Some(microseconds), written))
     );
+    Ok(())
+}
+
+/// Checks that `%:z` writes an offset as Python 3.12's `strftime` writes it,
+/// with a colon between each pair of digits, and reads one as `%z` does,
+/// with the colons or without, so a stamp `%z` wrote reads too; and that a
+/// format may not hold both, whose groups share a name.
+#[test_case("+05:30", "+0530", "+05:30"; "with colons")]
+#[test_case("+0530", "+0530", "+05:30"; "without colons")]
+#[test_case("-01:00:05", "-010005", "-01:00:05"; "with seconds")]
+#[test_case("-010000.000005", "-010000.000005", "-01:00:00.000005"; "with microseconds")]
+#[test_case("Z", "+0000", "+00:00"; "a capital Z")]
+fn a_colon_offset_writes_colons_and_reads_either_form(
+    text: &str,
+    plain: &str,
+    colon: &str,
+) -> TestResult {
+    let colon_format = Format::new("%:z")?;
+    let moment = DateTime::strptime(text, &colon_format)?;
+    assert_eq!(moment.strftime(&Format::new("%z")?)?, plain);
+    assert_eq!(moment.strftime(&colon_format)?, colon);
+    assert!(matches!(
+        DateTime::strptime("+0530 +05:30", &Format::new("%z %:z")?),
+        Err(StrptimeError::Repeated(_))
+    ));
     Ok(())
 }
 

@@ -201,7 +201,9 @@ impl From<LinkWikiError> for LintError {
 /// notes of the merge driver's wiring, the untrackable check and the link
 /// folders, then the plan, with each file's checks run in the stage that
 /// reads it, and the pass that takes their findings in v1's order
-/// ([`pass`]).
+/// ([`pass`]). A settings key no setting has is an issue, ahead of the
+/// pages', where the run finishes, and a warning among the notices where it
+/// fails.
 ///
 /// # Errors
 ///
@@ -228,7 +230,16 @@ pub fn lint(
         pinned,
         context,
         &mut notices,
-    );
+    )
+    .and_then(|found| {
+        // NOTE: A run that finishes reports each unknown key as an issue, in
+        // place of the warning that opens its notices; one that fails keeps
+        // the warning, so the key still prints ahead of the error.
+        let (mut issues, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
+        notices.splice(..issues.len() + warnings.len(), warnings);
+        issues.extend(found);
+        Ok(issues)
+    });
     Run { result, notices }
 }
 

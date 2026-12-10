@@ -168,7 +168,6 @@ impl Sandbox {
         Places {
             cwd: Ok(&self.top),
             home: Some(&self.home),
-            config_dir: None,
         }
     }
 
@@ -602,7 +601,7 @@ fn the_global_notes_come_first_in_v1s_order() -> TestResult {
     write_outside(&sandbox.home.join("ignore"), "alpha.md\n")?;
     sandbox.write(
         ".wiki/settings.json",
-        "{\"bogus\": 1, \"links\": {\"external\": [\"../absent\"]}}\n",
+        "{\"exclude\": {\"patterns\": [\" a\"]}, \"links\": {\"external\": [\"../absent\"]}}\n",
     )?;
     sandbox.write("notes/gamma.md", "---\nname: gamma\ndesc: ...\n---\n")?;
     let run = sandbox.lint();

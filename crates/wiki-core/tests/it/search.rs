@@ -1,8 +1,8 @@
 //! Tests for `search` and the SQLite built into the binary: the index kept
-//! level with the pages as they change, a page that cannot be read, a
-//! corrupt index and others filled again, the fields a page is found by,
-//! each failure of a search, the order and the limit of what is found, the
-//! scope, and the queries refused.
+//! level with the pages as they change, in a file of 2.0's own, a page that
+//! cannot be read, a corrupt index and others filled again, the fields a
+//! page is found by, each failure of a search, the order and the limit of
+//! what is found, the scope, and the queries refused.
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -166,6 +166,31 @@ fn the_index_follows_the_pages_as_they_change() -> TestResult {
     Ok(())
 }
 
+/// Checks that the index goes to the file of 2.0, and that v1's index and
+/// the files of its write-ahead log are never read, changed or removed: a
+/// v1 index that is no database stays as it was.
+#[test]
+fn the_index_is_kept_in_a_file_of_its_own() -> TestResult {
+    let v1: [(&str, &[u8]); 3] = [
+        (
+            ".wiki/cache/search.db",
+            b"no database at all, but long enough to read",
+        ),
+        (".wiki/cache/search.db-wal", b"no log at all"),
+        (".wiki/cache/search.db-shm", b"no shared memory at all"),
+    ];
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    for (name, bytes) in v1 {
+        sandbox.write(name, bytes)?;
+    }
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    for (name, bytes) in v1 {
+        assert_eq!(fs::read(sandbox.root.join(name))?, bytes, "{name}");
+    }
+    assert!(sandbox.root.join(".wiki/cache/search.v2.db").is_file());
+    Ok(())
+}
+
 /// Checks that a page that is not UTF-8 is told once, when it is first
 /// tried, and again once it changes, that the pages beside it are found,
 /// and that its record goes with it.
@@ -190,7 +215,7 @@ fn a_page_that_cannot_be_read_is_told_once_until_it_changes() -> TestResult {
 fn a_corrupt_index_is_made_anew() -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
     sandbox.write(
-        ".wiki/cache/search.db",
+        ".wiki/cache/search.v2.db",
         b"no database at all, but long enough to read",
     )?;
     assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
@@ -205,14 +230,14 @@ fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
     let cache = sandbox.root.join(".wiki/cache");
     assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
 
-    let database = cache.join("search.db");
+    let database = cache.join("search.v2.db");
     fs::set_permissions(&database, fs::Permissions::from_mode(0o444))?;
     sandbox.write("b.md", b"walrus too\n")?;
     assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
 
-    sandbox.write(".wiki/cache/search.db-wal", b"")?;
+    sandbox.write(".wiki/cache/search.v2.db-wal", b"")?;
     fs::set_permissions(
-        cache.join("search.db-wal"),
+        cache.join("search.v2.db-wal"),
         fs::Permissions::from_mode(0o444),
     )?;
     assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
@@ -329,7 +354,7 @@ fn each_failure_of_a_search_is_its_own() -> TestResult {
         "{unwritten:?}"
     );
 
-    fs::create_dir(cache.join("search.db"))?;
+    fs::create_dir(cache.join("search.v2.db"))?;
     let unremoved = sandbox.search("walrus", "", None).err();
     assert!(
         matches!(unremoved, Some(SearchError::Cache { .. })),
