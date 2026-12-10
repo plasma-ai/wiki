@@ -103,9 +103,10 @@ Running update
    Added 2 new links
    Updated 2 files.
 
-The summary line (``Updated N file(s).`` or ``Nothing to update.``) prints to
-stdout; all narration prints to stderr. Update exits 0 after a successful run
-— warnings such as skipped names or files do not change the exit code.
+The summary line (``Updated N file(s).`` or ``Nothing to update.``) closes the
+narration on stderr, and a writing run prints nothing on stdout. Update exits
+0 after a successful run — warnings such as skipped names or files do not
+change the exit code.
 
 .. list-table::
    :header-rows: 1

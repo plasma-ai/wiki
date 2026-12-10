@@ -7,9 +7,10 @@ package on PyPI; see :doc:`/guide/getting-started` for installation. This page
 is the complete reference for the public command surface; each command has a
 section below.
 
-``wiki --version`` prints the package version and exits. ``-h`` and ``--help``
-print the help page of ``wiki`` or of a command and exit 0. ``wiki`` with no
-command is a usage error: it prints the same help page on stderr and exits 2.
+``wiki --version`` (or ``-V``) prints the package version and exits. ``-h``
+and ``--help`` print the help page of ``wiki`` or of a command and exit 0, as
+``wiki help [command]`` does. ``wiki`` with no command is a usage error: it
+prints the same help page on stderr and exits 2.
 
 Conventions
 -----------
@@ -85,19 +86,65 @@ followed by ASCII digits, within the signed 64-bit range. Anything else is a
 usage error: a padded ``' 10'``, ``1_0``, ``1.0``, or a digit of another
 script.
 
+Global options
+~~~~~~~~~~~~~~
+
+Every command takes two global options, before or after the command name:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
+
+   * - Option
+     - Default
+     - Behavior
+   * - ``--color <WHEN>``
+     - ``auto``
+     - Color the ``error:``, ``warning:`` and ``hint:`` labels on stderr:
+       ``always``, ``never``, or ``auto``, which colors them when stderr is a
+       terminal that takes color, and follows ``NO_COLOR``, ``CLICOLOR`` and
+       ``CLICOLOR_FORCE``. Nothing else is colored, and no byte of a page,
+       name or message is changed or stripped on either stream.
+   * - ``-q``, ``--quiet``
+     - off
+     - Print no progress lines (``Updated 2 files.``, ``Created
+       notes/_index.md.``, ``Installed wiki -> <path>.``) and no hints a
+       command prints on its own. Notices, warnings, errors and everything on
+       stdout still print.
+
+Output streams
+~~~~~~~~~~~~~~
+
+stdout carries only a command's output, the data a script reads: a page from
+``read``, the tree from ``map``, the results of ``search`` and ``match``, the
+issues of ``lint``, the ``Would update: <path>`` lines of ``update --check``,
+every ``--json`` document, the help page, the version and a completion script.
+Everything else goes to stderr: progress lines, such as ``Updated 2 files.``
+and the count line of ``update --check``; notices; warnings, after
+``warning:``; hints, after ``hint:``; and errors. A command that changes files
+(``update``, ``new``, ``init``, ``config``, ``install``) prints nothing on
+stdout.
+
 Errors and exit codes
 ~~~~~~~~~~~~~~~~~~~~~
 
-Commands exit 0 on success. An error prints ``Error: <message>`` to stderr and
+Commands exit 0 on success. An error prints ``error: <message>`` to stderr,
+with a ``hint: <remedy>`` line after it where there is a remedy to give, and
 exits 2, as does invalid option usage — mutually exclusive flags, a bad
 slice/``--depth``/``--desc-limit`` value, or malformed ``--settings`` JSON,
-which prints a usage message; a closed downstream pipe exits 0 silently, and an
-interrupted command (Ctrl-C) prints ``Interrupted.`` to stderr and exits 130.
-Exit 1 is left to each command's own nonzero outcome, documented in its
-section: ``search`` and ``match`` follow the grep convention (0 match, 1 no
-match, 2 error), ``update --check`` exits 1 when changes are pending, and
-``lint`` exits 1 when issues are found — so a script gating on one can never
-read a failed run as the other.
+which prints a usage message. Exit 1 is left to each command's own nonzero
+outcome, documented in its section: ``search`` and ``match`` follow the grep
+convention (0 match, 1 no match, 2 error), ``update --check`` exits 1 when
+changes are pending, and ``lint`` exits 1 when issues are found — so a script
+gating on one can never read a failed run as the other.
+
+A closed downstream pipe on stdout exits 0 silently, ``--help`` and
+``--version`` included. A write to stderr that fails, such as one to a pipe
+whose reader has gone, is dropped and changes no exit code. An interrupted
+command (Ctrl-C, ``SIGINT``) or a terminated one (``SIGTERM``) stops at its
+next check, removes its temporary files and ends by the signal, with no
+message, so a shell reports exit 130 for Ctrl-C and stops a script there. A
+bug in wiki prints Rust's panic message and exits 101.
 
 ``wiki install``
 ----------------
@@ -141,7 +188,7 @@ what the skill does.
 
 .. code-block:: text
 
-   wiki init [name] [--path <dir>] [--settings <json>] [--quiet]
+   wiki init [name] [--path <dir>] [--settings <json>]
 
 Scaffolds a wiki: creates the root directory, seeds ``.wiki/settings.json``
 (from ``--settings``, else a block spelling out the naming defaults so the
@@ -160,9 +207,9 @@ Re-running ``init`` on an initialized wiki (root ``_index.md`` present) prints
 
 ``init`` says so when ``--settings`` was given and is not in force. If the
 object is not what the wiki's settings file holds once the command has run,
-one stderr line follows, under ``--quiet`` too, and the exit code stays 0:
-``--settings was not applied: init leaves the settings of the wiki at <path>
-as they are.`` The two are compared as JSON with sorted keys, so the same
+one stderr warning follows, under ``--quiet`` too, and the exit code stays 0:
+``warning: --settings was not applied: init leaves the settings of the wiki at
+<path> as they are.`` The two are compared as JSON with sorted keys, so the same
 object in another key order or spacing prints nothing, and a caller that
 passes its seed on every run stays silent. A settings file that is missing or
 cannot be read counts as different. The wiki name is not compared.
@@ -199,9 +246,9 @@ the bundled plugin needs no network; see :doc:`/configuration`).
      - Initial ``.wiki/settings.json`` contents as a JSON object string, e.g.
        ``'{"naming": {"validate": ["ascii", "identifier"]}}'``; validated
        before any write. See :doc:`/configuration` for the keys.
-   * - ``--quiet``
-     - off
-     - Suppress the Obsidian hint and other non-error output.
+
+The global ``--quiet`` silences the ``Initialized wiki at:`` line and the
+Obsidian hint (see `Global options`_).
 
 .. code-block:: console
 
@@ -558,8 +605,8 @@ links``); ``--full`` prints every line instead. A skip changes no file, so
 one skip of a kind keeps its own line, which names the file (``Skipping
 <path>: invalid name (<rule>)``); two or more print a count line (``Skipped 3
 invalid names``), and the narration then ends with ``Run with --full to list
-each line.`` The stdout summary is ``Updated N file(s).`` or ``Nothing to
-update.`` A setting ``.wiki/settings.json`` holds to no effect draws a
+each line.`` The narration ends with ``Updated N file(s).`` or ``Nothing to
+update.``, and nothing goes to stdout. A setting ``.wiki/settings.json`` holds to no effect draws a
 settings warning on stderr before the narration, ``--check`` included (see
 :doc:`/configuration`).
 
@@ -584,8 +631,10 @@ it — restore the file from git and re-run (see :doc:`/configuration`).
      - Wiki root directory (see `Wiki root resolution`_).
    * - ``--check``
      - off
-     - Dry run: writes nothing, lists ``Would update: <path>`` lines, and
-       exits 1 when changes are pending, 0 when clean. A nonzero exit is not
+     - Dry run: writes nothing, lists ``Would update: <path>`` lines on
+       stdout, ends its narration on stderr with ``N files would change (run
+       without --check to apply).`` or ``Nothing to update.``, and exits 1
+       when changes are pending, 0 when clean. A nonzero exit is not
        an error — it is a formatter-style check result. Narration words each
        change as pending (``Would add 2 new links``; with ``--full``, ``Would
        add link: ...``). ``--check`` never restores a missing
@@ -904,3 +953,21 @@ its link block, with a stderr warning to run ``wiki update``.
    notes (100): Loose notes.
    topics/ (100/1.0k): Topic pages.
      example (100): An example page.
+
+``wiki completion``
+-------------------
+
+.. code-block:: text
+
+   wiki completion <shell>
+
+Prints a completion script for ``bash``, ``elvish``, ``fish``, ``powershell``
+or ``zsh`` on stdout. The script completes the public commands and their
+options; the hidden commands are left out. Load it from the shell's
+startup file:
+
+.. code-block:: console
+
+   $ echo 'source <(wiki completion bash)' >> ~/.bashrc
+   $ wiki completion zsh > "${fpath[1]}/_wiki"
+   $ wiki completion fish > ~/.config/fish/completions/wiki.fish

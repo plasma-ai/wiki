@@ -11,11 +11,12 @@ may include breaking changes, each listed under a Breaking heading.
 
 The first release candidate of wiki 2.0. The `wiki` command is a native binary,
 written in Rust, in place of the Python package. It reads and writes the same
-files as 1.11, merges with the same git merge driver, and exits with the same
-codes, so a wiki needs no change to move. It is much faster: on large wikis
-`wiki update` runs about 7 times faster than 1.10, `wiki lint` about 12 times,
-and `wiki map` and `wiki match` 3 to 6 times. The differences from 1.x are
-listed below.
+files as 1.11 and merges with the same git merge driver, so a wiki needs no
+change to move. Its output changes in ways a script can notice: progress lines
+go to stderr, errors start with `error:`, and Ctrl-C ends the process by the
+signal (Breaking, below). It is much faster: on large wikis `wiki update` runs
+about 7 times faster than 1.10, `wiki lint` about 12 times, and `wiki map` and
+`wiki match` 3 to 6 times. The differences from 1.x are listed below.
 
 Install it as a tool, with uv or pipx:
 
@@ -56,6 +57,7 @@ it needs:
   index merge script alone and pages take git's text merge. `wiki trust` is not
   a command, and 2.0 writes nothing to `~/.wiki/settings.json`.
 - `--install-completion` and `--show-completion` are unknown options, exit 2.
+  `wiki completion <shell>` prints the completion script instead (below).
 - The command line is read one argument at a time. A help option or `--version`
   before an argument 1.x refuses (an unknown option, a flag given a value, a
   missing option value at the end) prints the page or the version where 1.x
@@ -63,16 +65,78 @@ it needs:
   where 1.x prints the help page, and so is a `--` first. Every other command
   line gets 1.x's answer.
 
-> **Placeholder (fill in or remove before tagging):** the output changes, if
-> they ship in 2.0: progress lines on stderr, error lines that start with
-> `error:`, Ctrl-C ending the process by the signal, and the exit statuses these
-> change.
+#### Output
+
+- stdout carries only a command's output: a page, a map, the results of `search`
+  and `match`, the issues of `lint`, the `Would update:` lines of
+  `update --check`, every `--json` document, help, the version and a completion
+  script. Every other line goes to stderr, so `update`, `new`, `init`, `config`
+  and `install` print nothing on stdout, and `update --check` prints only its
+  `Would update:` lines there. A script that read the lines below reads stderr,
+  or the exit code, instead. They move from stdout to stderr with their text
+  unchanged:
+  - `Installed wiki -> <path>.` and `Linked wiki -> <path>.` of `wiki install`;
+  - `Initialized wiki at: <path>` and `Wiki already initialized at: <path>` of
+    `wiki init`;
+  - `Updated Obsidian config.` of `wiki config`;
+  - `Created <path>.` of `wiki new`;
+  - `Updated N files.` and `Nothing to update.` of `wiki update`;
+  - the blank line and the
+    `N files would change (run without --check to apply).` line, and
+    `Nothing to update.`, of `wiki update --check`.
+- An error starts with `error:` in place of `Error:`, and the message after it
+  is unchanged, on one line. An error only 2.0 has, such as a `WIKI_THREADS`
+  whose threads cannot start, prints each cause on a `caused by:` line of its
+  own. A few errors end with a `hint:` line that names a remedy: `wiki install`
+  with no `HOME` set, and `wiki install --link` in a binary with no checkout to
+  link. Usage errors keep the parser's own `error:` layout.
+- Warnings and hints on stderr carry a label. A warning starts with `warning:`:
+  a notice of a kind 1.x logs as a warning, such as a skipped file or name, an
+  unknown or idle setting or a missing settings file, and a skipped plugin
+  download, a `.gitattributes` left as it stands, `--settings was not applied`
+  and the `WIKI_FREEZE_TIME is set` line. A hint starts with `hint:`: the
+  `Run with --full to list each line.` line and its kin, the two lines
+  `wiki match` prints for a `[[` or a doubled set operator in a pattern, and the
+  Obsidian setup reminder. Progress lines and the other notices, such as the
+  change counts of `wiki update` (`Added 2 new links`), keep no label. The
+  labels are colored when stderr is a terminal that takes color; no other byte
+  is colored, changed or stripped.
+- Ctrl-C ends the process by `SIGINT`, once the command has stopped at its next
+  check and removed its temporary files, with no `Interrupted.` line. A shell
+  reports it as exit 130, as before, and stops a script there; a program that
+  starts wiki sees death by the signal, such as -2 from Python's `subprocess`,
+  where 1.x exits 130. Notices a command held when the signal came still print,
+  as in 1.x. `SIGTERM` ends the process by the signal, as in 1.x.
+- Exit codes change where a stream cannot take a write:
+  - A failed write to stderr changes no exit code. A command whose stderr reader
+    has gone exits with its own code, 1 for a negative answer and 2 for an
+    error, where 1.11 exits 0 once it has dropped a line, or 1 when the error
+    line is the first to meet the closed pipe. A usage error whose message meets
+    a closed stderr exits 2, where 1.x exits 1.
+  - `--help`, a command's `--help` and `--version` exit 0 when the reader closes
+    stdout, where 1.11 exits 1. On a stdout that cannot take the write, such as
+    a full disk, they print an `error:` line and exit 2, where 1.11 exits 1 with
+    nothing on stderr.
+  - A command that changes files writes nothing to stdout, so a stdout that
+    cannot take a write no longer fails it: `wiki update > /dev/full` exits 0,
+    where 1.11 exits 2.
+- New global options, given before or after the command: `--color <WHEN>`
+  (`auto`, `always`, `never`) colors the `error:`, `warning:` and `hint:`
+  labels, and `-q`/`--quiet` prints no progress lines and no hints a command
+  prints on its own, never notices, warnings, errors or stdout.
+  `wiki init --quiet` keeps working as the global option, with the same effect.
+- `-V` prints the version, as `--version` does, and `wiki help [command]` prints
+  the help page of `wiki` or of a command. Help summaries end with no period,
+  such as `Update wiki files` for `Update wiki files.`, and the help pages list
+  the global options.
+- `wiki completion <shell>` prints a completion script for `bash`, `elvish`,
+  `fish`, `powershell` or `zsh`, of the public commands and their options.
 
 ### Changed
 
 These are the differences from 1.11 found by running both versions on the same
 wikis and inputs. Written files, exit codes and the output of the read-only
-commands match 1.11 apart from them.
+commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Refused input
 
@@ -103,10 +167,11 @@ commands match 1.11 apart from them.
 #### Messages and help
 
 - `--help` pages and usage errors use the new parser's layout. Help sentences,
-  options, defaults, the stream and exit code 2 are unchanged. An error raised
-  by wiki's own check of a parameter prints only its `Error: Invalid value: ...`
-  line, without 1.x's usage lines before it. In `wiki search`, a `--limit` that
-  is not a number is a usage error in the new parser's words.
+  options, defaults, the stream and exit code 2 are unchanged, apart from the
+  help changes under Breaking. An error raised by wiki's own check of a
+  parameter prints only its `error: Invalid value: ...` line, without 1.x's
+  usage lines before it. In `wiki search`, a `--limit` that is not a number is a
+  usage error in the new parser's words.
 - The tail of an error message that a library wrote reads differently: an
   invalid regular expression, an SQLite failure, the cause after
   `Malformed JSON in <name>: `, and a failed plugin download, which quotes
@@ -147,7 +212,7 @@ commands match 1.11 apart from them.
 - A merge that writes to stderr while stderr is a closed pipe exits with the
   merge's own code, such as 255 for a binary page git refuses. 1.x exits 243.
   Both are failures, so git records the same conflict.
-- When `bash` or `git` cannot be started, the error line starts `Error:` where
+- When `bash` or `git` cannot be started, the error line starts `error:` where
   1.x prints `FileNotFoundError:`, both with exit 2. The merge's own output is
   passed on once it ends, with the same bytes. Bash calls the embedded script
   `merge_index.sh` in its own messages, where 1.x names its path. The

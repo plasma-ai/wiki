@@ -172,7 +172,7 @@ Seeding and restoration are asymmetric:
 
   .. code-block:: text
 
-     Error: .wiki/settings.json is missing, but git still holds it. Restore it from git and rerun: the file is recreated with default settings only when git does not hold it.
+     error: .wiki/settings.json is missing, but git still holds it. Restore it from git and rerun: the file is recreated with default settings only when git does not hold it.
 
   From the wiki root, restore the file with
   ``git restore .wiki/settings.json``, or with
@@ -702,12 +702,12 @@ Environment variables
    it starts, once its command line has parsed. A value of any other form fails
    the command with exit 2 before it does anything, whether or not it reads the
    clock and ahead of its own option checks. While the variable is set, each
-   command opens stderr with the line ``WIKI_FREEZE_TIME is set: timestamps use
-   its fixed instant, not the clock.`` — if that line appears outside a test,
-   unset the variable. Help, ``--version`` and a command line that does not
-   parse never read the variable. Neither does the git merge driver: its exit
-   code is the merge's outcome, and it reads no clock. File modification
-   times stay real as well: ``wiki update`` tells a hand edit by a file's
+   command opens stderr with the warning ``warning: WIKI_FREEZE_TIME is set:
+   timestamps use its fixed instant, not the clock.`` — if that line appears
+   outside a test, unset the variable. Help, ``--version`` and a command line
+   that does not parse never read the variable. Neither does the git merge
+   driver: its exit code is the merge's outcome, and it reads no clock. File
+   modification times stay real as well: ``wiki update`` tells a hand edit by a file's
    modification time, so while the stamp is frozen it can report ``Restamped``
    for the same edited file on every run and leave the file's bytes unchanged.
 
