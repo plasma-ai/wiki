@@ -421,14 +421,22 @@ may include breaking changes, each listed under a Breaking heading.
   refuses an index that is a folder, which its sweep cannot read, with
   `Cannot read notes/_index.md (not a regular file).` before it writes; before,
   it wrote those files and then stopped with `[Errno 21] Is a directory`.
-  `wiki init` reads everything else it refuses before its first write too, so a
-  refused run leaves the tree as it was: a page or index with merge conflict
-  markers, one that is not UTF-8 or that it may not read, a `.obsidian/` or
-  `.wiki/obsidian/` JSON file that does not read or merge, a `.gitattributes` it
-  may not read, and a word-count cache holding a number past Python's digit
-  limit. Before, it wrote `.wiki/` and the root `_index.md` first, and for the
-  files it read later also the swept indexes, the Obsidian config and git's
-  merge config. `wiki config` reads and merges each top-level `.obsidian/` JSON
+  `wiki init` also refuses these before its first write, so a refused run leaves
+  the tree as it was: a page or index with merge conflict markers, one that is
+  not UTF-8 or that it may not read, a `.obsidian/` or `.wiki/obsidian/` JSON
+  file that does not read or merge, a `.gitattributes` it may not read, a
+  word-count cache holding a number past Python's digit limit, and a path the
+  Obsidian install makes that stands as the wrong kind, such as a file at
+  `.obsidian/plugins` or a folder at a plugin's `main.js`, refused with
+  `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`;
+  `.wiki/obsidian` that is a file is refused the same way, where before
+  `wiki init` passed over it and exited 0. Before, it wrote `.wiki/` and the
+  root `_index.md` first, and for the files it read later also the swept
+  indexes, the Obsidian config and git's merge config. A root `_index.md` or
+  settings file made while `wiki init` reads the tree is refused with
+  `Cannot initialize: _index.md was made during init.`, not written over. A
+  write that fails, such as one into a folder it may not write in, still stops
+  it part way. `wiki config` reads and merges each top-level `.obsidian/` JSON
   file before it writes any of them. A symlink to a file outside the wiki is
   read as before. `Wiki` raises the error as a `ValueError`.
 

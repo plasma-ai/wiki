@@ -365,9 +365,12 @@ def init(app: typer.Typer) -> typer.Typer:
         # read the merge driver's wiring before anything is written, so an
         # attributes file it cannot read leaves the tree as it was
         wiring = read_merge_wiring(path)
-        # initialize wiki, streaming its notices to stderr
+        # initialize wiki, streaming its notices to stderr; what the install
+        # of the staged config writes is checked first, so a vault it would
+        # refuse leaves the tree as it was
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
+        wiki._check_vault()
         wiki.init(name, settings=settings)
         # materialize Obsidian config (plugins, new-link format seed)
         warnings = wiki.update_config()

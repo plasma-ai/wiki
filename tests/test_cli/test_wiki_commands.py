@@ -1143,6 +1143,73 @@ _DENIED = os.strerror(errno.EACCES)
             id='counts-cache-past-the-digit-limit',
         ),
         pytest.param(
+            'wiki/.obsidian',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config: .obsidian is not a folder.',
+            id='vault-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian',
+            'symlink',
+            'gone',
+            'Cannot install the Obsidian config: .obsidian is not a folder.',
+            id='vault-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config: .obsidian/plugins is not a folder.',
+            id='vault-plugins-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/wiki-root-links',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config:'
+            ' .obsidian/plugins/wiki-root-links is not a folder.',
+            id='bundled-plugin-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config:'
+            ' .obsidian/plugins/obsidian-front-matter-title-plugin is not a folder.',
+            id='staged-plugin-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/wiki-root-links/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config:'
+            ' .obsidian/plugins/wiki-root-links/main.js is a folder.',
+            id='bundled-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is a folder.',
+            id='staged-plugin-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config: .wiki/obsidian is not a folder.',
+            id='staged-config-file',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'symlink',
+            'gone',
+            'Cannot install the Obsidian config: .wiki/obsidian is not a folder.',
+            id='staged-config-symlink-to-nothing',
+        ),
+        pytest.param(
             'wiki/.gitattributes',
             'unreadable',
             b'*.md text\n',
@@ -1171,11 +1238,11 @@ def test_init_refuses_before_its_first_write(
 
     Every check of the run comes first: the walk of the tree and the plan
     of its sweep (the root index held in memory), the counts cache, the
-    vault files the install of the staged config merges, and the
-    attributes files the merge driver's wiring reads. A refused run says
-    the one line, exits 2 and leaves the tree as it was: no settings
-    file, root index, staged config, vault file, attributes line or git
-    config.
+    paths the install of the staged config makes and the vault files it
+    merges, and the attributes files the merge driver's wiring reads. A
+    refused run says the one line, exits 2 and leaves the tree as it was:
+    no settings file, root index, staged config, vault file, attributes
+    line or git config.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
@@ -1184,6 +1251,9 @@ def test_init_refuses_before_its_first_write(
     _write(tmp_path / '.gitattributes', '*.png binary\n')
     path = tmp_path / planted
     path.parent.mkdir(parents=True, exist_ok=True)
+    # a planted file or symlink takes the place of a folder the tree holds
+    if path.is_dir() and (fault != 'folder'):
+        shutil.rmtree(path)
     if fault == 'fifo':
         os.mkfifo(path)
     elif fault == 'symlink':

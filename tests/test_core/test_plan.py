@@ -29,6 +29,7 @@ __all__ = [
     'test_update_check_reports_without_writing',
     'test_new_file_created_equals_updated',
     'test_update_preserves_concurrent_edit',
+    'test_init_keeps_a_root_file_made_mid_run',
     'test_update_writes_are_atomic_for_concurrent_readers',
     'test_update_preserves_file_mode',
     'test_update_survives_page_deleted_mid_plan',
@@ -140,6 +141,57 @@ def test_update_preserves_concurrent_edit(
     Wiki(tmp_path).update()
     assert 'Concurrent paragraph.' in page.read_text(encoding='utf-8')
     assert Wiki(tmp_path).update() == []
+
+
+@pytest.mark.parametrize(
+    ('made', 'made_paths'),
+    [
+        ('_index.md', {'_index.md'}),
+        ('.wiki/settings.json', {'.wiki', '.wiki/settings.json'}),
+    ],
+)
+def test_init_keeps_a_root_file_made_mid_run(
+    tmp_path: pathlib.Path,
+    made: str,
+    made_paths: set[str],
+) -> None:
+    """A root index or settings file made while init plans is never written over.
+
+    ``init`` holds the scaffold of each from its first probe until its
+    writes, and the plan reads the root index from memory, so the
+    concurrent-edit check cannot see a file another writer makes in that
+    window: the run refuses it before its first write instead.
+    """
+    root = tmp_path / 'wiki'
+    page = root / 'notes' / 'readme.md'
+    page.parent.mkdir(parents=True)
+    page.write_text('# Readme\n\nBody.\n', encoding='utf-8')
+
+    class _RacingWiki(Wiki):
+        """Wiki whose plan is immediately followed by a concurrent write."""
+
+        def _plan(
+            self: _RacingWiki,
+            folder: pathlib.Path,
+            **kwargs: Any,
+        ) -> tuple:
+            """Plan, then land another writer's file inside the window."""
+            result = super()._plan(folder, **kwargs)
+            (root / made).parent.mkdir(exist_ok=True)
+            (root / made).write_text('{}\n', encoding='utf-8')
+            return result
+
+    # the run refuses, and the other writer's file is all that changed
+    refusal = f'^Cannot initialize: {made} was made during init[.]$'
+    with pytest.raises(ValueError, match=refusal):
+        _RacingWiki(root).init()
+    assert {str(path.relative_to(root)) for path in root.rglob('*')} == {
+        'notes',
+        'notes/readme.md',
+        *made_paths,
+    }
+    assert (root / made).read_text(encoding='utf-8') == '{}\n'
+    assert page.read_text(encoding='utf-8') == '# Readme\n\nBody.\n'
 
 
 def test_update_writes_are_atomic_for_concurrent_readers(

@@ -1539,10 +1539,9 @@ class Wiki:
 
         Creates the wiki root directory and scaffolds the
         root index. Updates all index files after scaffolding.
-        Every file the run reads is read before its first write --
-        the tree it sweeps, the counts cache, and the vault files the
-        install of the staged config (:meth:`update_config`) merges --
-        so a refused init leaves the tree as it was.
+        Every file the run reads is read before its first write -- the
+        tree it sweeps and the counts cache -- so a refused init leaves
+        the tree as it was.
 
         Args:
             name: Display name for the root ``_index.md``.
@@ -1636,12 +1635,16 @@ class Wiki:
                 self._refuse_conflicted(plan[1])
         finally:
             self._held_notices = None
-        # the counts refresh after the writes reads the cache, and the install
-        # of the staged config that follows init reads and merges the vault's
-        # files: a file either refuses is refused here, before the writes
+        # the counts refresh after the writes reads the cache, so a cache it
+        # refuses is refused here, before the writes
         self._read_counts_cache()
-        config_dir = self._root / WIKI_DIR / 'obsidian'
-        self._plan_vault(config_dir if config_dir.exists() else _TEMPLATE_DIR)
+        # a root index or settings file made while the run read the tree is
+        # the user's, never written over: the plan holds the scaffold as the
+        # root index, so the concurrent-edit check cannot see one
+        for pending, path in ((root_text, root_index), (seed, settings_path)):
+            if (pending is not None) and os.path.lexists(path):
+                shown = path.relative_to(self._root)
+                raise ValueError(f'Cannot initialize: {shown} was made during init.')
         # initialize wiki root
         self._root.mkdir(parents=True, exist_ok=True)
         # seed .wiki/settings.json -- the declared-root marker
@@ -1805,6 +1808,44 @@ class Wiki:
         for target, text in self._plan_vault(config_dir).items():
             wiki.util.fs.write_atomic(target, text)
         return warnings
+
+    def _check_vault(self: Wiki) -> None:
+        """Check what the install of the staged config writes, writing nothing.
+
+        ``init`` checks before its first write, so an install
+        (:meth:`update_config`) that would stop part way is refused with
+        the tree as it was: each folder the install makes must be absent
+        or a folder, each file it writes must be no folder, and each
+        vault file it merges must read and merge (:meth:`_plan_vault`).
+        Where no staged config stands, the stock template the install
+        seeds is read in its place. A plugin's downloaded code is not
+        checked, as only a run online writes it.
+
+        Raises:
+            ValueError: If a path the install makes is of the wrong kind,
+                or a staged or vault file is malformed JSON.
+            TypeError: If a staged value and the vault's cannot merge.
+
+        """
+        config_dir = self._root / WIKI_DIR / 'obsidian'
+        plugins_dir = self._root / '.obsidian' / 'plugins'
+        # the folders the install makes, then the files it writes in each
+        # plugin's folder, in the order it makes them
+        _refuse_wrong_kind(self._root, config_dir, folder=True)
+        source = config_dir if config_dir.exists() else _TEMPLATE_DIR
+        _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True)
+        _refuse_wrong_kind(self._root, plugins_dir, folder=True)
+        if (source / 'plugins').is_dir():
+            for plugin in sorted((source / 'plugins').iterdir()):
+                if plugin.is_dir():
+                    _refuse_wrong_kinds(self._root, plugin, plugins_dir / plugin.name)
+        for plugin_id in _BUNDLED_PLUGINS:
+            target = plugins_dir / plugin_id
+            _refuse_wrong_kind(self._root, target, folder=True)
+            for asset in _BUNDLED_PLUGIN_ASSETS:
+                _refuse_wrong_kind(self._root, target / asset, folder=False)
+        # the top-level json files the install reads and merges
+        self._plan_vault(source)
 
     def _plan_vault(self: Wiki, config_dir: pathlib.Path) -> dict[pathlib.Path, str]:
         """Return the text of each top-level ``.obsidian/`` file the install writes.
@@ -8055,6 +8096,42 @@ def _as_json(value: Any) -> str:
     if len(text) > _VALUE_CHARS:
         return text[:_VALUE_CHARS] + '...'
     return text
+
+
+def _refuse_wrong_kind(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    *,
+    folder: bool,
+) -> None:
+    """Refuse ``path``, which the install of the staged config makes, if the wrong kind.
+
+    A folder the install makes must be absent or a folder, a symlink to one
+    among them; a file it writes replaces a symlink, so it must only be no
+    folder of its own.
+    """
+    if folder:
+        wrong = os.path.lexists(path) and not path.is_dir()
+    else:
+        wrong = path.is_dir() and not path.is_symlink()
+    if wrong:
+        kind = 'not a folder' if folder else 'a folder'
+        shown = path.relative_to(root)
+        raise ValueError(f'Cannot install the Obsidian config: {shown} is {kind}.')
+
+
+def _refuse_wrong_kinds(
+    root: pathlib.Path,
+    source: pathlib.Path,
+    target: pathlib.Path,
+) -> None:
+    """Refuse a path of the wrong kind that copying ``source`` to ``target`` writes."""
+    _refuse_wrong_kind(root, target, folder=True)
+    for entry in sorted(source.iterdir()):
+        if entry.is_dir():
+            _refuse_wrong_kinds(root, entry, target / entry.name)
+        else:
+            _refuse_wrong_kind(root, target / entry.name, folder=False)
 
 
 def _read_vault_json(target: pathlib.Path, texts: dict[pathlib.Path, str]) -> Any:
