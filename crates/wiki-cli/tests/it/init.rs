@@ -4,9 +4,11 @@
 //! they write. The comparison with v1 on
 //! written trees holds the bytes of every file they write.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::fs::Permissions;
 use std::os::unix;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -337,53 +339,219 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
     Ok(())
 }
 
-/// Checks that `init` refuses an index its sweep would refuse, one that is
-/// a FIFO, a link reaching no file, a page of the walk or a folder, below
-/// the root or at it, in v1's words and with exit 2, before it writes
-/// anything: the walk runs before the first write, so the tree stays as it
-/// was.
+/// Checks that `init` refuses whatever it would refuse before its first
+/// write, in v1's words and with exit 2: every check of the run comes
+/// first, the walk of the tree and the plan of its sweep, with the root
+/// index held in memory, the word-count cache, the vault files the install
+/// of the staged config merges and the attributes files the wiring of the
+/// merge driver reads. The tree stays as it was: no settings file, root
+/// index, staged config, vault file, attributes line or git config.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test runs `mkfifo` from its own `PATH`, and writes the files of the tree it builds"
 )]
-fn init_refuses_an_index_the_walk_refuses_before_writing() -> TestResult {
-    for (index, fault, reason) in [
-        ("core/_index.md", "fifo", "not a regular file"),
-        ("core/_index.md", "gone.md", "a broken link"),
+fn init_refuses_before_its_first_write() -> TestResult {
+    const CONFLICT: &[u8] =
+        b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+    let denied = "[Errno 13] Permission denied: '[ROOT]/work";
+    let cache = format!(r#"{{"core/design.md": {{"words": {}}}}}"#, "9".repeat(5000));
+    let rows: [(&str, &str, &[u8], String); 24] = [
         (
-            "core/_index.md",
-            "design.md",
-            "the same file as core/design.md",
+            "wiki/core/_index.md",
+            "fifo",
+            b"",
+            "Cannot read core/_index.md (not a regular file).".to_owned(),
         ),
-        ("core/_index.md", "folder", "not a regular file"),
-        ("_index.md", "fifo", "not a regular file"),
-        ("_index.md", "gone.md", "a broken link"),
-        ("_index.md", "folder", "not a regular file"),
-    ] {
+        (
+            "wiki/core/_index.md",
+            "link",
+            b"gone.md",
+            "Cannot read core/_index.md (a broken link).".to_owned(),
+        ),
+        (
+            "wiki/core/_index.md",
+            "link",
+            b"design.md",
+            "Cannot read core/_index.md (the same file as core/design.md).".to_owned(),
+        ),
+        (
+            "wiki/core/_index.md",
+            "folder",
+            b"",
+            "Cannot read core/_index.md (not a regular file).".to_owned(),
+        ),
+        (
+            "wiki/_index.md",
+            "fifo",
+            b"",
+            "Cannot read _index.md (not a regular file).".to_owned(),
+        ),
+        (
+            "wiki/_index.md",
+            "link",
+            b"gone.md",
+            "Cannot read _index.md (a broken link).".to_owned(),
+        ),
+        (
+            "wiki/_index.md",
+            "folder",
+            b"",
+            "Cannot read _index.md (not a regular file).".to_owned(),
+        ),
+        (
+            "wiki/core/design.md",
+            "write",
+            CONFLICT,
+            "Merge conflict markers in: core/design.md; resolve them and rerun.".to_owned(),
+        ),
+        (
+            "wiki/core/_index.md",
+            "write",
+            CONFLICT,
+            "Merge conflict markers in: core/_index.md; resolve them and rerun.".to_owned(),
+        ),
+        (
+            "wiki/core/design.md",
+            "write",
+            b"# Design\n\n\xff\n",
+            "core/design.md: not valid UTF-8 at byte 10; re-save the file as UTF-8".to_owned(),
+        ),
+        (
+            "wiki/core/_index.md",
+            "write",
+            b"# Core\n\n\xff\n",
+            "core/_index.md: not valid UTF-8 at byte 8; re-save the file as UTF-8".to_owned(),
+        ),
+        (
+            "wiki/core/design.md",
+            "unreadable",
+            b"",
+            format!("{denied}/wiki/core/design.md'"),
+        ),
+        (
+            "wiki/core/_index.md",
+            "unreadable",
+            b"# Core\n",
+            format!("{denied}/wiki/core/_index.md'"),
+        ),
+        (
+            "wiki/.obsidian/app.json",
+            "write",
+            b"{bad",
+            "Malformed JSON in .obsidian/app.json: Expecting property name enclosed in double \
+            quotes: line 1 column 2 (char 1)"
+                .to_owned(),
+        ),
+        (
+            "wiki/.obsidian/app.json",
+            "write",
+            b"{\"a\": \"\xff\"}",
+            "Malformed JSON in .obsidian/app.json: not valid UTF-8 at byte 7".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/app.json",
+            "write",
+            b"[]\n",
+            "Cannot merge dict into list: .obsidian/app.json".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/community-plugins.json",
+            "write",
+            b"{}\n",
+            "Cannot merge list into dict: .obsidian/community-plugins.json".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/app.json",
+            "unreadable",
+            b"",
+            format!("{denied}/wiki/.obsidian/app.json'"),
+        ),
+        (
+            "wiki/.wiki/obsidian/app.json",
+            "write",
+            b"{bad",
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+                .to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/community-plugins.json",
+            "write",
+            b"[\"\xff\"]",
+            "Malformed JSON in .wiki/obsidian/community-plugins.json: not valid UTF-8 at byte 2"
+                .to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/app.json",
+            "write",
+            b"[]\n",
+            "Cannot merge list into dict: .obsidian/app.json".to_owned(),
+        ),
+        (
+            "wiki/.wiki/cache/word_counts.v2.json",
+            "write",
+            cache.as_bytes(),
+            "Exceeds the limit (4300 digits) for integer string conversion: value has 5000 \
+            digits; use sys.set_int_max_str_digits() to increase the limit"
+                .to_owned(),
+        ),
+        (
+            "wiki/.gitattributes",
+            "unreadable",
+            b"*.md text\n",
+            format!("{denied}/wiki/.gitattributes'"),
+        ),
+        (
+            ".gitattributes",
+            "unreadable",
+            b"",
+            format!("{denied}/.gitattributes'"),
+        ),
+    ];
+    for (planted, fault, data, error) in rows {
         let sandbox = Sandbox::new()?;
-        let wiki = sandbox.work().join("wiki");
-        fs::create_dir_all(wiki.join("core"))?;
-        fs::write(wiki.join("core/design.md"), "# Design\n\nBody.\n")?;
-        if fault == "fifo" {
-            let made = Command::new("mkfifo").arg(wiki.join(index)).status()?;
-            anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
-        } else if fault == "folder" {
-            fs::create_dir(wiki.join(index))?;
-        } else {
-            unix::fs::symlink(fault, wiki.join(index))?;
+        let work = sandbox.work();
+        sandbox.git(&work, &["init", "-q"])?;
+        fs::create_dir_all(work.join("wiki/core"))?;
+        fs::write(work.join("wiki/core/design.md"), "# Design\n\nBody.\n")?;
+        fs::create_dir_all(work.join("wiki/.obsidian"))?;
+        fs::write(
+            work.join("wiki/.obsidian/app.json"),
+            "{\"theme\": \"dark\"}\n",
+        )?;
+        fs::write(work.join(".gitattributes"), "*.png binary\n")?;
+        let path = work.join(planted);
+        fs::create_dir_all(
+            path.parent()
+                .expect("a planted file should lie in a folder"),
+        )?;
+        match fault {
+            "fifo" => {
+                let made = Command::new("mkfifo").arg(&path).status()?;
+                anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+            }
+            "link" => unix::fs::symlink(OsStr::from_bytes(data), &path)?,
+            "folder" => fs::create_dir(&path)?,
+            _ => {
+                if !data.is_empty() {
+                    fs::write(&path, data)?;
+                }
+                if fault == "unreadable" {
+                    fs::set_permissions(&path, Permissions::from_mode(0o000))?;
+                }
+            }
         }
-        let before = tree(&wiki)?;
+        let before = tree(&work)?;
         let mut run = sandbox.command(&["init", "--path", "wiki"]);
         run.env("OFFLINE_MODE", "true");
         let output = sandbox.observe(run)?;
-        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert_eq!(output.status.code(), Some(2), "{planted} {fault}: {output}");
         assert_eq!(
             output.stderr,
-            format!("error: Cannot read {index} ({reason}).\n"),
-            "{output}"
+            format!("error: {error}\n"),
+            "{planted} {fault}"
         );
-        assert_eq!(tree(&wiki)?, before, "{index} {fault}");
+        assert_eq!(tree(&work)?, before, "{planted} {fault}");
     }
     Ok(())
 }
@@ -420,26 +588,39 @@ fn init_says_its_settings_warnings_before_an_unavailable_fence() -> TestResult {
     Ok(())
 }
 
-/// Returns every entry below `root` with what it is, a link with its target
-/// and a file with its bytes, in the order of their paths.
+/// Returns every entry below `root` with what it is and its mode, a link
+/// with its target and a file with its bytes, in the order of their paths.
+/// git's own folder is left out but for its config, which the wiring of the
+/// merge driver writes.
 fn tree(root: &Path) -> TestResult<Vec<(PathBuf, String)>> {
     let mut entries = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(folder) = pending.pop() {
         for entry in fs::read_dir(&folder)? {
             let path = entry?.path();
+            let relative = path.strip_prefix(root)?.to_path_buf();
+            if relative.starts_with(".git") && relative != Path::new(".git/config") {
+                if relative == Path::new(".git") {
+                    pending.push(path);
+                }
+                continue;
+            }
             let metadata = fs::symlink_metadata(&path)?;
+            let mode = metadata.permissions().mode();
             let kind = if metadata.is_symlink() {
                 format!("link to {}", fs::read_link(&path)?.display())
             } else if metadata.is_dir() {
                 pending.push(path.clone());
                 "folder".to_owned()
             } else if metadata.is_file() {
-                String::from_utf8_lossy(&fs::read(&path)?).into_owned()
+                match fs::read(&path) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(_) => "unreadable".to_owned(),
+                }
             } else {
                 "other".to_owned()
             };
-            entries.push((path.strip_prefix(root)?.to_path_buf(), kind));
+            entries.push((relative, format!("{mode:o} {kind}")));
         }
     }
     entries.sort();

@@ -7,16 +7,19 @@
 //! file git still holds that is missing, are refused; the settings are the
 //! file where one stands, and else the seed the run is about to write,
 //! checked before anything is written, with the link folders an alias leads
-//! back into the root; and the name is held to the naming policy. The tree
-//! is walked next, before anything is written, so an index the walk refuses,
-//! or one that is a folder, which the sweep cannot read, leaves the tree as
-//! it was; a root not made yet is walked once it is made.
+//! back into the root; and the name is held to the naming policy. Every
+//! file the run reads is read before anything is written, so a refused run
+//! leaves the tree as it was: the tree is walked, an index that is a folder,
+//! which the sweep cannot read, is refused, and the sweep is planned, with
+//! the root index the run writes held in memory, and a file that holds a
+//! conflict marker refused; a root not made yet holds no tree, and is
+//! walked and planned once it is made. The word-count cache is read, and
+//! the vault files the install of the staged config merges are checked.
 //! Only then are the root and the settings file written and the settings
 //! warnings said, and the walk's notices after them. The staged config is
-//! seeded, the root index written where there is none, and the whole tree
-//! swept under the one stamp of the run: a plan, the refusal of a file that
-//! holds a conflict marker, and the writes. The notices of the plan are not
-//! said, as v1 drops them. The word counts are refreshed last.
+//! seeded, the root index written where there is none, and the plan written
+//! under the one stamp of the run. The notices of the plan are not said, as
+//! v1 drops them. The word counts are refreshed last.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -102,7 +105,8 @@ pub enum InitError {
     /// The settings file or the root index cannot be written.
     #[error(transparent)]
     Write(WriteAtomicError),
-    /// The staged Obsidian config cannot be seeded.
+    /// A vault file the install of the staged config merges does not read
+    /// or merge, or the staged config cannot be seeded.
     #[error(transparent)]
     Config(ConfigError),
     /// The walk of the tree fails.
@@ -117,7 +121,8 @@ pub enum InitError {
     /// A write of the plan fails.
     #[error(transparent)]
     Apply(ApplyError),
-    /// The refresh of the word counts fails.
+    /// The word-count cache holds an integer Python does not read, or the
+    /// refresh of the word counts fails.
     #[error(transparent)]
     Counts(CountsError),
     /// The run was asked to stop.
@@ -225,8 +230,8 @@ pub struct InitOptions<'a> {
 /// # Errors
 ///
 /// Returns the failure v1 raises first, each described at [`InitError`].
-/// The notices emitted before it stay in the [`Run`], and so do the files
-/// written before it.
+/// The notices emitted before it stay in the [`Run`]. A refusal comes before
+/// the first write; a write that fails leaves the files written before it.
 pub fn init(
     git: &Git,
     root: &Path,
@@ -300,10 +305,22 @@ fn initialized(
             violation,
         });
     }
-    // Walk the tree before anything is written, so an index the walk
-    // refuses, a root one that is a link reaching no file among them, leaves
-    // the tree as it was. A root not made yet holds no tree. The walk's
-    // notices wait for the settings warnings, which lead.
+    let policy = settings.timestamp().map_err(InitError::Settings)?;
+    let now = clock::utc_now(policy, options.pinned);
+    let titles_required = settings.titles_required().map_err(InitError::Settings)?;
+    // The root index a new wiki gets, held until the writes.
+    let index = root.join(INDEX);
+    let root_text = fs::metadata(&index).is_err().then(|| {
+        let frontmatter =
+            wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
+        wiki_format::render_index(options.name, &frontmatter, &[], "", DELIMITER)
+    });
+    // Walk and plan the tree before anything is written, so a tree the
+    // sweep refuses, for an index the walk refuses, a file the plan cannot
+    // read or a conflict marker, leaves the tree as it was. The plan reads
+    // the root index from memory, and a root not made yet holds no tree. The
+    // walk's notices wait for the settings warnings, which lead; the plan's
+    // are not said, as v1 drops them.
     let mut listing = Listing::new(root.to_path_buf(), PatternSource::Settings(&settings), git);
     let early = if root.is_dir() {
         let Run {
@@ -314,21 +331,50 @@ fn initialized(
             || listing.walk(&RelativePath::root(), context),
         );
         let tree = result?;
-        // An index that is a folder passes the walk, but the sweep reads the
+        // An index that is a folder passes the walk, but the plan reads the
         // index of every folder walked, so it is refused here, in the
-        // sweep's words, rather than after the writes.
+        // sweep's words.
         for folder in tree.folders.iter().filter(|folder| !folder.index) {
             let index = PathBuf::from(folder.path.as_str()).join(INDEX);
             if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
                 return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
             }
         }
-        Some((tree, walked))
+        let Run { result, .. } = context.time(
+            || Stage::Read,
+            || match &root_text {
+                Some(text) => plan::plan_unwritten_root(
+                    &mut listing,
+                    &settings,
+                    tree,
+                    now.clone(),
+                    titles_required,
+                    text,
+                    context,
+                ),
+                None => plan::plan(
+                    &mut listing,
+                    &settings,
+                    tree,
+                    now.clone(),
+                    titles_required,
+                    &Listed::default(),
+                    context,
+                ),
+            },
+        );
+        let plan = result?;
+        conflict::refuse_conflicted(plan.conflicted())?;
+        Some((plan, walked))
     } else {
         None
     };
-    let policy = settings.timestamp().map_err(InitError::Settings)?;
-    let now = clock::utc_now(policy, options.pinned);
+    // The refresh of the word counts after the writes reads the cache, and
+    // the install of the staged config after init reads and merges the
+    // vault's files: a file either refuses is refused here, before the
+    // writes.
+    counts::read_cache(root)?;
+    obsidian::check_vault(root)?;
     // Write the root and the settings file, the root's marker; the warnings
     // then name a file that stands.
     filesystem::make_folders(root)?;
@@ -349,19 +395,15 @@ fn initialized(
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
     obsidian::seed_template(root, context)?;
-    let index = root.join(INDEX);
-    if fs::metadata(&index).is_err() {
-        let frontmatter =
-            wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
-        let text = wiki_format::render_index(options.name, &frontmatter, &[], "", DELIMITER);
+    if let Some(text) = &root_text {
         filesystem::write_atomic(&index, text.as_bytes(), context)?;
     }
-    // Sweep the whole tree under the run's stamp, refusing a file that holds
-    // a conflict marker rather than baking one side of it into a rewrite.
-    let tree = match early {
-        Some((tree, walked)) => {
+    // Sweep the whole tree under the run's stamp: a root this run made is
+    // planned now, with nothing in it to refuse.
+    let plan = match early {
+        Some((plan, walked)) => {
             notices.extend(walked);
-            tree
+            plan
         }
         None => {
             let Run {
@@ -372,26 +414,24 @@ fn initialized(
                 || listing.walk(&RelativePath::root(), context),
             );
             notices.extend(walked);
+            let tree = result?;
+            let Run { result, .. } = context.time(
+                || Stage::Read,
+                || {
+                    plan::plan(
+                        &mut listing,
+                        &settings,
+                        tree,
+                        now,
+                        titles_required,
+                        &Listed::default(),
+                        context,
+                    )
+                },
+            );
             result?
         }
     };
-    let titles_required = settings.titles_required().map_err(InitError::Settings)?;
-    let Run { result, .. } = context.time(
-        || Stage::Read,
-        || {
-            plan::plan(
-                &mut listing,
-                &settings,
-                tree,
-                now,
-                titles_required,
-                &Listed::default(),
-                context,
-            )
-        },
-    );
-    let plan = result?;
-    conflict::refuse_conflicted(plan.conflicted())?;
     let Run {
         result,
         notices: applied,

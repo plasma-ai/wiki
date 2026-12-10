@@ -98,6 +98,50 @@ const APP_DEFAULTS: [(&str, &str); 1] = [("newLinkFormat", "absolute")];
 /// v1's socket timeout.
 const TIMEOUT_SECONDS: &str = "10";
 
+/// Where the top-level files of a staged config are read from.
+enum StagedConfig<'a> {
+    /// The staged config that stands, at this path.
+    Folder(&'a Path),
+    /// The bundled template, which a run seeds where none stands.
+    Template,
+}
+
+impl StagedConfig<'_> {
+    /// Returns the name of each top-level `.json` file, in the order of
+    /// their code points, but for a dot-named one ([`sorted_names`]).
+    fn json_names(&self) -> Result<Vec<OsString>, ConfigError> {
+        let names = match self {
+            Self::Folder(folder) => sorted_names(folder)?,
+            Self::Template => {
+                let mut names: Vec<OsString> = asset::OBSIDIAN
+                    .files()
+                    .filter_map(|file| file.path().file_name())
+                    .filter(|name| !name.as_bytes().starts_with(b"."))
+                    .map(OsStr::to_os_string)
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        Ok(names
+            .into_iter()
+            .filter(|name| name.as_bytes().ends_with(b".json"))
+            .collect())
+    }
+
+    /// Returns the bytes of the top-level file `name`.
+    fn read(&self, name: &OsStr) -> Result<Vec<u8>, ConfigError> {
+        match self {
+            Self::Folder(folder) => read_regular(&folder.join(name)),
+            Self::Template => Ok(asset::OBSIDIAN
+                .get_file(Path::new(name))
+                .expect("a listed file of the template should be there")
+                .contents()
+                .to_vec()),
+        }
+    }
+}
+
 /// `OFFLINE_MODE` holds a value other than `true` or `false`.
 #[derive(Debug, thiserror::Error)]
 #[error("{OFFLINE_MODE} must be \"true\" or \"false\", got {shown}.")]
@@ -247,10 +291,11 @@ pub fn seed_template(root: &Path, context: Context<'_>) -> Result<(), ConfigErro
 /// vault; each top-level `.json` file of the staged config is written into
 /// the vault where it holds none, and merged into the vault's own where it
 /// does ([`merge_settings`]); the bundled plugins are enabled; and each key
-/// of `app.json` the vault holds no value for is seeded. Other plugins, and
-/// a value the vault already holds, are left as they are. A dot-named entry
-/// of the staged config, such as an AppleDouble file, is passed over, and a
-/// file or folder the run makes takes the mode an ordinary create gives it.
+/// of `app.json` the vault holds no value for is seeded, each of these files
+/// read and merged before any is written. Other plugins, and a value the
+/// vault already holds, are left as they are. A dot-named entry of the
+/// staged config, such as an AppleDouble file, is passed over, and a file or
+/// folder the run makes takes the mode an ordinary create gives it.
 ///
 /// # Errors
 ///
@@ -299,6 +344,28 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
             name: name.to_owned(),
         }),
     }
+}
+
+/// Checks each file of the vault that the install of the staged config of
+/// the wiki at `root` reads and merges, as [`update_config`] reads them,
+/// and writes nothing: `init` checks them before its first write, so a file
+/// the install would refuse leaves the tree as it was. Where no staged
+/// config stands, the bundled template the install seeds is read in its
+/// place.
+///
+/// # Errors
+///
+/// Returns the failure [`update_config`] returns for a file it reads or
+/// merges.
+pub fn check_vault(root: &Path) -> Result<(), ConfigError> {
+    let staged = root.join(STAGED);
+    let source = if fs::metadata(&staged).is_ok() {
+        StagedConfig::Folder(&staged)
+    } else {
+        StagedConfig::Template
+    };
+    vault_texts(root, &source)?;
+    Ok(())
 }
 
 /// Installs the staged config as [`update_config`] does, and pushes each
@@ -358,43 +425,66 @@ fn updated(
             filesystem::write_atomic(&target.join(name), file.contents(), context)?;
         }
     }
-    // Write or merge each top-level JSON file of the staged config.
-    for name in sorted_names(&staged)? {
-        if !name.as_bytes().ends_with(b".json") {
-            continue;
-        }
-        let source = staged.join(&name);
-        let shown = name.to_string_lossy();
-        let bytes = read_regular(&source)?;
+    // Write or merge each top-level JSON file of the staged config, each
+    // read and merged before any is written.
+    for (path, bytes) in vault_texts(root, &StagedConfig::Folder(&staged))? {
+        filesystem::write_atomic(&path, &bytes, context)?;
+    }
+    Ok(warnings)
+}
+
+/// Returns the text of each top-level file of the vault of the wiki at
+/// `root` that the install writes, in the order it writes them, as v1's
+/// `_plan_vault` does: each top-level `.json` file of the staged config is
+/// written into the vault where it holds none, and merged into the vault's
+/// own where it does ([`merge_settings`]); the bundled plugins are then
+/// enabled, and each key of `app.json` the vault holds no value for is
+/// seeded. A later step reads the text an earlier one planned, so every file
+/// is read and merged before the install writes one.
+///
+/// # Errors
+///
+/// Returns the failure v1 raises first: a staged file that cannot be read,
+/// is not UTF-8 or does not read as JSON, a vault file that cannot be read,
+/// is not UTF-8 or does not read as JSON, and two values that do not merge.
+fn vault_texts(
+    root: &Path,
+    staged: &StagedConfig<'_>,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, ConfigError> {
+    let vault = root.join(VAULT);
+    let mut texts = Vec::new();
+    for name in staged.json_names()? {
+        let shown = name.to_string_lossy().into_owned();
+        let bytes = staged.read(&name)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: format!("{STAGED}/{shown}"),
             reason: invalid_utf8(error.start()),
         })?;
         let target = vault.join(&name);
         if fs::metadata(&target).is_err() {
-            filesystem::write_atomic(&target, text.as_bytes(), context)?;
+            plan_text(&mut texts, target, text.into_owned().into_bytes());
             continue;
         }
         let source = json::loads(&text).map_err(ConfigError::StagedJson)?;
-        let existing = read_vault_json(&target)?;
+        let existing = read_vault_json(&target, &texts)?;
         let merged = merge_settings(&existing, &source, &shown)?;
-        write_json(&target, &merged, context)?;
+        plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
-    let existing = if fs::metadata(&target).is_ok() {
-        read_vault_json(&target)?
+    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
+        read_vault_json(&target, &texts)?
     } else {
         Value::List(Vec::new())
     };
     let bundled = Value::List(BUNDLED.map(|id| Value::Str(id.to_owned())).to_vec());
     let merged = merge_settings(&existing, &bundled, "community-plugins.json")?;
-    write_json(&target, &merged, context)?;
+    plan_text(&mut texts, target, json_text(&merged));
     // Seed each key of app.json the vault holds no value for: a value the
     // user chose stands.
     let target = vault.join("app.json");
-    let existing = if fs::metadata(&target).is_ok() {
-        read_vault_json(&target)?
+    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
+        read_vault_json(&target, &texts)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -408,9 +498,9 @@ fn updated(
         .collect();
     if !missing.is_empty() {
         let merged = merge_settings(&existing, &Value::Dict(missing), "app.json")?;
-        write_json(&target, &merged, context)?;
+        plan_text(&mut texts, target, json_text(&merged));
     }
-    Ok(warnings)
+    Ok(texts)
 }
 
 /// Downloads the assets of the plugin `pinned` from its release into its
@@ -625,7 +715,9 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     Ok(names)
 }
 
-/// Reads the vault's JSON file `path`, as v1's `_read_vault_json` does.
+/// Reads the vault's JSON file `path`, as v1's `_read_vault_json` does: the
+/// text an earlier step of the install planned for it in `texts`, where
+/// there is one, or else the file's.
 ///
 /// # Errors
 ///
@@ -633,12 +725,15 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 /// [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
-fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
+fn read_vault_json(path: &Path, texts: &[(PathBuf, Vec<u8>)]) -> Result<Value, ConfigError> {
     let name = format!(
         "{VAULT}/{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
-    let bytes = read_regular(path)?;
+    let bytes = match texts.iter().find(|(planned, _)| planned == path) {
+        Some((_, bytes)) => bytes.clone(),
+        None => read_regular(path)?,
+    };
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),
         reason: invalid_utf8(error.start()),
@@ -649,9 +744,9 @@ fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
     })
 }
 
-/// Writes `value` to the file `path` as v1 writes a merged file: Python's
-/// JSON text indented by two spaces, and a line break.
-fn write_json(path: &Path, value: &Value, context: Context<'_>) -> Result<(), ConfigError> {
+/// Returns `value` as v1 writes a merged file: Python's JSON text indented
+/// by two spaces, and a line break.
+fn json_text(value: &Value) -> Vec<u8> {
     let mut text = json::dumps(
         value,
         DumpOptions {
@@ -660,8 +755,21 @@ fn write_json(path: &Path, value: &Value, context: Context<'_>) -> Result<(), Co
         },
     );
     text.push('\n');
-    filesystem::write_atomic(path, text.as_bytes(), context)?;
-    Ok(())
+    text.into_bytes()
+}
+
+/// Plans `bytes` as the text of the file `path` in `texts`: in the place of
+/// the text planned for it before, where there is one, and else last.
+fn plan_text(texts: &mut Vec<(PathBuf, Vec<u8>)>, path: PathBuf, bytes: Vec<u8>) {
+    match texts.iter_mut().find(|(planned, _)| *planned == path) {
+        Some((_, planned)) => *planned = bytes,
+        None => texts.push((path, bytes)),
+    }
+}
+
+/// Returns whether `texts` plans a text for the file `path`.
+fn is_planned(texts: &[(PathBuf, Vec<u8>)], path: &Path) -> bool {
+    texts.iter().any(|(planned, _)| planned == path)
 }
 
 /// Merges the object `source` into `target`, as v1's `wiki.util.dict.merge`

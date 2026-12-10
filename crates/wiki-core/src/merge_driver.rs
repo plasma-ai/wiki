@@ -107,6 +107,28 @@ impl From<WriteAtomicError> for MergeDriverError {
     }
 }
 
+/// What the wiring of the merge driver reads before it writes: the
+/// repository that holds the wiki, and each attributes file the wiring
+/// maps, with the bytes it holds and the blocks mapped there.
+#[derive(Debug)]
+pub struct Wiring {
+    /// The top folder of the repository.
+    repo: PathBuf,
+    /// Each attributes file mapped.
+    files: Vec<Mapped>,
+}
+
+/// An attributes file the wiring maps, as it was read.
+#[derive(Debug)]
+struct Mapped {
+    /// The file.
+    path: PathBuf,
+    /// The bytes it holds, empty where it is missing.
+    data: Vec<u8>,
+    /// The blocks mapped in it.
+    blocks: &'static [[&'static str; 2]],
+}
+
 /// Wires the merge driver for the repository that holds the wiki at `path`,
 /// as v1's `configure_git_merge_driver` does, and returns a line for each
 /// attributes file left as it stands for its uncommitted changes, which
@@ -129,31 +151,92 @@ pub fn configure(
     path: &Path,
     context: Context<'_>,
 ) -> Result<Vec<String>, MergeDriverError> {
-    let Some(toplevel) = git.read(path, &["rev-parse", "--show-toplevel"], context)? else {
-        return Ok(Vec::new());
+    let wiring = read_wiring(git, path, context)?;
+    write_wiring(git, wiring.as_ref(), context)
+}
+
+/// Reads what [`configure`] reads for the wiki at `path`, and writes
+/// nothing: `init` reads the wiring before its first write, so an
+/// attributes file it cannot read leaves the tree as it was. `path` may not
+/// exist yet: git answers from the nearest folder that does, and a root
+/// below that folder is never the repository's top. Returns `None` outside
+/// a repository.
+///
+/// # Errors
+///
+/// Returns the failure of git where it cannot be run, and of the read of an
+/// attributes file.
+pub fn read_wiring(
+    git: &Git,
+    path: &Path,
+    context: Context<'_>,
+) -> Result<Option<Wiring>, MergeDriverError> {
+    // git answers for a root not made yet from the nearest folder that is.
+    let mut start = path;
+    while !fs::metadata(start).is_ok_and(|metadata| metadata.is_dir()) {
+        start = start
+            .parent()
+            .expect("a wiki's root should lie below the root of the file system");
+    }
+    let Some(toplevel) = git.read(start, &["rev-parse", "--show-toplevel"], context)? else {
+        return Ok(None);
     };
     let repo = PathBuf::from(OsStr::from_bytes(&toplevel));
-    set(git, &repo, "merge.wiki.name", DRIVER_NAME, context)?;
-    set(git, &repo, "merge.wiki.driver", DRIVER, context)?;
     // git names the wiki's place in the repository, empty at the top, so no
     // comparison of paths misjudges a spelling folded or behind a link.
-    let Some(prefix) = git.read(path, &["rev-parse", "--show-prefix"], context)? else {
-        return Ok(Vec::new());
+    let Some(prefix) = git.read(start, &["rev-parse", "--show-prefix"], context)? else {
+        return Ok(Some(Wiring {
+            repo,
+            files: Vec::new(),
+        }));
     };
-    let skipped = if prefix.is_empty() {
-        vec![append(
-            git,
-            &repo.join(ATTRIBUTES),
-            &[INDEX_ATTRIBUTES, PAGE_ATTRIBUTES],
-            context,
-        )?]
+    let mapped: Vec<(PathBuf, &'static [[&'static str; 2]])> = if prefix.is_empty() && start == path
+    {
+        vec![(repo.join(ATTRIBUTES), &[INDEX_ATTRIBUTES, PAGE_ATTRIBUTES])]
     } else {
         vec![
-            append(git, &repo.join(ATTRIBUTES), &[INDEX_ATTRIBUTES], context)?,
-            append(git, &path.join(ATTRIBUTES), &[PAGE_ATTRIBUTES], context)?,
+            (repo.join(ATTRIBUTES), &[INDEX_ATTRIBUTES]),
+            (path.join(ATTRIBUTES), &[PAGE_ATTRIBUTES]),
         ]
     };
-    Ok(skipped.into_iter().flatten().collect())
+    let mut files = Vec::with_capacity(mapped.len());
+    for (file, blocks) in mapped {
+        let data = if fs::metadata(&file).is_ok() {
+            read_regular(&file)?
+        } else {
+            Vec::new()
+        };
+        files.push(Mapped {
+            path: file,
+            data,
+            blocks,
+        });
+    }
+    Ok(Some(Wiring { repo, files }))
+}
+
+/// Writes the wiring [`read_wiring`] read, `None` outside a repository, as
+/// [`configure`] does.
+///
+/// # Errors
+///
+/// Returns [`MergeDriverError::Config`] where git cannot set a key, and the
+/// failure of a write of an attributes file.
+pub fn write_wiring(
+    git: &Git,
+    wiring: Option<&Wiring>,
+    context: Context<'_>,
+) -> Result<Vec<String>, MergeDriverError> {
+    let Some(wiring) = wiring else {
+        return Ok(Vec::new());
+    };
+    set(git, &wiring.repo, "merge.wiki.name", DRIVER_NAME, context)?;
+    set(git, &wiring.repo, "merge.wiki.driver", DRIVER, context)?;
+    let mut skipped = Vec::new();
+    for file in &wiring.files {
+        skipped.extend(append(git, &file.path, &file.data, file.blocks, context)?);
+    }
+    Ok(skipped)
 }
 
 /// Refuses an attributes file git reads for the wiki at `path` that is not a
@@ -245,10 +328,10 @@ fn set(
     }
 }
 
-/// Appends to the attributes file `path` each block of `blocks` whose
-/// mapping line it lacks, as v1's `_append_attributes` does, and returns the
-/// line that says the file was left as it stands, where it has uncommitted
-/// changes.
+/// Appends to the attributes file `path`, which holds `data`, each block of
+/// `blocks` whose mapping line it lacks, as v1's `_append_attributes` does,
+/// and returns the line that says the file was left as it stands, where it
+/// has uncommitted changes.
 ///
 /// The bytes that stand are never rewritten, whatever their encoding: each
 /// block follows the last line, set off by a blank line, in the file's own
@@ -258,17 +341,13 @@ fn set(
 fn append(
     git: &Git,
     path: &Path,
+    data: &[u8],
     blocks: &[[&str; 2]],
     context: Context<'_>,
 ) -> Result<Option<String>, MergeDriverError> {
-    let data = if fs::metadata(path).is_ok() {
-        read_regular(path)?
-    } else {
-        Vec::new()
-    };
     // A byte that is not UTF-8 reads as a character no line break holds, as
     // Python's `surrogateescape` reads it, so the lines are Python's.
-    let current = String::from_utf8_lossy(&data);
+    let current = String::from_utf8_lossy(data);
     let lines: Vec<&str> = text::splitlines(&current).collect();
     let missing: Vec<&[&str; 2]> = blocks
         .iter()
@@ -309,7 +388,7 @@ fn append(
     } else {
         "\n"
     };
-    let mut text = data;
+    let mut text = data.to_vec();
     for block in missing {
         // A block follows a blank line, and a last line that has no break
         // takes one first.

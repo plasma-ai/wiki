@@ -77,7 +77,16 @@ releases.
   that is a folder the same way, as its sweep cannot read it. Before,
   `wiki init` wrote the settings file, the Obsidian template and the root index
   first, `wiki new` the new index and `wiki update` the folder's files, and each
-  then stopped with exit 2. 1.x now does the same.
+  then stopped with exit 2. `wiki init` reads everything else it refuses before
+  its first write too, so a refused run leaves the tree as it was: a page or
+  index with merge conflict markers, one that is not UTF-8 or that it may not
+  read, a `.obsidian/` or `.wiki/obsidian/` JSON file that does not read or
+  merge, a `.gitattributes` it may not read, and a word-count cache holding a
+  number past Python's digit limit. Before, it wrote `.wiki/` and the root
+  `_index.md` first, and for the files it read later also the swept indexes, the
+  Obsidian config and git's merge config. `wiki config` reads and merges each
+  top-level `.obsidian/` JSON file before it writes any of them. 1.x now does
+  the same.
 - An `_index.md` that is a broken link, a symlink that reaches no file because
   its target is missing, it loops or its path runs through a file, stops every
   command that walks the wiki with `Cannot read <index> (a broken link).` and

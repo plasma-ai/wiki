@@ -61,6 +61,7 @@ pub(crate) use crate::plan::index::expected_links;
 pub use crate::plan::index::finish;
 pub use crate::plan::index::judge;
 pub use crate::plan::index::plan;
+pub use crate::plan::index::plan_unwritten_root;
 pub(crate) use crate::plan::index::row_page;
 pub(crate) use crate::plan::index::sort_links;
 pub(crate) use crate::plan::index::stage_checked_index_rows;
