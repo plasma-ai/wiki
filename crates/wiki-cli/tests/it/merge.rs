@@ -6,6 +6,7 @@
 //! exit code are v1's for the same files.
 
 use std::fs;
+use std::io;
 
 use crate::support::RunOutput;
 use crate::support::Sandbox;
@@ -154,5 +155,64 @@ fn a_wiki_with_a_hook_takes_the_text_merge() -> TestResult {
     let (run, merged) = merge(&sandbox, &hook, [&base, &ours, &theirs], "7", "w/p.md")?;
     assert_eq!(run.status.code(), Some(1));
     assert!(merged.contains("<<<<<<< ours\nupdated: 2025-02-01T00:00:00Z\n"));
+    Ok(())
+}
+
+/// Checks that a reader that closed stderr leaves the merge's exit code as
+/// it is: git's text merge refuses a binary file with a line on stderr and
+/// a failure, which must never become a clean merge.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the three copies of a binary file"
+)]
+#[test]
+fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    for (name, bytes) in [
+        (".base", b"a\0\n"),
+        (".ours", b"b\0\n"),
+        (".theirs", b"c\0\n"),
+    ] {
+        fs::write(work.join(name), bytes)?;
+    }
+    let args = ["_merge", ".base", ".ours", ".theirs", "7", "f.bin"];
+    let open = sandbox.run(&args)?;
+    assert!(open.stderr.contains("Cannot merge binary files"), "{open}");
+    assert_ne!(open.status.code(), Some(0));
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let mut command = sandbox.command(&args);
+    command.stderr(writer);
+    let closed = command.output()?;
+    assert_eq!(closed.status.code(), open.status.code());
+    Ok(())
+}
+
+/// Checks that the merge driver reads no `WIKI_THREADS`: a value a public
+/// command refuses still lets the merge run and pass its exit code on.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files a merge starts from, and reads the merged bytes as they are"
+)]
+#[test]
+fn the_merge_reads_no_thread_count() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    for value in ["0", "abc"] {
+        for (name, text) in [(".base", "a\n"), (".ours", "b\n"), (".theirs", "c\n")] {
+            fs::write(work.join(name), text)?;
+        }
+        let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "f.md"]);
+        command.env("WIKI_THREADS", value);
+        let run = sandbox.observe(command)?;
+        assert_eq!(run.status.code(), Some(1), "{value:?}: {run}");
+        assert_eq!(run.stderr, "", "{value:?}");
+        assert_eq!(
+            fs::read_to_string(work.join(".ours"))?,
+            "<<<<<<< ours\nb\n=======\nc\n>>>>>>> theirs\n",
+            "{value:?}"
+        );
+    }
     Ok(())
 }

@@ -20,6 +20,7 @@ use wiki_core::timing::Timings;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
+use crate::app::output::WriteError;
 use crate::config::Config;
 use crate::interrupt::Interrupt;
 
@@ -36,9 +37,10 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 ///
 /// A positive outcome exits 0 and a negative one 1. A failure prints
 /// `Error: <message>` and exits 2, as a usage error does; a reader that
-/// closed stdout or stderr early is not a failure and exits 0. A run that
-/// received SIGINT prints `Interrupted.` and exits 130, and one that received
-/// SIGTERM ends by that signal. A panic exits 101.
+/// closed stdout or stderr early is not a failure and exits 0, or, for the
+/// merge driver, with the merge's code. A run that received SIGINT prints
+/// `Interrupted.` and exits 130, and one that received SIGTERM ends by that
+/// signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     let config = Config::from_env();
@@ -66,6 +68,14 @@ pub fn main() -> ExitCode {
         // version meets a failed write, and so does a write of the line that
         // reports a failure. The flush above fails again on the same bytes.
         Err(CommandError::Answer(_)) => return ExitCode::from(1),
+        // The merge driver's code is git's protocol: a reader that closed
+        // stdout leaves its bytes in the buffer, and the flush above fails
+        // on them, but the run still exits with the merge's code.
+        Ok(CommandOutcome::Exit(code))
+            if flushed.as_ref().is_err_and(WriteError::is_closed_pipe) =>
+        {
+            return ExitCode::from(code);
+        }
         // v1 flushes each write, so it meets a failed write of stdout before
         // whatever the command did after it.
         result => flushed.map_err(CommandError::Write).and(result),

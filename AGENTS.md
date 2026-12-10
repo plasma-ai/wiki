@@ -1513,8 +1513,10 @@ full-text table, so a binary whose C code does not work leaves none.
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
-  binary's call alone. The size of the pool changes no output: the harness runs
-  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
+  binary's call alone. The `_merge` driver runs no parallel stage and git reads
+  its exit code as the merge's outcome, so it builds no pool and reads no
+  `WIKI_THREADS`. The size of the pool changes no output: the harness runs the
+  engine with `WIKI_THREADS=1` beside the default, and the core tests of
   `parallel` and `floor` hold one thread and four to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in

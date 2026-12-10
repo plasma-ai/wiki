@@ -64,6 +64,11 @@ pub(crate) fn run(
         cwd: config.cwd.as_deref().ok(),
     };
     let merged = merge::merge(files, environment, context)?;
-    output.passthrough(&merged.stdout, &merged.stderr)?;
+    // git reads the exit code as the merge's outcome, so a reader that
+    // closed stdout or stderr never makes a failed merge a clean one.
+    match output.passthrough(&merged.stdout, &merged.stderr) {
+        Err(error) if error.is_closed_pipe() => {}
+        written => written?,
+    }
     Ok(CommandOutcome::Exit(merged.code))
 }
