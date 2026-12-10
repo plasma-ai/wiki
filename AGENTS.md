@@ -60,11 +60,8 @@ it, so no crate depends on `wiki-cli`.
 - `wiki-cli` is the binary `wiki`, v1's `wiki.cli`: arguments, output, exit
   codes, and the switches only tests use. It holds no engine logic.
 
-`parity/` at the repository root is the parity harness, a development tool that
-runs two engines on clones of one tree and reports every difference between them
-(`parity/SPEC.md`). It is not part of the wheel or the sdist. Its tests are in
-`parity/tests/`, with their own pytest settings (`parity/pytest.ini`) and their
-own dependency group (`parity`).
+The comparison with v1, a harness that runs v1 and the binary on clones of one
+tree and reports every difference between them, runs outside the repository.
 
 A wiki is a folder tree of markdown pages indexed at every level by `_index.md`
 files, with `.wiki/settings.json` declaring the root. The tool owns the
@@ -88,10 +85,10 @@ cargo install --locked cargo-nextest@<version> cargo-deny@<version> cargo-shear@
 cargo install --locked cargo-insta
 
 # install dev dependencies and the binary (creates a .venv if none is active)
-./install.sh --groups=lint,docs,parity,type
+./install.sh --groups=lint,docs
 
 # or set up the environment manually
-uv sync --group lint --group docs --group parity --group type
+uv sync --group lint --group docs
 uv run pre-commit install
 
 # run the tool from the workspace
@@ -115,88 +112,8 @@ mkdir -p crates/wiki-format/fuzz/corpus/entry_points
 cargo +<RUST_NIGHTLY> fuzz run --fuzz-dir crates/wiki-format/fuzz entry_points \
   crates/wiki-format/fuzz/corpus/entry_points crates/wiki-format/fuzz/seeds/entry_points -- -max_len=16384
 
-# build the oracle checkout (v1 at the commit parity/oracle.toml names), and
-# check that the file is level with v1
-git fetch origin
-uv run --no-sync python -m parity oracle ensure
-uv run --no-sync python -m parity oracle check
-
-# hold the format map (parity/format_map.toml) to v1 at the oracle commit
-uv run --no-sync python -m parity formatmap
-
-# hold the narration table (parity/narration.toml) to v1 at the oracle commit
-uv run --no-sync python -m parity narration
-
-# hold the character tables of wiki-pytext to the oracle's interpreter
-uv run --no-sync python -m parity tables
-
-# put each function the binary's probe answers for to the same cases as v1's
-cargo build --release --locked
-uv run --no-sync python -m parity probe --engine rust --work <dir> --out <dir>
-
-# put the requests of a file to both sides too (a JSON Lines file of requests)
-uv run --no-sync python -m parity probe --engine rust --requests <file> --work <dir> --out <dir>
-
-# run the parity harness's tests (they run v1 from the oracle checkout)
-uv run --no-sync pytest parity
-
-# run v1's CLI tests through the harness (a new work folder outside any repo)
-uv run --no-sync python -m parity suite --work <dir> --out <dir>
-
-# run them against the binary: the ported commands go to a release build of HEAD
-cargo build --release --locked
-uv run --no-sync python -m parity suite --engine rust --work <dir> --out <dir>
-
-# record the calls of v1's core and CLI tests and replay them as commands
-uv run --no-sync python -m parity replay --work <dir> --out <dir>
-
-# run the command lines of the argv table on v1 and on the binary
-cargo build --release --locked
-uv run --no-sync python -m parity argv --engine rust --work <dir> --out <dir>
-
-# write the fixture families and run the matrix on each
-uv run --no-sync python -m parity fixtures --work <dir> --out <dir>
-
-# perturb the small trees by the committed seeds and run each
-uv run --no-sync python -m parity perturb loop --work <dir> --out <dir>
-
-# compare the alt side with the oracle on each corpus of a file
-uv run --no-sync python -m parity interpreters --corpora <file> --work <dir> --out <dir>
-
-# replay the merges of each corpus's history, with v1's part kept in a cache
-uv run --no-sync python -m parity merges --corpora <file> --cache <dir> --work <dir> --out <dir>
-
-# run a full gate with v1 alone: the harness checks itself and fills that cache
-uv run --no-sync python -m parity gate full --corpora <file> --cache <dir> --work <dir> --out <dir>
-
-# run the daily gate job: the newest v2 commit that passed CI, built and gated
-# on kept clones of the corpora (the scheduler that starts it names the paths)
-uv run --no-sync python -m parity daily --repo <dir> --corpora <file> --cache <dir> --work <root> --out <file>
-
-# run a command in the Linux container, on a clone of HEAD (needs Docker)
-uv run --no-sync python -m parity container -- <command>
-
-# write a converged wiki of a given size, for timing the engine
-uv run --no-sync python -m parity scale --files <n> [--seed <n>] --work <dir>
-
-# count the binary's system calls and children against parity/syscalls.toml
-# (Linux, needs strace; --write records them)
-cargo build --release --locked
-uv run --no-sync python -m parity syscalls [--write] --work <dir>
-
-# check what a wheel and an sdist built at HEAD keep for whoever installs them
-uvx maturin@1.16.0 sdist --out <dist>
-uvx maturin@1.16.0 build --release --locked --out <dist>
-uv run --no-sync python -m parity contracts --wheel <wheel> --sdist <sdist> --work <dir> --out <dir>
-
-# hold update and the repository's mdformat hook to a fixed point on each corpus
-uv run --no-sync python -m parity mdformat --corpora <file> --work <dir> --out <dir>
-
 # run pre-commit
 uv run --no-sync pre-commit run [--all-files]
-
-# run type check (not enforced)
-uv run --no-sync pyright
 
 # run supply-chain checks
 cargo deny --locked check bans licenses sources
@@ -204,8 +121,13 @@ cargo shear --locked
 ```
 
 The Cargo workspace under `crates/` is tested with `cargo-nextest`, and the
-pre-commit hooks run `cargo fmt` and `cargo clippy` on it. The harness's tests
-use `pytest` with `--doctest-modules` enabled.
+pre-commit hooks run `cargo fmt` and `cargo clippy` on it.
+
+`.github/workflows/nightly.yaml` is a fifth workflow beside the four CI
+workflows: a schedule fires only on the default branch, so it dispatches the
+tests workflow and `v2`'s lint workflow, whose dispatch runs only the advisories
+check, on `v2` each night, and `dev` carries `main`'s copy byte for byte, so a
+release merge changes nothing.
 
 ## Consistency
 
@@ -534,7 +456,7 @@ from the git repo root.
 
 See `Cargo.toml` for the lint table, `clippy.toml` for the linter config, and
 the `cargo-fmt` hook in `.pre-commit-config.yaml` for the formatter config.
-`pyproject.toml` holds the formatter and linter config of `parity/`.
+`pyproject.toml` holds the formatter and linter config of the Python files.
 
 ### Rust Workspace
 
@@ -550,27 +472,23 @@ repository's to change, and it seeds two crates, `wiki-core` and `wiki-cli`.
 this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
-`on:`, the `RUST_NIGHTLY` variable and the jobs `parity`, `parity-replay`,
-`parity-fixtures`, `perturbation`, `syscalls`, `suite`, `miri`, `nightly`,
-`replay`, `differential`, `fuzz` and `issue` in `tests.yaml`; `contracts` and
-the build-id step of the `wheels` job in `build.yaml`; one block of entries
-after the template's in `clippy.toml`; its hooks and the top-level `exclude` in
-`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`on:`, the `RUST_NIGHTLY` variable and the jobs `miri`, `fuzz` and `issue` in
+`tests.yaml`; the build-id step of the `wheels` job in `build.yaml`; one block
+of entries after the template's in `clippy.toml`; its hooks and the top-level
+`exclude` in `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
-one: the `needs` line of the `publish` job in `build.yaml`, which names
-`contracts`; the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the
-`unsafe_code` level of the lint table in the root manifest; the place of
-`thiserror` in the `[dependencies]` table of `crates/wiki-cli/Cargo.toml`, which
-the seed renders after the core crate's line, so a table of more crates is
-sorted by name; and the stylesheet and icon-link settings of `docs/conf.py`. In
-`tests.yaml` each of the added jobs that runs on a pull request carries a guard
-that keeps it off the schedule and a dispatch, and the `nightly`, `replay`,
-`differential` and `fuzz` jobs carry the opposite guard; no added job carries a
-YAML comment. The three other crates are the repository's own files. A seed file
-takes a change only where no file of the repository's own can hold it, such as a
-`mod` line, an `#[expect]` or a field of the configuration. Each change wiki
-makes to a seed file is listed here or in the bullet named beside it, so a
-`.rej` on any other line of one is drift:
+one: the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the `unsafe_code`
+level of the lint table in the root manifest; the place of `thiserror` in the
+`[dependencies]` table of `crates/wiki-cli/Cargo.toml`, which the seed renders
+after the core crate's line, so a table of more crates is sorted by name; and
+the stylesheet and icon-link settings of `docs/conf.py`. In `tests.yaml` the
+`miri` job carries a guard that keeps it off the schedule and a dispatch, and
+the `fuzz` job carries the opposite guard; no added job carries a YAML comment.
+The three other crates are the repository's own files. A seed file takes a
+change only where no file of the repository's own can hold it, such as a `mod`
+line, an `#[expect]` or a field of the configuration. Each change wiki makes to
+a seed file is listed here or in the bullet named beside it, so a `.rej` on any
+other line of one is drift:
 
 - `crates/wiki-cli/Cargo.toml`: `license.workspace = true` (The manifests carry
   the license, below); the `[dependencies]`, which take `libc`, `rayon`,
@@ -655,12 +573,12 @@ full-text table, so a binary whose C code does not work leaves none.
   answers of the oracle side's interpreter, with the file the crate's tests read
   (`tests/fixtures/unicode.txt`), and neither file is edited by hand.
   `python -m parity tables` holds both to the interpreter at every code point,
-  on every pull request, and the crate's tests hold every lookup to the tests'
-  file, so a sync that moves the oracle to other Unicode tables writes them
-  again. A new table is a row of `TABLES` in `parity/tables.py`, a static of
-  `wiki_pytext::unicode` and a case of the crate's tests, in one commit. Code
-  reads what Python makes of a character through those statics, and holds no
-  table and no list of characters of its own.
+  and the crate's tests hold every lookup to the tests' file, so a sync that
+  moves the oracle to other Unicode tables writes them again. A new table is a
+  row of `TABLES` in `parity/tables.py`, a static of `wiki_pytext::unicode` and
+  a case of the crate's tests, in one commit. Code reads what Python makes of a
+  character through those statics, and holds no table and no list of characters
+  of its own.
 - **Ported code takes Rust's shapes.** No integer sentinel, no kind carried as a
   string, no unnamed tuple of three or more fields and no collected `Vec<char>`.
   A function ported from v1 keeps the order of v1's steps, so the two read side
@@ -800,46 +718,45 @@ full-text table, so a binary whose C code does not work leaves none.
   line of stdin names a function and gives each parameter its argument, and a
   line of stdout holds what the function returned.
   `python -m parity probe --engine rust` puts every function the probe lists to
-  the same cases as v1's and fails on a difference, in the `suite` job of every
-  pull request. So the change that writes a function also writes, in order: its
-  entry in a family module of `probe/format/` or `probe/pytext/`, or in
-  `probe/yaml.rs` (`probe/format.rs` keeps `_key_pattern`), under the name its
-  row of the format map states as `probe`, with `home` as
-  `any::type_name_of_val` of the function, which is the path the harness holds
-  to the row (a pattern's entry is in `probe/format/patterns.rs`, with its path
-  as text and the operations of its row); an adapter that reads each parameter
-  of v1's function under v1's name and returns the value as Python holds it, so
-  a tuple, a set and a mapping take the marked forms of the spec, a position is
-  a count of code points, a sentinel of v1's is that sentinel, and an exception
-  v1 raises only on input that none of its callers gives, such as an index past
-  the end of a text, is answered as v1 raises it without a call of the function,
-  whose doc comment states the input it takes; where a caller of v1's does give
-  the input, or v1 raises only after edits of its own, which no test of the
-  input can foresee, the function errs at v1's step instead, and the adapter
-  answers the error as v1's exception (the repair, the stamps and the check of a
-  repair, with `RepairError`, and the readers of a field, with
-  `ReadFieldError`); the function's line in the listing the CLI tests pin
-  (`tests/it/probe.rs`); and its row in `PARAMETERS` of `parity/inputs.py`,
-  which names a kind for each parameter, with a new kind where none draws what a
-  parameter takes. A parameter of v1's that takes the loader a block is composed
-  with has no JSON form: `LOADED` of `parity/plugins/parity_probe.py` names the
-  function with that parameter, the reference side gives it the loader v1's
-  reader chooses, and the adapter and the row state the other parameters alone.
-  Where one argument is what v1 makes of another, such as the block a repair
-  writes of the block it read, the row is a joint row (`inputs.Joint`), whose
-  draw makes the whole case and asks the reference side for v1's part of it. A
-  writer of a block also answers under its name with `_checked` after it, as a
-  list of the block it writes and whether that breaks the block it was given, so
-  a write that breaks a block shows in the verdict too: its entry sits beside
-  the writer's, and `CHECKED` of `parity/plugins/parity_probe.py` puts v1's
-  check to v1's writer under the same name. v1's repair also answers under
-  `repaired`, as its planners check and write what it repairs, and the driver
-  fails a case of a block a planner repairs whose answer on the reference side
-  shows a block written that the strict reader rejects where it accepted the
-  block given and the check held (`unloadable`). The probe driver holds an
-  engine that answers for a writer to each name that checks it too
-  (`unchecked`), and gives those names the writer's recorded calls. A method
-  lists under the module that holds its `impl`
+  the same cases as v1's and fails on a difference. So the change that writes a
+  function also writes, in order: its entry in a family module of
+  `probe/format/` or `probe/pytext/`, or in `probe/yaml.rs` (`probe/format.rs`
+  keeps `_key_pattern`), under the name its row of the format map states as
+  `probe`, with `home` as `any::type_name_of_val` of the function, which is the
+  path the harness holds to the row (a pattern's entry is in
+  `probe/format/patterns.rs`, with its path as text and the operations of its
+  row); an adapter that reads each parameter of v1's function under v1's name
+  and returns the value as Python holds it, so a tuple, a set and a mapping take
+  the marked forms of the spec, a position is a count of code points, a sentinel
+  of v1's is that sentinel, and an exception v1 raises only on input that none
+  of its callers gives, such as an index past the end of a text, is answered as
+  v1 raises it without a call of the function, whose doc comment states the
+  input it takes; where a caller of v1's does give the input, or v1 raises only
+  after edits of its own, which no test of the input can foresee, the function
+  errs at v1's step instead, and the adapter answers the error as v1's exception
+  (the repair, the stamps and the check of a repair, with `RepairError`, and the
+  readers of a field, with `ReadFieldError`); the function's line in the listing
+  the CLI tests pin (`tests/it/probe.rs`); and its row in `PARAMETERS` of
+  `parity/inputs.py`, which names a kind for each parameter, with a new kind
+  where none draws what a parameter takes. A parameter of v1's that takes the
+  loader a block is composed with has no JSON form: `LOADED` of
+  `parity/plugins/parity_probe.py` names the function with that parameter, the
+  reference side gives it the loader v1's reader chooses, and the adapter and
+  the row state the other parameters alone. Where one argument is what v1 makes
+  of another, such as the block a repair writes of the block it read, the row is
+  a joint row (`inputs.Joint`), whose draw makes the whole case and asks the
+  reference side for v1's part of it. A writer of a block also answers under its
+  name with `_checked` after it, as a list of the block it writes and whether
+  that breaks the block it was given, so a write that breaks a block shows in
+  the verdict too: its entry sits beside the writer's, and `CHECKED` of
+  `parity/plugins/parity_probe.py` puts v1's check to v1's writer under the same
+  name. v1's repair also answers under `repaired`, as its planners check and
+  write what it repairs, and the driver fails a case of a block a planner
+  repairs whose answer on the reference side shows a block written that the
+  strict reader rejects where it accepted the block given and the check held
+  (`unloadable`). The probe driver holds an engine that answers for a writer to
+  each name that checks it too (`unchecked`), and gives those names the writer's
+  recorded calls. A method lists under the module that holds its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
   and the harness holds it to its row by its type and its name, so the row of a
   method names the type whichever module the layout puts the method in. A
@@ -918,20 +835,22 @@ full-text table, so a binary whose C code does not work leaves none.
   `Error: <message>`, with v1's message and the message of each cause after it,
   and exits 2; a closed stdout or stderr in a command ends the run with exit 0,
   and help, the version or the line of a failure that meets a failed write exits
-  1, as in v1. A command watches for SIGINT and SIGTERM from its start
-  (`src/interrupt.rs`), each but one the process inherited as ignored, which
-  stays ignored as in v1: the first sets a flag that `wiki_core::Context`
-  carries into the engine, which returns `Interrupted` at its next check, and a
-  second ends the process at once. The error of an operation that checks the
-  context has an `Interrupted(#[from] Interrupted)` variant of its own; where it
-  wraps a lower error that has one, its conversion from that error is written by
-  hand and lifts the interrupt to its own variant, and `CommandError`'s
-  conversion from it, written by hand too, sends the variant to
-  `CommandError::Interrupted` (`ResolveWikiError` is the first). `main` reads
-  the flag before it maps any result: after SIGINT the run prints `Interrupted.`
-  and exits 130, and after SIGTERM it ends by the signal. A public command then
-  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
-  what the parser answers itself and the probe read no clock.
+  1, as in v1. These outcomes on a stream that takes no write are this
+  repository's exception to the org's exit-code convention. A command watches
+  for SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but one the
+  process inherited as ignored, which stays ignored as in v1: the first sets a
+  flag that `wiki_core::Context` carries into the engine, which returns
+  `Interrupted` at its next check, and a second ends the process at once. The
+  error of an operation that checks the context has an
+  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
+  error that has one, its conversion from that error is written by hand and
+  lifts the interrupt to its own variant, and `CommandError`'s conversion from
+  it, written by hand too, sends the variant to `CommandError::Interrupted`
+  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
+  result: after SIGINT the run prints `Interrupted.` and exits 130, and after
+  SIGTERM it ends by the signal. A public command then judges `WIKI_FREEZE_TIME`
+  and opens stderr with v1's line while it is set; what the parser answers
+  itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
@@ -979,6 +898,13 @@ full-text table, so a binary whose C code does not work leaves none.
   Python's `OSError` text as its whole message, with no `source`, where the
   subprocess convention keeps the `io::Error` as the source: a renderer that
   prints each cause would print the cause twice.
+- **The merge driver runs v1's index merge script.** `wiki_core::merge` embeds
+  `wiki/_assets/git/merge_index.sh` and runs it with `bash -c` and v1's fixed
+  arguments, so the index merge is v1's by construction; the steps around it are
+  ported, and a step that fails leaves the files as the merge left them. Its
+  children write only the files git hands the driver and the script's own
+  temporary folder, which an interrupted merge abandons, so the kill of a
+  stopped run is safe there, as it is in v1.
 - **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
   v1's scrub of the environment: every `GIT_*` variable is dropped but
   `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git,
@@ -1011,17 +937,6 @@ full-text table, so a binary whose C code does not work leaves none.
   `pyproject.toml` holds `license` and `license-files`, `[workspace.package]`
   holds `license`, and every member inherits it with `license.workspace = true`,
   the two seed crates included, so a new crate's manifest carries the line.
-- **v1's CLI suite is the conformance check.**
-  `python -m parity suite --engine rust` runs v1's CLI tests, unedited, from the
-  oracle checkout, with every call of a command that `parity/ported.toml` lists
-  sent to the binary, in the `suite` job of every pull request. It stays until
-  the Rust CLI tests hold the same contract. The same job, on Ubuntu and macOS,
-  runs the replay and the fixture families with `--engine rust` (every family on
-  Linux alone, since macOS cannot hold names that are not UTF-8), and the
-  `replay` job builds the binary and replays every mode with it. The
-  `perturbation` job and the `nightly` job run the perturbation loop with
-  `--engine rust`: the binary holds `lint`, whose cases show every kind the loop
-  perturbs a tree to make.
 - **The Miri job names the components of its toolchain.** Every other
   `rustup toolchain install` step takes no argument and reads
   `rust-toolchain.toml`. The `miri` job installs the dated nightly that
@@ -1506,8 +1421,10 @@ full-text table, so a binary whose C code does not work leaves none.
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
-  binary's call alone. The size of the pool changes no output: the harness runs
-  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
+  binary's call alone. The `_merge` driver runs no parallel stage and git reads
+  its exit code as the merge's outcome, so it builds no pool and reads no
+  `WIKI_THREADS`. The size of the pool changes no output: the harness runs the
+  engine with `WIKI_THREADS=1` beside the default, and the core tests of
   `parallel` and `floor` hold one thread and four to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
@@ -1774,426 +1691,3 @@ full-text table, so a binary whose C code does not work leaves none.
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
   `allow` list of `deny.toml` in the same change.
-
-### Parity Harness
-
-`parity/` compares two sides: each is an argv prefix that the harness runs under
-one built environment, on its own copy-on-write clone of one snapshot, at the
-same absolute path. `python -m parity matrix` compares two sides over the
-command matrix, and `python -m parity selfcheck` proves the harness with one
-side: clean under two hash seeds, then against a doctored copy for each check in
-the spec's table; the unit tests in `parity/tests` pin the rules no doctored
-check reaches. `parity/SPEC.md` is the specification, and a change to a rule
-changes the spec and the matching doctored check or unit test in the same
-commit. `parity/differences.toml` is the registry of differences, the one list
-of what a comparison may excuse. A classifier (`parity/classify.py`) recognizes
-an entry's difference, and `python -m parity registry` proves each one with one
-side against a stand-in: on fixtures inside the entry's scope and on one just
-outside it, which must still be reported. The registry is for a second engine:
-between two builds of v1 nothing is registered, so `matrix` fails on an excused
-command unless `--registered` is given. A change to the registry or to a
-classifier changes the entry, the spec and the fixtures in the same commit, and
-its pull request names the question whose Decision line approves it. Two sides
-that fail the same way agree on everything, so each matrix case names the exit
-codes it allows (`_case` in `parity/matrix.py`), and a search or match draws its
-word from the text the command reads; a new case states both. A side declares
-the names of its two cache files (`Side.caches`, v1's unless stated), and the
-cache rule reads each side in its own: the side that builds the Rust engine
-(`parity/binary.py`) declares `word_counts.v2.json` and `search.v2.db`, and a
-command that writes a cache file of another side is a difference. On stderr a
-side's own file names read as v1's only in a whole path below the cache folder
-of a wiki the command ran on (`cache.printed`, which `side.run` applies), so any
-other path or name still differs. The harness treats a side as a black box, so
-it imports nothing from `wiki` and nothing from `tests/`: its own tests run v1
-as a side. Corpus paths come only from the TOML file a run names: nothing
-committed names a wiki the harness ran on, its paths, its sizes or its text, and
-result files stay outside the repository. The harness snapshots a checkout and
-runs only in clones, in a new work folder outside any wiki.
-
-The oracle is v1 at the commit `parity/oracle.toml` names, the merge base of
-this branch and `dev`. `python -m parity oracle ensure` builds its checkout, a
-detached worktree beside the main checkout, at `worktrees/wiki-oracle-<sha7>`,
-with one venv per v1 side: `oracle`, which defines parity; `alt`, the same
-commit under a second interpreter that v1 supports, with its own package
-versions; and `crossed`, the alt side's interpreter under the oracle side's
-packages. Each side's constraints file in `parity/constraints/` pins every
-package of its venv. A v1 side runs through `parity/launcher.py` and proves on
-every command that it is the oracle commit. Never edit the oracle checkout, and
-never sync or install into its venvs by hand: the harness refuses a checkout or
-a venv that is not what the file names. This tree holds none of v1's Python,
-neither its engine nor its command line nor its tests (`parity/removed.txt`
-lists the paths, and `oracle check` fails when one is tracked again), so the
-oracle checkout is also where v1 is read: port from its `wiki/` folder, the code
-every comparison runs, and not from another branch or an installed package.
-`python -m parity oracle check` holds the file level with v1; run it after
-`git fetch origin` when a work session starts. When its `level` check fails, v1
-has gained a commit, and a sync brings this branch level: it merges `dev`, keeps
-the listed paths removed and this branch's version, moves `commit` and `version`
-of the file to the new merge base, brings the format map level with it
-(`python -m parity formatmap`), and carries the port of each change to a command
-the binary has. The five scripts the harness runs inside a side's interpreter,
-`launcher.py`, `facts.py`, `judge.py`, `tap.py` and `points.py`, import nothing
-from `parity`, and neither do the modules in `parity/plugins/`, which are loaded
-there by names of their own.
-
-`python -m parity formatmap` holds `parity/format_map.toml` to v1
-(`parity/formatmap.py`). It walks v1's sources as git holds them at the oracle
-commit and lists the functions of the modules the format crate ports and every
-pattern text a module hands to `re`; each needs a row. A sync that brings a new
-function, a new pattern or a pattern in a new place therefore changes the map in
-the same pull request. The walk follows a pattern argument through names, the
-module's own functions and f-strings, and through a top-level function that
-hands a parameter on as a pattern to every call of it in any module, as the spec
-states. A text that reaches `re` another way shows as a template of the
-expression that hands it over, and so does a pattern that a method takes: no
-call on an instance is resolved by name, so the walk does not follow a method to
-its callers. Where a template hides a pattern the engine ports, extend the walk
-to follow it instead of giving the template a row.
-
-`python -m parity narration` holds `parity/narration.toml` to v1
-(`parity/narration.py`): each call site of v1 that writes to stdout, marked as a
-command's product or as narration, which 2.0 writes on stderr from the switch.
-It walks v1's sources at the oracle commit as `formatmap` does, and fails for a
-call site of a ported command or of no command with no row, and for a row with
-no call site. A change that ports a command adds a row for each of its call
-sites, and a sync that moves or rewords one changes its row. The `suite` job
-runs it.
-
-`python -m parity tables` holds the character tables of the Rust engine to the
-oracle's interpreter (`parity/tables.py`, and Character Tables in the spec). It
-builds each table from what the oracle side's `points` command answers for every
-code point, so a property a table needs is first a property of
-`parity/points.py`, which the interpreters run then also compares between the
-two interpreters. Where the engine reads two properties as one, the command
-refuses answers that hold them apart, and it refuses a surrogate in a table.
-`--write` writes the engine's source file and the file its tests read; without
-it the command fails until both are the files the answers render. A change to a
-table changes `TABLES`, the spec's table and both files in the same commit.
-
-`python -m parity probe` is the function differential (`parity/probe.py`, and
-Function Differential in the spec). It asks two probes for the same cases and
-compares the answers: the reference side's (`parity/plugins/parity_probe.py`,
-which calls v1's functions, and Python's own under the names of `OWN`, in the
-oracle's interpreter) and the engine's (`wiki _probe`); with no `--engine`, v1
-under a second hash seed is the second side. The cases are the calls v1's format
-tests make, which the run records itself; cases drawn from a seed; with
-`--corpora`, every frontmatter block and every index of the corpora, and with
-`--pages`, which the full gate passes, every page for the functions that read a
-page's text; and each character table at every code point. `parity/inputs.py`
-states what each parameter of a function takes, as a kind that draws it and may
-name the pool of a corpus the parameter is given whole; an engine's function
-with no row there fails the run, as does a row that does not name v1's
-parameters, so a sync that changes a signature changes the row. A name of the
-format map the engine does not answer for waits, and so does a test the routing
-table sends to the probe before its function exists, whose row names the crate
-it waits on. `--every` fails while a name waits on a crate that `crates` of
-`parity/ported.toml` lists, so the change that completes a crate's port adds the
-crate there, and a list of every crate is what a release asks. Only a name with
-a row, of the format map or the routing table, can wait; the listing snapshot of
-`crates/wiki-cli/tests/it/probe.rs` pins the names that have none, such as the
-character tables. The `suite` job draws the default count of cases from seed
-zero on every pull request, under `--every`, and each of the four shards of the
-`differential` job, which runs on the schedule, draws 250,000 for each function
-from a fresh seed. On Ubuntu both first install `tzdata-legacy`, which holds the
-zone files of the link names and which the runner's image leaves out: a key of
-`parity/zones.txt` with no file is one the judge excuses, so its cases are
-compared with nothing. The step lists the keys with no file before and after.
-The `differential` job is its own, so its hours are not the perturbation loop's;
-when the functions outgrow them, the job gets more shards, each with some of the
-functions (`--name`), and no longer limit. A draw turns on the seed, on the
-calls the run records, with `--corpora`, on the pools, and on the interpreter
-that runs the harness, whose `re` parser and `strftime` some kinds draw with:
-the run records the format tests under one fixed clock, so a seed gives the same
-cases again wherever the recorded calls, the corpora and that interpreter are
-the same, which is how the seed a failed run prints brings its cases back.
-`.python-version` names the interpreter, the line that prints the seed prints
-its version, and the result file records it as `host.python`. Give a kind whose
-values an engine may refuse under registry entry D3 its `judged` input, and the
-judge then decides each refusal; any other refusal is a difference. The zone of
-`strftime` names a drawn zone file four times in ten (`parity/tzif.py`): the run
-writes the file from its key below a zone folder both sides read through
-`PYTHONTZPATH`, and the key names the classes of fault the file is in, as the
-spec lists them. The reference side gives a key the zone v1's settings give it
-(`_timestamp_zone`), which judges the file first, and answers v1's error with
-the reason alone where v1 refuses the file: an engine answers that error with
-that reason, or it differs. `refusal` puts the bytes of a zone file, whole or
-with faults, to v1's judge and to the engine's. A margin v1 starts to enforce
-gets its class in `tzif.CLASSES`, its rule in `tzif._classes`, its row in the
-spec's table, and draws on both sides of it at instants where `zoneinfo` reads a
-file past it otherwise, which `parity/tests/test_tzif.py` holds against the
-reference interpreter's `zoneinfo`. A pattern is judged under the flags of its
-case, which the parameter whose kind is judged as `flags` gives. Where the
-reference side raised an error of `re`'s own on a pattern (`re.error`,
-`OverflowError`, `RecursionError`), an engine that raised agrees whatever type
-and text it gives, since the words are the library's; any other exception, such
-as the `IndexError` of a replacement that names no group, is compared whole. The
-pattern functions draw from the kinds `pattern`, `flags`, `subject`,
-`replacement`, `user flags` and `texts`. Python's backtracking over a pattern
-that nests repeats takes several times as long for each character more, so
-`subject` and `texts` are drawn beside the pattern and cut the text where any
-reading of it nests repeats, and cut it shorter where one repeats what can match
-the empty text, which the gateway refuses; now and then a drawn pattern nests a
-level either side of a limit the judge holds (`NESTING_LIMIT` and `PARSE_LIMIT`
-of `parity/judge.py`, the gateway's constants of the same names), so the
-differential meets both sides of each on every pull request. A pattern of v1 the
-engine answers for has no function behind it: its text does, which the reference
-side runs under `re` through `pattern_spans`, and each operation its row of the
-format map lists, those v1 calls on it, is compared in spans and groups. A
-pattern v1 builds for a key needs a row in `PARAMETERS`; the harness builds v1's
-text for each case from the template and the pieces of the format map (`_PIECES`
-in `parity/probe.py` names the piece of each brace), and the engine's answer
-must state that text. A pattern v1 holds whole is put to the texts
-`inputs.reaching` draws, which plant a text the pattern takes and run the
-characters it names, and a pattern no drawn case matches is a finding. A change
-to a rule of the differential changes the spec and its test in
-`parity/tests/test_probe.py` in the same commit.
-
-`python -m parity suite` runs v1's CLI tests (`tests/test_cli` of the oracle
-checkout, unedited) and a short table of commands on a pseudo-terminal
-(`parity/terminal.py`). Every `wiki` call goes through the dispatcher
-(`parity/dispatch.py`), one executable that sends the calls of the ported
-commands to the side `--engine` names and every other call to v1.
-`parity/ported.toml` is the list of ported commands, and a change that ports a
-command adds it there; an entry may name a command with the one flag a call must
-hold. The same list routes the cases of `matrix --engine`, `fixtures`, `perturb`
-and `merges`: the engine runs the cases an entry takes, v1 runs every other case
-on the engine's own clone, and each run prints how many cases of each stage the
-engine took, with `not compared` for a stage in which it took none. The side
-named `rust` is built in (`parity/binary.py`): the release build of this
-checkout, held on every command to the version in `Cargo.toml` and to the commit
-of `HEAD`, and refused when it is older than a file cargo built it from, so
-build again after each edit and each commit. A run against a binary built over
-uncommitted changes prints and records the paths that differ from `HEAD`, and a
-gate refuses it. The tests' own assertions are the verdict; a skipped test and
-an expected failure are findings, and so is a call that does not leave the
-identity record of the side it went to. A test the routing table drops, which
-called the engine and fails, is excused and printed with its row's citation, so
-a test that holds v1's side of a registered difference (the help layout of D2,
-the hook of D6) is routed there. `parity/plugins/` holds only what the oracle's
-interpreter loads, so nothing else may be added to that folder.
-
-`python -m parity argv` runs the argv table, `parity/argv.toml`, on v1 and on
-the side `--engine` names (`parity/argv.py`): command lines that put the parser
-to work, each run from the root of one small wiki on a fresh copy of it, and
-compared on both streams, the exit code and the tree it leaves. Every row goes
-to the engine, where the suite routes a call by its first argument, so the table
-is where a command line that opens with an option, or that two parsers read in
-another order, is compared. A change that ports a command adds its rows: each
-paired flag, a negative number, an empty value and a value that starts with a
-dash, each in a command line whose output or tree shows how the parser read it.
-A row states the exit code v1 ends with; a row that pins a clause of a registry
-entry that no classifier holds names the entry instead, and the engine must
-refuse it as a usage error. A stdout that is the version a side's identity
-states reads as any version. With no `--engine` the table runs v1 against itself
-and ends with a control, an engine that runs one command line as another, which
-must be reported. The `suite` job runs the table with `--engine rust`.
-
-`python -m parity replay` runs v1's core and CLI tests under a recorder
-(`parity/plugins/parity_record.py`) and then runs each call they made again as a
-command line, on a copy of the tree the call found (`parity/replay.py`). The
-sides are compared by the rules of the matrix, and v1's side is also held to
-what the call did in its test: a replay that does not repeat the test's own call
-compares another scenario. A call with no command line and a call v1's command
-line does not repeat are findings, never skips, unless `parity/routing.toml`
-names the test with the check that holds it in the replay's place. A row for a
-test the replay holds is a finding too, so the table stays as short as the
-replay allows. The recorder also keeps the format calls of the format tests
-(`test_format.py` and the two tests of `test_update.py` that `parity/record.py`
-names), which the replay makes again in v1. Each call is recorded in the output
-mode that prints the most, and `--every-mode`, which the nightly `replay` job
-passes, also replays each call of an engine method in every other mode of its
-command (`MODES` in `parity/replay.py`): a mode v1 gains gets its option there
-and its row in the spec. A change to a recorded method's command line, to a row
-of the fidelity table or to a rule of the replay changes the spec and its test
-in `parity/tests/test_replay.py` in the same commit; a change to a rule the
-table's loader refuses on changes `parity/tests/test_routing.py`.
-
-A whole replay of v1 alone ends with an account of v1 itself. Every test v1
-collects has one home (`parity/homes.py`): the CLI suite, the replay, the format
-calls, or a row of the routing table, so a test of v1 that calls nothing the
-harness can run on a second engine needs a row. Every notice and issue kind of
-the engine has one home in `parity/kinds.toml` (`parity/kinds.py`): a test whose
-replayed call shows the kind, or the perturbation. And a call that v1 runs on
-input outside the supported set is a finding unless the table drops its test
-under D3. A new v1 test or kind, and new input of a recorded call, therefore
-fails the `parity-replay` job until the table or the list accounts for it. The
-inputs of a test that records no call are not judged.
-
-`python -m parity fixtures` writes the fixture families (`parity/fixtures.py`)
-and runs each as a corpus: the stages of the matrix, then the family's own,
-whose commands name its pages. A family is one converged base wiki with the
-family's own files added raw, so the read-only commands report on input no
-engine wrote and `update` has to take it in. The generator writes the same bytes
-and times on every host and the same modes under any umask; a symlink's mode is
-the platform's, and the commit of `names` differs on macOS, where git composes a
-decomposed name. A new fixture goes into the family it belongs to, or into a new
-one, with its row in the spec's table. Keep every folder of a family's first two
-levels one a command can be scoped to, because the matrix sample draws them; a
-folder the wiki excludes or refuses lies deeper. A family whose wiki `update`
-refuses runs its own stage alone, and each of its cases states the exit codes it
-allows. The family `linux` and the four refused trees need a file system that
-keeps case and bytes, so on macOS they are left out: run them in the container.
-The family `epoch` needs a file system that keeps a time before the epoch. CI
-runs `fixtures --every`, which fails where a family would be left out. The
-refused trees show what v1 does on a name that is no valid UTF-8 where registry
-entry D4 has a second engine refuse the tree. Only the tests in
-`parity/tests/test_fixtures.py` write them, and they hold v1 to the spec's table
-on Linux, so a change in v1 there changes the table and, as a change to the
-registry does, the entry.
-
-`python -m parity perturb` changes trees by a seed (`parity/perturb.py`) and
-runs each as a corpus, because a converged wiki gives `update` and `lint` little
-to do. `perturb corpus` perturbs a snapshot of each corpus once and runs the
-matrix on it; `perturb loop` runs many seeds on small trees through a short
-stage: the example wiki and the fixture families, or the wiki of each corpus
-copied into a repository of its own. Each seed gives three trees: the one the
-operators leave, that tree with every index deleted, and that tree with conflict
-markers, which `update` refuses. An operator is one kind of change, and it names
-the notice and issue kinds its change puts into the tree. The tap
-(`parity/tap.py`) runs `lint` and `update` inside v1's interpreter on each tree,
-and a named kind that v1 does not meet there is a finding. With an engine, a
-named kind that no case the engine ran shows (a `lint --json` document, or an
-`update` that prints every notice) is a finding too. So an operator names a kind
-only where its change shows it whatever else the perturbation did: draw a page,
-an index or a folder through the tree's own methods, which hand out what the
-engine left and keep the operators off each other's files. One seed gives one
-tree, byte for byte: draw only from the generator the operator is handed, and
-write only through the tree, which sets every file's time (one of two fixed
-times far from any stamp, or the time an operator gives the file, which the file
-then keeps) and refuses a path that leads out of the checkout through a symlink.
-The matrix of `perturb corpus` may draw any folder of the first two levels for
-its scoped commands, and it expects each command to work there. An operator that
-adds a folder with no index under a denied name lists it as denied, as
-`invalid-folder` does. The matrix then runs its scoped cases on the first
-sampled folder that is not denied, and adds `read` of the first denied one and
-`new` below it, which must exit 2. The list fits that shape alone: a folder on
-which v1 refuses a scoped command for another reason needs cases of its own. A
-new operator goes into `operators()`, with a row in the spec's table, and each
-kind it names takes the home `perturbation` in `parity/kinds.toml`; a run exits
-2 while the list and the operators disagree. `parity/seeds.toml` holds the seeds
-every pull request runs. A change to an operator changes what every seed leaves,
-so run the loop again on the committed seeds.
-
-`python -m parity interpreters` compares the `alt` side with the oracle over the
-matrix on a snapshot of each corpus (`parity/interpreters.py`), with no
-perturbation: it asks what the second interpreter makes of the wikis' real names
-and text. The stages that differ run once more on all three sides, and what the
-`crossed` side does there lays each difference to the interpreter, to a package
-or to both, so `crossed` keeps the alt side's interpreter and the oracle side's
-constraints file whenever either moves. The run also asks both interpreters what
-they make of every code point (`parity/points.py`) and reads the name of the
-wiki root and every name below it for a code point they do not agree on; such a
-name fails the corpus even where the matrix shows no difference. A property an
-engine starts to read from the Unicode tables goes into `PROPERTIES` there and
-into the spec's table.
-
-`python -m parity merges` replays the merge commits of a corpus's history
-(`parity/merges.py`), because the trees real merges leave were written by every
-older version of the engine. On every side it checks out the first parent in a
-repository of the harness's own, which borrows the snapshot's objects and holds
-no hook, filter or config of the checkout; merges the other parents with the
-side's merge driver; and runs `update --check`, `update` and `update --check` on
-each wiki the merged tree declares. A merge runs at a path its commit names, so
-the paths a side prints are those of every other run. `--cache` keeps what v1
-did on each merge: a run of v1 alone stores a merge that shows no difference and
-skips the ones the cache holds, and a run with an engine reads v1's part from
-it. An entry holds what v1's processes and trees left, and a run compares it
-anew, so a change to the comparison or the report needs no fill. An entry is
-keyed on what v1 was handed and on nothing else of the harness: the oracle's
-engine files, its constraints file, the interpreter, the side's command line
-with the launcher, git and its system config, the platform, the file mode mask,
-the merge and its parents, the instant, the path, and every command, variable
-and home file of the pass. The key is made of the values the pass runs with
-(`_key` and `_pass` in `parity/merges.py` call the same definitions), so a
-change to what v1 is handed moves it and a release that changes no engine file
-keeps the cache. A step added to a pass goes through those definitions, and a
-change to what an entry holds moves `_HOLDS`. A wiki that a merge git made alone
-leaves as another merge left it shares that merge's replay: its commands run
-once, at a path the digest of their input names (`_input`), and `--whole`
-replays every command and compares it with what the cache and the run held,
-which a full gate does on its sample of the merges, with v1 and with the engine
-(`--whole-sample`). A change to what `_input` covers, and an engine change that
-adds a read of git or of a path outside the wiki, owes a whole replay of a
-history. The runs that share a cache replay their merges in one folder, which
-`--at` names.
-
-`python -m parity gate` runs a gate (`parity/gate.py`): the layers of the
-harness on the corpora, one after the other, each step a harness command in a
-process of its own. `gate full` checks the harness with v1 alone, compares v1
-with an engine if `--engine` names one, and ends with the merge history;
-`gate daily` holds the comparison and the merges the cache does not hold yet. It
-records the seconds, the processor seconds and the load of each layer, so run it
-on a host that does nothing else, and with the same `--work` every time: the
-cache of the merge history is keyed on the path, and the gate hands every step
-that replays merges the folder `<work>/at`. A new harness command that a gate
-should hold gets its layer in `layers` and its row in the spec's table.
-
-`python -m parity contracts` holds a built wheel and sdist to what the package
-keeps for whoever installs it (`parity/contracts.py`): the distribution name,
-the bare version, a `wiki` that is the wheel's binary and works where each
-installer puts it (uv, pip, pipx, `uv tool`, `uv run --with`), an upgrade from
-v1's wheel and back, and a project that pins the commit and builds it. It
-compares no two engines. What the files must be is read from the checkout, the
-version in `Cargo.toml` and the commit of `HEAD`, so build the wheel and the
-sdist at the commit they are checked at. Every install runs on a scratch host
-below the work folder, which inherits nothing and holds no `cargo`: the sdist
-and the pin are built as on a host with no Rust, which fetches the pinned
-toolchain and needs the network. The `contracts` job of `build.yaml` runs the
-checks on the wheels that workflow builds, on macOS and on Linux, and the
-`publish` job waits for it. A new contract of the package gets its check in
-`CHECKS` and its row in the spec's table. A check that no wheel can fail proves
-nothing, so `parity/tests/test_contracts.py` doctors a stand-in wheel in the one
-thing each of twelve checks holds; for `sdist` that is the empty build id, with
-a stand-in in the sdist's place. No test builds the sdist or runs `pipx`,
-`upgrade` or `lock`, which fetch pipx, v1's packages and a Rust toolchain: only
-the job's real runs hold those.
-
-The checks of the command line in `CHECKS`, from `lint-exit` on, hold the `wiki`
-of the wheel and the `wiki` of v1's wheel to the exit codes, `lint --json`, the
-two stderr phrases, `--path`, a folder's name and `WIKI_CONFIG_DIR`, each on a
-small wiki it writes. A check waits while `parity/ported.toml` leaves a command
-it runs to v1, and prints as waiting. The five that wait on `init` and `config`
-are not built: once its commands are ported, each is a finding until it is.
-Their tests run them on stand-ins of both wheels that run v1's command line, one
-of them doctored in one contract.
-
-`python -m parity mdformat` holds `update` and the repository's mdformat hook to
-a fixed point on each corpus (`parity/mdformat.py`, and Formatter Fixed Point in
-the spec): `update` may write a file the formatter changed only to restamp it,
-or to write the page's heading over a `#` heading the formatter made; `LISTED`
-in that module names these writes, which fail nothing. The formatter runs from a
-venv the run makes below its work folder, through `parity/formatter.py`, which
-imports nothing from `parity`. `parity/constraints/mdformat.txt` pins every
-package of that venv, and `parity/tests/test_mdformat.py` holds the pins and the
-arguments to the hook in `.pre-commit-config.yaml`; a change to the hook changes
-the pins in the same commit.
-
-`python -m parity scale` writes a scale fixture (`parity/scale.py`, and Scale
-Fixtures in the spec): a converged wiki of a given count of managed files, drawn
-from a seed with invented text and committed, for timing the Rust engine at
-sizes no corpus reaches. No comparison runs on one. A timing run writes each
-size once under the work root and keeps it; the one fixture CI writes is the
-small one of the system-call count. The probe's `floor`, the walk and the reads
-of every file a search reads, is the bare cost the engine's own work on such a
-tree is measured against.
-
-`python -m parity syscalls` counts the system calls and child processes of the
-binary's `lint`, `update --check` and `update` on a 2,000-file scale fixture
-under `strace -c -f` (`parity/syscalls.py`, and System-Call Count in the spec):
-`update` four times in turn: with no cache, converged, with every index deleted
-and with a line added to every page, so that its writes are counted too. It
-leaves out the calls whose number turns on timing, and holds each count to its
-record in `parity/syscalls.toml`, either way, within an allowance a file. A
-count needs no quiet machine: a stat, open or child added for each file or
-folder shows on any host. It runs on Linux alone, where strace is, so the
-`syscalls` job of `tests.yaml` runs it; `--write` records what it counted, on
-the runner's platform, and the job prints each count for a record copied by
-hand. A command counted for the first time needs its record, or the count fails.
-
-`python -m parity container` runs one command in the Linux container
-(`parity/container.py`, `parity/Dockerfile`): the Ubuntu release of the CI
-runners, with a clone of the repository at `HEAD` on the container's own file
-system. Its git and its processor architecture are not the runners', so a result
-there stands for Linux, not for CI. The clone holds what is committed, so commit
-before a run. Nothing a side runs on is mounted from the host. A change to the
-container changes the spec's Container section in the same commit.

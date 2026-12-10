@@ -1,0 +1,462 @@
+//! The git merge driver, v1's `_merge` command and the steps it calls.
+//!
+//! `init` and `config` register a driver that runs `wiki _merge %O %A %B %L
+//! %P`, and the real pathname (`%P`) picks the merge: an `_index.md` below a
+//! declared wiki root takes the index merge, the embedded script
+//! [`INDEX_MERGE`] run as v1 runs it; a page the wiki manages takes git's text
+//! merge over settled stamps; and every other file takes git's text merge.
+//! Both wiki merges keep the later `updated` stamp, and a clean index merge
+//! gets the H1 and the row order `update` writes. The merge's exit code is
+//! git's verdict, and no step around the merge changes it: a step that fails
+//! leaves the files as the merge left them.
+//!
+//! A wiki whose `.wiki/wiki.py` hook names its own class is merged as v1
+//! merges one whose hook will not load: the engine runs no hook, so every
+//! step that would run the wiki's class is left out (registry entry D6).
+
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
+
+use wiki_format::Link;
+use wiki_format::ReadFieldError;
+use wiki_format::patterns::H1_LINE;
+use wiki_pytext::path;
+use wiki_pytext::path::PurePath;
+use wiki_pytext::text;
+use wiki_pytext::unicode;
+
+use crate::child;
+use crate::child::RunChildError;
+use crate::context::Context;
+use crate::context::Interrupted;
+use crate::filesystem;
+use crate::filesystem::WriteAtomicError;
+use crate::git;
+use crate::git::Git;
+use crate::git::IgnoreProbe;
+use crate::marker::DELIMITER;
+use crate::plan;
+use crate::settings::SETTINGS;
+use crate::settings::Settings;
+use crate::stamp;
+use crate::walk::INDEX;
+
+/// The index merge, v1's `_assets/git/merge_index.sh`, run by `bash` with
+/// v1's fixed arguments so that it merges as v1's does.
+pub static INDEX_MERGE: &str = include_str!("../../../wiki/_assets/git/merge_index.sh");
+
+/// The name the index merge runs under, its `$0`.
+const INDEX_MERGE_NAME: &str = "merge_index.sh";
+
+/// The hook that names a wiki's own class.
+const HOOK: &str = ".wiki/wiki.py";
+
+/// The labels of a conflict's three sides, as the index merge labels them.
+const LABELS: [&str; 6] = ["-L", "ours", "-L", "base", "-L", "theirs"];
+
+/// The files git hands the driver, and what it says of the merge.
+#[derive(Debug, Clone, Copy)]
+pub struct MergeFiles<'a> {
+    /// The common ancestor's copy (`%O`).
+    pub base: &'a Path,
+    /// The current branch's copy (`%A`), which receives the merge.
+    pub ours: &'a Path,
+    /// The other branch's copy (`%B`).
+    pub theirs: &'a Path,
+    /// The size of a conflict marker (`%L`), as git gives it.
+    pub marker_size: &'a OsStr,
+    /// The file's pathname in the repository (`%P`), read from the top of
+    /// the work tree, where git runs the driver.
+    pub pathname: &'a OsStr,
+}
+
+/// What the driver runs with besides the files.
+#[derive(Debug, Clone, Copy)]
+pub struct MergeEnvironment<'a> {
+    /// The environment the merge's process runs in, the driver's own.
+    pub env: &'a [(OsString, OsString)],
+    /// How the engine runs git for a probe of the ignore rules.
+    pub git: &'a Git,
+    /// The folders a named zone's file is looked for in.
+    pub tzpath: &'a [PathBuf],
+    /// The working folder, where it can be read.
+    pub cwd: Option<&'a Path>,
+}
+
+/// How the merge's process ended.
+#[derive(Debug)]
+pub struct Merged {
+    /// The exit code the driver passes on to git, as v1's `SystemExit`
+    /// gives it: the process's own code, or, for a process a signal ended,
+    /// the low byte of the negated signal.
+    pub code: u8,
+    /// What the merge wrote on stdout.
+    pub stdout: Vec<u8>,
+    /// What the merge wrote on stderr.
+    pub stderr: Vec<u8>,
+}
+
+/// Merges `files` as v1's `_merge` command does, and returns how the
+/// merge's process ended.
+///
+/// # Errors
+///
+/// Returns [`RunChildError`] where the merge's process cannot be started or
+/// run, or where `context` asks the run to stop.
+pub fn merge(
+    files: MergeFiles<'_>,
+    environment: MergeEnvironment<'_>,
+    context: Context<'_>,
+) -> Result<Merged, RunChildError> {
+    // dispatch on the real pathname; git runs a driver at the top of the
+    // work tree, so the pathname resolves from the working folder
+    let parts = parts(files.pathname);
+    let found = wiki_root(&parts);
+    let index = parts.last().is_some_and(|name| name == INDEX);
+    let size = flag("--marker-size=", files.marker_size);
+    let text_merge = || -> Vec<OsString> {
+        let mut args = vec![OsString::from("merge-file"), size.clone()];
+        args.extend(LABELS.iter().map(OsString::from));
+        args.extend([files.ours, files.base, files.theirs].map(OsString::from));
+        args
+    };
+    let mut canonicalize = false;
+    let (program, args) = match found {
+        Some((root, _)) if index => {
+            let engine = engine(&root, environment.cwd);
+            // judge ours' index before the script writes the merge over it
+            canonicalize = engine.is_some() && keeps_form(files.ours);
+            // restamp ours first: the script resolves the stamps to ours'
+            merge_stamps(engine.as_deref(), files, environment, context)?;
+            let mut args = vec![
+                OsString::from("-c"),
+                OsString::from(INDEX_MERGE),
+                OsString::from(INDEX_MERGE_NAME),
+            ];
+            args.extend([files.ours, files.base, files.theirs].map(OsString::from));
+            args.push(files.marker_size.to_owned());
+            ("bash", args)
+        }
+        Some((root, depth)) => {
+            let engine = engine(&root, environment.cwd);
+            let relative = relative_text(&parts[depth..]);
+            let managed = match (&engine, relative) {
+                (Some(engine), Some(relative)) => {
+                    manages_page(engine, &relative, environment, context)?
+                }
+                _ => false,
+            };
+            // settle both sides' stamps first, so a merge whose sides differ
+            // in them alone comes out clean
+            if managed {
+                merge_stamps(engine.as_deref(), files, environment, context)?;
+            }
+            ("git", text_merge())
+        }
+        // an _index.md outside every declared wiki is not the tool's, and
+        // takes the text merge too
+        None => ("git", text_merge()),
+    };
+    let finished = child::run(program, &args, environment.env, None, context)?;
+    // a process a signal ended returns the negated signal, which Python
+    // exits with modulo 256
+    let code = finished
+        .status
+        .code()
+        .or_else(|| finished.status.signal().map(i32::wrapping_neg))
+        .map_or(1, |code| code.to_le_bytes()[0]);
+    // bring a clean index merge's H1 and row order to update's form; a
+    // conflicted merge is resolved by hand, then updated
+    if canonicalize && (code == 0) {
+        canonicalize_file(files.ours, context)?;
+    }
+    Ok(Merged {
+        code,
+        stdout: finished.stdout,
+        stderr: finished.stderr,
+    })
+}
+
+/// Returns an `_index.md`'s text with its H1 and link rows in the form
+/// `update` writes, as v1's `canonicalize_index` does.
+///
+/// The index merge resolves the region above the delimiter without the
+/// engine: the H1 rides ours, and each row only theirs holds is appended
+/// below ours'. This rewrites the H1 from the text's own block, the title
+/// or else the name, and moves every row to its place in `update`'s order,
+/// rendered as `update` renders it. An H1 or an order already in form keeps
+/// its bytes, a text with no delimiter comes back as it is, and so does one
+/// with two rows for one target: only `update`, which reads the files, can
+/// choose between them.
+///
+/// # Errors
+///
+/// Returns [`ReadFieldError`] where the title or the name cannot be read.
+pub fn canonicalize_index(text: &str) -> Result<Cow<'_, str>, ReadFieldError> {
+    let mut lines: Vec<Cow<'_, str>> = text.split('\n').map(Cow::Borrowed).collect();
+    let borrowed: Vec<&str> = text.split('\n').collect();
+    let (frontmatter, start) = match wiki_format::extract_frontmatter(&borrowed) {
+        Some((frontmatter, start)) => (Some(frontmatter), start),
+        None => (None, 0),
+    };
+    // find the first delimiter after the block, where the rows end
+    let Some(end) = (start..borrowed.len()).find(|&i| text::rstrip(borrowed[i]) == DELIMITER)
+    else {
+        return Ok(Cow::Borrowed(text));
+    };
+    // find the first row above it; the H1 sits before that
+    let first = (start..end)
+        .find(|&i| wiki_format::match_link_row(borrowed[i]).is_some())
+        .unwrap_or(end);
+    // rewrite the H1 from the title, else the name, as update resolves it
+    let heading = match &frontmatter {
+        Some(frontmatter) => {
+            let title = frontmatter.title()?;
+            if title.is_empty() {
+                frontmatter.name()?.unwrap_or_default()
+            } else {
+                title
+            }
+        }
+        None => String::new(),
+    };
+    if !heading.is_empty()
+        && let Some(i) = (start..first).find(|&i| H1_LINE.match_start(borrowed[i]).is_some())
+    {
+        let line = format!("# {heading}");
+        if text::rstrip(borrowed[i]) != line {
+            lines[i] = Cow::Owned(line);
+        }
+    }
+    // rows that share a target are one entry, which only update can choose
+    // a row for
+    let links = wiki_format::parse_index(text, DELIMITER).links;
+    let mut targets: Vec<Cow<'_, str>> = links
+        .iter()
+        .map(|link| unicode::nfc(&link.target))
+        .collect();
+    targets.sort_unstable();
+    if targets.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Ok(Cow::Borrowed(text));
+    }
+    // a changed order renders each row and a blank line after it, as
+    // render_index does
+    let ordered: Vec<Link> = plan::sort_links(links.clone());
+    if ordered != links {
+        let rows = ordered.iter().flat_map(|link| {
+            [
+                Cow::Owned(wiki_format::format_link(
+                    &link.target,
+                    &link.label,
+                    &link.desc,
+                )),
+                Cow::Borrowed(""),
+            ]
+        });
+        lines.splice(first..end, rows);
+    }
+    Ok(Cow::Owned(lines.join("\n")))
+}
+
+/// Returns the names of `pathname` as `pathlib` reads them: no empty part
+/// and no `.` part, and a `/` that opens it as its first.
+fn parts(pathname: &OsStr) -> Vec<OsString> {
+    Path::new(pathname)
+        .components()
+        .filter_map(|component| match component {
+            Component::CurDir => None,
+            component => Some(component.as_os_str().to_owned()),
+        })
+        .collect()
+}
+
+/// Returns the nearest folder above the file whose names are `parts` that
+/// declares a wiki, with the count of its names, as v1's walk up the
+/// pathname's `parents` finds it.
+fn wiki_root(parts: &[OsString]) -> Option<(PathBuf, usize)> {
+    let absolute = parts.first().is_some_and(|part| part == "/");
+    let floor = usize::from(absolute);
+    let top = parts.len().checked_sub(1)?.max(floor);
+    (floor..=top).rev().find_map(|depth| {
+        let folder: PathBuf = if depth == 0 {
+            PathBuf::from(".")
+        } else {
+            parts[..depth].iter().collect()
+        };
+        folder.join(SETTINGS).is_file().then_some((folder, depth))
+    })
+}
+
+/// Returns the root-relative text of the names `parts`, joined by `/`, or
+/// `None` where one is not UTF-8.
+fn relative_text(parts: &[OsString]) -> Option<String> {
+    let names: Option<Vec<&str>> = parts.iter().map(|part| part.to_str()).collect();
+    Some(names?.join("/"))
+}
+
+/// Returns `name` followed by `value`, one argument.
+fn flag(name: &str, value: &OsStr) -> OsString {
+    let mut flag = OsString::from(name);
+    flag.push(value);
+    flag
+}
+
+/// Returns the resolved root of the wiki at `root`, where the engine can
+/// run its class: `None` for a wiki with a hook, which the engine never
+/// runs, and where the working folder cannot be read to resolve a relative
+/// root.
+fn engine(root: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+    if root.join(HOOK).exists() {
+        return None;
+    }
+    path::realpath(root, cwd?).ok()
+}
+
+/// Returns whether the index at `ours`, read before the merge, is in the
+/// form [`canonicalize_index`] gives, as v1's `_index_canonicalizer` asks:
+/// an index another class wrote stays as merged. A file that cannot be read
+/// as UTF-8, and a block that cannot be read, leave it as merged too.
+fn keeps_form(ours: &Path) -> bool {
+    let Some(text) = read_text(ours) else {
+        return false;
+    };
+    canonicalize_index(&text).is_ok_and(|canonical| canonical == text)
+}
+
+/// Rewrites the merged index at `ours` in the form [`canonicalize_index`]
+/// gives, as v1's `_canonicalize_index` does: whole, through a write that
+/// replaces the file, or not at all where it cannot be read or written.
+///
+/// # Errors
+///
+/// Returns [`RunChildError::Interrupted`] where `context` asks the run to
+/// stop before the file is replaced.
+fn canonicalize_file(ours: &Path, context: Context<'_>) -> Result<(), RunChildError> {
+    let Some(text) = read_text(ours) else {
+        return Ok(());
+    };
+    let Ok(canonical) = canonicalize_index(&text) else {
+        return Ok(());
+    };
+    if canonical != text {
+        write(ours, &canonical, context)?;
+    }
+    Ok(())
+}
+
+/// Restamps both sides of a wiki file's merge with the stamps it keeps, as
+/// v1's `_merge_stamps` does: `updated` the later of the two sides', and
+/// `created`, over a base without one, the earlier. Each side the
+/// settlement changes is rewritten in place before the merge runs.
+///
+/// A side that cannot be read as UTF-8, a timestamp policy the settings
+/// refuse, a block that cannot be read and a write that fails each leave
+/// the rest of the sides as they are, and the merge settles the stamps
+/// itself.
+///
+/// # Errors
+///
+/// Returns [`RunChildError::Interrupted`] where `context` asks the run to
+/// stop before a side is replaced.
+fn merge_stamps(
+    engine: Option<&Path>,
+    files: MergeFiles<'_>,
+    environment: MergeEnvironment<'_>,
+    context: Context<'_>,
+) -> Result<(), RunChildError> {
+    let (Some(base), Some(ours), Some(theirs)) = (
+        read_text(files.base),
+        read_text(files.ours),
+        read_text(files.theirs),
+    ) else {
+        return Ok(());
+    };
+    let Some(root) = engine else {
+        return Ok(());
+    };
+    let settings = Settings::new(root.to_path_buf(), environment.tzpath.to_vec());
+    let Ok(policy) = settings.timestamp() else {
+        return Ok(());
+    };
+    let Ok((ours_settled, theirs_settled)) = stamp::settle_stamps(&base, &ours, &theirs, policy)
+    else {
+        return Ok(());
+    };
+    // write each side its settled text changed
+    let sides = [
+        (files.ours, ours, ours_settled),
+        (files.theirs, theirs, theirs_settled),
+    ];
+    for (path, text, settled) in sides {
+        if (settled != text) && !write(path, &settled, context)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether the wiki at `root` manages the page at `relative`, its
+/// path below the root, as v1's `_manages_page` judges it: a Markdown page
+/// other than an index, with no name that opens with a dot, that no exclude
+/// pattern names and that the repository's ignore rules do not fence. A
+/// failure to read the settings or to ask git reads as unmanaged.
+///
+/// # Errors
+///
+/// Returns [`RunChildError::Interrupted`] where `context` asks the run to
+/// stop while git runs.
+fn manages_page(
+    root: &Path,
+    relative: &str,
+    environment: MergeEnvironment<'_>,
+    context: Context<'_>,
+) -> Result<bool, RunChildError> {
+    let page = PurePath::new(relative);
+    if (page.suffix() != ".md") || (page.name() == INDEX) {
+        return Ok(false);
+    }
+    if relative.split('/').any(|part| part.starts_with('.')) {
+        return Ok(false);
+    }
+    let settings = Settings::new(root.to_path_buf(), environment.tzpath.to_vec());
+    match settings.exclude() {
+        Ok(exclude) if exclude.exclusions.excluded_by(relative).is_none() => {}
+        _ => return Ok(false),
+    }
+    let candidates = [".", INDEX, relative];
+    match git::check_ignore(environment.git, root, candidates, context) {
+        Ok(IgnoreProbe::Matched(matched)) => Ok((matched.contains(b".".as_slice())
+            && matched.contains(INDEX.as_bytes()))
+            || !matched.contains(relative.as_bytes())),
+        Ok(IgnoreProbe::NoRepository | IgnoreProbe::Unavailable) => Ok(true),
+        Err(RunChildError::Interrupted(interrupted)) => Err(interrupted.into()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Returns the text of the file at `path`, or `None` where it cannot be
+/// read or is not UTF-8.
+fn read_text(path: &Path) -> Option<String> {
+    String::from_utf8(fs::read(path).ok()?).ok()
+}
+
+/// Writes `text` over the file at `path` through a write that replaces it,
+/// and returns whether it did.
+///
+/// # Errors
+///
+/// Returns [`RunChildError::Interrupted`] where `context` asks the run to
+/// stop before the file is replaced.
+fn write(path: &Path, text: &str, context: Context<'_>) -> Result<bool, RunChildError> {
+    match filesystem::write_atomic(path, text.as_bytes(), context) {
+        Ok(()) => Ok(true),
+        Err(WriteAtomicError::Interrupted(Interrupted)) => Err(Interrupted.into()),
+        Err(_) => Ok(false),
+    }
+}

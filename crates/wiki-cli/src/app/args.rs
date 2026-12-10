@@ -23,6 +23,7 @@ use crate::app::install;
 use crate::app::lint;
 use crate::app::map;
 use crate::app::matching;
+use crate::app::merge;
 use crate::app::new;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -69,7 +70,8 @@ impl Cli {
     ) -> Result<Self, clap::Error> {
         let mut command = Self::command();
         command.build();
-        let mut cli = Self::try_parse_from(separate_attached_values(&command, args))?;
+        let args = separate_attached_values(&command, merge_values(args));
+        let mut cli = Self::try_parse_from(args)?;
         if let (Command::Map(args), Some(map)) =
             (&mut cli.command, command.find_subcommand_mut("map"))
         {
@@ -136,6 +138,29 @@ fn separate_attached_values(
     separated
 }
 
+/// Returns the command line `args` with every argument of `_merge` read as
+/// a value, as v1's parser reads it: the first `--` after the command is
+/// dropped, and one is put before the arguments.
+///
+/// `_merge` has no option, and v1's parser keeps an option it does not know
+/// as a value, so a pathname that opens with a dash, `-h` among them, is a
+/// value; clap would read a help flag there.
+fn merge_values(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = args.into_iter().collect();
+    let command = args
+        .iter()
+        .skip(1)
+        .position(|arg| !arg.as_bytes().starts_with(b"-"))
+        .map(|at| at + 1);
+    if let Some(at) = command.filter(|&at| args[at] == "_merge") {
+        if let Some(end) = args[at + 1..].iter().position(|arg| arg == "--") {
+            args.remove(at + 1 + end);
+        }
+        args.insert(at + 1, OsString::from("--"));
+    }
+    args
+}
+
 /// How a cluster of short options reads.
 enum Cluster {
     /// It reads alike to both parsers: its letters are flags, a letter
@@ -184,6 +209,8 @@ pub(crate) enum Command {
     New(new::NewArgs),
     Lint(lint::LintArgs),
     Map(map::MapArgs),
+    #[command(name = "_merge", hide = true)]
+    Merge(merge::MergeArgs),
     #[command(name = "_probe", hide = true)]
     Probe(probe::ProbeArgs),
 }
@@ -201,7 +228,7 @@ impl Command {
             | Self::New(_)
             | Self::Lint(_)
             | Self::Map(_) => true,
-            Self::Probe(_) => false,
+            Self::Merge(_) | Self::Probe(_) => false,
         }
     }
 
@@ -222,6 +249,7 @@ impl Command {
             Self::New(args) => new::run(output, args, config, interrupt, context),
             Self::Lint(args) => lint::run(output, args, config, interrupt, context),
             Self::Map(args) => map::run(output, args, config, context),
+            Self::Merge(args) => merge::run(output, args, config, context),
             Self::Probe(args) => probe::run(output, args, config, context),
         }
     }
