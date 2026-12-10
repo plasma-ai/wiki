@@ -130,7 +130,24 @@ it needs:
   missing option value at the end) prints the page or the version where 1.x
   prints the usage error. An extra argument before a help option is refused
   where 1.x prints the help page, and so is a `--` first. Every other command
-  line gets 1.x's answer.
+  line gets 1.x's answer, apart from the option values below.
+- An option no longer takes a value that opens with a dash, other than a lone
+  `-`, from the next argument: that argument is read as an option, a usage error
+  with exit 2. `wiki search x --tag --json` is refused where 1.x searches for
+  the tag `--json`, and `wiki update --path --check` is refused where 1.x runs
+  on a folder named `--check`. A value that opens with a dash is given after an
+  `=`, as in `--path=-notes` or `--tag=-draft`. The options whose value may open
+  with a dash still take it from the next argument: the slices of `wiki read`
+  (`--lines`, `--words`, `--chars` and their short forms, as in `-l -5:`),
+  `--desc` and `--content` of `wiki new`, and a negative number for a number
+  option (`map --depth`, `map --desc-limit`, `search --limit`), as in
+  `--desc-limit -1`.
+- A short option's value after an `=` is the text after it: `wiki read p -l=1:2`
+  reads lines 1 to 2, where 1.x reads the slice `=1:2` and refuses it.
+- A number option (`map --depth`, `map --desc-limit`, `search --limit`) given
+  more than once reads every value given, so one that is not a number is a usage
+  error even where a later value replaces it, as in `--depth x --depth 1`. 1.x
+  reads only the last.
 
 #### Output
 
@@ -238,8 +255,9 @@ commands match 1.11 apart from them and the output changes under Breaking.
   options, defaults, the stream and exit code 2 are unchanged, apart from the
   help changes under Breaking. An error raised by wiki's own check of a
   parameter prints only its `error: Invalid value: ...` line, without 1.x's
-  usage lines before it. In `wiki search`, a `--limit` that is not a number is a
-  usage error in the new parser's words.
+  usage lines before it. A value of `--limit`, `--depth` or `--desc-limit` that
+  is not a number is a usage error in the new parser's words, such as
+  `invalid value 'x' for '--depth <INTEGER>': invalid digit found in string`.
 - The tail of an error message that a library wrote reads differently: an
   invalid regular expression, an SQLite failure, the cause after
   `Malformed JSON in <name>: `, and a failed plugin download, which quotes

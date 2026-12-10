@@ -77,6 +77,20 @@ naming the matching pattern), or fenced by the enclosing repo's gitignore.
 A symlinked scope is not refused as such: it resolves to its real target,
 and the root and exclusion checks apply to that target.
 
+Option values
+~~~~~~~~~~~~~
+
+An option's value is the next argument (``--tag draft``, ``-l 0:5``) or is
+attached to the option after an ``=`` (``--tag=draft``, ``-l=0:5``); a short
+option also takes it straight after its letter (``-l0:5``). A next argument
+that opens with a dash, other than a lone ``-``, is read as an option, not as
+the value, so ``wiki search x --tag --json`` is a usage error (exit 2) rather
+than a search for the tag ``--json``. Give a value that opens with a dash
+attached: ``--path=-notes``, ``--tag=-draft``. The options whose value may open
+with a dash also take it as the next argument: the slices of ``wiki read``
+(``-l -5:``), ``--desc`` and ``--content`` of ``wiki new``, and a negative
+number for a number option (``--desc-limit -1``).
+
 Number arguments
 ~~~~~~~~~~~~~~~~
 
@@ -84,7 +98,8 @@ A number on the command line — a bound of a ``wiki read`` slice, ``map
 --depth``, ``map --desc-limit`` or ``search --limit`` — is an optional sign
 followed by ASCII digits, within the signed 64-bit range. Anything else is a
 usage error: a padded ``' 10'``, ``1_0``, ``1.0``, or a digit of another
-script.
+script. A number option given more than once must be a number each time; the
+last value wins.
 
 Global options
 ~~~~~~~~~~~~~~

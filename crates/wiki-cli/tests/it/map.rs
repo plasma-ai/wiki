@@ -100,12 +100,12 @@ fn the_options_reach_the_tree_and_a_failure_is_printed() -> TestResult {
 #[test]
 fn the_options_are_checked_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new()?;
-    assert_snapshot!(sandbox.run(&["map", "--path", "", "--depth", "-1"])?, @"
+    assert_snapshot!(sandbox.run(&["map", "--path", "", "--depth=-1"])?, @"
     ------- stderr -------
     error: Invalid value: --path must not be empty.
     [exit status: 2]
     ");
-    assert_snapshot!(sandbox.run(&["map", "--desc-limit", "-2", "--depth", "-1"])?, @"
+    assert_snapshot!(sandbox.run(&["map", "--desc-limit", "-2", "--depth=-1"])?, @"
     ------- stderr -------
     error: Invalid value: --depth must be >= 0.
     [exit status: 2]
@@ -118,29 +118,34 @@ fn the_options_are_checked_in_v1s_order() -> TestResult {
     Ok(())
 }
 
-/// Checks that only the last value of a repeated number option is read, as
-/// v1's parser converts only that one, and that a last value that is no
-/// number is a usage error before the clock is judged.
+/// Checks that every value of a repeated number option is read as a
+/// number, so one that is no number is a usage error wherever it stands,
+/// before the clock is judged; and that the last value wins, a negative
+/// `--desc-limit` among them.
 #[test]
-fn a_repeated_number_option_reads_its_last_value() -> TestResult {
+fn every_value_of_a_repeated_number_option_is_read() -> TestResult {
     let sandbox = Sandbox::new()?;
-    assert_snapshot!(sandbox.run(&["map", "--depth", "x", "--depth", "-1"])?, @"
+    assert_snapshot!(sandbox.run(&["map", "--depth", "1", "--depth=-1"])?, @"
     ------- stderr -------
     error: Invalid value: --depth must be >= 0.
     [exit status: 2]
     ");
-    assert_snapshot!(sandbox.run(&["map", "--desc-limit", "x", "--desc-limit", "-2"])?, @"
+    assert_snapshot!(sandbox.run(&["map", "--desc-limit", "1", "--desc-limit", "-2"])?, @"
     ------- stderr -------
     error: Invalid value: --desc-limit must be >= -1.
     [exit status: 2]
     ");
-    let mut command = sandbox.command(&["map", "--depth", "1", "--depth", "x"]);
-    command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
-    assert_snapshot!(sandbox.observe(command)?, @"
+    let frozen = |args: &[&str]| {
+        let mut command = sandbox.command(args);
+        command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
+        sandbox.observe(command)
+    };
+    let first = frozen(&["map", "--depth", "x", "--depth", "1"])?;
+    let last = frozen(&["map", "--depth", "1", "--depth", "x"])?;
+    assert_eq!(first.to_string(), last.to_string());
+    assert_snapshot!(first, @"
     ------- stderr -------
-    error: invalid value 'x' for '--depth <INTEGER>': 'x' is not a valid integer.
-
-    Usage: wiki map [OPTIONS] [NAME]
+    error: invalid value 'x' for '--depth <INTEGER>': invalid digit found in string
 
     For more information, try '--help'.
     [exit status: 2]
