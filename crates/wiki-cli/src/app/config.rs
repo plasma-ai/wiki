@@ -85,9 +85,7 @@ pub(crate) fn run(
     let warnings = result?;
     if warnings.is_empty() {
         output.status("Updated Obsidian config.")?;
-        if output.stderr_terminal() {
-            output.hint(init::OBSIDIAN_SETUP_HINT)?;
-        }
+        output.terminal_hint(init::OBSIDIAN_SETUP_HINT)?;
     } else {
         for warning in &warnings {
             output.warning(warning)?;

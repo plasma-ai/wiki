@@ -113,7 +113,7 @@ pub(crate) struct Output {
     /// Whether stdout is a terminal, where each write is flushed as written.
     interactive: bool,
     /// Whether stderr is a terminal, where a command adds guidance meant for
-    /// a person alone.
+    /// a person alone ([`Self::terminal_hint`]).
     stderr_terminal: bool,
     /// Whether the environment and stderr's terminal give labels a color,
     /// the decision `--color auto` takes.
@@ -169,11 +169,6 @@ impl Output {
         self.quiet = quiet;
     }
 
-    /// Returns whether stderr is a terminal.
-    pub(crate) fn stderr_terminal(&self) -> bool {
-        self.stderr_terminal
-    }
-
     /// Writes one line of the command's product to stdout.
     pub(crate) fn data(&mut self, line: &str) -> Result<(), WriteError> {
         self.write_stdout(line, "\n")
@@ -201,6 +196,15 @@ impl Output {
             return Ok(());
         }
         self.line(&Line::new(Label::Hint, text))
+    }
+
+    /// Writes one hint meant for a person alone, as [`Self::hint`] does, where
+    /// stderr is a terminal: a script has no use for it.
+    pub(crate) fn terminal_hint(&mut self, text: &str) -> Result<(), WriteError> {
+        if !self.stderr_terminal {
+            return Ok(());
+        }
+        self.hint(text)
     }
 
     /// Writes one warning, as `warning:` and `text`, to stderr.

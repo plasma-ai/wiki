@@ -174,8 +174,8 @@ pub(crate) fn run(
         for warning in &warnings {
             output.warning(warning)?;
         }
-    } else if output.stderr_terminal() {
-        output.hint(OBSIDIAN_SETUP_HINT)?;
+    } else {
+        output.terminal_hint(OBSIDIAN_SETUP_HINT)?;
     }
     Ok(CommandOutcome::Success)
 }
