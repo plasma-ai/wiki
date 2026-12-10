@@ -201,7 +201,10 @@ it needs:
   reports it as exit 130, as before, and stops a script there; a program that
   starts wiki sees death by the signal, such as -2 from Python's `subprocess`,
   where 1.x exits 130. Notices a command held when the signal came still print,
-  as in 1.x. `SIGTERM` ends the process by the signal, as in 1.x.
+  as in 1.x, except the change counts of a write the signal stopped, such as
+  `Adopted 15 bare pages (frontmatter added)`: the write may have made any part
+  of its plan, so `wiki update` and `wiki new` print none of them, where 1.x
+  prints each as made. `SIGTERM` ends the process by the signal, as in 1.x.
 - Exit codes change where a stream cannot take a write:
   - A failed write to stderr changes no exit code. A command whose stderr reader
     has gone exits with its own code, 1 for a negative answer and 2 for an

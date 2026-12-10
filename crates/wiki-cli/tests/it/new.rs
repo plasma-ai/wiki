@@ -144,7 +144,8 @@ fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
 
 /// Checks that a kind of notice that changes no file, counted, closes the
 /// notices with the line that names the check that lists each, as v1's
-/// `new` words it: `new` takes no `--full`.
+/// `new` words it: `new` takes no `--full`. `--quiet` drops that hint and
+/// the `Created` line, and keeps the notices.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -177,6 +178,22 @@ fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
     Recreated .wiki/cache/ (derived counts cache)
     hint: Run `wiki update --check --full` to list each line.
     Created notes/fresh/_index.md.
+    ");
+    let args = [
+        "--quiet",
+        "new",
+        "notes/other",
+        "--desc",
+        "Another folder.",
+        "--content",
+        "Its content.",
+        "--path",
+        &path,
+    ];
+    assert_snapshot!(sandbox.run(&args)?, @"
+    ------- stderr -------
+    warning: Skipped 2 invalid names
+    Added 1 new link
     ");
     Ok(())
 }

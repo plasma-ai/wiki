@@ -89,7 +89,8 @@ pub(crate) struct NewArgs {
 /// file is counted, a closing line names the check that lists each notice,
 /// unless the only such kind is the files edited during the run: only a
 /// write meets those, and their count line names its own remedy. Once a
-/// signal has arrived it prints no answer ([`said`]).
+/// signal has arrived it prints no answer, and a sweep the signal stopped
+/// says none of its plan's changes ([`said`]).
 pub(crate) fn run(
     output: &mut Output,
     args: &NewArgs,
@@ -124,21 +125,36 @@ pub(crate) fn run(
         pinned,
         context,
     );
-    let said = said(&notices, interrupt.signal());
+    let stopped = matches!(result, Err(new::NewError::Interrupted(_)));
+    let said = said(&notices, stopped, interrupt.signal());
     said.print(output, interrupt)?;
     let created = result?;
     output.status(&format!("Created {created}."))?;
     Ok(CommandOutcome::Success)
 }
 
-/// Returns what `new` prints on stderr of its run's `notices`, and whether
-/// it ends there, with `signal` the signal that arrived, if one has.
+/// Returns what `new` prints on stderr of its run's `notices`, where
+/// `stopped` is set for a run a signal stopped, and whether it ends there,
+/// with `signal` the signal that arrived, if one has.
 ///
 /// The notices are condensed as a write's, closed by the line that names
 /// the check that lists each notice, which a count of the files edited
 /// during the run alone does not draw. A command ends once a signal has
-/// arrived ([`Interrupt::ends`]).
-fn said(notices: &[Notice], signal: Option<c_int>) -> Said {
+/// arrived ([`Interrupt::ends`]). A sweep a signal stopped may have written
+/// any part of its plan, so no notice of a change is said, as `update`
+/// says none.
+fn said(notices: &[Notice], stopped: bool, signal: Option<c_int>) -> Said {
+    let kept: Vec<Notice>;
+    let notices = if stopped {
+        kept = notices
+            .iter()
+            .filter(|notice| !condense::changes_a_file(notice))
+            .cloned()
+            .collect();
+        &kept
+    } else {
+        notices
+    };
     let lines = condense::condense(
         notices,
         condense::CHECK_POINTER,
@@ -207,7 +223,7 @@ mod tests {
         "two skips and two invalid names"
     )]
     fn a_skip_is_counted_but_not_pointed_to(notices: &[Notice], lines: &[&str]) {
-        assert_eq!(said(notices, None).texts(), lines);
+        assert_eq!(said(notices, false, None).texts(), lines);
     }
 
     /// Checks that a signal ends the command once its notices are said,
@@ -221,8 +237,28 @@ mod tests {
         lines: &[&str],
         ended: bool,
     ) {
-        let said = said(&[skipped("a.md")], signal);
+        let said = said(&[skipped("a.md")], false, signal);
         assert_eq!(said.texts(), lines);
         assert_eq!(said.ended, ended);
+    }
+
+    /// Checks that a sweep a signal stopped says none of its plan's changes,
+    /// and still says what it skipped, with the pointer its counts draw.
+    #[test]
+    fn a_stopped_sweep_says_no_change() {
+        let notices = [
+            Notice::PageAdopt {
+                path: "a.md".to_owned(),
+                title: None,
+            },
+            invalid("a b.md"),
+            invalid("c d.md"),
+        ];
+        let said = said(&notices, true, Some(SIGINT));
+        assert_eq!(
+            said.texts(),
+            ["Skipped 2 invalid names", condense::CHECK_POINTER]
+        );
+        assert!(said.ended);
     }
 }

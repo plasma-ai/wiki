@@ -99,20 +99,33 @@ impl Cli {
     }
 }
 
+/// The global options that take their value in the next argument.
+const VALUED_GLOBALS: &[&str] = &["--color"];
+
 /// Returns the command line `args` with every argument of `_merge` read as
 /// a value, as v1's parser reads it: the first `--` after the command is
 /// dropped, and one is put before the arguments.
 ///
 /// `_merge` has no option, and v1's parser keeps an option it does not know
 /// as a value, so a pathname that opens with a dash, `-h` among them, is a
-/// value; clap would read a help flag there.
+/// value; clap would read a help flag there. The command is the first
+/// argument that opens with no dash and is no global option's value, as
+/// `never` is in `--color never`.
 fn merge_values(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut args: Vec<OsString> = args.into_iter().collect();
-    let command = args
-        .iter()
-        .skip(1)
-        .position(|arg| !arg.as_bytes().starts_with(b"-"))
-        .map(|at| at + 1);
+    let mut command = None;
+    let mut at = 1;
+    while let Some(arg) = args.get(at) {
+        if !arg.as_bytes().starts_with(b"-") {
+            command = Some(at);
+            break;
+        }
+        at += if VALUED_GLOBALS.iter().any(|option| arg == option) {
+            2
+        } else {
+            1
+        };
+    }
     if let Some(at) = command.filter(|&at| args[at] == "_merge") {
         if let Some(end) = args[at + 1..].iter().position(|arg| arg == "--") {
             args.remove(at + 1 + end);
@@ -199,5 +212,17 @@ mod tests {
     #[test]
     fn argument_definitions_are_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// Checks that [`VALUED_GLOBALS`] names each global option that takes a
+    /// value, so none is read as the command when it comes before `_merge`.
+    #[test]
+    fn each_valued_global_is_listed() {
+        let valued: Vec<String> = Cli::command()
+            .get_arguments()
+            .filter(|arg| arg.is_global_set() && arg.get_action().takes_values())
+            .map(|arg| format!("--{}", arg.get_long().unwrap_or_default()))
+            .collect();
+        assert_eq!(valued, VALUED_GLOBALS);
     }
 }
