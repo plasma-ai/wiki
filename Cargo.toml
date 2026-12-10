@@ -4,7 +4,7 @@ exclude = ["crates/wiki-yaml/unsafe-libyaml-norway"]
 resolver = "3"
 
 [workspace.package]
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 edition = "2024"
 license = "Apache-2.0"
 publish = false

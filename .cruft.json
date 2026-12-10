@@ -13,7 +13,7 @@
         "package": "plasma-wiki",
         "title": "Wiki",
         "description": "Indexed knowledge bases with command-line tools for agents.",
-        "version": "2.0.0-dev.1",
+        "version": "2.0.0-rc.1",
         "authors": [
           {
             "name": "Plasma AI",

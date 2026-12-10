@@ -142,7 +142,7 @@ version = "0.2.15"
 
 [[package]]
 name = "wiki-yaml"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "thiserror",
  "unsafe-libyaml-norway",
