@@ -42,6 +42,8 @@ _BUNDLED_PLUGIN_DIR = importlib.resources.files('wiki').joinpath('_assets', 'plu
 # app.json keys seeded where the vault has none of its own: absolute new
 # links make Obsidian's autocomplete write the prefix-free spelling lint reads
 _APP_DEFAULTS = {'newLinkFormat': 'absolute'}
+# the stock template a missing .wiki/obsidian/ is seeded from
+_TEMPLATE_DIR = pathlib.Path(__file__).parent.parent / '_assets' / 'obsidian'
 
 
 def seed_template(root: pathlib.Path) -> None:
@@ -53,11 +55,9 @@ def seed_template(root: pathlib.Path) -> None:
     """
     config_dir = root / WIKI_DIR / 'obsidian'
     if not config_dir.exists():
-        path = pathlib.Path(__file__).parent
-        template_dir = path.parent / '_assets' / 'obsidian'
-        if template_dir.exists():
+        if _TEMPLATE_DIR.exists():
             config_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(template_dir, config_dir)
+            shutil.copytree(_TEMPLATE_DIR, config_dir)
 
 
 def merge_settings(

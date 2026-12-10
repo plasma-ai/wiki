@@ -420,9 +420,17 @@ may include breaking changes, each listed under a Breaking heading.
   a write of one folder wrote the folder, before the refusal. `wiki init` also
   refuses an index that is a folder, which its sweep cannot read, with
   `Cannot read notes/_index.md (not a regular file).` before it writes; before,
-  it wrote those files and then stopped with `[Errno 21] Is a directory`. A
-  symlink to a file outside the wiki is read as before. `Wiki` raises the error
-  as a `ValueError`.
+  it wrote those files and then stopped with `[Errno 21] Is a directory`.
+  `wiki init` reads everything else it refuses before its first write too, so a
+  refused run leaves the tree as it was: a page or index with merge conflict
+  markers, one that is not UTF-8 or that it may not read, a `.obsidian/` or
+  `.wiki/obsidian/` JSON file that does not read or merge, a `.gitattributes` it
+  may not read, and a word-count cache holding a number past Python's digit
+  limit. Before, it wrote `.wiki/` and the root `_index.md` first, and for the
+  files it read later also the swept indexes, the Obsidian config and git's
+  merge config. `wiki config` reads and merges each top-level `.obsidian/` JSON
+  file before it writes any of them. A symlink to a file outside the wiki is
+  read as before. `Wiki` raises the error as a `ValueError`.
 
 ## [1.10.0] - 2026-11-27
 

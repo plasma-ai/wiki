@@ -48,6 +48,7 @@ from ._obsidian import (
     _BUNDLED_PLUGINS,
     _OBSIDIAN_PLUGIN_DIGESTS,
     _OBSIDIAN_PLUGINS,
+    _TEMPLATE_DIR,
 )
 from .event import Event
 
@@ -246,12 +247,12 @@ class Wiki:
         """Return the root display name from frontmatter.
 
         Falls back to the root folder name if the root index does not
-        exist yet (e.g. during init). Caching is safe because every
-        flow reads this only after the root index holds its final name:
-        init writes the root index before its first ``_path_to_name``
-        call, and an update run's plan reads disk before apply rewrites
-        it -- were a read to land before the root index exists, the
-        cache would silently pin the folder-name fallback.
+        exist yet. Caching is safe because every flow reads this only
+        once the root index holds its final name: init primes the cache
+        from the root index it holds in memory before its walk and plan
+        read it, and an update run's plan reads disk before apply
+        rewrites it -- were a read to land before the root index exists,
+        the cache would silently pin the folder-name fallback.
         """
         root_index = self._root / WIKI_INDEX
         if root_index.exists():
@@ -262,6 +263,10 @@ class Wiki:
             text = self._read_text(root_index)
         else:
             return self._root.name
+        return self._root_name_in(text)
+
+    def _root_name_in(self: Wiki, text: str) -> str:
+        """Return the root display name the root index text ``text`` gives."""
         frontmatter, _, _ = format.parse_index(text, delimiter=self.index_delimiter)
         if result := format.read_frontmatter_name(frontmatter):
             return result
@@ -1534,6 +1539,10 @@ class Wiki:
 
         Creates the wiki root directory and scaffolds the
         root index. Updates all index files after scaffolding.
+        Every file the run reads is read before its first write --
+        the tree it sweeps, the counts cache, and the vault files the
+        install of the staged config (:meth:`update_config`) merges --
+        so a refused init leaves the tree as it was.
 
         Args:
             name: Display name for the root ``_index.md``.
@@ -1578,28 +1587,61 @@ class Wiki:
         violation = self._name_violation(name)
         if violation is not None:
             raise ValueError(f'Invalid wiki name {name!r}: {violation}')
-        # walk the tree before the first write, so an index the walk refuses,
-        # a root one that is a broken link among them, leaves the tree as it
-        # was (a root not made yet holds no tree); the notice of a fence the
-        # walk cannot draw waits for the settings warnings, which lead
-        walk = None
+        # alias current timestamp
+        now = self._utc_now()
+        # the root index a new wiki gets, held in memory until the writes
+        root_index = self._root / WIKI_INDEX
+        root_text = None
+        if not root_index.exists():
+            frontmatter = format.build_frontmatter(
+                name=name,
+                created=now,
+                updated=now,
+            )
+            root_text = format.render_index(
+                heading=name,
+                frontmatter=frontmatter,
+                links=[],
+                user_content='',
+                delimiter=self.index_delimiter,
+            )
+            # NOTE: the priming assignment shadows the _root_name
+            #   cached_property, as the settings seed's does, so the walk
+            #   and the plan name the root as the index not yet written does
+            self._root_name = self._root_name_in(root_text)
+        # walk and plan the tree before the first write, so a tree the sweep
+        # refuses -- an index the walk refuses, a file the plan cannot read, a
+        # merge conflict marker -- leaves the tree as it was; the plan reads
+        # the root index from memory, and a root not made yet holds no tree;
+        # the notice of a fence the walk cannot draw waits for the settings
+        # warnings, which lead
+        plan = None
         held = self._held_notices = []
         try:
             if self._root.is_dir():
                 walk = self._walk(self._root)
+                # an index that is a folder passes the walk, but the plan reads
+                # the index of every folder walked, so it is refused here in
+                # the walk's words
+                for folder, _ in walk:
+                    index = folder / WIKI_INDEX
+                    if index.is_dir():
+                        raise _unreadable_index_error(
+                            self._relpath(index), 'not a regular file'
+                        )
+                plan = self._plan(self._root, now=now, walk=walk, root_text=root_text)
+                # a re-init sweeps an existing tree like update, so it refuses
+                # over merge conflict markers rather than bake one conflict
+                # side into the rewrite
+                self._refuse_conflicted(plan[1])
         finally:
             self._held_notices = None
-        # an index that is a folder passes the walk, but the sweep reads the
-        # index of every folder walked, so it is refused here rather than
-        # after the writes
-        for folder, _ in walk or []:
-            index = folder / WIKI_INDEX
-            if index.is_dir():
-                raise _unreadable_index_error(
-                    self._relpath(index), 'not a regular file'
-                )
-        # alias current timestamp
-        now = self._utc_now()
+        # the counts refresh after the writes reads the cache, and the install
+        # of the staged config that follows init reads and merges the vault's
+        # files: a file either refuses is refused here, before the writes
+        self._read_counts_cache()
+        config_dir = self._root / WIKI_DIR / 'obsidian'
+        self._plan_vault(config_dir if config_dir.exists() else _TEMPLATE_DIR)
         # initialize wiki root
         self._root.mkdir(parents=True, exist_ok=True)
         # seed .wiki/settings.json -- the declared-root marker
@@ -1614,26 +1656,13 @@ class Wiki:
         # seed .wiki/obsidian from stock template
         _obsidian.seed_template(self._root)
         # create root index
-        root_index = self._root / WIKI_INDEX
-        if not root_index.exists():
-            frontmatter = format.build_frontmatter(
-                name=name,
-                created=now,
-                updated=now,
-            )
-            text = format.render_index(
-                heading=name,
-                frontmatter=frontmatter,
-                links=[],
-                user_content='',
-                delimiter=self.index_delimiter,
-            )
-            wiki.util.fs.write_atomic(root_index, text)
-        # update all indexes (reuse this run's timestamp); a re-init sweeps
-        # an existing tree like update, so it refuses over merge conflict
-        # markers rather than bake one conflict side into the rewrite
-        overlay, baseline, _ = self._plan(self._root, now=now, walk=walk)
-        self._refuse_conflicted(baseline)
+        if root_text is not None:
+            wiki.util.fs.write_atomic(root_index, root_text)
+        # update all indexes (reuse this run's timestamp); a root this run made
+        # is planned now, with nothing in it to refuse
+        if plan is None:
+            plan = self._plan(self._root, now=now)
+        overlay, baseline, _ = plan
         self._apply_plan(overlay, baseline, now)
         # materialize the self-ignoring counts cache
         self._load_counts()
@@ -1770,7 +1799,32 @@ class Wiki:
                 bundled = _BUNDLED_PLUGIN_DIR.joinpath(plugin_id, asset)
                 text = bundled.read_text(encoding='utf-8')
                 wiki.util.fs.write_atomic(target / asset, text)
-        # create or merge each top-level json file
+        # create or merge each top-level json file, every one read and merged
+        # before any is written (atomically, so a crash mid-write never leaves
+        # a torn file the next merge rejects)
+        for target, text in self._plan_vault(config_dir).items():
+            wiki.util.fs.write_atomic(target, text)
+        return warnings
+
+    def _plan_vault(self: Wiki, config_dir: pathlib.Path) -> dict[pathlib.Path, str]:
+        """Return the text of each top-level ``.obsidian/`` file the install writes.
+
+        Each top-level ``.json`` file of the staged config ``config_dir``
+        is created from source when the vault has none, else merged into
+        the vault's (:func:`_obsidian.merge_settings`); the bundled plugins
+        are then enabled, and the ``app.json`` keys the vault has no value
+        for seeded. A later step reads the text an earlier one plans, so
+        every file is read and merged before the install writes one, and a
+        file that does not read or merge is refused with the vault as it
+        stood.
+
+        Raises:
+            ValueError: If a staged or vault file is malformed JSON.
+            TypeError: If a staged value and the vault's cannot merge.
+
+        """
+        obsidian_dir = self._root / '.obsidian'
+        texts: dict[pathlib.Path, str] = {}
         for source in sorted(config_dir.glob('*.json')):
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is
@@ -1779,40 +1833,39 @@ class Wiki:
             except UnicodeDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
-            # create from source when the target is absent (atomically, so a
-            # crash mid-create never leaves a torn file the merge rejects)
+            # create from source when the target is absent
             if not target.exists():
-                wiki.util.fs.write_atomic(target, text)
+                texts[target] = text
                 continue
             # load source and target for merge; the target is user-editable, so
             # name the file on bad JSON instead of a bare, undiagnosable error
             source_data = json.loads(text)
-            target_data = _read_vault_json(target)
+            target_data = _read_vault_json(target, texts)
             # merge per the install policy (arrays union, dicts deep)
             merged = _obsidian.merge_settings(
                 target_data=target_data,
                 source_data=source_data,
                 name=source.name,
             )
-            result = json.dumps(merged, indent=2)
-            wiki.util.fs.write_atomic(target, result + '\n')
-        # enable the bundled plugins in a separate write: the merge above runs
+            texts[target] = json.dumps(merged, indent=2) + '\n'
+        # enable the bundled plugins in a separate step: the merge above runs
         # only for staged files, and the staged community-plugins.json lists
         # only the pinned downloads
         target = obsidian_dir / 'community-plugins.json'
-        target_data = _read_vault_json(target) if target.exists() else []
+        exists = (target in texts) or target.exists()
+        target_data = _read_vault_json(target, texts) if exists else []
         merged = _obsidian.merge_settings(
             target_data=target_data,
             source_data=list(_BUNDLED_PLUGINS),
             name=target.name,
         )
-        result = json.dumps(merged, indent=2)
-        wiki.util.fs.write_atomic(target, result + '\n')
+        texts[target] = json.dumps(merged, indent=2) + '\n'
         # seed the app.json keys the vault has no value for, in a separate
-        # write: the staged merge lets the staged side win on every run, and a
+        # step: the staged merge lets the staged side win on every run, and a
         # default must yield to the choice a user has made
         target = obsidian_dir / 'app.json'
-        target_data = _read_vault_json(target) if target.exists() else {}
+        exists = (target in texts) or target.exists()
+        target_data = _read_vault_json(target, texts) if exists else {}
         # a file holding no object has no keys to keep; the merge names it
         chosen = target_data.keys() if isinstance(target_data, dict) else ()
         missing = {
@@ -1824,9 +1877,8 @@ class Wiki:
                 source_data=missing,
                 name=target.name,
             )
-            result = json.dumps(merged, indent=2)
-            wiki.util.fs.write_atomic(target, result + '\n')
-        return warnings
+            texts[target] = json.dumps(merged, indent=2) + '\n'
+        return texts
 
     def _refuse_enclosing_wiki(self: Wiki, folder: pathlib.Path) -> None:
         """Refuse a scope strictly inside a nested declared wiki.
@@ -5059,14 +5111,7 @@ class Wiki:
         if os.path.islink(self._root):
             return {}
         # load the existing cache, tolerating absence or corruption
-        cache_path = self._root / WIKI_CACHE / 'word_counts.json'
-        try:
-            text = cache_path.read_text(encoding='utf-8')
-            cached = wiki.util.json.bounded_loads(text)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            cached = {}
-        if not isinstance(cached, dict):
-            cached = {}
+        cached = self._read_counts_cache()
         # walk the wiki, reusing fresh entries and recomputing stale ones; a
         # caller's pre-write walk lists the same folders and pages, since
         # update creates no page or folder (only an index, which the loop
@@ -5150,6 +5195,23 @@ class Wiki:
             except OSError:
                 pass
         return result
+
+    def _read_counts_cache(self: Wiki) -> dict:
+        """Return the entries of the counts cache, as :meth:`_load_counts` reads them.
+
+        A missing, unreadable, or corrupt cache holds no entry; only an
+        integer past the interpreter's digit limit raises, with the
+        ``ValueError`` its parse raises.
+        """
+        cache_path = self._root / WIKI_CACHE / 'word_counts.json'
+        try:
+            text = cache_path.read_text(encoding='utf-8')
+            cached = wiki.util.json.bounded_loads(text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            cached = {}
+        if not isinstance(cached, dict):
+            cached = {}
+        return cached
 
     def _write_counts(self: Wiki, entries: dict) -> None:
         """Write the counts cache, materializing a self-ignoring ``.wiki/cache/``.
@@ -5537,6 +5599,7 @@ class Wiki:
         *,
         now: str,
         walk: Optional[Iterable[_WalkStep]] = None,
+        root_text: Optional[str] = None,
     ) -> tuple[
         dict[pathlib.Path, str],
         dict[pathlib.Path, Optional[str]],
@@ -5558,6 +5621,8 @@ class Wiki:
                 re-stamp ``updated:``).
             walk: The scope's walk, when the caller took it already;
                 taken here otherwise.
+            root_text: The root index's text, when the caller writes it
+                between the plan and its writes; read from disk otherwise.
 
         Returns:
             Tuple of ``(overlay, baseline, notices)`` where ``baseline``
@@ -5625,7 +5690,10 @@ class Wiki:
             # the plan reads the same snapshot, so plan input and the
             # concurrent-edit compare agree by construction
             index_path = folder / WIKI_INDEX
-            baseline[index_path] = self._current_text(index_path)
+            if (folder == self._root) and (root_text is not None):
+                baseline[index_path] = root_text
+            else:
+                baseline[index_path] = self._current_text(index_path)
             content, index_notices = self._plan_index(
                 folder=folder,
                 now=now,
@@ -7989,10 +8057,14 @@ def _as_json(value: Any) -> str:
     return text
 
 
-def _read_vault_json(target: pathlib.Path) -> Any:
-    """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON."""
+def _read_vault_json(target: pathlib.Path, texts: dict[pathlib.Path, str]) -> Any:
+    """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON.
+
+    The text an earlier step of the install planned for ``target`` in
+    ``texts`` is read in place of the file's.
+    """
     try:
-        text = target.read_text(encoding='utf-8')
+        text = texts[target] if target in texts else target.read_text(encoding='utf-8')
         return json.loads(text)
     # undecodable bytes are corruption too, and escape json's own error
     except (UnicodeDecodeError, json.JSONDecodeError) as e:

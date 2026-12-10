@@ -17,9 +17,10 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable
-from typing import Optional
+from typing import Optional, Union
 
 import pytest
 
@@ -47,7 +48,7 @@ __all__ = [
     'test_init_seeds_settings',
     'test_init_says_when_settings_are_not_applied',
     'test_init_refuses_nested_wiki',
-    'test_init_refuses_an_index_the_walk_refuses_before_writing',
+    'test_init_refuses_before_its_first_write',
     'test_init_says_its_settings_warnings_before_an_unavailable_fence',
     'test_home_directory_is_never_a_wiki',
     'test_init_quiet_suppresses_chatter',
@@ -969,66 +970,240 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     assert not (outer / 'newsub').exists()
 
 
+_CONFLICT = (
+    b'---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n'
+)
+_DENIED = os.strerror(errno.EACCES)
+
+
+@_needs_git
 @pytest.mark.parametrize(
-    argnames=('fault', 'error'),
+    argnames=('planted', 'fault', 'data', 'error'),
     argvalues=[
-        ('fifo', 'Cannot read core/_index.md (not a regular file).'),
-        ('symlink-to-nothing', 'Cannot read core/_index.md (a broken link).'),
-        (
-            'symlink-to-a-page',
-            'Cannot read core/_index.md (the same file as core/design.md).',
+        pytest.param(
+            'wiki/core/_index.md',
+            'fifo',
+            None,
+            'Cannot read core/_index.md (not a regular file).',
+            id='index-fifo',
         ),
-        ('folder', 'Cannot read core/_index.md (not a regular file).'),
-        ('root-fifo', 'Cannot read _index.md (not a regular file).'),
-        ('root-symlink-to-nothing', 'Cannot read _index.md (a broken link).'),
-        ('root-folder', 'Cannot read _index.md (not a regular file).'),
-    ],
-    ids=[
-        'fifo',
-        'symlink-to-nothing',
-        'symlink-to-a-page',
-        'folder',
-        'root-fifo',
-        'root-symlink-to-nothing',
-        'root-folder',
+        pytest.param(
+            'wiki/core/_index.md',
+            'symlink',
+            'gone.md',
+            'Cannot read core/_index.md (a broken link).',
+            id='index-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'symlink',
+            'design.md',
+            'Cannot read core/_index.md (the same file as core/design.md).',
+            id='index-symlink-to-a-page',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'folder',
+            None,
+            'Cannot read core/_index.md (not a regular file).',
+            id='index-folder',
+        ),
+        pytest.param(
+            'wiki/_index.md',
+            'fifo',
+            None,
+            'Cannot read _index.md (not a regular file).',
+            id='root-index-fifo',
+        ),
+        pytest.param(
+            'wiki/_index.md',
+            'symlink',
+            'gone.md',
+            'Cannot read _index.md (a broken link).',
+            id='root-index-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/_index.md',
+            'folder',
+            None,
+            'Cannot read _index.md (not a regular file).',
+            id='root-index-folder',
+        ),
+        pytest.param(
+            'wiki/core/design.md',
+            'write',
+            _CONFLICT,
+            'Merge conflict markers in: core/design.md; resolve them and rerun.',
+            id='page-conflicted',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'write',
+            _CONFLICT,
+            'Merge conflict markers in: core/_index.md; resolve them and rerun.',
+            id='index-conflicted',
+        ),
+        pytest.param(
+            'wiki/core/design.md',
+            'write',
+            b'# Design\n\n\xff\n',
+            'core/design.md: not valid UTF-8 at byte 10; re-save the file as UTF-8',
+            id='page-not-utf8',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'write',
+            b'# Core\n\n\xff\n',
+            'core/_index.md: not valid UTF-8 at byte 8; re-save the file as UTF-8',
+            id='index-not-utf8',
+        ),
+        pytest.param(
+            'wiki/core/design.md',
+            'unreadable',
+            None,
+            f"[Errno 13] {_DENIED}: '{{root}}/core/design.md'",
+            id='page-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'unreadable',
+            b'# Core\n',
+            f"[Errno 13] {_DENIED}: '{{root}}/core/_index.md'",
+            id='index-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{bad',
+            'Malformed JSON in .obsidian/app.json: Expecting property name'
+            ' enclosed in double quotes: line 1 column 2 (char 1)',
+            id='vault-malformed',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{"a": "\xff"}',
+            'Malformed JSON in .obsidian/app.json: not valid UTF-8 at byte 7',
+            id='vault-not-utf8',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'[]\n',
+            'Cannot merge dict into list: .obsidian/app.json',
+            id='vault-app-list',
+        ),
+        pytest.param(
+            'wiki/.obsidian/community-plugins.json',
+            'write',
+            b'{}\n',
+            'Cannot merge list into dict: .obsidian/community-plugins.json',
+            id='vault-plugins-object',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'unreadable',
+            None,
+            f"[Errno 13] {_DENIED}: '{{root}}/.obsidian/app.json'",
+            id='vault-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
+            'write',
+            b'{bad',
+            'Expecting property name enclosed in double quotes: line 1 column 2'
+            ' (char 1)',
+            id='staged-malformed',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/community-plugins.json',
+            'write',
+            b'["\xff"]',
+            'Malformed JSON in .wiki/obsidian/community-plugins.json: not valid'
+            ' UTF-8 at byte 2',
+            id='staged-not-utf8',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
+            'write',
+            b'[]\n',
+            'Cannot merge list into dict: .obsidian/app.json',
+            id='staged-app-list',
+        ),
+        pytest.param(
+            'wiki/.wiki/cache/word_counts.json',
+            'write',
+            b'{"core/design.md": {"words": ' + b'9' * 5000 + b'}}',
+            'Exceeds the limit (4300 digits) for integer string conversion: value'
+            ' has 5000 digits; use sys.set_int_max_str_digits() to increase the'
+            ' limit',
+            id='counts-cache-past-the-digit-limit',
+        ),
+        pytest.param(
+            'wiki/.gitattributes',
+            'unreadable',
+            b'*.md text\n',
+            f"[Errno 13] {_DENIED}: '{{root}}/.gitattributes'",
+            id='wiki-attributes-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '.gitattributes',
+            'unreadable',
+            None,
+            f"[Errno 13] {_DENIED}: '{{repo}}/.gitattributes'",
+            id='repository-attributes-unreadable',
+            marks=_needs_unprivileged,
+        ),
     ],
 )
-def test_init_refuses_an_index_the_walk_refuses_before_writing(
+def test_init_refuses_before_its_first_write(
     tmp_path: pathlib.Path,
+    planted: str,
     fault: str,
+    data: Optional[Union[bytes, str]],
     error: str,
 ) -> None:
-    """``init`` refuses an index its sweep would refuse, before any write.
+    """``init`` refuses whatever it would refuse before its first write.
 
-    The sweep walks the tree, and the walk refuses an ``_index.md`` that is
-    no file of its own, so ``init`` walks before it writes the settings
-    file and the root index, and refuses an index that is a folder, which
-    the sweep cannot read: a refused run leaves the tree as it was.
+    Every check of the run comes first: the walk of the tree and the plan
+    of its sweep (the root index held in memory), the counts cache, the
+    vault files the install of the staged config merges, and the
+    attributes files the merge driver's wiring reads. A refused run says
+    the one line, exits 2 and leaves the tree as it was: no settings
+    file, root index, staged config, vault file, attributes line or git
+    config.
     """
+    _git_repo(tmp_path)
     root = tmp_path / 'wiki'
     _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    _write(root / '.obsidian' / 'app.json', '{"theme": "dark"}\n')
+    _write(tmp_path / '.gitattributes', '*.png binary\n')
+    path = tmp_path / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
     if fault == 'fifo':
-        os.mkfifo(root / 'core' / '_index.md')
-    elif fault == 'symlink-to-nothing':
-        (root / 'core' / '_index.md').symlink_to('gone.md')
-    elif fault == 'symlink-to-a-page':
-        (root / 'core' / '_index.md').symlink_to('design.md')
+        os.mkfifo(path)
+    elif fault == 'symlink':
+        path.symlink_to(data)
     elif fault == 'folder':
-        (root / 'core' / '_index.md').mkdir()
-    elif fault == 'root-fifo':
-        os.mkfifo(root / '_index.md')
-    elif fault == 'root-folder':
-        (root / '_index.md').mkdir()
+        path.mkdir()
     else:
-        (root / '_index.md').symlink_to('gone.md')
-    before = _tree(root)
+        if data is not None:
+            path.write_bytes(data)
+        if fault == 'unreadable':
+            os.chmod(path, 0o000)
+    before = _kinds(tmp_path)
 
     # the run says the one line and writes nothing
     result = _wiki(tmp_path, 'init', '--path', str(root))
     assert result.returncode == 2, result.stdout + result.stderr
-    assert result.stderr.splitlines() == [f'Error: {error}']
-    assert _tree(root) == before
-    assert not (root / '.wiki').exists()
+    repo = os.path.realpath(tmp_path)
+    shown = error.format(root=f'{repo}/wiki', repo=repo)
+    assert result.stderr.splitlines() == [f'Error: {shown}']
+    assert _kinds(tmp_path) == before
 
 
 @_needs_git
@@ -7349,6 +7524,31 @@ def _tree(root: pathlib.Path) -> dict[str, bytes]:
         for path in sorted(root.rglob('*'))
         if path.is_file()
     }
+
+
+def _kinds(base: pathlib.Path) -> dict[str, tuple[str, int, bytes]]:
+    """Return the kind, mode and bytes of every path under ``base``.
+
+    A folder, a FIFO, a symlink and a file that cannot be read are each
+    kept with what they are; git's own folder is left out but for its
+    config, which the merge driver's wiring writes.
+    """
+    result = {}
+    for path in sorted(base.rglob('*')):
+        relative = path.relative_to(base).as_posix()
+        if relative.startswith('.git/') and (relative != '.git/config'):
+            continue
+        mode = path.lstat().st_mode
+        if path.is_symlink():
+            entry = ('symlink', mode, os.readlink(path).encode())
+        elif stat.S_ISDIR(mode):
+            entry = ('folder', mode, b'')
+        elif stat.S_ISREG(mode) and os.access(path, os.R_OK):
+            entry = ('file', mode, path.read_bytes())
+        else:
+            entry = ('other', mode, b'')
+        result[relative] = entry
+    return result
 
 
 def _page(name: str, desc: str, body: str) -> str:

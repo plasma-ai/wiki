@@ -25,12 +25,14 @@ from wiki.cli.utils import (
     parse_settings,
     parse_slice,
     pattern_hints,
+    read_merge_wiring,
     refuse_empty_path,
     refuse_nested_init,
     require_utf8,
     resolve_wiki,
     resolve_wiki_root,
     trust_root,
+    write_merge_wiring,
 )
 from wiki.constants import (
     DEFAULT_SEARCH_LIMIT,
@@ -360,6 +362,9 @@ def init(app: typer.Typer) -> typer.Typer:
                 typer.echo(f'Wiki already initialized at: {path}')
             _echo_unapplied_settings(path, settings)
             return
+        # read the merge driver's wiring before anything is written, so an
+        # attributes file it cannot read leaves the tree as it was
+        wiring = read_merge_wiring(path)
         # initialize wiki, streaming its notices to stderr
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
@@ -367,7 +372,7 @@ def init(app: typer.Typer) -> typer.Typer:
         # materialize Obsidian config (plugins, new-link format seed)
         warnings = wiki.update_config()
         # configure git merge driver
-        skipped = configure_git_merge_driver(path)
+        skipped = write_merge_wiring(wiring)
         if not quiet:
             typer.echo(f'Initialized wiki at: {path}')
         # a settings file that stood before the root index was kept

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import errno
 import fcntl
@@ -52,6 +53,8 @@ __all__ = [
     'enclosing_wiki_root',
     'refuse_nested_init',
     'configure_git_merge_driver',
+    'read_merge_wiring',
+    'write_merge_wiring',
 ]
 
 # bounds the wait for the trust-store lock in trust_root; long enough to
@@ -717,19 +720,83 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         uncommitted changes, naming the file and the mapping it lacks.
 
     """
+    return write_merge_wiring(read_merge_wiring(path))
+
+
+def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
+    """Read what :func:`configure_git_merge_driver` reads, writing nothing.
+
+    ``init`` reads the wiring before its first write, so an attributes
+    file it cannot read refuses the run with the tree as it was. The
+    wiki root ``path`` may not exist yet: git answers from the nearest
+    folder that does, and a root below that folder is never the
+    repository's top level.
+
+    Args:
+        path: The wiki root (also used to find the enclosing repo).
+
+    Returns:
+        The repository, with each ``.gitattributes`` the wiring maps, the
+        blocks it maps there and the bytes the file holds; ``None``
+        outside a git repo.
+
+    """
+    # git answers for a root not made yet from the nearest folder that is
+    start = path
+    while not start.is_dir():
+        start = start.parent
     # resolve enclosing git repo (no-op outside one)
     cmd = ['rev-parse', '--show-toplevel']
-    toplevel = wiki.util.git._git(cmd, cwd=path, check=False)
+    toplevel = wiki.util.git._git(cmd, cwd=start, check=False)
     if toplevel is None:
-        return []
+        return None
     repo = pathlib.Path(toplevel)
+    # map index files at the root and pages in the wiki's own file; git names
+    # the wiki's place in the repo (an empty prefix at the top level), so no
+    # path comparison can misjudge a case-folded or symlinked spelling
+    cmd = ['rev-parse', '--show-prefix']
+    prefix = wiki.util.git._git(cmd, cwd=start, check=False)
+    # a failed query names no place: map nothing rather than take it for the
+    # top level, which would map every page in the repo
+    if prefix is None:
+        return _MergeWiring(repo=repo, files=[])
+    if prefix or (start != path):
+        files = [
+            (repo / '.gitattributes', [_INDEX_ATTRIBUTES]),
+            (path / '.gitattributes', [_PAGE_ATTRIBUTES]),
+        ]
+    else:
+        blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
+        files = [(repo / '.gitattributes', blocks)]
+    # git reads the file as bytes, in any encoding
+    read = [
+        (file, file.read_bytes() if file.exists() else b'', blocks)
+        for file, blocks in files
+    ]
+    return _MergeWiring(repo=repo, files=read)
+
+
+def write_merge_wiring(wiring: Optional[_MergeWiring]) -> list[str]:
+    """Write the wiring :func:`read_merge_wiring` read.
+
+    Args:
+        wiring: The wiring read, ``None`` outside a git repo.
+
+    Returns:
+        One line for each ``.gitattributes`` left as it stands for its
+        uncommitted changes, naming the file and the mapping it lacks.
+
+    """
+    # outside a git repo there is nothing to wire
+    if wiring is None:
+        return []
     # name the merge driver
     cmd = [
         'config',
         'merge.wiki.name',
         'wiki merge (auto-resolve generated sections)',
     ]
-    wiki.util.git._git(cmd, cwd=repo)
+    wiki.util.git._git(cmd, cwd=wiring.repo)
     # point the merge driver at the stable CLI entry point -- an absolute
     # path into the installing venv silently breaks on a rebuild/move
     cmd = [
@@ -737,25 +804,11 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         'merge.wiki.driver',
         _MERGE_DRIVER,
     ]
-    wiki.util.git._git(cmd, cwd=repo)
-    # map index files at the root and pages in the wiki's own file; git names
-    # the wiki's place in the repo (an empty prefix at the top level), so no
-    # path comparison can misjudge a case-folded or symlinked spelling
-    cmd = ['rev-parse', '--show-prefix']
-    prefix = wiki.util.git._git(cmd, cwd=path, check=False)
-    # a failed query names no place: map nothing rather than take it for the
-    # top level, which would map every page in the repo
-    if prefix is None:
-        return []
-    if prefix:
-        page_attributes = pathlib.Path(path) / '.gitattributes'
-        skipped = [
-            _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES]),
-            _append_attributes(page_attributes, [_PAGE_ATTRIBUTES]),
-        ]
-    else:
-        blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
-        skipped = [_append_attributes(repo / '.gitattributes', blocks)]
+    wiki.util.git._git(cmd, cwd=wiring.repo)
+    # append the mapping each file lacks
+    skipped = [
+        _append_attributes(file, data, blocks) for file, data, blocks in wiring.files
+    ]
     return [line for line in skipped if line is not None]
 
 
@@ -781,6 +834,16 @@ class ResolverNoticeEvent(Event):
 
 
 # ------ helper classes
+
+
+@dataclasses.dataclass(frozen=True)
+class _MergeWiring:
+    """What the wiring of git's merge driver reads before it writes."""
+
+    # the top level of the repository holding the wiki
+    repo: pathlib.Path
+    # each .gitattributes mapped, with the bytes it holds and its blocks
+    files: list[tuple[pathlib.Path, bytes, list[tuple[str, str]]]]
 
 
 class _Stderr:
@@ -891,6 +954,7 @@ def _point_at_null_device(stream: TextIO) -> None:
 
 def _append_attributes(
     path: pathlib.Path,
+    data: bytes,
     blocks: list[tuple[str, str]],
 ) -> Optional[str]:
     """Append to ``path`` each attribute block whose mapping line it lacks.
@@ -904,6 +968,7 @@ def _append_attributes(
 
     Args:
         path: The ``.gitattributes`` file to append to.
+        data: The bytes the file holds, empty for a missing file.
         blocks: Comment and mapping-line pairs, in the order they land.
 
     Returns:
@@ -913,7 +978,6 @@ def _append_attributes(
     """
     # git reads the file as bytes, in any encoding: a byte that is not UTF-8
     # rides through the append as it is, escaped here and restored at the write
-    data = path.read_bytes() if path.exists() else b''
     current = data.decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]
