@@ -876,7 +876,7 @@ Both commands are safe to run at any time, as often as you like:
 - **Lint writes nothing**, and ``update --check`` writes nothing — not even
   the settings-marker restore.
 - **The cache is disposable.** ``.wiki/cache/`` holds derived data only — the
-  word-count cache and the ``wiki search`` index (``search.db``). Delete it
+  word-count cache and the ``wiki search`` index (``search.v2.db``). Delete it
   freely: update recreates the directory and its counts (with a notice), and
   the next ``wiki search`` rebuilds the index.
 - **A restored** ``.wiki/settings.json`` **is empty.** Update restores the

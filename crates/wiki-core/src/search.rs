@@ -8,6 +8,11 @@
 //! snippet of each one's body. The ranking and the snippets are FTS5's own,
 //! so the index holds the same rows v1's does: the same fields of each page,
 //! under the same tokenizer.
+//!
+//! The index is a file of 2.0's own, beside v1's `search.db`. The engine
+//! never opens v1's index or the files of its write-ahead log, and v1 never
+//! opens this one, so a search by either version leaves the other's index
+//! as it was.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -61,7 +66,7 @@ use crate::walk::WalkError;
 pub const DEFAULT_LIMIT: NonZeroU64 = NonZeroU64::new(10).expect("ten should not be zero");
 
 /// The file of the index, in the cache folder.
-const DATABASE: &str = "search.db";
+const DATABASE: &str = "search.v2.db";
 
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of
