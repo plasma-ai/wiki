@@ -104,17 +104,22 @@ def test_update_announces_recreated_cache(
     assert 'Recreated .wiki/cache/' not in descriptions
 
 
-@pytest.mark.parametrize('damage', ['missing', 'corrupt'], ids=['missing', 'corrupt'])
+@pytest.mark.parametrize(
+    'damage', ['missing', 'corrupt', 'fifo'], ids=['missing', 'corrupt', 'fifo']
+)
 def test_map_survives_cache_damage(tmp_path: pathlib.Path, damage: str) -> None:
-    """A missing or corrupt counts cache is rebuilt, never an error.
+    """A missing, corrupt or FIFO counts cache is rebuilt, never an error.
 
     The cache is pure derived state: the worst case for any damage is a
-    full recompute.
+    full recompute. A FIFO is never read, so no run waits for a writer.
     """
     wiki = _make_wiki(tmp_path, folders={'core': ['design']})
     cache = tmp_path / '.wiki' / 'cache' / 'word_counts.json'
     if damage == 'missing':
         cache.unlink()
+    elif damage == 'fifo':
+        cache.unlink()
+        os.mkfifo(cache)
     else:
         cache.write_text('{not json', encoding='utf-8')
 

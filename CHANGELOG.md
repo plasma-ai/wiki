@@ -444,9 +444,10 @@ may include breaking changes, each listed under a Breaking heading.
   after the walk of `wiki match`, stops the command that way, and `wiki update`
   writes nothing from the page on; `wiki search` skips the page with its note on
   a page it cannot read. A root `_index.md` that is a FIFO stops
-  `wiki map --no-words`, which reads it for the wiki's name. Before, each of
-  these waited for a writer to open the FIFO, and a page swapped for a folder
-  failed with Python's `Is a directory` error.
+  `wiki map --no-words`, which reads it for the wiki's name. A word-count cache
+  that is a FIFO is rebuilt, as a corrupt one is, by `wiki map` and
+  `wiki update`. Before, each of these waited for a writer to open the FIFO, and
+  a page swapped for a folder failed with Python's `Is a directory` error.
 
 ## [1.10.0] - 2026-11-27
 

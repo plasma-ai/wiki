@@ -4960,10 +4960,13 @@ class Wiki:
         #   empty another tree's cache
         if os.path.islink(self._root):
             return {}
-        # load the existing cache, tolerating absence or corruption
+        # load the existing cache, tolerating absence or corruption; a file
+        # that is not regular, such as a FIFO, holds no entry
         cache_path = self._root / WIKI_CACHE / 'word_counts.json'
         try:
-            text = cache_path.read_text(encoding='utf-8')
+            fd = wiki.util.fs.open_regular(cache_path)
+            with os.fdopen(fd, encoding='utf-8') as handle:
+                text = handle.read()
             cached = wiki.util.json.bounded_loads(text)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             cached = {}
