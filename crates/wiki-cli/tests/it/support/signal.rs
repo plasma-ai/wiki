@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use crate::support::TestResult;
 
+/// The number of SIGINT.
+pub(crate) const SIGINT: i32 = 2;
+
 /// The number of SIGTERM.
 pub(crate) const SIGTERM: i32 = 15;
 

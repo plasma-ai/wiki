@@ -14,7 +14,10 @@ name = "wiki"
 path = "src/main.rs"
 
 [dependencies]
+anstream.workspace = true
+anstyle.workspace = true
 clap = { workspace = true, features = ["derive", "string"] }
+clap_complete.workspace = true
 libc.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
@@ -30,16 +33,3 @@ anyhow.workspace = true
 insta.workspace = true
 tempfile.workspace = true
 test-case.workspace = true
-
-# The seeded files that wiki's own command line leaves out of the module trees,
-# kept unchanged so a change to the template still applies to them; the two
-# files below `src/command/` are the left-out command module's own.
-[package.metadata.cargo-shear]
-ignored-paths = [
-    "src/cli.rs",
-    "src/command.rs",
-    "src/output.rs",
-    "tests/it/completion.rs",
-    "tests/it/help.rs",
-    "tests/it/install.rs",
-]

@@ -45,8 +45,8 @@ pub(crate) const OBSIDIAN_SETUP_HINT: &str = "In Obsidian: Settings -> Community
 /// The arguments of `init`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Initialize a wiki with a root _index.md file.",
-    long_about = "Initialize a wiki with a root _index.md file.\n\n\
+    about = "Initialize a wiki with a root _index.md file",
+    long_about = "Initialize a wiki with a root _index.md file\n\n\
         The wiki name defaults to the project (cwd) name, or the --path folder name. By \
         default the naming policy is lenient (only structural characters, a leading \
         dot, and the reserved _index stem are rejected); stricter rules are opt-in per \
@@ -62,7 +62,7 @@ pub(crate) struct InitArgs {
         value_name = "name",
         value_parser = OsStringValueParser::new(),
         help = "Wiki name (must satisfy the configured naming policy, lenient by \
-            default). Defaults to the project (cwd) name, or the --path folder name."
+            default). Defaults to the project (cwd) name, or the --path folder name"
     )]
     name: Option<OsString>,
     // An empty value is taken, so the command refuses it in v1's words.
@@ -70,18 +70,16 @@ pub(crate) struct InitArgs {
         long,
         allow_hyphen_values = true,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to {cwd}/wiki/."
+        help = "Wiki root directory. Defaults to {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     #[arg(
         long,
         allow_hyphen_values = true,
         help = "Initial .wiki/settings.json contents, as a JSON object (e.g. {\"naming\": \
-            {\"validate\": [\"ascii\", \"identifier\"]}})."
+            {\"validate\": [\"ascii\", \"identifier\"]}})"
     )]
     settings: Option<String>,
-    #[arg(long, help = "Suppress the Obsidian hint and other non-error output.")]
-    quiet: bool,
 }
 
 /// Runs the `init` command: makes the wiki, installs its Obsidian config and
@@ -93,10 +91,10 @@ pub(crate) struct InitArgs {
 /// what a settings file is held to. A root inside a wiki, or at the home
 /// directory, is refused. A root that holds an index already is left as it
 /// is: the run says so, and says on stderr where `--settings` is not what
-/// the wiki holds, and exits 0. Otherwise each notice of the run prints on
-/// stderr, the root on stdout, then the attributes files left as they stood,
-/// and the warnings of a setup left unfinished, or, on a terminal, the one
-/// manual step.
+/// the wiki holds, and exits 0. Otherwise each notice of the run prints,
+/// then the root, the attributes files left as they stood, and the warnings
+/// of a setup left unfinished, or, on a terminal, the one manual step, all
+/// on stderr.
 pub(crate) fn run(
     output: &mut Output,
     args: &InitArgs,
@@ -134,12 +132,10 @@ pub(crate) fn run(
     root::refuse_nested_init(&path, &places)?;
     // An existing wiki is never swept again by init.
     if path.join(INDEX).is_file() {
-        if !args.quiet {
-            output.status(&format!(
-                "Wiki already initialized at: {}",
-                path::py_display(&path)
-            ))?;
-        }
+        output.status(&format!(
+            "Wiki already initialized at: {}",
+            path::py_display(&path)
+        ))?;
         unapplied_settings(output, &path, seed.as_ref(), config)?;
         return Ok(CommandOutcome::Success);
     }
@@ -159,30 +155,27 @@ pub(crate) fn run(
         context,
     );
     for notice in &notices {
-        output.notice(&notice.description())?;
+        output.event(notice)?;
     }
     result?;
     let Run { result, notices } =
         obsidian::update_config(&config.git, &resolved, offline, &config.env, context);
     for notice in &notices {
-        output.notice(&notice.description())?;
+        output.event(notice)?;
     }
     let warnings = result?;
     let skipped = merge_driver::configure(&config.git, &path, context)?;
-    if !args.quiet {
-        output.status(&format!("Initialized wiki at: {}", path::py_display(&path)))?;
-    }
+    output.status(&format!("Initialized wiki at: {}", path::py_display(&path)))?;
     unapplied_settings(output, &path, seed.as_ref(), config)?;
     for line in &skipped {
-        output.notice(line)?;
+        output.warning(line)?;
     }
     if !warnings.is_empty() {
         for warning in &warnings {
-            output.notice(warning)?;
+            output.warning(warning)?;
         }
-    } else if !args.quiet && output.stderr_terminal() {
-        output.notice("")?;
-        output.notice(OBSIDIAN_SETUP_HINT)?;
+    } else if output.stderr_terminal() {
+        output.hint(OBSIDIAN_SETUP_HINT)?;
     }
     Ok(CommandOutcome::Success)
 }
@@ -248,7 +241,7 @@ fn unapplied_settings(
         None
     };
     if held != Some(json::dumps(&Value::Dict(settings.clone()), sorted)) {
-        output.notice(&format!(
+        output.warning(&format!(
             "--settings was not applied: init leaves the settings of the wiki at {} as they \
             are.",
             path::py_display(root)

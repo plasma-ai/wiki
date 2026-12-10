@@ -59,7 +59,7 @@ pub(crate) fn resolve(
     };
     let Run { result, notices } = root::resolve_wiki(path, &[], inside, &places, context);
     for notice in &notices {
-        output.notice(&notice.description())?;
+        output.event(notice)?;
     }
     let root = result?;
     Ok(Resolved { root, notices })

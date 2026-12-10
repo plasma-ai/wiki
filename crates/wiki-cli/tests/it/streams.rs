@@ -71,8 +71,8 @@ fn a_closed_stdout_ends_the_run_silently() -> TestResult {
 }
 
 /// Checks that a reader that has closed stderr leaves a command to run to
-/// its end, as v1 1.11 runs one: the lines for stderr are dropped, from the
-/// first, stdout takes its lines, and the run exits 0.
+/// its end: the lines for stderr are dropped, from the first, the files are
+/// written, and the run exits 0.
 #[test]
 fn a_closed_stderr_leaves_the_command_to_run_to_its_end() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -84,29 +84,22 @@ fn a_closed_stderr_leaves_the_command_to_run_to_its_end() -> TestResult {
         .stderr(writer);
     let output = command.output()?;
     assert_eq!(output.status.code(), Some(0));
-    let skills = |agent: &str| sandbox.work().join(agent).join("skills/wiki");
-    assert_eq!(
-        String::from_utf8(output.stdout)?,
-        format!(
-            "Installed wiki -> {}.\nInstalled wiki -> {}.\n",
-            skills(".claude").display(),
-            skills(".agents").display()
-        )
-    );
-    assert!(skills(".agents").join("SKILL.md").is_file());
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    for agent in [".claude", ".agents"] {
+        let skill = sandbox.work().join(agent).join("skills/wiki/SKILL.md");
+        assert!(skill.is_file(), "{}", skill.display());
+    }
     Ok(())
 }
 
-/// Checks that a command that fails or answers no after a reader has closed
-/// stderr exits 0, as after a closed stdout, and that a failure whose line
-/// is the first write to meet the closed pipe exits 1: `read` of a name
-/// that is not there, with the clock's line said first or not, and a check
-/// with changes pending, whose notices are dropped and whose list stdout
-/// still takes.
-#[test_case(&["read", "nosuch"], true, 0, "" ; "a failure after a dropped line")]
-#[test_case(&["read", "nosuch"], false, 1, "" ; "a failure whose line meets the pipe")]
-#[test_case(&["update", "--check"], false, 0, "Would update: b.md\nWould update: _index.md\n\n2 files would change (run without --check to apply).\n" ; "an answer of no")]
-fn a_closed_stderr_sets_the_exit_code_by_how_the_run_ends(
+/// Checks that a command run after a reader has closed stderr ends with its
+/// own exit code: `read` of a name that is not there fails with 2, with the
+/// clock's line said first or not, and a check with changes pending answers
+/// no with 1, its notices dropped and its list on stdout.
+#[test_case(&["read", "nosuch"], true, 2, "" ; "a failure after a dropped line")]
+#[test_case(&["read", "nosuch"], false, 2, "" ; "a failure whose line meets the pipe")]
+#[test_case(&["update", "--check"], false, 1, "Would update: b.md\nWould update: _index.md\n" ; "an answer of no")]
+fn a_closed_stderr_leaves_the_exit_code_as_it_is(
     args: &[&str],
     frozen: bool,
     code: i32,
@@ -128,28 +121,30 @@ fn a_closed_stderr_sets_the_exit_code_by_how_the_run_ends(
     Ok(())
 }
 
-/// Checks that what the parser answers itself, or the line of a failure,
-/// that meets a closed pipe ends the run with exit 1 and nothing else, as
-/// v1's parser ends it.
+/// Checks that what the parser answers itself on a closed stdout ends the
+/// run with exit 0, as a reader that stops early is no failure, and that a
+/// failure whose line meets a closed stderr, a usage error among them, still
+/// exits 2, with nothing printed.
 #[test]
-fn a_closed_pipe_outside_a_command_exits_1() -> TestResult {
+fn a_closed_pipe_outside_a_command_keeps_the_exit_code() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for (args, freeze_time) in [
-        (&["--version"][..], ""),
-        (&["--help"], ""),
-        (&["install"], "now"),
+    for (args, freeze_time, code) in [
+        (&["--version"][..], "", 0),
+        (&["--help"], "", 0),
+        (&["install"], "now", 2),
+        (&["--no-such-option"], "now", 2),
     ] {
         let (reader, writer) = io::pipe()?;
         drop(reader);
         let mut command = sandbox.command(args);
         command.env("WIKI_FREEZE_TIME", freeze_time);
-        if freeze_time.is_empty() {
+        if code == 0 {
             command.stdout(writer);
         } else {
             command.stderr(writer);
         }
         let output = command.output()?;
-        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
         assert!(
             output.stdout.is_empty() && output.stderr.is_empty(),
             "{args:?}"
@@ -159,60 +154,56 @@ fn a_closed_pipe_outside_a_command_exits_1() -> TestResult {
 }
 
 /// Checks that a write to stdout that fails for another reason than a closed
-/// pipe is the run's failure: an `Error:` line with the text of the `OSError`
-/// v1 prints for it, and exit 2. v1's own status is 120 there, since its exit
-/// flush of stdout fails again.
+/// pipe is the run's failure, the version's included: an `error:` line with
+/// the text of the `OSError` v1 prints for it, and exit 2. v1's own status
+/// is 120 there, since its exit flush of stdout fails again, and 1 for the
+/// version.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_write_to_stdout_is_an_error() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let mut command = sandbox.command(&["install", "--project"]);
-    command.stdout(fs::File::create("/dev/full")?);
-    let output = command.output()?;
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(output.stderr)?,
-        "Error: [Errno 28] No space left on device\n"
-    );
+    for args in [&["completion", "bash"][..], &["--version"]] {
+        let mut command = sandbox.command(args);
+        command.stdout(fs::File::create("/dev/full")?);
+        let output = command.output()?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr)?,
+            "error: [Errno 28] No space left on device\n",
+            "{args:?}"
+        );
+    }
     Ok(())
 }
 
 /// Checks that a write to a stdout open for reading alone is the run's
-/// failure, as v1 reports it, where std's own handle would report it done,
-/// and that the failed line stops the command before its next step, as v1's
-/// flushed lines do: `install` places the skill for one agent, fails to name
-/// it, and places none for the other. The run prints an `Error:` line and
-/// exits 2, where v1's own status is 120.
+/// failure, as v1 reports it, where std's own handle would report it done:
+/// the run prints an `error:` line and exits 2, where v1's own status is
+/// 120.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds, which nothing reads yet"
 )]
-fn a_stdout_open_for_reading_fails_the_first_line_and_stops_the_command() -> TestResult {
+fn a_stdout_open_for_reading_fails_the_run() -> TestResult {
     let sandbox = Sandbox::new()?;
     let readable = sandbox.work().join("readable");
     fs::write(&readable, "")?;
-    let mut command = sandbox.command(&["install", "--project"]);
+    let mut command = sandbox.command(&["completion", "bash"]);
     command.stdout(fs::File::open(&readable)?);
     let output = command.output()?;
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(output.stderr)?,
-        "Error: [Errno 9] Bad file descriptor\n"
+        "error: [Errno 9] Bad file descriptor\n"
     );
-    assert!(
-        sandbox
-            .work()
-            .join(".claude/skills/wiki/SKILL.md")
-            .is_file()
-    );
-    assert!(!sandbox.work().join(".agents").exists());
     Ok(())
 }
 
 /// Checks that the bytes a command prints reach a pipe as they are, escape
-/// sequences and control characters included, whatever the environment says
-/// of color and of the terminal.
+/// sequences and control characters included, whatever the environment and
+/// `--color` say of color and of the terminal: the narration of `install`
+/// on stderr names its folder byte for byte.
 #[test]
 fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -228,22 +219,30 @@ fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
         &[("TERM", "xterm-256color")],
     ];
     for variables in environments {
-        let mut command = sandbox.command(&["install", "--project"]);
-        command.current_dir(&folder).envs(variables.iter().copied());
-        let output = command.output()?;
-        assert_eq!(output.status.code(), Some(0), "{variables:?}");
-        assert_eq!(String::from_utf8(output.stdout)?, expected, "{variables:?}");
+        for color in ["auto", "always", "never"] {
+            let mut command = sandbox.command(&["install", "--project", "--color", color]);
+            command.current_dir(&folder).envs(variables.iter().copied());
+            let output = command.output()?;
+            assert_eq!(output.status.code(), Some(0), "{variables:?} {color}");
+            assert_eq!(
+                String::from_utf8(output.stderr)?,
+                expected,
+                "{variables:?} {color}"
+            );
+        }
     }
     Ok(())
 }
 
-/// Checks that the two streams keep the order of the writes: the line that
-/// opens stderr comes before the narration on stdout.
+/// Checks that the two streams keep the order of the writes: a check's
+/// notices on stderr, then its list on stdout, then its count on stderr.
 #[test]
 fn the_streams_keep_the_order_of_the_writes() -> TestResult {
     let sandbox = Sandbox::new()?;
+    let root = bare_page_wiki(&sandbox)?;
     let (mut reader, writer) = io::pipe()?;
-    let mut command = sandbox.command(&["install", "--project"]);
+    let path = root.display().to_string();
+    let mut command = sandbox.command(&["update", "--check", "--path", &path]);
     command
         .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
         .stdout(writer.try_clone()?)
@@ -253,16 +252,16 @@ fn the_streams_keep_the_order_of_the_writes() -> TestResult {
     drop(command);
     let mut both = Vec::new();
     reader.read_to_end(&mut both)?;
-    assert!(child.wait()?.success());
-    let work = sandbox.work();
+    assert_eq!(child.wait()?.code(), Some(1));
     assert_eq!(
         String::from_utf8(both)?,
-        format!(
-            "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n\
-             Installed wiki -> {0}/.claude/skills/wiki.\n\
-             Installed wiki -> {0}/.agents/skills/wiki.\n",
-            work.display(),
-        ),
+        "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n\
+         Would adopt 1 bare page\n\
+         Would add 1 new link\n\
+         Would update: b.md\n\
+         Would update: _index.md\n\
+         \n\
+         2 files would change (run without --check to apply).\n",
     );
     Ok(())
 }
@@ -286,8 +285,9 @@ fn a_write_left_at_a_signal_is_not_sent_again() -> TestResult {
     reader.read_exact(&mut shown)?;
     thread::sleep(PATIENCE);
     signal::send(&child, "INT")?;
-    // The run leaves its write of stdout 250 ms after the signal, then waits
-    // up to 250 ms on its write of `Interrupted.`: the pipe is drained there.
+    // The run leaves its write of stdout 250 ms after the signal, flushes
+    // what is left of stdout and ends by the signal: the pipe is drained
+    // after it has left the write.
     thread::sleep(PATIENCE + PATIENCE / 4);
     reader.read_to_end(&mut shown)?;
     child.wait()?;
@@ -320,7 +320,7 @@ fn a_stdout_that_would_block_fails_the_run_and_sends_no_line_twice() -> TestResu
     assert_eq!(
         String::from_utf8(output.stderr)?,
         format!(
-            "Error: [Errno {}] write could not complete without blocking\n",
+            "error: [Errno {}] write could not complete without blocking\n",
             libc::EAGAIN
         )
     );

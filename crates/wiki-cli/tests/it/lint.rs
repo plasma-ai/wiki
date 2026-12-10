@@ -35,17 +35,17 @@ fn the_options_are_checked_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["lint", "--path", "", "--full", "--count", "--json"])?, @"
     ------- stderr -------
-    Error: Invalid value: --path must not be empty.
+    error: Invalid value: --path must not be empty.
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["lint", "--json", "--count", "--full", "--path", "nowhere"])?, @"
     ------- stderr -------
-    Error: Invalid value: --full and --count are mutually exclusive.
+    error: Invalid value: --full and --count are mutually exclusive.
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["lint", "--json", "--count", "--path", "nowhere"])?, @"
     ------- stderr -------
-    Error: Invalid value: --json cannot combine with --full/--count.
+    error: Invalid value: --json cannot combine with --full/--count.
     [exit status: 2]
     ");
     let full = sandbox.run(&["lint", "--full", "--json", "--path", "nowhere"])?;
@@ -81,7 +81,7 @@ fn a_report_holds_the_issues_and_the_notes_in_each_form() -> TestResult {
     2 pages need a desc
     notes/alpha.md: Stale link [[nowhere]]
     notes/gamma.md: CRLF line endings; update will normalize
-    Run with --full to list each note.
+    hint: Run with --full to list each note.
     [exit status: 1]
     ");
     assert_snapshot!(lint(&["--full"])?, @"
@@ -317,23 +317,23 @@ fn the_notes_print_before_the_error() -> TestResult {
     fs::write(root.join("notes/delta.md"), b"\xff\n")?;
     assert_snapshot!(sandbox.run(&["lint", "--path", &path])?, @"
     ------- stderr -------
-    .wiki/settings.json: unknown key 'bogus' (ignored)
-    2 links.external entries name no folder on this machine; links into them are not checked
-    Run with --full to list each note.
-    Error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
+    warning: .wiki/settings.json: unknown key 'bogus' (ignored)
+    warning: 2 links.external entries name no folder on this machine; links into them are not checked
+    hint: Run with --full to list each note.
+    error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["lint", "--path", &path, "--full"])?, @"
     ------- stderr -------
-    .wiki/settings.json: unknown key 'bogus' (ignored)
-    links.external entry '../absent' names no folder on this machine; links into it are not checked
-    links.external entry '../gone' names no folder on this machine; links into it are not checked
-    Error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
+    warning: .wiki/settings.json: unknown key 'bogus' (ignored)
+    warning: links.external entry '../absent' names no folder on this machine; links into it are not checked
+    warning: links.external entry '../gone' names no folder on this machine; links into it are not checked
+    error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["lint", "--path", &path, "--json"])?, @"
     ------- stderr -------
-    Error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
+    error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
     [exit status: 2]
     ");
     Ok(())
@@ -341,9 +341,9 @@ fn the_notes_print_before_the_error() -> TestResult {
 
 /// Checks that a signal while git is still running stops the run long
 /// before git would end, with nothing on stdout, as v1 is stopped: after
-/// SIGINT the run prints the notes it holds and `Interrupted.` and exits
-/// 130, and SIGTERM, which ends v1 before it prints what it holds, ends the
-/// run by the signal with nothing on stderr.
+/// SIGINT the run prints the notes it holds, as v1 does, and ends by the
+/// signal, and SIGTERM, which ends v1 before it prints what it holds, ends
+/// the run by the signal with nothing on stderr.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -354,9 +354,9 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
     for (name, code, signal, stderr) in [
         (
             "INT",
-            Some(130),
             None,
-            ".wiki/settings.json: unknown key 'bogus' (ignored)\n.wiki/settings.json: unknown key 'other' (ignored)\nInterrupted.\n",
+            Some(signal::SIGINT),
+            "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\nwarning: .wiki/settings.json: unknown key 'other' (ignored)\n",
         ),
         ("TERM", None, Some(signal::SIGTERM), ""),
     ] {

@@ -74,12 +74,12 @@ fn the_options_are_checked_in_v1s_order(mode: &[&str]) -> TestResult {
     };
     assert_snapshot!(run(&["--path", "", "--full", "--count"])?, @"
     ------- stderr -------
-    Error: Invalid value: --path must not be empty.
+    error: Invalid value: --path must not be empty.
     [exit status: 2]
     ");
     assert_snapshot!(run(&["--count", "--full", "--path", "nowhere"])?, @"
     ------- stderr -------
-    Error: Invalid value: --full and --count are mutually exclusive.
+    error: Invalid value: --full and --count are mutually exclusive.
     [exit status: 2]
     ");
     Ok(())
@@ -105,12 +105,12 @@ fn a_check_lists_what_would_change_with_its_notices_in_each_form() -> TestResult
     Would update: notes/beta.md
     Would update: notes/_index.md
     Would update: _index.md
-
-    4 files would change (run without --check to apply).
     ------- stderr -------
     Would adopt 2 bare pages
     Would prune 1 broken link
     Would add 2 new links
+
+    4 files would change (run without --check to apply).
     [exit status: 1]
     ");
     assert_eq!(check(&["--count"])?.to_string(), check(&[])?.to_string());
@@ -119,27 +119,33 @@ fn a_check_lists_what_would_change_with_its_notices_in_each_form() -> TestResult
     Would update: notes/beta.md
     Would update: notes/_index.md
     Would update: _index.md
-
-    4 files would change (run without --check to apply).
     ------- stderr -------
     Would adopt bare page: notes/alpha.md (would seed title: from its H1)
     Would adopt bare page: notes/beta.md
     Would prune link: [[notes/gone|gone]] from notes/_index.md
     Would add link: [[notes/alpha|alpha]] in notes/_index.md
     Would add link: [[notes/beta|beta]] in notes/_index.md
+
+    4 files would change (run without --check to apply).
     [exit status: 1]
     ");
 
     assert_snapshot!(sandbox.run(&["update", "--path", &path])?, @"
-    Updated 4 files.
     ------- stderr -------
     Adopted 2 bare pages (frontmatter added)
     Pruned 1 broken link
     Added 2 new links
     Recreated .wiki/cache/ (derived counts cache)
+    Updated 4 files.
     ");
-    assert_snapshot!(check(&[])?, @"Nothing to update.");
-    assert_snapshot!(sandbox.run(&["update", "--path", &path])?, @"Nothing to update.");
+    assert_snapshot!(check(&[])?, @"
+    ------- stderr -------
+    Nothing to update.
+    ");
+    assert_snapshot!(sandbox.run(&["update", "--path", &path])?, @"
+    ------- stderr -------
+    Nothing to update.
+    ");
     Ok(())
 }
 
@@ -151,7 +157,6 @@ fn a_write_prints_each_notice_under_full() -> TestResult {
     let root = wiki(&sandbox)?;
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["update", "--full", "--path", &path])?, @"
-    Updated 4 files.
     ------- stderr -------
     Adopted bare page: notes/alpha.md (frontmatter added; title: seeded from its H1)
     Adopted bare page: notes/beta.md (frontmatter added)
@@ -159,6 +164,7 @@ fn a_write_prints_each_notice_under_full() -> TestResult {
     New link: [[notes/alpha|alpha]] in notes/_index.md
     New link: [[notes/beta|beta]] in notes/_index.md
     Recreated .wiki/cache/ (derived counts cache)
+    Updated 4 files.
     ");
     Ok(())
 }
@@ -186,7 +192,7 @@ fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
     assert_eq!(output.stdout, "");
     let (notices, error) = output
         .stderr
-        .split_once("Error: ")
+        .split_once("error: ")
         .ok_or_else(|| anyhow::anyhow!("no error: {}", output.stderr))?;
     assert!(
         notices.ends_with(
@@ -214,17 +220,17 @@ fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
     Ok(())
 }
 
-/// Checks that a closed stream leaves the files written and ends the run
-/// with exit 0: a closed stdout after the notices, and a closed stderr, whose
-/// lines are dropped, after the count, which stdout still takes, under
-/// `--full` too, as v1 1.11 runs on past a closed stderr.
-#[test_case(Closed::Stdout, false, CONDENSED ; "stdout")]
-#[test_case(Closed::Stderr, false, "Updated 4 files.\n" ; "stderr")]
-#[test_case(Closed::Stderr, true, "Updated 4 files.\n" ; "stderr under full")]
-fn a_closed_stream_leaves_the_files_written_and_ends_the_run_silently(
+/// Checks that a closed stream leaves the files written and the run's own
+/// exit code, 0: a write takes nothing of stdout, so a closed stdout leaves
+/// the notices and the count on stderr, and the lines of a closed stderr
+/// are dropped, under `--full` too.
+#[test_case(Closed::Stdout, false, &[CONDENSED, "Updated 4 files.\n"] ; "stdout")]
+#[test_case(Closed::Stderr, false, &[] ; "stderr")]
+#[test_case(Closed::Stderr, true, &[] ; "stderr under full")]
+fn a_closed_stream_leaves_the_files_written_and_the_exit_code_as_it_is(
     closed: Closed,
     full: bool,
-    shown: &str,
+    shown: &[&str],
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -246,22 +252,22 @@ fn a_closed_stream_leaves_the_files_written_and_ends_the_run_silently(
         Closed::Stdout => output.stderr,
         Closed::Stderr => output.stdout,
     };
-    assert_eq!(String::from_utf8(open)?, shown);
+    assert_eq!(String::from_utf8(open)?, shown.concat());
     assert!(fs::read(root.join("notes/beta.md"))?.starts_with(b"---\n"));
     Ok(())
 }
 
 /// Checks that a signal while the files are written stops the run between
 /// two files, every file whole, either as it was or as the run writes it,
-/// with no temporary file left: after SIGINT the run prints the notices it
-/// holds and `Interrupted.` and exits 130, and SIGTERM ends it by the signal
-/// with nothing but the clock's notice on stderr. Nothing reaches stdout.
-#[test_case("INT", Some(130), None ; "sigint")]
-#[test_case("TERM", None, Some(signal::SIGTERM) ; "sigterm")]
+/// with no temporary file left, and ends the run by the signal with no
+/// count: after SIGINT the run prints the notices it holds, and after
+/// SIGTERM nothing but the clock's notice is on stderr. Nothing reaches
+/// stdout.
+#[test_case("INT", signal::SIGINT ; "sigint")]
+#[test_case("TERM", signal::SIGTERM ; "sigterm")]
 fn a_signal_while_the_files_are_written_leaves_each_file_whole(
     name: &str,
-    code: Option<i32>,
-    killed: Option<i32>,
+    killed: i32,
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = many_pages(&sandbox, "w")?;
@@ -308,16 +314,13 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
     }
     signal::send(run.child(), name)?;
     let output = run.finish()?;
-    assert_eq!(output.status.code(), code);
-    assert_eq!(output.status.signal(), killed);
+    assert_eq!(output.status.signal(), Some(killed));
     assert_eq!(String::from_utf8(output.stdout)?, "");
     let stderr = String::from_utf8(output.stderr)?;
-    let ending = if code.is_some() {
-        "Interrupted.\n"
-    } else {
-        "the clock.\n"
-    };
-    assert!(stderr.ends_with(ending), "{stderr}");
+    assert!(!stderr.contains("Updated "), "{stderr}");
+    if killed == signal::SIGTERM {
+        assert!(stderr.ends_with("the clock.\n"), "{stderr}");
+    }
     let mut written = 0;
     let mut kept = 0;
     for folder in 0..FOLDERS {
@@ -391,7 +394,7 @@ fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestRes
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["update", "notes", "--path", &path])?, @r"
     ------- stderr -------
-    Error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, NOTES);
@@ -401,9 +404,9 @@ fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestRes
 }
 
 /// Checks that a lone notice of a kind that changes no file prints as it
-/// is, that two of a kind count into its line with the closing line that
-/// says how to list them, and that the notices print before the error that
-/// ends a check.
+/// is, that two of a kind count into its line, a warning, with the closing
+/// hint that says how to list them, and that the notices print before the
+/// error that ends a check.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -436,8 +439,8 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
     )?;
     assert_snapshot!(check()?, @"
     ------- stderr -------
-    .wiki/settings.json: unknown key 'bogus' (ignored)
-    Error: Merge conflict markers in: notes/beta.md; resolve them and rerun.
+    warning: .wiki/settings.json: unknown key 'bogus' (ignored)
+    error: Merge conflict markers in: notes/beta.md; resolve them and rerun.
     [exit status: 2]
     ");
     fs::write(
@@ -447,10 +450,12 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
     fs::write(root.join("notes/beta.md"), "x\n")?;
     let counted = check()?;
     assert!(
-        counted.stderr.contains("\nSkipped 2 invalid names\n")
+        counted
+            .stderr
+            .contains("\nwarning: Skipped 2 invalid names\n")
             && counted
                 .stderr
-                .ends_with("\nRun with --full to list each line.\n"),
+                .contains("\nhint: Run with --full to list each line.\n"),
         "{}",
         counted.stderr
     );
@@ -458,22 +463,20 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
 }
 
 /// Checks that a signal while `git status` is still running stops the run
-/// long before git would end, with nothing on stdout, as v1 is stopped:
-/// after SIGINT the run prints the notice it holds and `Interrupted.` and
-/// exits 130, and SIGTERM, which ends v1 before it prints what it holds,
-/// ends the run by the signal with nothing on stderr.
+/// long before git would end, with nothing on stdout, as v1 is stopped, and
+/// ends the run by the signal: after SIGINT the run prints the notice it
+/// holds, and SIGTERM, which ends v1 before it prints what it holds, leaves
+/// nothing on stderr.
 #[test_case(
     "INT",
-    Some(130),
-    None,
-    ".wiki/settings.json: unknown key 'bogus' (ignored)\nInterrupted.\n" ;
+    signal::SIGINT,
+    "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n" ;
     "sigint"
 )]
-#[test_case("TERM", None, Some(signal::SIGTERM), "" ; "sigterm")]
+#[test_case("TERM", signal::SIGTERM, "" ; "sigterm")]
 fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1(
     name: &str,
-    code: Option<i32>,
-    killed: Option<i32>,
+    killed: i32,
     stderr: &str,
 ) -> TestResult {
     let real = git::real_git()?;
@@ -504,8 +507,7 @@ fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1(
     signal::send(run.child(), name)?;
     let output = run.finish()?;
     assert!(begun.elapsed() < signal::DEADLINE, "{:?}", begun.elapsed());
-    assert_eq!(output.status.code(), code);
-    assert_eq!(output.status.signal(), killed);
+    assert_eq!(output.status.signal(), Some(killed));
     assert_eq!(String::from_utf8(output.stderr)?, stderr);
     assert_eq!(String::from_utf8(output.stdout)?, "");
     Ok(())
@@ -556,9 +558,9 @@ fn a_second_signal_leaves_no_git_running() -> TestResult {
 
 /// Checks that SIGINT while the notices of `--full` print stops them at the
 /// next line and keeps the count from printing, as v1 meets the signal at
-/// its next line: the run exits 130 with `Interrupted.` last and nothing on
-/// stdout. The notices are far more than a pipe holds, so the run is still
-/// printing them when the signal arrives.
+/// its next line: the run ends by the signal with nothing on stdout. The
+/// notices are far more than a pipe holds, so the run is still printing
+/// them when the signal arrives.
 #[test]
 fn a_signal_while_the_notices_print_stops_them_and_the_count() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -580,9 +582,9 @@ fn a_signal_while_the_notices_print_stops_them_and_the_count() -> TestResult {
     stderr.read_to_end(&mut rest)?;
     let rest = String::from_utf8(rest)?;
     let output = run.finish()?;
-    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(output.status.signal(), Some(signal::SIGINT));
     assert_eq!(String::from_utf8(output.stdout)?, "");
-    assert!(rest.ends_with("\nInterrupted.\n"), "{rest}");
+    assert!(!rest.contains("\nUpdated "), "{rest}");
     Ok(())
 }
 
@@ -613,7 +615,7 @@ fn a_write_past_the_file_size_limit_fails_and_leaves_no_temporary_file() -> Test
     // The profile's own failure may follow the run's error.
     let stderr = String::from_utf8(output.stderr)?;
     assert!(
-        stderr.contains("Added 1 new link\nError: [Errno 27] File too large\n"),
+        stderr.contains("Added 1 new link\nerror: [Errno 27] File too large\n"),
         "{stderr}"
     );
     assert_eq!(fs::read_to_string(root.join("big.md"))?, big);

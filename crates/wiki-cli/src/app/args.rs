@@ -5,20 +5,25 @@
 //! `-h` and `--help` print the same page; a run with no command prints the
 //! help page as a usage error; a short option's value given in its own
 //! argument after an `=` keeps the `=`; and the version is the bare version.
-//! Every help text is v1's, so each is an attribute: clap drops the period
-//! that ends v1's sentences from a doc comment's summary.
+//! Beside v1's, it takes the global `--color` and `-q/--quiet`, `-V` for the
+//! version and a `help` command. Every help text is v1's, less the period
+//! that ends its summary, as clap writes a doc comment's summary; each is an
+//! attribute, so the doc comment of an argument type documents the Rust
+//! item.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::ffi::OsStringExt as _;
 
 use clap::ArgAction;
+use clap::Args;
 use clap::ColorChoice;
 use clap::CommandFactory as _;
 use clap::Parser;
 use clap::Subcommand;
 use wiki_core::Context;
 
+use crate::app::completion;
 use crate::app::config;
 use crate::app::init;
 use crate::app::install;
@@ -41,22 +46,40 @@ use crate::interrupt::Interrupt;
 #[derive(Debug, Parser)]
 #[command(
     name = "wiki",
-    about = "Wiki command-line interface.",
+    about = "Wiki command-line interface",
     version,
     disable_version_flag = true,
     disable_help_flag = true,
-    disable_help_subcommand = true,
     arg_required_else_help = true,
     args_override_self = true,
     color = ColorChoice::Never
 )]
 pub(crate) struct Cli {
-    #[arg(long, action = ArgAction::Version, help = "Show the version and exit.")]
+    #[arg(short = 'V', long, action = ArgAction::Version, help = "Show the version and exit")]
     version: Option<bool>,
-    #[arg(short, long, global = true, action = ArgAction::HelpLong, display_order = usize::MAX, help = "Show this message and exit.")]
+    #[arg(short, long, global = true, action = ArgAction::HelpLong, display_order = usize::MAX, help = "Show this message and exit")]
     help: Option<bool>,
+    #[command(flatten)]
+    pub(crate) global: GlobalArgs,
     #[command(subcommand)]
     pub(crate) command: Command,
+}
+
+// A doc comment here would replace the help of the command it is flattened
+// into.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Global Options")]
+pub(crate) struct GlobalArgs {
+    #[arg(
+        long,
+        global = true,
+        value_name = "WHEN",
+        default_value_t = ColorChoice::Auto,
+        help = "Control when output is colored"
+    )]
+    pub(crate) color: ColorChoice,
+    #[arg(short, long, global = true, help = "Print no status messages or hints")]
+    pub(crate) quiet: bool,
 }
 
 impl Cli {
@@ -213,6 +236,7 @@ pub(crate) enum Command {
     New(new::NewArgs),
     Lint(lint::LintArgs),
     Map(map::MapArgs),
+    Completion(completion::CompletionArgs),
     #[command(name = "_merge", hide = true)]
     Merge(merge::MergeArgs),
     #[command(name = "_probe", hide = true)]
@@ -233,7 +257,8 @@ impl Command {
             | Self::Update(_)
             | Self::New(_)
             | Self::Lint(_)
-            | Self::Map(_) => true,
+            | Self::Map(_)
+            | Self::Completion(_) => true,
             Self::Merge(_) | Self::Probe(_) => false,
         }
     }
@@ -257,6 +282,7 @@ impl Command {
             Self::New(args) => new::run(output, args, config, interrupt, context),
             Self::Lint(args) => lint::run(output, args, config, interrupt, context),
             Self::Map(args) => map::run(output, args, config, context),
+            Self::Completion(args) => completion::run(output, args),
             Self::Merge(args) => merge::run(output, args, config, context),
             Self::Probe(args) => probe::run(output, args, config, context),
         }

@@ -41,8 +41,8 @@ const SET_OPERATION: &str = "A doubled '--', '&&', '~~' or '||' inside a charact
 /// The arguments of `match`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Match wiki content lines against a regex pattern.",
-    long_about = "Match wiki content lines against a regex pattern.\n\n\
+    about = "Match wiki content lines against a regex pattern",
+    long_about = "Match wiki content lines against a regex pattern\n\n\
         Follows the grep convention: a match exits 0, no match prints a notice on \
         stderr and exits 1, and an error (invalid regex, no resolvable wiki) exits \
         2, so scripts should branch on the exit code rather than parse the output."
@@ -51,9 +51,9 @@ pub(crate) struct MatchArgs {
     // The pattern and the name are taken as UTF-8, as the gateway and the
     // resolution read them, so one that is not is a usage error where v1
     // runs it (D16).
-    #[arg(help = "Regex pattern to match.")]
+    #[arg(help = "Regex pattern to match")]
     pattern: String,
-    #[arg(help = "Restrict scope to named subtree (relative path).")]
+    #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
@@ -62,23 +62,23 @@ pub(crate) struct MatchArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     #[arg(
         short,
         long,
         allow_hyphen_values = true,
-        help = "Comma-separated frontmatter fields to match."
+        help = "Comma-separated frontmatter fields to match"
     )]
     field: Option<OsString>,
-    #[arg(short, long, help = "Case-insensitive matching.")]
+    #[arg(short, long, help = "Case-insensitive matching")]
     ignore_case: bool,
-    #[arg(short, long, help = "Include non-markdown files in the match.")]
+    #[arg(short, long, help = "Include non-markdown files in the match")]
     all: bool,
-    #[arg(long, help = "Show matching lines with line numbers.")]
+    #[arg(long, help = "Show matching lines with line numbers")]
     lines: bool,
-    #[arg(long, help = "Show file paths with line numbers (no content).")]
+    #[arg(long, help = "Show file paths with line numbers (no content)")]
     lineno: bool,
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn run(
     let compiled = matching::compile(&settings, &args.pattern, args.ignore_case);
     if !matches!(compiled, Err(MatchError::Unsupported { .. })) {
         for hint in hints {
-            output.notice(match hint {
+            output.hint(match hint {
                 Hint::NestedSet => NESTED_SET,
                 Hint::SetOperation => SET_OPERATION,
             })?;
@@ -143,7 +143,7 @@ pub(crate) fn run(
     );
     for notice in notices {
         if notice.level() == Level::Warning {
-            output.notice(&notice.description())?;
+            output.event(&notice)?;
         }
     }
     let hits = result?;

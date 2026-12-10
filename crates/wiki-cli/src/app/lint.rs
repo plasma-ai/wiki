@@ -28,6 +28,7 @@ use crate::app::condense;
 use crate::app::condense::Said;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
+use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::config::Config;
@@ -36,8 +37,8 @@ use crate::interrupt::Interrupt;
 /// The arguments of `lint`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Check wiki health.",
-    long_about = "Check wiki health.\n\n\
+    about = "Check wiki health",
+    long_about = "Check wiki health\n\n\
         Two severities on two streams: issues print to stdout and gate the exit code (1 \
         when any are found, 0 when the wiki is clean, 2 on a command error -- an \
         unresolvable wiki, a bad subtree, a refused hook); notes print to stderr and never \
@@ -51,7 +52,7 @@ use crate::interrupt::Interrupt;
 pub(crate) struct LintArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it (D16).
-    #[arg(help = "Restrict scope to named subtree (relative path).")]
+    #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
@@ -60,20 +61,20 @@ pub(crate) struct LintArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     #[arg(
         long,
-        help = "Print every note line instead of one count line per repeated kind."
+        help = "Print every note line instead of one count line per repeated kind"
     )]
     full: bool,
-    #[arg(long, help = "Print only the closing issue/note summary.")]
+    #[arg(long, help = "Print only the closing issue/note summary")]
     count: bool,
     #[arg(
         long,
         help = "Emit one JSON document on stdout (typed findings with severities) \
-            instead of the prose report; the exit-code contract is unchanged."
+            instead of the prose report; the exit-code contract is unchanged"
     )]
     json: bool,
 }
@@ -194,7 +195,7 @@ fn said(notices: &[Notice], args: &LintArgs, signal: Option<c_int>) -> Said {
     // until the command ends, which SIGTERM, with no handler in v1, never
     // lets it reach.
     let lines = if args.full {
-        notices.iter().map(Notice::description).collect()
+        notices.iter().map(Line::notice).collect()
     } else if args.count || args.json || (signal == Some(SIGTERM)) {
         Vec::new()
     } else {
@@ -265,12 +266,13 @@ mod tests {
             path: "a.md".to_owned(),
         }];
         let said = said(&notes, &args, signal);
+        let description = notes[0].description();
         let lines = if silent {
             Vec::new()
         } else {
-            vec![notes[0].description()]
+            vec![description.as_str()]
         };
-        assert_eq!(said.lines, lines);
+        assert_eq!(said.texts(), lines);
         assert_eq!(said.ended, signal.is_some());
     }
 }

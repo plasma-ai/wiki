@@ -8,7 +8,8 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// The line a public command opens stderr with while the switch is set.
-const NOTICE: &str = "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
+const NOTICE: &str =
+    "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
 
 /// The values v1 takes: an RFC 3339 instant with a capital `T` and `Z`, up to
 /// six digits of a second, white space around it, on a date of the calendar,
@@ -66,13 +67,13 @@ fn a_command_takes_the_instants_v1_takes() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut wrong = Vec::new();
     for value in TAKEN {
-        let output = run_install(&sandbox, OsStr::new(value))?;
+        let output = run_public(&sandbox, OsStr::new(value))?;
         if (output.status.code(), output.stderr.as_str()) != (Some(0), NOTICE) {
             wrong.push(format!("{value:?}: {output}"));
         }
     }
     for (value, repr) in REFUSED {
-        let output = run_install(&sandbox, OsStr::new(value))?;
+        let output = run_public(&sandbox, OsStr::new(value))?;
         let expected = refusal(repr);
         if (output.status.code(), output.to_string()) != (Some(2), expected) {
             wrong.push(format!("{value:?}: {output}"));
@@ -87,13 +88,13 @@ fn a_command_takes_the_instants_v1_takes() -> TestResult {
 #[test]
 fn a_blank_value_is_unset_and_an_undecoded_one_is_refused() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let output = run_install(&sandbox, OsStr::new(" \u{A0}\n"))?;
+    let output = run_public(&sandbox, OsStr::new(" \u{A0}\n"))?;
     assert_eq!(
         (output.status.code(), output.stderr.as_str()),
         (Some(0), ""),
         "{output}"
     );
-    let output = run_install(&sandbox, OsStr::from_bytes(b" \xff2026 "))?;
+    let output = run_public(&sandbox, OsStr::from_bytes(b" \xff2026 "))?;
     assert_eq!(output.to_string(), refusal(r"'\udcff2026'"));
     Ok(())
 }
@@ -123,9 +124,10 @@ fn only_a_public_command_reads_the_clock() -> TestResult {
     Ok(())
 }
 
-/// Runs `install --project` with `WIKI_FREEZE_TIME` set to `value`.
-fn run_install(sandbox: &Sandbox, value: &OsStr) -> TestResult<crate::support::RunOutput> {
-    let mut command = sandbox.command(&["install", "--project"]);
+/// Runs `completion bash`, a public command that writes nothing to stderr
+/// of its own, with `WIKI_FREEZE_TIME` set to `value`.
+fn run_public(sandbox: &Sandbox, value: &OsStr) -> TestResult<crate::support::RunOutput> {
+    let mut command = sandbox.command(&["completion", "bash"]);
     command.env("WIKI_FREEZE_TIME", value);
     sandbox.observe(command)
 }
@@ -133,6 +135,6 @@ fn run_install(sandbox: &Sandbox, value: &OsStr) -> TestResult<crate::support::R
 /// Returns what a run shows that refuses the value whose `repr` is `repr`.
 fn refusal(repr: &str) -> String {
     format!(
-        "------- stderr -------\nError: WIKI_FREEZE_TIME must be an RFC 3339 instant in the UTC years 1001 to 9998, like 2026-01-02T03:04:05Z, got {repr}.\n[exit status: 2]\n"
+        "------- stderr -------\nerror: WIKI_FREEZE_TIME must be an RFC 3339 instant in the UTC years 1001 to 9998, like 2026-01-02T03:04:05Z, got {repr}.\n[exit status: 2]\n"
     )
 }

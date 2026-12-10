@@ -22,6 +22,7 @@ use crate::app::condense;
 use crate::app::condense::Said;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
+use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::config::Config;
@@ -30,8 +31,8 @@ use crate::interrupt::Interrupt;
 /// The arguments of `update`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Update wiki files.",
-    long_about = "Update wiki files.\n\n\
+    about = "Update wiki files",
+    long_about = "Update wiki files\n\n\
         Rewrites whatever drifted from the generated form: index links, frontmatter \
         fields, and CRLF line endings. Restores a missing .wiki/settings.json ({}) and \
         prunes broken links, announcing each removal. Narrations condense to one count \
@@ -45,7 +46,7 @@ use crate::interrupt::Interrupt;
 pub(crate) struct UpdateArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it (D16).
-    #[arg(help = "Restrict scope to named subtree (relative path).")]
+    #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
@@ -54,20 +55,20 @@ pub(crate) struct UpdateArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
-    #[arg(long, help = "Report files that would change without writing them.")]
+    #[arg(long, help = "Report files that would change without writing them")]
     check: bool,
     #[arg(
         long,
-        help = "Print every narration line instead of per-category counts."
+        help = "Print every narration line instead of per-category counts"
     )]
     full: bool,
     #[arg(
         long,
         help = "Print one line per narration category: its count, or a lone skip \
-            (the default)."
+            (the default)"
     )]
     count: bool,
 }
@@ -157,9 +158,12 @@ fn said(notices: &[Notice], full: bool, check: bool, signal: Option<c_int>) -> S
     // until the command ends, which SIGTERM, with no handler in v1, never
     // lets it reach.
     let lines = if full && check {
-        notices.iter().map(condense::check_line).collect()
+        notices
+            .iter()
+            .map(|notice| Line::of(notice, condense::check_line(notice)))
+            .collect()
     } else if full {
-        notices.iter().map(Notice::description).collect()
+        notices.iter().map(Line::notice).collect()
     } else if signal == Some(SIGTERM) {
         Vec::new()
     } else {
@@ -196,7 +200,7 @@ mod tests {
     )]
     fn a_skip_is_counted_and_pointed_to(paths: &[&str], lines: &[&str]) {
         let notices: Vec<Notice> = paths.iter().map(|path| skipped(path)).collect();
-        assert_eq!(said(&notices, false, false, None).lines, lines);
+        assert_eq!(said(&notices, false, false, None).texts(), lines);
     }
 
     /// Checks that a signal ends the command once its notices are said: after
@@ -213,7 +217,7 @@ mod tests {
         ended: bool,
     ) {
         let said = said(&[skipped("a.md")], full, false, signal);
-        assert_eq!(said.lines, lines);
+        assert_eq!(said.texts(), lines);
         assert_eq!(said.ended, ended);
     }
 }

@@ -48,28 +48,28 @@ fn the_arguments_are_checked_in_v1s_order() -> TestResult {
     };
     assert_snapshot!(run(&[b"\xff", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b""])?, @"
     ------- stderr -------
-    Error: Invalid value: --path must not be empty.
+    error: Invalid value: --path must not be empty.
     [exit status: 2]
     ");
     assert_snapshot!(run(&[b"\xff", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
     ------- stderr -------
-    Error: Invalid value: NAME is not valid UTF-8.
+    error: Invalid value: NAME is not valid UTF-8.
     [exit status: 2]
     ");
     assert_snapshot!(run(&[b"fresh", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
     ------- stderr -------
-    Error: Invalid value: --desc is not valid UTF-8.
+    error: Invalid value: --desc is not valid UTF-8.
     [exit status: 2]
     ");
     assert_snapshot!(run(&[b"fresh", b"--desc", b"D.", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
     ------- stderr -------
-    Error: Invalid value: --content is not valid UTF-8.
+    error: Invalid value: --content is not valid UTF-8.
     [exit status: 2]
     ");
     let inside = root.join("notes");
     assert_snapshot!(run(&[b"fresh", b"--desc", b"D.", b"--content", b"C.", b"--path", inside.as_os_str().as_bytes()])?, @"
     ------- stderr -------
-    Error: Path is inside the wiki at: [ROOT]/work/w; pass --path [ROOT]/work/w and the root-relative name.
+    error: Path is inside the wiki at: [ROOT]/work/w; pass --path [ROOT]/work/w and the root-relative name.
     [exit status: 2]
     ");
     assert!(!root.join("notes/fresh").exists());
@@ -101,18 +101,18 @@ fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
         ])
     };
     assert_snapshot!(new("notes/raw")?, @"
-    Created notes/raw/_index.md.
     ------- stderr -------
     Adopted 2 bare pages (frontmatter added)
     Added 4 new links
     Pruned 1 broken link
     Recreated .wiki/cache/ (derived counts cache)
+    Created notes/raw/_index.md.
     ");
     fs::write(root.join(".wiki/settings.json"), r#"{"bogus": 1}"#)?;
     assert_snapshot!(new("notes/raw")?, @"
     ------- stderr -------
-    .wiki/settings.json: unknown key 'bogus' (ignored)
-    Error: Index already exists: notes/raw/_index.md (edit it; the generator never overwrites).
+    warning: .wiki/settings.json: unknown key 'bogus' (ignored)
+    error: Index already exists: notes/raw/_index.md (edit it; the generator never overwrites).
     [exit status: 2]
     ");
     Ok(())
@@ -144,32 +144,28 @@ fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
         &path,
     ];
     assert_snapshot!(sandbox.run(&args)?, @"
-    Created notes/fresh/_index.md.
     ------- stderr -------
     Adopted 4 bare pages (frontmatter added)
     Created 1 new index (fill in its desc)
     Added 5 new links
-    Skipped 2 invalid names
+    warning: Skipped 2 invalid names
     Pruned 1 broken link
     Recreated .wiki/cache/ (derived counts cache)
-    Run `wiki update --check --full` to list each line.
+    hint: Run `wiki update --check --full` to list each line.
+    Created notes/fresh/_index.md.
     ");
     Ok(())
 }
 
 /// Checks that a signal once the index is written stops the sweep, the
-/// index left whole and no temporary file left: after SIGINT the run prints
-/// the notices it holds and `Interrupted.` and exits 130, and SIGTERM ends it
-/// by the signal with nothing but the clock's notice on stderr. Nothing
-/// reaches stdout. The signal is sent while the sweep's `git status` runs,
-/// which starts only once the index is written.
-#[test_case("INT", Some(130), None ; "sigint")]
-#[test_case("TERM", None, Some(signal::SIGTERM) ; "sigterm")]
-fn a_signal_in_the_sweep_leaves_the_index_written(
-    name: &str,
-    code: Option<i32>,
-    killed: Option<i32>,
-) -> TestResult {
+/// index left whole and no temporary file left, and ends the run by the
+/// signal with no `Created` line: after SIGINT the run prints the notices
+/// it holds, and after SIGTERM nothing but the clock's notice is on stderr.
+/// Nothing reaches stdout. The signal is sent while the sweep's `git status`
+/// runs, which starts only once the index is written.
+#[test_case("INT", signal::SIGINT ; "sigint")]
+#[test_case("TERM", signal::SIGTERM ; "sigterm")]
+fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> TestResult {
     let real = git::real_git()?;
     let sandbox = Sandbox::new()?;
     let root = many_pages(&sandbox)?;
@@ -206,16 +202,13 @@ fn a_signal_in_the_sweep_leaves_the_index_written(
     }
     signal::send(run.child(), name)?;
     let output = run.finish()?;
-    assert_eq!(output.status.code(), code);
-    assert_eq!(output.status.signal(), killed);
+    assert_eq!(output.status.signal(), Some(killed));
     assert_eq!(String::from_utf8(output.stdout)?, "");
     let stderr = String::from_utf8(output.stderr)?;
-    let ending = if code.is_some() {
-        "Interrupted.\n"
-    } else {
-        "the clock.\n"
-    };
-    assert!(stderr.ends_with(ending), "{stderr}");
+    assert!(!stderr.contains("Created "), "{stderr}");
+    if killed == signal::SIGTERM {
+        assert!(stderr.ends_with("the clock.\n"), "{stderr}");
+    }
     assert!(fs::read(&index)?.ends_with(b"***\n\nIts content.\n"));
     let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
         .filter_map(Result::ok)
@@ -254,7 +247,7 @@ fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> T
     ];
     assert_snapshot!(sandbox.run(&args)?, @r"
     ------- stderr -------
-    Error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert!(!root.join("notes/fresh").exists());
@@ -301,7 +294,7 @@ fn a_folder_name_with_white_space_at_an_end_is_refused(
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(output.stderr)?,
-        format!("Error: {refused}\n")
+        format!("error: {refused}\n")
     );
     assert_eq!(String::from_utf8(output.stdout)?, "");
     assert_eq!(tree(&root)?, before);

@@ -7,35 +7,42 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks the help of the root and of every public command: v1's commands,
-/// options and sentences, with v1's `-h` and `--help`, and without typer's
-/// `--install-completion` and `--show-completion`, which the binary does not
-/// have.
+/// options and sentences, each summary without its period, with `-h` and
+/// `--help`, `-V`, the global options, `completion` and the `help` command,
+/// and without typer's `--install-completion` and `--show-completion`,
+/// which the binary does not have.
 #[test]
-fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
+fn help_holds_the_commands_options_and_sentences() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["--help"])?, @"
-    Wiki command-line interface.
+    Wiki command-line interface
 
-    Usage: wiki <COMMAND>
+    Usage: wiki [OPTIONS] <COMMAND>
 
     Commands:
-      install  Install the wiki skill for Claude Code and Codex.
-      init     Initialize a wiki with a root _index.md file.
-      config   Install or refresh the Obsidian integration config.
-      read     Return content for a named wiki entry.
-      search   Search wiki pages through ranked full-text retrieval.
-      match    Match wiki content lines against a regex pattern.
-      update   Update wiki files.
-      new      Create an indexed folder with an authored desc and content.
-      lint     Check wiki health.
-      map      Print a compact tree overview of the wiki.
+      install     Install the wiki skill for Claude Code and Codex
+      init        Initialize a wiki with a root _index.md file
+      config      Install or refresh the Obsidian integration config
+      read        Return content for a named wiki entry
+      search      Search wiki pages through ranked full-text retrieval
+      match       Match wiki content lines against a regex pattern
+      update      Update wiki files
+      new         Create an indexed folder with an authored desc and content
+      lint        Check wiki health
+      map         Print a compact tree overview of the wiki
+      completion  Print a shell completion script
+      help        Print this message or the help of the given subcommand(s)
 
     Options:
-          --version  Show the version and exit.
-      -h, --help     Show this message and exit.
+      -V, --version  Show the version and exit
+      -h, --help     Show this message and exit
+
+    Global Options:
+          --color <WHEN>  Control when output is colored [default: auto] [possible values: auto, always, never]
+      -q, --quiet         Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["install", "--help"])?, @"
-    Install the wiki skill for Claude Code and Codex.
+    Install the wiki skill for Claude Code and Codex
 
     Copies the bundled skill into the Claude (.claude/skills) and Codex (.agents/skills) skill directories. Targets your home directory by default, or the current project with --project. --link symlinks the skill instead of copying it, for an editable install, where source edits apply without re-installing.
 
@@ -43,16 +50,26 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Options:
           --project
-              Install the skill in cwd rather than home directory.
+              Install the skill in cwd rather than home directory
 
           --link
-              Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing.
+              Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["init", "--help"])?, @r#"
-    Initialize a wiki with a root _index.md file.
+    Initialize a wiki with a root _index.md file
 
     The wiki name defaults to the project (cwd) name, or the --path folder name. By default the naming policy is lenient (only structural characters, a leading dot, and the reserved _index stem are rejected); stricter rules are opt-in per wiki via naming.validate in .wiki/settings.json, which --settings seeds at creation. The wiki is created at {cwd}/wiki/ when no --path is given. An existing wiki keeps its settings: when --settings names something else, one stderr line says it was not applied, and the exit code stays 0.
 
@@ -60,23 +77,30 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       [name]
-              Wiki name (must satisfy the configured naming policy, lenient by default). Defaults to the project (cwd) name, or the --path folder name.
+              Wiki name (must satisfy the configured naming policy, lenient by default). Defaults to the project (cwd) name, or the --path folder name
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to {cwd}/wiki/.
+              Wiki root directory. Defaults to {cwd}/wiki/
 
           --settings <SETTINGS>
-              Initial .wiki/settings.json contents, as a JSON object (e.g. {"naming": {"validate": ["ascii", "identifier"]}}).
-
-          --quiet
-              Suppress the Obsidian hint and other non-error output.
+              Initial .wiki/settings.json contents, as a JSON object (e.g. {"naming": {"validate": ["ascii", "identifier"]}})
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     "#);
     assert_snapshot!(sandbox.run(&["config", "--help"])?, @"
-    Install or refresh the Obsidian integration config.
+    Install or refresh the Obsidian integration config
 
     Copies .wiki/obsidian/ into .obsidian/ (downloading pinned plugin code), copies the bundled Wiki Root Links plugin from the package and enables it, seeds Obsidian's new-link format (newLinkFormat: absolute in .obsidian/app.json) when the vault has none (a value you have chosen stands), restores a missing .wiki/settings.json ({}), registers the git merge driver in the repo's local config, and maps it in .gitattributes -- **/_index.md at the repo root, *.md in the wiki root -- skipping a file with pending edits (you commit both yourself). Run once per clone. Exits 0 even when a plugin download fails -- download failures are stderr warnings (re-run online to finish setup), never the exit code. A missing .wiki/settings.json that git still holds is not restored: the command stops and says to restore it from git.
 
@@ -84,13 +108,23 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["map", "--help"])?, @r#"
-    Print a compact tree overview of the wiki.
+    Print a compact tree overview of the wiki
 
     --stat sizes the dump instead of printing it -- the cheap probe before dumping a large wiki.
 
@@ -98,47 +132,57 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       [NAME]
-              Restrict scope to named subtree (relative path).
+              Restrict scope to named subtree (relative path)
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
           --depth <INTEGER>
-              Maximum tree depth (0 means top-level only).
+              Maximum tree depth (0 means top-level only)
 
           --desc
               Show descriptions from parent index.  [default: desc]
 
           --no-desc
-              Show descriptions from parent index.
+              Show descriptions from parent index
 
           --desc-limit <INTEGER>
-              Max characters per description (defaults to the map.desc_limit setting, else untruncated); -1 disables truncation.
+              Max characters per description (defaults to the map.desc_limit setting, else untruncated); -1 disables truncation
 
           --category <CATEGORY>
-              Comma-separated categories (empty string for uncategorized only).
+              Comma-separated categories (empty string for uncategorized only)
 
           --markdown
-              Show only markdown or non-markdown entries (folders always shown).
+              Show only markdown or non-markdown entries (folders always shown)
 
           --no-markdown
-              Show only markdown or non-markdown entries (folders always shown).
+              Show only markdown or non-markdown entries (folders always shown)
 
           --words
               Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.  [default: words]
 
           --no-words
-              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.
+              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/
 
           --stat
-              Print a one-line size summary of the rendered tree (lines, chars, words) instead of the tree itself.
+              Print a one-line size summary of the rendered tree (lines, chars, words) instead of the tree itself
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     "#);
     assert_snapshot!(sandbox.run(&["read", "--help"])?, @"
-    Return content for a named wiki entry.
+    Return content for a named wiki entry
 
     Prints the content verbatim with no appended newline, so redirected output round-trips byte-for-byte for LF files (reads normalize CRLF); a slice keeps the frontmatter and appends a trailing newline.
 
@@ -146,26 +190,36 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       <NAME>
-              File or directory path to read (relative to wiki root).
+              File or directory path to read (relative to wiki root)
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
       -l, --lines <LINES>
-              Slice the body by line range (0-indexed half-open; e.g. n:m, n:, :m).
+              Slice the body by line range (0-indexed half-open; e.g. n:m, n:, :m)
 
       -w, --words <WORDS>
-              Slice the body by word range (0-indexed half-open; e.g. n:m, n:, :m).
+              Slice the body by word range (0-indexed half-open; e.g. n:m, n:, :m)
 
       -c, --chars <CHARS>
-              Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m).
+              Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["search", "--help"])?, @"
-    Search wiki pages through ranked full-text retrieval.
+    Search wiki pages through ranked full-text retrieval
 
     The derived FTS5 index refreshes incrementally before each query. Follows the grep convention: a match exits 0, no match prints a notice on stderr and exits 1, and an error (invalid query, no resolvable wiki) exits 2, so scripts should branch on the exit code rather than parse the output.
 
@@ -173,35 +227,45 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       <QUERY>
-              Terms to search, combined with AND by default.
+              Terms to search, combined with AND by default
 
       [NAME]
-              Restrict scope to named subtree (relative path).
+              Restrict scope to named subtree (relative path)
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
           --limit <INTEGER>
-              Maximum number of ranked pages to return (at least 1; defaults to 10).
+              Maximum number of ranked pages to return (at least 1; defaults to 10)
 
           --tag <TAG>
-              Require a frontmatter tag token.
+              Require a frontmatter tag token
 
           --prefix
-              Treat the final query term as a prefix.
+              Treat the final query term as a prefix
 
           --raw
-              Interpret the query as raw FTS5 syntax.
+              Interpret the query as raw FTS5 syntax
 
           --json
-              Emit structured JSON results.
+              Emit structured JSON results
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["match", "--help"])?, @"
-    Match wiki content lines against a regex pattern.
+    Match wiki content lines against a regex pattern
 
     Follows the grep convention: a match exits 0, no match prints a notice on stderr and exits 1, and an error (invalid regex, no resolvable wiki) exits 2, so scripts should branch on the exit code rather than parse the output.
 
@@ -209,35 +273,45 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       <PATTERN>
-              Regex pattern to match.
+              Regex pattern to match
 
       [NAME]
-              Restrict scope to named subtree (relative path).
+              Restrict scope to named subtree (relative path)
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
       -f, --field <FIELD>
-              Comma-separated frontmatter fields to match.
+              Comma-separated frontmatter fields to match
 
       -i, --ignore-case
-              Case-insensitive matching.
+              Case-insensitive matching
 
       -a, --all
-              Include non-markdown files in the match.
+              Include non-markdown files in the match
 
           --lines
-              Show matching lines with line numbers.
+              Show matching lines with line numbers
 
           --lineno
-              Show file paths with line numbers (no content).
+              Show file paths with line numbers (no content)
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["update", "--help"])?, @"
-    Update wiki files.
+    Update wiki files
 
     Rewrites whatever drifted from the generated form: index links, frontmatter fields, and CRLF line endings. Restores a missing .wiki/settings.json ({}) and prunes broken links, announcing each removal. Narrations condense to one count line per category by default, a lone skip keeping its own line, which names the file; --full prints every line. Exits 0 after a successful run; with --check, writes nothing and exits 1 when changes are pending, and a command error exits 2 -- so a gate reading --check's 1 as pending drift never reads a failed run as one. A missing .wiki/settings.json that git still holds is not restored: the command stops and says to restore it from git.
 
@@ -245,26 +319,36 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       [NAME]
-              Restrict scope to named subtree (relative path).
+              Restrict scope to named subtree (relative path)
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
           --check
-              Report files that would change without writing them.
+              Report files that would change without writing them
 
           --full
-              Print every narration line instead of per-category counts.
+              Print every narration line instead of per-category counts
 
           --count
-              Print one line per narration category: its count, or a lone skip (the default).
+              Print one line per narration category: its count, or a lone skip (the default)
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     assert_snapshot!(sandbox.run(&["new", "--help"])?, @"
-    Create an indexed folder with an authored desc and content.
+    Create an indexed folder with an authored desc and content
 
     The generator for deliberate index creation: it refuses to emit without both inputs, since descriptions and content are authored, never auto-stubbed -- a mechanically generated adoption lands lint-complete instead of hiding a hand-fill step. Creates the folder when missing (an existing folder of raw files is the expected shape; the parent must already be indexed), writes its _index.md carrying the desc and content, and runs a scoped update on the parent folder so the new row -- desc included -- wires in the same pass. The sweep covers the parent's whole subtree (the entire wiki for a top-level folder), so pending maintenance in that scope -- adoptions, prunes -- lands in the same run.
 
@@ -272,20 +356,30 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Arguments:
       <NAME>
-              Folder to create and index (relative path below the wiki root).
+              Folder to create and index (relative path below the wiki root)
 
     Options:
           --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
 
           --desc <DESC>
-              Authored description for the index frontmatter.
+              Authored description for the index frontmatter
 
           --content <CONTENT>
-              Authored content for the section below the *** delimiter.
+              Authored content for the section below the *** delimiter
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     Ok(())
 }
@@ -299,6 +393,19 @@ fn short_help_prints_the_long_help_page() -> TestResult {
         let short = sandbox.run(&[command, &["-h"]].concat())?;
         let long = sandbox.run(&[command, &["--help"]].concat())?;
         assert_eq!(short.to_string(), long.to_string(), "{command:?}");
+    }
+    Ok(())
+}
+
+/// Checks that the `help` command prints the page `--help` prints, of the
+/// root and of the command it names.
+#[test]
+fn the_help_command_prints_the_help_page() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for command in [&[][..], &["install"], &["map"]] {
+        let named = sandbox.run(&[&["help"], command].concat())?;
+        let flag = sandbox.run(&[command, &["--help"]].concat())?;
+        assert_eq!(named.to_string(), flag.to_string(), "{command:?}");
     }
     Ok(())
 }
@@ -319,13 +426,17 @@ fn no_command_prints_the_help_page_as_a_usage_error() -> TestResult {
     Ok(())
 }
 
-/// Checks that `--version` prints the bare workspace version, with no name
-/// before it, so a script can parse the output as a version, and that it
-/// answers before a command is looked up, as v1's eager option does.
+/// Checks that `--version` and `-V` print the bare workspace version, with
+/// no name before it, so a script can parse the output as a version, and
+/// that it answers before a command is looked up, as v1's eager option does.
 #[test]
 fn version_prints_the_bare_workspace_version() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for args in [&["--version"][..], &["--version", "no-such-command"]] {
+    for args in [
+        &["--version"][..],
+        &["-V"],
+        &["--version", "no-such-command"],
+    ] {
         let output = sandbox.run(args)?;
         assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
     }
@@ -347,8 +458,8 @@ fn a_relative_zone_folder_is_left_out_without_a_warning() -> TestResult {
 
 /// Checks that a command line the parser does not take exits 2 with its
 /// message on stderr and nothing on stdout: an unknown command or option,
-/// typer's two completion options and the short version option, which the
-/// binary does not have, and the version option after a command.
+/// typer's two completion options, which the binary does not have, and the
+/// version option after a command.
 #[test]
 fn an_unknown_argument_is_a_usage_error() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -356,7 +467,7 @@ fn an_unknown_argument_is_a_usage_error() -> TestResult {
     ------- stderr -------
     error: unrecognized subcommand 'no-such-command'
 
-    Usage: wiki <COMMAND>
+    Usage: wiki [OPTIONS] <COMMAND>
 
     For more information, try '--help'.
     [exit status: 2]
@@ -365,8 +476,6 @@ fn an_unknown_argument_is_a_usage_error() -> TestResult {
         &["--no-such-option"][..],
         &["--install-completion"],
         &["--show-completion"],
-        &["-V"],
-        &["help"],
         &["install", "--version"],
         &["install", "--no-such-option"],
     ];

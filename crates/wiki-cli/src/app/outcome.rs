@@ -48,11 +48,7 @@ pub(crate) enum CommandError {
     /// the parser's own message reports it.
     #[error(transparent)]
     Usage(clap::Error),
-    /// A write of what the parser answers itself, help or the version,
-    /// failed.
-    #[error(transparent)]
-    Answer(WriteError),
-    /// A write to stdout or stderr failed.
+    /// A write to stdout failed.
     #[error(transparent)]
     Write(#[from] WriteError),
     /// A read of stdin failed.
@@ -176,6 +172,89 @@ pub(crate) enum CommandError {
     /// A signal asked the run to stop.
     #[error("the run was asked to stop")]
     Interrupted,
+}
+
+impl CommandError {
+    /// Returns whether v1 reports this failure too, so its message, its own
+    /// and each cause's after it, prints whole on its line, as v1 prints it.
+    /// A failure only the binary has gives each cause a line of its own.
+    pub(crate) fn reported_by_v1(&self) -> bool {
+        match self {
+            Self::Stdin(_) | Self::Threads(_) | Self::WatchSignals(_) => false,
+            Self::Usage(_)
+            | Self::Write(_)
+            | Self::InstallSkills(_)
+            | Self::LinkSkills(_)
+            | Self::EmptyPath
+            | Self::ExclusiveOptions { .. }
+            | Self::JsonWithOutputMode
+            | Self::InvalidSlice { .. }
+            | Self::BelowBound { .. }
+            | Self::ResolveWiki(_)
+            | Self::ResolveRoot(_)
+            | Self::RefuseInit(_)
+            | Self::InvalidSettings { .. }
+            | Self::SettingsNotObject
+            | Self::Init(_)
+            | Self::Config(_)
+            | Self::MergeDriver(_)
+            | Self::ReadEntry(_)
+            | Self::Match(_)
+            | Self::Map(_)
+            | Self::Update(_)
+            | Self::Lint(_)
+            | Self::Search(_)
+            | Self::NotUtf8 { .. }
+            | Self::New(_)
+            | Self::NoHomeDirectory
+            | Self::Merge(_)
+            | Self::PinnedClock(_)
+            | Self::Interrupted => true,
+        }
+    }
+
+    /// Returns the remedies the command line knows for this failure, which
+    /// print after it. v1's messages carry their own remedies, so only the
+    /// failures of the command line's own words have one.
+    pub(crate) fn hints(&self) -> &'static [&'static str] {
+        match self {
+            Self::NoHomeDirectory => &["pass `--project` to install into the current directory"],
+            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => &[
+                "`--link` works only for a binary built in a development clone; run `install` without it to copy the skill",
+            ],
+            Self::Usage(_)
+            | Self::Write(_)
+            | Self::Stdin(_)
+            | Self::InstallSkills(_)
+            | Self::LinkSkills(_)
+            | Self::EmptyPath
+            | Self::ExclusiveOptions { .. }
+            | Self::JsonWithOutputMode
+            | Self::InvalidSlice { .. }
+            | Self::BelowBound { .. }
+            | Self::ResolveWiki(_)
+            | Self::ResolveRoot(_)
+            | Self::RefuseInit(_)
+            | Self::InvalidSettings { .. }
+            | Self::SettingsNotObject
+            | Self::Init(_)
+            | Self::Config(_)
+            | Self::MergeDriver(_)
+            | Self::ReadEntry(_)
+            | Self::Match(_)
+            | Self::Map(_)
+            | Self::Update(_)
+            | Self::Lint(_)
+            | Self::Search(_)
+            | Self::NotUtf8 { .. }
+            | Self::New(_)
+            | Self::Merge(_)
+            | Self::PinnedClock(_)
+            | Self::Threads(_)
+            | Self::WatchSignals(_)
+            | Self::Interrupted => &[],
+        }
+    }
 }
 
 impl From<Interrupted> for CommandError {
@@ -321,8 +400,8 @@ mod tests {
     use super::*;
 
     /// Checks that an interrupt from the engine's steps of `init` and
-    /// `config` becomes the run's own, which exits 130, and that any other
-    /// failure keeps its step's variant.
+    /// `config` becomes the run's own, which ends by the signal, and that
+    /// any other failure keeps its step's variant.
     #[test]
     fn an_interrupt_from_the_setup_steps_is_the_runs_own() {
         let stopped = [
