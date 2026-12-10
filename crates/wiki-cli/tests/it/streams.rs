@@ -128,6 +128,30 @@ fn a_closed_stderr_sets_the_exit_code_by_how_the_run_ends(
     Ok(())
 }
 
+/// Checks that a write to stdout that fails after a reader has closed
+/// stderr ends the run as any failure then does: exit 0 where a line for
+/// stderr was dropped first, the clock's, and exit 1 where the `Error:` line
+/// is the first write to meet the closed pipe.
+#[test_case(true, 0 ; "after a dropped line")]
+#[test_case(false, 1 ; "whose line meets the pipe")]
+fn a_failed_write_to_stdout_after_a_closed_stderr_ends_as_a_failure(
+    frozen: bool,
+    code: i32,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let readable = sandbox.work().join("readable");
+    fs::File::create(&readable)?;
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let mut command = sandbox.command(&["install", "--project"]);
+    command.stdout(fs::File::open(&readable)?).stderr(writer);
+    if frozen {
+        command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
+    }
+    assert_eq!(command.output()?.status.code(), Some(code));
+    Ok(())
+}
+
 /// Checks that what the parser answers itself, or the line of a failure,
 /// that meets a closed pipe ends the run with exit 1 and nothing else, as
 /// v1's parser ends it.
