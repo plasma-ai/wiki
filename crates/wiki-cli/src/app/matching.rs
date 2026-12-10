@@ -58,19 +58,13 @@ pub(crate) struct MatchArgs {
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
             chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
-    #[arg(
-        short,
-        long,
-        allow_hyphen_values = true,
-        help = "Comma-separated frontmatter fields to match"
-    )]
+    #[arg(short, long, help = "Comma-separated frontmatter fields to match")]
     field: Option<OsString>,
     #[arg(short, long, help = "Case-insensitive matching")]
     ignore_case: bool,

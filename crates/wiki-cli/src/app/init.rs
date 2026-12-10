@@ -68,14 +68,12 @@ pub(crate) struct InitArgs {
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     #[arg(
         long,
-        allow_hyphen_values = true,
         help = "Initial .wiki/settings.json contents, as a JSON object (e.g. {\"naming\": \
             {\"validate\": [\"ascii\", \"identifier\"]}})"
     )]

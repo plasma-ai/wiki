@@ -1,5 +1,5 @@
-//! The `map` command, with v1's reading of its options: the pairs of flags,
-//! the numbers and the list of categories.
+//! The `map` command, with v1's reading of its pairs of flags and of its
+//! list of categories.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
-use clap::error::ErrorKind;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::map;
@@ -19,14 +18,11 @@ use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
-use wiki_pytext::codec;
-use wiki_pytext::repr;
 use wiki_pytext::text;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
-use crate::app::read;
 use crate::app::root;
 use crate::config::Config;
 
@@ -46,24 +42,18 @@ pub(crate) struct MapArgs {
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
             chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
-    // Each number is read once the parse has kept the last value given, as
-    // v1's parser converts only that one (`MapArgs::read_numbers`).
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_name = "INTEGER",
         help = "Maximum tree depth (0 means top-level only)"
     )]
-    depth: Option<OsString>,
-    #[arg(skip)]
-    depth_number: Option<i64>,
+    depth: Option<i64>,
     // Each pair of flags is two options, each with the help of v1's one
     // option for the pair; the last given wins, as in v1.
     // clap prints no default for a flag, so the default of each pair is
@@ -82,17 +72,14 @@ pub(crate) struct MapArgs {
     no_desc: bool,
     #[arg(
         long,
-        allow_hyphen_values = true,
+        allow_negative_numbers = true,
         value_name = "INTEGER",
         help = "Max characters per description (defaults to the map.desc_limit \
             setting, else untruncated); -1 disables truncation"
     )]
-    desc_limit: Option<OsString>,
-    #[arg(skip)]
-    desc_limit_number: Option<i64>,
+    desc_limit: Option<i64>,
     #[arg(
         long,
-        allow_hyphen_values = true,
         help = "Comma-separated categories (empty string for uncategorized only)"
     )]
     category: Option<OsString>,
@@ -132,22 +119,6 @@ pub(crate) struct MapArgs {
     stat: bool,
 }
 
-impl MapArgs {
-    /// Reads the values the parse kept for `--depth` and `--desc-limit` as
-    /// numbers, as v1's parser converts the last value of each, before the
-    /// command runs.
-    ///
-    /// # Errors
-    ///
-    /// Returns a usage error of `command`, the `map` command, for a value
-    /// that is no number of the form v1 takes.
-    pub(crate) fn read_numbers(&mut self, command: &mut clap::Command) -> Result<(), clap::Error> {
-        self.depth_number = number(command, "--depth", self.depth.as_deref())?;
-        self.desc_limit_number = number(command, "--desc-limit", self.desc_limit.as_deref())?;
-        Ok(())
-    }
-}
-
 /// Runs the `map` command: prints the tree of the wiki, or with `--stat` the
 /// size of the tree the same options print, as v1 does.
 ///
@@ -164,23 +135,23 @@ pub(crate) fn run(
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     root::refuse_empty_path(args.path.as_deref())?;
-    if args.depth_number.is_some_and(|depth| depth < 0) {
+    if args.depth.is_some_and(|depth| depth < 0) {
         return Err(CommandError::BelowBound {
             option: "--depth",
             bound: 0,
         });
     }
-    if args.desc_limit_number.is_some_and(|limit| limit < -1) {
+    if args.desc_limit.is_some_and(|limit| limit < -1) {
         return Err(CommandError::BelowBound {
             option: "--desc-limit",
             bound: -1,
         });
     }
-    let depth = args.depth_number.map(|depth| {
+    let depth = args.depth.map(|depth| {
         u64::try_from(depth).expect("a depth that passed its check should not be negative")
     });
     let desc_limit = args
-        .desc_limit_number
+        .desc_limit
         .map(|limit| u64::try_from(limit).map_or(DescLimit::Uncut, DescLimit::At));
     let category = args.category.as_deref().map(|category| {
         category
@@ -237,43 +208,6 @@ pub(crate) fn run(
     }
     Ok(CommandOutcome::Success)
 }
-
-/// Reads `value`, where `option` is given, as a number, as v1's `parse_int`
-/// does.
-///
-/// # Errors
-///
-/// Returns a usage error of `command` that holds [`NotAnIntegerError`] for
-/// a value that is no number of the form.
-pub(crate) fn number(
-    command: &mut clap::Command,
-    option: &str,
-    value: Option<&OsStr>,
-) -> Result<Option<i64>, clap::Error> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    match read::parse_int(value.as_bytes()) {
-        Some(number) => Ok(Some(number)),
-        None => {
-            let message = format!(
-                "invalid value '{}' for '{option} <INTEGER>': {}",
-                value.to_string_lossy(),
-                NotAnIntegerError(value.to_owned())
-            );
-            Err(clap::Error::raw(ErrorKind::ValueValidation, message).format(command))
-        }
-    }
-}
-
-/// A value of a number option that is no number of the form v1 takes, in
-/// v1's words.
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "{} is not a valid integer.",
-    repr::py_repr_code_points(codec::decode_surrogateescape(.0.as_bytes()))
-)]
-struct NotAnIntegerError(OsString);
 
 /// Returns what a pair of flags says: yes for the first, no for the second,
 /// and nothing for neither; the last of them given wins.

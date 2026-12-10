@@ -149,17 +149,38 @@ fn read_slice_forms() -> TestResult {
     Ok(())
 }
 
-/// Checks that each short slice option reads as its long form.
+/// Checks that each short slice option reads as its long form, with its
+/// value in the next argument, attached, or after an `=`, and that a value
+/// that opens with a dash is a slice, in the next argument too.
 #[test]
 fn read_slice_short_aliases() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[("design.md", DESIGN)])?;
     let path = root.display().to_string();
     for (short, long) in [("-l", "--lines"), ("-w", "--words"), ("-c", "--chars")] {
-        let spelled = sandbox.run(&["read", "design", long, "0:2", "--path", &path])?;
-        let alias = sandbox.run(&["read", "design", short, "0:2", "--path", &path])?;
-        assert!(spelled.status.success(), "{spelled}");
-        assert_eq!(alias.to_string(), spelled.to_string(), "{short}");
+        for slice in ["0:2", "-2:"] {
+            let spelled = sandbox.run(&[
+                "read",
+                "design",
+                &format!("{long}={slice}"),
+                "--path",
+                &path,
+            ])?;
+            assert!(spelled.status.success(), "{spelled}");
+            let attached = format!("{short}{slice}");
+            let equals = format!("{short}={slice}");
+            for form in [
+                &[short, slice][..],
+                &[long, slice],
+                &[&attached],
+                &[&equals],
+            ] {
+                let mut argv = vec!["read", "design", "--path", &path];
+                argv.extend(form);
+                let alias = sandbox.run(&argv)?;
+                assert_eq!(alias.to_string(), spelled.to_string(), "{form:?}");
+            }
+        }
     }
     Ok(())
 }
@@ -184,9 +205,8 @@ fn read_checks_its_slice_before_the_wiki() -> TestResult {
 }
 
 /// Checks the slices v1 refuses, each with v1's message: a value with no
-/// `:`, a bound past 64 bits, in value or in digits, or outside v1's form, an empty value, two
-/// slice options together, and a short option's value after an `=`, which
-/// keeps the `=`.
+/// `:`, a bound past 64 bits, in value or in digits, or outside v1's form, an empty value, and two
+/// slice options together.
 #[test]
 fn read_errors() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -230,11 +250,6 @@ fn read_errors() -> TestResult {
     assert_snapshot!(read(&["-l", "", "-c", "0:1"])?, @"
     ------- stderr -------
     error: Invalid value: --lines and --chars are mutually exclusive.
-    [exit status: 2]
-    ");
-    assert_snapshot!(read(&["-l=1:2"])?, @"
-    ------- stderr -------
-    error: Invalid value: Invalid slice format: '=1:2' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     Ok(())

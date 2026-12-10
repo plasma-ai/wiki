@@ -1,7 +1,6 @@
 //! The `search` command, with its text and its JSON forms of the pages
 //! found.
 
-use std::ffi::OsString;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 
@@ -23,7 +22,6 @@ use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 
-use crate::app::map;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -50,29 +48,19 @@ pub(crate) struct SearchArgs {
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
             chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
-    // The number is read once the parse has kept the last value given, as
-    // v1's parser converts only that one (`SearchArgs::read_numbers`).
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_name = "INTEGER",
         help = "Maximum number of ranked pages to return (at least 1; defaults to 10)"
     )]
-    limit: Option<OsString>,
-    #[arg(skip)]
-    limit_number: Option<i64>,
-    #[arg(
-        long,
-        allow_hyphen_values = true,
-        help = "Require a frontmatter tag token"
-    )]
+    limit: Option<i64>,
+    #[arg(long, help = "Require a frontmatter tag token")]
     tag: Option<String>,
     #[arg(long, help = "Treat the final query term as a prefix")]
     prefix: bool,
@@ -80,20 +68,6 @@ pub(crate) struct SearchArgs {
     raw: bool,
     #[arg(long, help = "Emit structured JSON results")]
     json: bool,
-}
-
-impl SearchArgs {
-    /// Reads the value the parse kept for `--limit` as a number, as v1's
-    /// parser converts the last value given, before the command runs.
-    ///
-    /// # Errors
-    ///
-    /// Returns a usage error of `command`, the `search` command, for a value
-    /// that is no number of the form v1 takes.
-    pub(crate) fn read_numbers(&mut self, command: &mut clap::Command) -> Result<(), clap::Error> {
-        self.limit_number = map::number(command, "--limit", self.limit.as_deref())?;
-        Ok(())
-    }
 }
 
 /// Runs the `search` command: prints each page the query finds, best first,
@@ -117,7 +91,7 @@ pub(crate) fn run(
             second: "--raw",
         });
     }
-    let limit = match args.limit_number {
+    let limit = match args.limit {
         None => None,
         Some(limit) => Some(u64::try_from(limit).ok().and_then(NonZeroU64::new).ok_or(
             CommandError::BelowBound {

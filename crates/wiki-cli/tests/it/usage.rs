@@ -486,3 +486,64 @@ fn a_repeated_flag_is_taken() -> TestResult {
     assert!(skill.is_file(), "{} should exist", skill.display());
     Ok(())
 }
+
+/// Checks that an option whose value cannot open with a dash takes no
+/// argument that does as its value: the option is missing its value, a
+/// usage error that runs nothing, so `--tag --json` never searches for the
+/// tag `--json`. Each such option takes a value that opens with a dash
+/// attached after an `=`.
+#[test]
+fn a_value_that_opens_with_a_dash_is_read_as_an_option() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    assert_snapshot!(sandbox.run(&["search", "seal", "--tag", "--json"])?, @"
+    ------- stderr -------
+    error: a value is required for '--tag <TAG>' but none was supplied
+
+    For more information, try '--help'.
+    [exit status: 2]
+    ");
+    let cases = [
+        &["search", "seal", "--limit", "-1"][..],
+        &["match", "seal", "--field", "-i"],
+        &["match", "seal", "-f", "-i"],
+        &["map", "--depth", "-1"],
+        &["map", "--category", "--stat"],
+        &["map", "--desc-limit", "--stat"],
+        &["init", "--settings", "--path", "w"],
+        &["init", "--path", "-w"],
+        &["config", "--path", "-w"],
+        &["read", "page", "--path", "-w"],
+        &["search", "seal", "--path", "-w"],
+        &["match", "seal", "--path", "-w"],
+        &["update", "--path", "--check"],
+        &[
+            "new",
+            "notes",
+            "--desc",
+            "D.",
+            "--content",
+            "C.",
+            "--path",
+            "-w",
+        ],
+        &["lint", "--path", "--json"],
+        &["map", "--path", "-w"],
+    ];
+    for args in cases {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output}");
+        assert!(output.stderr.starts_with("error: "), "{args:?}: {output}");
+    }
+    assert_snapshot!(sandbox.run(&["read", "page", "--path=-w"])?, @"
+    ------- stderr -------
+    error: No wiki at: [ROOT]/work/-w (missing .wiki/settings.json and _index.md).
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["map", "--depth=-1"])?, @"
+    ------- stderr -------
+    error: Invalid value: --depth must be >= 0.
+    [exit status: 2]
+    ");
+    Ok(())
+}

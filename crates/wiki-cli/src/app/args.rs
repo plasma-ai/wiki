@@ -3,8 +3,13 @@
 //! The parser takes what v1's parser takes wherever a script could notice:
 //! every option overrides itself, so the last of a repeated option wins;
 //! `-h` and `--help` print the same page; a run with no command prints the
-//! help page as a usage error; a short option's value given in its own
-//! argument after an `=` keeps the `=`; and the version is the bare version.
+//! help page as a usage error; and the version is the bare version. It
+//! departs from v1's in an option's value: a value given in the next
+//! argument that opens with a dash is read as an option, so the option is
+//! missing its value, except where such a value has a meaning (a slice of
+//! `read`, the text of `new --desc` and `--content`, and a negative
+//! `map --desc-limit`); a short option's value after an `=`, as in
+//! `-l=1:2`, is the text after the `=`; and each number is clap's.
 //! Beside v1's, it takes the global `--color` and `-q/--quiet`, `-V` for the
 //! version and a `help` command. Every help text is v1's, less the period
 //! that ends its summary, as clap writes a doc comment's summary; each is an
@@ -13,12 +18,10 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::ffi::OsStringExt as _;
 
 use clap::ArgAction;
 use clap::Args;
 use clap::ColorChoice;
-use clap::CommandFactory as _;
 use clap::Parser;
 use clap::Subcommand;
 use wiki_core::Context;
@@ -83,8 +86,7 @@ pub(crate) struct GlobalArgs {
 }
 
 impl Cli {
-    /// Parses the command line `args`, its program's name first, as v1's
-    /// parser reads it.
+    /// Parses the command line `args`, its program's name first.
     ///
     /// # Errors
     ///
@@ -93,74 +95,8 @@ impl Cli {
     pub(crate) fn try_parse_args(
         args: impl IntoIterator<Item = OsString>,
     ) -> Result<Self, clap::Error> {
-        let mut command = Self::command();
-        command.build();
-        let args = separate_attached_values(&command, merge_values(args));
-        let mut cli = Self::try_parse_from(args)?;
-        if let (Command::Map(args), Some(map)) =
-            (&mut cli.command, command.find_subcommand_mut("map"))
-        {
-            args.read_numbers(map)?;
-        }
-        if let (Command::Search(args), Some(search)) =
-            (&mut cli.command, command.find_subcommand_mut("search"))
-        {
-            args.read_numbers(search)?;
-        }
-        Ok(cli)
+        Self::try_parse_from(merge_values(args))
     }
-}
-
-/// Returns the command line `args` with each argument that is a short option
-/// whose value follows it after an `=`, such as `-l=1:2`, split in two: the
-/// option, and the value with its `=`.
-///
-/// v1's parser reads `=1:2` as the value there, and clap reads `1:2`, with
-/// no setting to read it as v1 does; given in an argument of its own, the
-/// value is the same to both. An argument that is an option's value, or
-/// that follows `--`, is kept whole, as both parsers read it as a value.
-fn separate_attached_values(
-    root: &clap::Command,
-    args: impl IntoIterator<Item = OsString>,
-) -> Vec<OsString> {
-    let mut command = root;
-    let mut separated = Vec::new();
-    let mut args = args.into_iter();
-    separated.extend(args.next());
-    // whether the next argument is an option's value, and whether `--` has
-    // ended the options
-    let mut value = false;
-    let mut ended = false;
-    for arg in args {
-        let bytes = arg.as_bytes();
-        if value || ended {
-            value = false;
-        } else if bytes == b"--" {
-            ended = true;
-        } else if let Some(name) = bytes.strip_prefix(b"--") {
-            value = !name.contains(&b'=')
-                && command.get_arguments().any(|option| {
-                    (option.get_long().map(str::as_bytes) == Some(name))
-                        && option.get_action().takes_values()
-                });
-        } else if let Some(letters) = bytes.strip_prefix(b"-").filter(|rest| !rest.is_empty()) {
-            match cluster(command, letters) {
-                Cluster::Whole => {}
-                Cluster::ValueNext => value = true,
-                Cluster::ValueAfterEquals(at) => {
-                    let (option, rest) = bytes.split_at(at + 1);
-                    separated.push(OsString::from_vec(option.to_vec()));
-                    separated.push(OsString::from_vec(rest.to_vec()));
-                    continue;
-                }
-            }
-        } else if let Some(subcommand) = arg.to_str().and_then(|name| command.find_subcommand(name))
-        {
-            command = subcommand;
-        }
-        separated.push(arg);
-    }
-    separated
 }
 
 /// Returns the command line `args` with every argument of `_merge` read as
@@ -184,42 +120,6 @@ fn merge_values(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         args.insert(at + 1, OsString::from("--"));
     }
     args
-}
-
-/// How a cluster of short options reads.
-enum Cluster {
-    /// It reads alike to both parsers: its letters are flags, a letter
-    /// `command` does not know ends it, or a value follows a letter with no
-    /// `=`.
-    Whole,
-    /// Its last letter takes a value, which is the next argument.
-    ValueNext,
-    /// The letter at the index takes a value, which follows it after an
-    /// `=`.
-    ValueAfterEquals(usize),
-}
-
-/// Returns how the letters of a cluster of short options, the argument
-/// less its `-`, read under `command`: flags up to the first letter that
-/// takes a value, which takes the rest of the argument as its value, or
-/// the next argument where nothing follows it.
-fn cluster(command: &clap::Command, letters: &[u8]) -> Cluster {
-    for (index, &letter) in letters.iter().enumerate() {
-        let Some(option) = command
-            .get_arguments()
-            .find(|option| option.get_short() == Some(char::from(letter)))
-        else {
-            return Cluster::Whole;
-        };
-        if option.get_action().takes_values() {
-            return match &letters[index + 1..] {
-                [] => Cluster::ValueNext,
-                [b'=', ..] => Cluster::ValueAfterEquals(index + 1),
-                _ => Cluster::Whole,
-            };
-        }
-    }
-    Cluster::Whole
 }
 
 // A variant carries no doc comment: clap would take it over the help written
@@ -291,7 +191,7 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    use std::iter;
+    use clap::CommandFactory as _;
 
     use super::*;
 
@@ -299,49 +199,5 @@ mod tests {
     #[test]
     fn argument_definitions_are_consistent() {
         Cli::command().debug_assert();
-    }
-
-    /// Checks that only a short option whose value follows it after an `=`
-    /// is split, with the `=` kept in the value, and that an option's value
-    /// and an argument after `--` are kept whole.
-    #[test]
-    fn a_short_options_value_after_an_equals_sign_is_split_off() {
-        let mut command = Cli::command();
-        command.build();
-        let cases: &[(&[&str], &[&str])] = &[
-            (&["read", "p", "-l=1:2"], &["read", "p", "-l", "=1:2"]),
-            (&["read", "p", "-c="], &["read", "p", "-c", "="]),
-            (
-                &["read", "p", "-l", "-w=1:2"],
-                &["read", "p", "-l", "-w=1:2"],
-            ),
-            (
-                &["read", "p", "--path", "-l=1:2"],
-                &["read", "p", "--path", "-l=1:2"],
-            ),
-            (&["read", "--", "-l=1:2"], &["read", "--", "-l=1:2"]),
-            (&["read", "p", "-l1:2"], &["read", "p", "-l1:2"]),
-            (&["read", "p", "-hl=1:2"], &["read", "p", "-hl", "=1:2"]),
-            (
-                &["read", "p", "--lines=1:2", "-w=0:"],
-                &["read", "p", "--lines=1:2", "-w", "=0:"],
-            ),
-            (&["read", "p", "-x=1"], &["read", "p", "-x=1"]),
-            (&["-q", "install", "-p"], &["-q", "install", "-p"]),
-        ];
-        for (given, split) in cases {
-            let args = iter::once("wiki")
-                .chain(given.iter().copied())
-                .map(OsString::from);
-            let expected: Vec<OsString> = iter::once("wiki")
-                .chain(split.iter().copied())
-                .map(OsString::from)
-                .collect();
-            assert_eq!(
-                separate_attached_values(&command, args),
-                expected,
-                "{given:?}"
-            );
-        }
     }
 }
