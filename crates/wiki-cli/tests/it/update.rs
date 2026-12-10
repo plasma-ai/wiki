@@ -592,9 +592,11 @@ fn a_write_past_the_file_size_limit_fails_and_leaves_no_temporary_file() -> Test
         .shell("ulimit -f 64 && exec \"$0\" update --path w")
         .output()?;
     assert_eq!(output.status.code(), Some(2));
+    // A build for coverage writes its profile at exit, which the limit
+    // fails too, so the error is the run's line and not its last.
     let stderr = String::from_utf8(output.stderr)?;
     assert!(
-        stderr.ends_with("Added 1 new link\nError: [Errno 27] File too large\n"),
+        stderr.contains("Added 1 new link\nError: [Errno 27] File too large\n"),
         "{stderr}"
     );
     assert_eq!(fs::read_to_string(root.join("big.md"))?, big);
