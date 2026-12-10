@@ -979,6 +979,13 @@ full-text table, so a binary whose C code does not work leaves none.
   Python's `OSError` text as its whole message, with no `source`, where the
   subprocess convention keeps the `io::Error` as the source: a renderer that
   prints each cause would print the cause twice.
+- **The merge driver runs v1's index merge script.** `wiki_core::merge` embeds
+  `wiki/_assets/git/merge_index.sh` and runs it with `bash -c` and v1's fixed
+  arguments, so the index merge is v1's by construction; the steps around it are
+  ported, and a step that fails leaves the files as the merge left them. Its
+  children write only the files git hands the driver and the script's own
+  temporary folder, which an interrupted merge abandons, so the kill of a
+  stopped run is safe there, as it is in v1.
 - **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
   v1's scrub of the environment: every `GIT_*` variable is dropped but
   `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git,
