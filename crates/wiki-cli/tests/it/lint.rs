@@ -61,8 +61,8 @@ fn the_options_are_checked_in_v1s_order() -> TestResult {
 
 /// Checks the report of a wiki with issues and notes in each form: the
 /// issues and the summary on stdout and exit 1, with the notes condensed
-/// by default, each printed under `--full`, none under `--count`, and the
-/// JSON document under `--json`.
+/// by default, with no closing hint under `--quiet`, each printed under
+/// `--full`, none under `--count`, and the JSON document under `--json`.
 #[test]
 fn a_report_holds_the_issues_and_the_notes_in_each_form() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -83,6 +83,17 @@ fn a_report_holds_the_issues_and_the_notes_in_each_form() -> TestResult {
     notes/alpha.md: Stale link [[nowhere]]
     notes/gamma.md: CRLF line endings; update will normalize
     hint: Run with --full to list each note.
+    [exit status: 1]
+    ");
+    assert_snapshot!(lint(&["--quiet"])?, @"
+    notes/beta.md: Escaped wikilinks: likely formatter damage (keep generic markdown formatters off the wiki; see README)
+    notes/beta.md: Missing period in desc
+
+    2 issues, 4 notes.
+    ------- stderr -------
+    2 pages need a desc
+    notes/alpha.md: Stale link [[nowhere]]
+    notes/gamma.md: CRLF line endings; update will normalize
     [exit status: 1]
     ");
     assert_snapshot!(lint(&["--full"])?, @"

@@ -190,11 +190,8 @@ impl Output {
     }
 
     /// Writes one hint that the command prints on its own, as `hint:` and
-    /// `text`, to stderr, unless `--quiet` is set.
+    /// `text`, to stderr, unless `--quiet` is set ([`Self::line`]).
     pub(crate) fn hint(&mut self, text: &str) -> Result<(), WriteError> {
-        if self.quiet {
-            return Ok(());
-        }
         self.line(&Line::new(Label::Hint, text))
     }
 
@@ -225,13 +222,18 @@ impl Output {
         self.line(&Line::notice(notice))
     }
 
-    /// Writes `line` to stderr after its label, once stdout is flushed.
+    /// Writes `line` to stderr after its label, once stdout is flushed,
+    /// unless it is a hint and `--quiet` is set: every hint a command prints
+    /// on its own comes here, a condensed run's closing line among them.
     ///
     /// # Errors
     ///
     /// Returns [`WriteError`] where the flush of stdout fails; a failed
     /// write to stderr is dropped.
     pub(crate) fn line(&mut self, line: &Line) -> Result<(), WriteError> {
+        if self.quiet && line.label == Label::Hint {
+            return Ok(());
+        }
         self.flush()?;
         let label = match line.label {
             Label::Plain => String::new(),

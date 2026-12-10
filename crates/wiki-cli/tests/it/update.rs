@@ -260,8 +260,8 @@ fn a_closed_stream_leaves_the_files_written_and_the_exit_code_as_it_is(
 /// Checks that a signal while the files are written stops the run between
 /// two files, every file whole, either as it was or as the run writes it,
 /// with no temporary file left, and ends the run by the signal with no
-/// count: either signal prints the notices the run holds. Nothing reaches
-/// stdout.
+/// count: either signal prints the notices the run holds, less the plan's
+/// changes, which the run made only in part. Nothing reaches stdout.
 #[test_case("INT", signal::SIGINT ; "sigint")]
 #[test_case("TERM", signal::SIGTERM ; "sigterm")]
 fn a_signal_while_the_files_are_written_leaves_each_file_whole(
@@ -315,9 +315,10 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
     let output = run.finish()?;
     assert_eq!(output.status.signal(), Some(killed));
     assert_eq!(String::from_utf8(output.stdout)?, "");
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(!stderr.contains("Updated "), "{stderr}");
-    assert!(stderr.contains("\nAdopted 1200 bare pages"), "{stderr}");
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n"
+    );
     let mut written = 0;
     let mut kept = 0;
     for folder in 0..FOLDERS {
@@ -447,8 +448,8 @@ fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestRes
 
 /// Checks that a lone notice of a kind that changes no file prints as it
 /// is, that two of a kind count into its line, a warning, with the closing
-/// hint that says how to list them, and that the notices print before the
-/// error that ends a check.
+/// hint that says how to list them, which `--quiet` drops, and that the
+/// notices print before the error that ends a check.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -501,6 +502,14 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
         "{}",
         counted.stderr
     );
+    assert_snapshot!(sandbox.run(&["--quiet", "update", "--path", &path, "notes"])?, @"
+    ------- stderr -------
+    Adopted 4 bare pages (frontmatter added)
+    warning: Skipped 2 invalid names
+    Pruned 1 broken link
+    Added 2 new links
+    Recreated .wiki/cache/ (derived counts cache)
+    ");
     Ok(())
 }
 

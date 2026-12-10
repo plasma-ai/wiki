@@ -158,8 +158,10 @@ A closed downstream pipe on stdout exits 0 silently, ``--help`` and
 whose reader has gone, is dropped and changes no exit code. An interrupted
 command (Ctrl-C, ``SIGINT``) or a terminated one (``SIGTERM``) stops at its
 next check, removes its temporary files and ends by the signal, with no
-message, so a shell reports exit 130 for Ctrl-C and stops a script there. A
-bug in wiki prints Rust's panic message and exits 101.
+message, so a shell reports exit 130 for Ctrl-C and stops a script there. It
+still prints the notices it held, less the change counts of a write it
+stopped, which may have made any part of its plan. A bug in wiki prints
+Rust's panic message and exits 101.
 
 ``wiki install``
 ----------------
@@ -993,6 +995,6 @@ startup file:
 
 .. code-block:: console
 
-   $ echo 'source <(wiki completion bash)' >> ~/.bashrc
+   $ echo 'eval "$(wiki completion bash)"' >> ~/.bashrc
    $ wiki completion zsh > "${fpath[1]}/_wiki"
    $ wiki completion fish > ~/.config/fish/completions/wiki.fish

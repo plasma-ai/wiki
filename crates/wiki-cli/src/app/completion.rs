@@ -16,7 +16,7 @@ use crate::app::output::Output;
     long_about = "Print a shell completion script\n\n\
         Writes the script for SHELL to stdout. It completes the public commands \
         and their options; load it from the shell's startup file, as \
-        `source <(wiki completion bash)` does in ~/.bashrc."
+        `eval \"$(wiki completion bash)\"` does in ~/.bashrc."
 )]
 pub(crate) struct CompletionArgs {
     #[arg(help = "Shell to write the script for")]

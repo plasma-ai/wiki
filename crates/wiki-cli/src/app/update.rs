@@ -82,7 +82,8 @@ pub(crate) struct UpdateArgs {
 /// condensed, as v1 condenses them, worded for a write or for a check. A
 /// failure follows them, so the notices of a write that fails after some
 /// files are written, such as that of a restored settings file, are still
-/// said. Once a signal has arrived it prints no answer ([`said`]).
+/// said. Once a signal has arrived it prints no answer, and a write the
+/// signal stopped says none of the plan's changes ([`said`]).
 pub(crate) fn run(
     output: &mut Output,
     args: &UpdateArgs,
@@ -117,7 +118,8 @@ pub(crate) fn run(
     } else {
         update::write(&mut listing, &settings, name, pinned, context)
     };
-    let said = said(&notices, args.full, args.check, interrupt.signal());
+    let stopped = !args.check && matches!(result, Err(update::UpdateError::Interrupted(_)));
+    let said = said(&notices, args.full, args.check, stopped, interrupt.signal());
     said.print(output, interrupt)?;
     let files = result?;
     let count = files.len();
@@ -144,13 +146,28 @@ pub(crate) fn run(
 }
 
 /// Returns what `update` prints on stderr of its run's `notices`, under
-/// `--full` where `full` is set and in a check where `check` is set, and
-/// whether it ends there, with `signal` the signal that arrived, if one has.
+/// `--full` where `full` is set and in a check where `check` is set, where
+/// `stopped` is set for a write a signal stopped, and whether it ends there,
+/// with `signal` the signal that arrived, if one has.
 ///
 /// Under `--full` each notice prints as its description says it, worded as
 /// pending in a check, and otherwise they are condensed, as v1 condenses
 /// them. A command ends once a signal has arrived ([`Interrupt::ends`]).
-fn said(notices: &[Notice], full: bool, check: bool, signal: Option<c_int>) -> Said {
+/// A write a signal stopped may have written any part of its plan, so no
+/// notice of a change is said: each would claim a file the run may not have
+/// written.
+fn said(notices: &[Notice], full: bool, check: bool, stopped: bool, signal: Option<c_int>) -> Said {
+    let kept: Vec<Notice>;
+    let notices = if stopped {
+        kept = notices
+            .iter()
+            .filter(|notice| !condense::changes_a_file(notice))
+            .cloned()
+            .collect();
+        &kept
+    } else {
+        notices
+    };
     let lines = if full && check {
         notices
             .iter()
@@ -193,7 +210,7 @@ mod tests {
     )]
     fn a_skip_is_counted_and_pointed_to(paths: &[&str], lines: &[&str]) {
         let notices: Vec<Notice> = paths.iter().map(|path| skipped(path)).collect();
-        assert_eq!(said(&notices, false, false, None).texts(), lines);
+        assert_eq!(said(&notices, false, false, false, None).texts(), lines);
     }
 
     /// Checks that a signal ends the command once its notices are said,
@@ -209,8 +226,33 @@ mod tests {
         lines: &[&str],
         ended: bool,
     ) {
-        let said = said(&[skipped("a.md")], full, false, signal);
+        let said = said(&[skipped("a.md")], full, false, false, signal);
         assert_eq!(said.texts(), lines);
         assert_eq!(said.ended, ended);
+    }
+
+    /// Checks that a write a signal stopped says none of its plan's changes,
+    /// condensed or under `--full`, and still says what it skipped.
+    #[test_case(false ; "condensed")]
+    #[test_case(true ; "full")]
+    fn a_stopped_write_says_no_change(full: bool) {
+        let notices = [
+            Notice::PageAdopt {
+                path: "a.md".to_owned(),
+                title: None,
+            },
+            skipped("b.md"),
+            Notice::LinkAdd {
+                path: "_index.md".to_owned(),
+                target: "a".to_owned(),
+                label: "a".to_owned(),
+            },
+        ];
+        let said = said(&notices, full, false, true, Some(SIGINT));
+        assert_eq!(
+            said.texts(),
+            ["Skipping b.md: changed during update; re-run `wiki update`"]
+        );
+        assert!(said.ended);
     }
 }

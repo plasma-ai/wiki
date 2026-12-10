@@ -318,6 +318,12 @@ pub(crate) fn check_line(notice: &Notice) -> String {
     }
 }
 
+/// Returns whether `notice` is of a kind that changes a file, which a
+/// write says it made.
+pub(crate) fn changes_a_file(notice: &Notice) -> bool {
+    matches!(row(notice), Some(Row::Change { .. }))
+}
+
 /// Returns the row of `notice`'s kind, where it has one.
 fn row(notice: &Notice) -> Option<Row> {
     let row = match notice {
