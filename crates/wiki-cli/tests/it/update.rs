@@ -281,10 +281,25 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
         .env("WIKI_FREEZE_TIME", FROZEN)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A folder's listing changes when its first temporary file is made, and
+    // a signal before that file takes its page's place leaves every page
+    // bare, so the signal waits for a page that holds its written text.
+    let landed = || -> TestResult<bool> {
+        for (folder, was) in folders.iter().zip(&before) {
+            if listed(folder)? == *was {
+                continue;
+            }
+            for page in 0..PAGES {
+                if fs::read(folder.join(format!("p{page:03}.md")))? != BARE.as_bytes() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
     let begun = Instant::now();
     let mut run = Spawned::new(command)?;
-    // A folder's listing changes once the first file of it is written.
-    while folders.iter().map(listed).collect::<Result<Vec<_>, _>>()? == before {
+    while !landed()? {
         anyhow::ensure!(
             begun.elapsed() < signal::DEADLINE,
             "the writes should start"
