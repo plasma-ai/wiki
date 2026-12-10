@@ -566,9 +566,12 @@ impl<'a> Listing<'a> {
                 entries.clear();
             }
         }
-        let spelled = entries
-            .iter()
-            .any(|entry| entry.name.as_bytes() == INDEX.as_bytes());
+        // A plain file or a folder spelled as the index needs no more
+        // questions; a link, anything else, and no such name at all do.
+        let plain = entries.iter().any(|entry| {
+            (entry.name.as_bytes() == INDEX.as_bytes())
+                && matches!(entry.kind, Kind::File | Kind::Folder)
+        });
         let mut kept = Folder {
             path: folder,
             index: false,
@@ -580,34 +583,19 @@ impl<'a> Listing<'a> {
             // A link is read as what it leads to, as v1's `is_dir` and
             // `is_file` read it, and an entry that is neither is no part
             // of the walk.
-            let named = entry.name.as_bytes() == INDEX.as_bytes();
-            let followed = match entry.kind {
-                Kind::Link => Some(fs::metadata(self.absolute(&relative))),
-                Kind::Other if named => Some(fs::metadata(self.absolute(&relative))),
-                Kind::Folder | Kind::File | Kind::Other => None,
-            };
-            let (is_folder, is_file) = match (entry.kind, &followed) {
-                (Kind::Folder, _) => (true, false),
-                (Kind::File, _) => (false, true),
-                (_, Some(Ok(metadata))) => (metadata.is_dir(), metadata.is_file()),
-                (_, _) => (false, false),
+            let (is_folder, is_file) = match entry.kind {
+                Kind::Folder => (true, false),
+                Kind::File => (false, true),
+                Kind::Other => (false, false),
+                Kind::Link => fs::metadata(self.absolute(&relative))
+                    .map_or((false, false), |metadata| {
+                        (metadata.is_dir(), metadata.is_file())
+                    }),
             };
             if !(is_folder || is_file) {
-                if named && followed.is_some_and(|metadata| metadata.is_ok()) {
-                    return Err(WalkError::IndexNotFile {
-                        path: PathBuf::from(OsString::from_vec(relative)),
-                    });
-                }
                 continue;
             }
-            let index = is_file && named;
-            if let (true, Some(Ok(metadata))) = (index, &followed) {
-                aliased.push(Aliased {
-                    path: relative.clone(),
-                    device: metadata.dev(),
-                    inode: metadata.ino(),
-                });
-            }
+            let index = is_file && (entry.name.as_bytes() == INDEX.as_bytes());
             kept.index |= index;
             let verdict = if index {
                 Verdict::Exclude(Cause::Index)
@@ -624,8 +612,8 @@ impl<'a> Listing<'a> {
             }
         }
         // NOTE: v1 asks the file system whether the index is a file, which
-        // may find it under another spelling of the name.
-        if !spelled {
+        // may find it through a link or under another spelling of the name.
+        if !plain {
             let relative = joined(kept.path.as_str().as_bytes(), INDEX.as_bytes());
             if let Ok(metadata) = fs::metadata(self.absolute(&relative)) {
                 if !(metadata.is_file() || metadata.is_dir()) {
