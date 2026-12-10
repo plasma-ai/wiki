@@ -7,8 +7,7 @@
 //! page whose reader stops reading or is
 //! interrupted, a notice of the walk, the refusals that differ from v1 (D6,
 //! and D4 on Linux), and a link to a file whose name is not UTF-8 (Linux).
-//! Every test of v1's also runs against the binary through the parity
-//! harness.
+//! Every test of v1's also runs against the binary in the v1 comparison.
 
 use std::collections::BTreeMap;
 use std::fs;

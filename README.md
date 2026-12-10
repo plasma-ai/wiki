@@ -37,14 +37,20 @@ ______________________________________________________________________
 
 ## Installation
 
-Install the `wiki` package from PyPI:
+Install the `wiki` command from PyPI as a tool, with uv or pipx:
 
 ```bash
-pip install plasma-wiki
+uv tool install plasma-wiki
 ```
 
-Use `pipx install` or `uv tool install` to install the package in an isolated
-environment.
+`pipx install plasma-wiki` works the same way.
+
+`wiki` is a native binary. The wheels hold it for macOS on Apple silicon and for
+Linux on x86-64 and ARM64, with glibc or musl; on any other platform the install
+builds it from the source distribution, which needs a Rust toolchain. It runs no
+Python, though the installers need Python 3.11 or newer. At run time it needs
+`git`, `bash` with the usual POSIX tools for merges of `_index.md` files, and
+`curl` for the Obsidian plugin download in `wiki init` and `wiki config`.
 
 ### Skill
 
@@ -70,7 +76,8 @@ wiki install [--link]
 ```
 
 After upgrading the package, re-run the install command to refresh the copied
-skill (pass `--link` for symlinked install).
+skill. `--link` works only for a binary built from a source checkout: it links
+that checkout's skill.
 
 ## Usage
 
@@ -151,17 +158,10 @@ The merge driver itself lives in each clone's local git config; the committed
 `.gitattributes` only names it, so every contributor runs `wiki config` once
 after cloning.
 
-A wiki may define a `.wiki/wiki.py` hook — a custom `Wiki` subclass the tool
-loads to change indexing or formatting. Because the hook runs code with your
-privileges, `wiki` refuses to load one from a wiki you have not trusted (every
-command that resolves the wiki fails, naming the hook) and points you at:
-
-- `wiki trust` — authorize the enclosing wiki to run its `.wiki/wiki.py`
-
-Run it once from inside a wiki whose contents you have vetted; it records the
-wiki's resolved root in `~/.wiki/settings.json` (override the config home with
-`WIKI_CONFIG_DIR`). A wiki with no hook needs no trust. Never trust a wiki
-cloned from an untrusted source without first reading its `.wiki/wiki.py`.
+wiki 1.x could run a wiki's own Python hook, `.wiki/wiki.py`. wiki 2.0 runs
+none: every command but the merge driver refuses a wiki that holds one, naming
+the hook, and the merge driver merges such a wiki without it. Remove the hook to
+use the wiki with 2.0, or keep that wiki on 1.x.
 
 Maintain indexes as files are added and removed:
 
@@ -251,34 +251,36 @@ A reboot resets the value.
 
 ### Install
 
-Run `install.sh` in the package root. With no environment active it creates and
-uses a local `.venv`; with one active (e.g. pyenv) it installs into that
-environment (editable), without recreating it:
+The tool is a Cargo workspace under `crates/`. Install the pinned Rust
+toolchain, then run `install.sh` in the repository root, which builds the `wiki`
+binary into a Python environment beside the lint and docs tools. With no
+environment active it creates and uses a local `.venv`; with one active (e.g.
+pyenv) it installs into that environment, without recreating it:
 
 ```bash
-./install.sh --all-extras --groups=test,lint,type
+rustup toolchain install
+./install.sh --groups=lint,docs
 ```
 
 Run `./install.sh --help` for all options. Alternatively, run
-`uv sync --all-extras --group test --group lint --group type` and
-`uv run pre-commit install` to set up the environment manually.
+`uv sync --group lint --group docs` and `uv run pre-commit install` to set up
+the environment manually.
 
-Installing a dependency as editable (e.g. a sibling package) is left to the
-caller: `uv pip install --editable <path>`.
-
-With an editable install, the install command's `--link` option symlinks the
-bundled skill into the agent skill directories instead of copying it, so skill
-edits apply without re-running the install.
+A binary built from the checkout can run `wiki install --link`, which symlinks
+the checkout's skill into the agent skill directories instead of copying it, so
+skill edits apply without re-running the install.
 
 Once installed, run tools with `uv run --no-sync <command>`, or activate the
 environment first (`source .venv/bin/activate`).
 
 ### Tests
 
-Run the test suite:
+Run the test suite with [cargo-nextest](https://nexte.st), and the doc tests
+with cargo:
 
 ```bash
-pytest .
+cargo nextest run
+cargo test --doc
 ```
 
 ### Linting

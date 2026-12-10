@@ -303,7 +303,7 @@ version = "0.2.15"
 
 [[package]]
 name = "wiki-format"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "thiserror",
  "wiki-pytext",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "wiki-pytext"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "fancy-regex",
  "jiff",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "wiki-yaml"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "thiserror",
  "unsafe-libyaml-norway",

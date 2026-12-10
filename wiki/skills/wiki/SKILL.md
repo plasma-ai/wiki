@@ -15,7 +15,6 @@ Initialize a wiki in the current project and configure integrations:
 
 - `wiki init` — scaffold a new wiki with a root index
 - `wiki config` — install Obsidian plugins and the git merge driver
-- `wiki trust` — authorize a wiki to run its `.wiki/wiki.py` hook
 
 Maintain indexes as files are added and removed:
 
@@ -35,10 +34,10 @@ Browse structure, search across content, and read entries:
 Install the CLI from PyPI if it is not already on your `PATH`:
 
 ```bash
-pipx install plasma-wiki
+uv tool install plasma-wiki
 ```
 
-(`pip install` or `uv tool install` work too.)
+(`pipx install plasma-wiki` works too.)
 
 Then run commands directly:
 
@@ -329,33 +328,29 @@ rather than authoring or auditing page by page yourself:
   frontmatter fields (`title`/`desc`/`created`/`category`/`tags`/`sources`) and
   the user content below `***` — which can still conflict for hand-resolution. A
   clean merge then writes the H1 from the merged `title:` (else `name:`) and
-  sorts the rows into the order `wiki update` writes, with the wiki's own class
-  (a trusted hook's `category_order` included) when that class leaves ours'
-  index as written — a check that sees a category order only where ours' rows
-  span two or more categories, so a subclass's own order can still be re-sorted
-  into this class's — so a clean merge in which each side only added, deleted or
-  retitled entries passes `update --check` and `lint` as merged. A side missing
-  its `***` entirely (formatter damage) can't be split into regions, so it
-  conflicts whole-file with a hint comment naming the repair — restore the `***`
-  on that branch (`wiki update` does it), then redo the merge. Run
+  sorts the rows into the order `wiki update` writes, when ours' index was
+  already in that form, so a clean merge in which each side only added, deleted
+  or retitled entries passes `update --check` and `lint` as merged. A side
+  missing its `***` entirely (formatter damage) can't be split into regions, so
+  it conflicts whole-file with a hint comment naming the repair — restore the
+  `***` on that branch (`wiki update` does it), then redo the merge. Run
   `wiki update --check` after a merge and `wiki update` when it reports changes
-  — a row one side changed and the other deleted, both sides changing one row, a
-  merge that changes the hook's `category_order`, or a conflict resolved by
-  hand. Every other page the wiki manages gets a plain three-way text merge
-  after both sides take the later `updated` stamp (and, over a base with no
-  `created`, the earlier `created`), so a page whose sides differ only in stamps
-  merges clean; an excluded or gitignored page gets a plain text merge, and
-  Markdown outside the wiki never reaches the driver. `init`/`config` register
-  the driver in local git config and write `**/_index.md merge=wiki` to the
-  repository root's `.gitattributes` and `*.md merge=wiki` to one in the wiki
-  root, in the working tree only — you stage and commit them yourself, and each
-  clone runs `wiki config` once to register the driver. A `.gitattributes` with
-  uncommitted changes is skipped, and a stderr line names it and the mapping
-  line it lacks: commit the file and run `wiki config` again. `wiki lint` notes
-  a wiki whose index files are mapped and whose pages are not: its pages merge
-  as plain text and conflict on their `updated:` lines until `wiki config` adds
-  the mapping. Without `wiki` on PATH the driver falls back to git's own text
-  merge.
+  — a row one side changed and the other deleted, both sides changing one row,
+  or a conflict resolved by hand. Every other page the wiki manages gets a plain
+  three-way text merge after both sides take the later `updated` stamp (and,
+  over a base with no `created`, the earlier `created`), so a page whose sides
+  differ only in stamps merges clean; an excluded or gitignored page gets a
+  plain text merge, and Markdown outside the wiki never reaches the driver.
+  `init`/`config` register the driver in local git config and write
+  `**/_index.md merge=wiki` to the repository root's `.gitattributes` and
+  `*.md merge=wiki` to one in the wiki root, in the working tree only — you
+  stage and commit them yourself, and each clone runs `wiki config` once to
+  register the driver. A `.gitattributes` with uncommitted changes is skipped,
+  and a stderr line names it and the mapping line it lacks: commit the file and
+  run `wiki config` again. `wiki lint` notes a wiki whose index files are mapped
+  and whose pages are not: its pages merge as plain text and conflict on their
+  `updated:` lines until `wiki config` adds the mapping. Without `wiki` on PATH
+  the driver falls back to git's own text merge.
 - **Leave new-directory index bodies empty during concurrent work.** When
   sibling branches both create the same new directory, its two `_index.md`s
   merge add/add with no common ancestor: the generated region resolves
@@ -366,12 +361,8 @@ rather than authoring or auditing page by page yourself:
   until they have merged, then author it once. The merge driver plants a
   one-line HTML-comment hint above such add/add conflict markers naming this
   convention — delete it as you resolve.
-- **A `.wiki/wiki.py` hook needs explicit trust.** A wiki may ship a
-  `.wiki/wiki.py` (a custom `Wiki` subclass) that runs code with the user's
-  privileges, so `wiki` refuses to load an untrusted hook — every command that
-  resolves the wiki fails, naming the hook and pointing at `wiki trust`. This is
-  a security decision for the human: surface the error and let the user run
-  `wiki trust` for a wiki they have vetted, rather than running it yourself or
-  working around the refusal. A hookless wiki needs no trust; trust is recorded
-  per resolved root in `~/.wiki/settings.json` (`WIKI_CONFIG_DIR` overrides the
-  config home).
+- **A wiki with a `.wiki/wiki.py` hook is refused.** wiki 1.x could run a wiki's
+  own Python hook; wiki 2.0 runs none, so every command but the merge driver
+  fails on such a wiki with exit 2, naming the hook. Surface the error and let
+  the user decide whether to remove the hook or keep that wiki on wiki 1.x,
+  rather than deleting, renaming or working around the hook yourself.

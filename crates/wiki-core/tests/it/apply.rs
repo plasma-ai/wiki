@@ -1,7 +1,7 @@
 //! Tests for the writer of a plan: what it writes and stamps, in what
 //! order, and what it leaves as it is.
 //!
-//! What a write leaves of a tree is held to v1's by the harness. These
+//! What a write leaves of a tree is held to v1's by the v1 comparison. These
 //! tests pin what a command cannot show: a tree changed between the plan
 //! and the write, at the seam between the two, and v1's own test of that
 //! under its name less `test_`; a write that fails or is asked to stop; and

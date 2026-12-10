@@ -7,6 +7,178 @@ may include breaking changes, each listed under a Breaking heading.
 
 ## [Unreleased]
 
+## [2.0.0rc1] - 2026-12-10
+
+The first release candidate of wiki 2.0. The `wiki` command is a native binary,
+written in Rust, in place of the Python package. It reads and writes the same
+files as 1.11, merges with the same git merge driver, and exits with the same
+codes, so a wiki needs no change to move. It is much faster: on large wikis
+`wiki update` runs about 7 times faster than 1.10, `wiki lint` about 12 times,
+and `wiki map` and `wiki match` 3 to 6 times. The differences from 1.x are
+listed below.
+
+Install it as a tool, with uv or pipx:
+
+```bash
+uv tool install plasma-wiki==2.0.0rc1
+pipx install --force plasma-wiki==2.0.0rc1
+```
+
+pip and uv skip a pre-release unless the requirement names one, so a plain
+install or upgrade stays on 1.x until 2.0.0 is out. A project that pins wiki
+moves by its pin: `plasma-wiki<2` keeps 1.x, `plasma-wiki==2.0.0rc1` tries the
+candidate, and `plasma-wiki>=2,<3` takes 2.0 once it is released. Run
+`wiki install` again after the upgrade to refresh a copied skill.
+
+The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
+and ARM64, with glibc or musl. On any other platform the install builds the
+binary from the source distribution, which needs a Rust toolchain. The binary
+runs no Python, but the installers still need Python 3.11 or newer. At run time
+it needs:
+
+- `git`, as 1.x does, for the gitignore rules, the files git holds and the merge
+  driver;
+- `bash`, with `awk`, `sed`, `grep` and the other POSIX tools, for merges of
+  `_index.md` files, which run the script 1.x runs;
+- `curl`, for the Front Matter Title download in `wiki init` and `wiki config`.
+  Without it the download is skipped with a warning, as when offline.
+
+### Breaking
+
+- There is no Python API. The package holds only the `wiki` binary, so
+  `import wiki`, the `Wiki` class, its event classes and `on_<kind>` hooks, and
+  `wiki.exceptions` are gone. Scripts run the command and read its exit code and
+  `--json` output.
+- A wiki with a `.wiki/wiki.py` hook is refused by every command but the merge
+  driver, with exit 2:
+  `the wiki has a hook, "<path>", and this version of wiki runs no hook`. The
+  merge driver merges such a wiki without the hook: `_index.md` files take the
+  index merge script alone and pages take git's text merge. `wiki trust` is not
+  a command, and 2.0 writes nothing to `~/.wiki/settings.json`.
+- `--install-completion` and `--show-completion` are unknown options, exit 2.
+- The command line is read one argument at a time. A help option or `--version`
+  before an argument 1.x refuses (an unknown option, a flag given a value, a
+  missing option value at the end) prints the page or the version where 1.x
+  prints the usage error. An extra argument before a help option is refused
+  where 1.x prints the help page, and so is a `--` first. Every other command
+  line gets 1.x's answer.
+
+> **Placeholder (fill in or remove before tagging):** the output changes, if
+> they ship in 2.0: progress lines on stderr, error lines that start with
+> `error:`, Ctrl-C ending the process by the signal, and the exit statuses these
+> change.
+
+### Changed
+
+These are the differences from 1.11 found by running both versions on the same
+wikis and inputs. Written files, exit codes and the output of the read-only
+commands match 1.11 apart from them.
+
+#### Refused input
+
+- An `_index.md` that is a FIFO or another file that is not a regular file, or
+  that is the same file as another file of the walk (a link to a page, or
+  `_INDEX.md` on a volume that folds case), stops every command that walks the
+  wiki with exit 2: `Cannot read <index> (not a regular file).` or
+  `Cannot read <index> (the same file as <file>).` 1.x waits on a FIFO until it
+  gets a signal, and reads an aliased index both as the index and as a page, so
+  the wiki never settles.
+- `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
+  outside the supported set, past the size limits, or with groups nested more
+  than 20 deep is refused with a clear error, exit 2, and so is a search that
+  runs out of backtracking space. 1.x runs such patterns.
+- A file or folder name the wiki manages that is not valid UTF-8 is refused with
+  exit 2 before any write, naming the path. 1.x drops its index row but still
+  walks it, and writes a `name:` its own YAML reader then rejects. So is a root
+  folder whose name is not valid UTF-8 and whose root index gives no `name`.
+  Linux only.
+- A pattern, query, name or `--tag` given on the command line that is not valid
+  UTF-8 is a usage error, exit 2. 1.x reads each such byte as a surrogate
+  escape.
+- A path that opens with another user's home, `~name`, is refused with
+  `Could not determine home directory.` Your own `~` works as in 1.x.
+- A named time zone on a host with no system zone files is refused. 1.x can load
+  it from Python's `tzdata` package.
+
+#### Messages and help
+
+- `--help` pages and usage errors use the new parser's layout. Help sentences,
+  options, defaults, the stream and exit code 2 are unchanged. An error raised
+  by wiki's own check of a parameter prints only its `Error: Invalid value: ...`
+  line, without 1.x's usage lines before it. In `wiki search`, a `--limit` that
+  is not a number is a usage error in the new parser's words.
+- The tail of an error message that a library wrote reads differently: an
+  invalid regular expression, an SQLite failure, the cause after
+  `Malformed JSON in <name>: `, and a failed plugin download, which quotes
+  `curl`'s message where 1.x quotes Python's. The wiki-written start of each
+  message, its stream and its exit code are unchanged.
+- A `wiki search` index failure other than a bad query, such as a lock held past
+  30 seconds or a disk error, reads `cannot use the search index` with SQLite's
+  cause, where 1.x prints the raw `sqlite3` exception.
+- A `wiki install` failure names the step in its own words, such as
+  `cannot prepare the skills directory: ...`, where 1.x prints Python's
+  `[Errno 17] File exists: '...'`.
+- A bug in wiki prints Rust's panic message and exits 101, where a 1.x bug
+  prints a Python traceback.
+
+#### Text and encodings
+
+- wiki reads and writes UTF-8 whatever the locale says. 1.x, under a locale
+  whose encoding is not UTF-8, encodes its output in that encoding and exits 2
+  on a character it lacks, and on Linux writes non-ASCII names into indexes in a
+  doubled encoding.
+- Under `wiki lint --json`, a `path_untrackable` note whose path or pattern is
+  not valid UTF-8 writes each such byte as the escape `\udcXX`. 1.x fails with
+  exit 2 and nothing on stdout under a UTF-8 locale.
+- The rules that depend on Unicode (name rules, whitespace, `\w` in patterns,
+  NFC) follow Unicode 16.0, as Python 3.14 has it, and frontmatter reads as
+  libyaml 0.2.5 reads it. 1.x follows whatever Python and PyYAML build it runs
+  under.
+- A relative folder in `PYTHONTZPATH` is left out of the zone search silently,
+  where 1.x's Python prints a warning on every run.
+
+#### The merge driver
+
+- A page whose path is not valid UTF-8 is merged as a file the wiki does not
+  manage: git's text merge, with no stamps settled. An `_index.md` under such a
+  path still takes the index merge.
+- A wiki root whose name starts with `~`, at the top of a repository, is not
+  read as a home directory.
+- A merge that writes to stderr while stderr is a closed pipe exits with the
+  merge's own code, such as 255 for a binary page git refuses. 1.x exits 243.
+  Both are failures, so git records the same conflict.
+- When `bash` or `git` cannot be started, the error line starts `Error:` where
+  1.x prints `FileNotFoundError:`, both with exit 2. The merge's own output is
+  passed on once it ends, with the same bytes. Bash calls the embedded script
+  `merge_index.sh` in its own messages, where 1.x names its path. The
+  `git_fence_unavailable` notice 1.x can print while it judges a page is not
+  printed.
+
+#### Setup: init, config and install
+
+- A staged plugin folder that cannot be copied whole stops the copy at the first
+  failure, where 1.x copies every file it can and then lists each failure. Both
+  exit 2. A copy keeps a file's mode and times but not its BSD file flags or
+  extended attributes.
+- A vault plugin folder that is a link to its own staged folder is copied onto
+  itself, which changes nothing, and setup finishes with exit 0. 1.x exits 2
+  before the bundled plugin, the JSON merge and the merge driver.
+- `wiki install` writes the installing version's own skill.
+  `wiki install --link` links to the checkout the binary was built from, and in
+  a binary installed from a wheel it is refused with exit 2 before any write.
+
+#### Other
+
+- While another process edits the tree during a run, the outcome can differ, as
+  it can between two 1.x runs. `wiki lint` lists the tree once, so a page added,
+  renamed or replaced during its walk is reported by 1.x alone.
+- `wiki map` follows rows that lead back to a folder above them for 1,000 levels
+  before it fails with `maximum recursion depth exceeded`. 1.x fails where
+  Python's recursion limit leaves room, at about 976 levels.
+- 2.0 and 1.x share the `wiki search` index file, `.wiki/cache/search.db`.
+
+## [1.11.0] - 2026-12-10
+
 ### Breaking
 
 - `timestamp.format` accepts only `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%z`, `%%`
@@ -246,7 +418,10 @@ may include breaking changes, each listed under a Breaking heading.
   write LaTeX in single quotes or a block scalar, or to double each backslash.
   Before, it said to quote a value that was already quoted. The reason it gives
   for a bad `\x` or `\u` number spells `hexadecimal` correctly, where it read
-  `hexdecimal`.
+  `hexdecimal`. On a PyYAML build without libyaml, an escape past U+10FFFF, such
+  as `"\U00110000"`, gets the same finding as with libyaml, on the escape's
+  line. Before, it was reported on the block's first line with the reason
+  `ValueError`.
 - `wiki update --check --full` says what would change:
   `Would adopt bare page: notes/draft.md`, `Would add link: ...`,
   `Would prune link: ...`, `Would create index: ...`, `Would restamp ...` and
@@ -1462,6 +1637,7 @@ Initial release.
 [1.0.0]: https://github.com/plasma-ai/wiki/compare/v0.1.0...v1.0.0
 [1.1.0]: https://github.com/plasma-ai/wiki/compare/v1.0.0...v1.1.0
 [1.10.0]: https://github.com/plasma-ai/wiki/compare/v1.9.0...v1.10.0
+[1.11.0]: https://github.com/plasma-ai/wiki/compare/v1.10.0...v1.11.0
 [1.2.0]: https://github.com/plasma-ai/wiki/compare/v1.1.0...v1.2.0
 [1.3.0]: https://github.com/plasma-ai/wiki/compare/v1.2.0...v1.3.0
 [1.3.1]: https://github.com/plasma-ai/wiki/compare/v1.3.0...v1.3.1
@@ -1471,4 +1647,5 @@ Initial release.
 [1.7.0]: https://github.com/plasma-ai/wiki/compare/v1.6.0...v1.7.0
 [1.8.0]: https://github.com/plasma-ai/wiki/compare/v1.7.0...v1.8.0
 [1.9.0]: https://github.com/plasma-ai/wiki/compare/v1.8.0...v1.9.0
-[unreleased]: https://github.com/plasma-ai/wiki/compare/v1.10.0...HEAD
+[2.0.0rc1]: https://github.com/plasma-ai/wiki/compare/v1.11.0...v2.0.0rc1
+[unreleased]: https://github.com/plasma-ai/wiki/compare/v2.0.0rc1...HEAD

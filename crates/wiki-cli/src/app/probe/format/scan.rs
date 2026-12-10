@@ -1,5 +1,5 @@
 //! The scans `lint` runs over the lines of a page, each function under the
-//! name its row of `parity/format_map.toml` states.
+//! name its row of the format map states.
 //!
 //! An answer is in Python's shape: the regions of a page as v1's mapping of
 //! each directive to its tuples of a first and a last line, with the errors

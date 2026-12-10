@@ -1,5 +1,5 @@
 //! The split of a page into its block and its content, each function under
-//! the name its row of `parity/format_map.toml` states.
+//! the name its row of the format map states.
 //!
 //! An answer is in Python's shape: a page with no block has the empty text
 //! for one, and a file with none has the line number 0 after it.

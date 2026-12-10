@@ -211,14 +211,15 @@ never author content there. Contents:
    ``wiki init`` and ``wiki config``. See :doc:`/guide/obsidian`.
 
 ``wiki.py``
-   Optional: a hook declaring a custom engine subclass. Because it runs code
-   with your privileges, every command refuses to operate on a wiki with an
-   untrusted hook until you vet it and run ``wiki trust``. Most wikis have no
-   hook and need no trust.
+   A hook of wiki 1.x, which ran its Python class in place of the engine. wiki
+   2.0 runs no hook, so every command refuses a wiki that holds one, naming
+   the file; only the git merge driver merges such a wiki, without the hook.
+   See :doc:`/configuration`.
 
 The user-global ``~/.wiki/settings.json`` is a different file with the same
-basename: it is the machine-local trust store for hooks, holds no wiki policy,
-and never declares your home directory a wiki root. See :doc:`/configuration`.
+basename: wiki 1.x keeps its trust store for hooks there. It holds no wiki
+policy and never declares your home directory a wiki root. See
+:doc:`/configuration`.
 
 The cache
 ---------
@@ -236,11 +237,11 @@ recomputed lazily, and so is an entry whose count its file cannot hold (below
 zero, or more words than the file has bytes). A corrupt cache is discarded
 and rebuilt, one nested more than 512 levels deep or holding a lone surrogate
 escape included, and a failed cache write never fails a command. The one
-cache that stops a command holds an integer of more digits than Python reads
-(4,300 by default), and the command fails with Python's error. The cache
-directory carries its own ``.gitignore`` (containing ``*``) so it never needs
-host-repo ignore configuration, and it can be deleted at any time — the worst
-case is a full recompute on the next run.
+cache that stops a command holds an integer of more than 4,300 digits, and the
+command fails with the message Python's reader gives for it, as 1.x fails.
+The cache directory carries its own ``.gitignore`` (containing ``*``) so it
+never needs host-repo ignore configuration, and it can be deleted at any
+time — the worst case is a full recompute on the next run.
 
 ``wiki search`` keeps a second derived store beside the counts,
 ``.wiki/cache/search.db``, on the same contract: each search refreshes the

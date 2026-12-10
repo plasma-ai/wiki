@@ -850,7 +850,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "wiki-cli"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "wiki-core"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "wiki-format"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "anyhow",
  "proptest",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "wiki-pytext"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "anyhow",
  "fancy-regex",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "wiki-yaml"
-version = "2.0.0-dev.1"
+version = "2.0.0-rc.1"
 dependencies = [
  "anyhow",
  "proptest",

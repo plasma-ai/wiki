@@ -1,5 +1,5 @@
 //! The patterns of the page format the probe answers for, each under the
-//! name its row of `parity/format_map.toml` states.
+//! name its row of the format map states.
 //!
 //! A request gives the text a pattern runs over, and the answer holds what
 //! each operation the entry lists finds in it, as Python's `re` names the

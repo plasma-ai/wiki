@@ -1,5 +1,5 @@
 //! The functions of the page format the probe answers for, each under the
-//! name its row of `parity/format_map.toml` states.
+//! name its row of the format map states.
 
 use std::any;
 

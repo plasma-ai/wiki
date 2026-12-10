@@ -1,5 +1,5 @@
 //! What a strict reader composes from a frontmatter block, each function
-//! under the name its row of `parity/format_map.toml` states.
+//! under the name its row of the format map states.
 //!
 //! An answer is in Python's shape: the five parts of a composed block as
 //! v1's tuple, a kind and a cause as v1's words, a style as the indicator

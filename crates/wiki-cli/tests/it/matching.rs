@@ -3,7 +3,7 @@
 //! block, the hint lines and where they stand against an error, the
 //! refusals that differ from v1 (D3), and a search that a signal stops,
 //! between lines or inside one. Every test of v1's also runs against the
-//! binary through the parity harness.
+//! binary in the v1 comparison.
 
 use std::ffi::OsStr;
 use std::fs;

@@ -1,6 +1,6 @@
 //! The span of a field of a frontmatter block, and the check that a repair
-//! keeps a block whole, each function under the name its row of
-//! `parity/format_map.toml` states.
+//! keeps a block whole, each function under the name its row of the format
+//! map states.
 //!
 //! An answer is in Python's shape: a span is v1's tuple of two positions, a
 //! position is a count of code points, and the key lines are v1's mapping of

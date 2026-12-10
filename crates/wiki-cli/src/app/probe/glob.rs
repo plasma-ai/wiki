@@ -1,5 +1,5 @@
 //! The globs of a wiki's exclude patterns, and the pattern that excludes a
-//! path, each under the name its row of `parity/format_map.toml` states.
+//! path, each under the name its row of the format map states.
 //!
 //! A glob is a tree, not the text of a regex, so `translate` answers whether
 //! the glob matches a path: what v1's regex for it gives `re.match`.

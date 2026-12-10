@@ -2,8 +2,8 @@
 //! its checks, a repeated number option, the line that says why a tree is
 //! empty, the notice of an index with no delimiter, the size summary, the
 //! cache it writes in a file of its own, and a scope's index that fails to
-//! read before git is asked. Every test of v1's also runs against the binary through
-//! the parity harness.
+//! read before git is asked. Every test of v1's also runs against the binary
+//! in the v1 comparison.
 
 use std::fs;
 use std::path::PathBuf;

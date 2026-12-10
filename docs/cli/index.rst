@@ -10,8 +10,6 @@ section below.
 ``wiki --version`` prints the package version and exits. ``-h`` and ``--help``
 print the help page of ``wiki`` or of a command and exit 0. ``wiki`` with no
 command is a usage error: it prints the same help page on stderr and exits 2.
-The ``typer`` built-ins ``--install-completion`` and ``--show-completion``
-manage shell completion.
 
 Conventions
 -----------
@@ -52,9 +50,12 @@ exit 2) in every command that takes the option, ``wiki init`` included. It is
 never read as no ``--path``, so a script that passes an unset variable does not
 run on the wiki the current directory resolves to.
 
-If the resolved wiki carries a ``.wiki/wiki.py`` hook that has not been
-trusted, every command that resolves the wiki — reads included — refuses to
-run and points at ``wiki trust``. There is no silent fallback.
+If the resolved wiki carries a ``.wiki/wiki.py`` hook, every command that
+resolves the wiki — reads included — refuses to run with exit 2, naming the
+hook: ``the wiki has a hook, "<path>", and this version of wiki runs no hook``.
+wiki 1.x ran a trusted hook's code; 2.0 runs none and never ignores one
+silently. Only the git merge driver merges such a wiki, without the hook (see
+:doc:`/guide/merge-driver`).
 
 Subtree scope
 ~~~~~~~~~~~~~
@@ -124,9 +125,10 @@ what the skill does.
      - Install under the current directory instead of the home directory.
    * - ``--link``
      - off
-     - Symlink the bundled skill instead of copying, so source edits apply
-       without re-installing. Requires the package files on disk (e.g. an
-       editable install); a zipped install fails with an error.
+     - Symlink the skill of the source checkout the binary was built from
+       instead of copying, so source edits apply without re-installing. A
+       binary installed from a wheel has no checkout to link, so the option
+       fails there with exit 2 before anything is written.
 
 .. code-block:: console
 
@@ -215,7 +217,8 @@ the bundled plugin needs no network; see :doc:`/configuration`).
 
 Installs or refreshes the wiki's editor and git integration. The command
 syncs the staged ``.wiki/obsidian/`` template into ``.obsidian/`` — plugin
-settings are copied, the pinned Front Matter Title code is downloaded from
+settings are copied, the pinned Front Matter Title code is downloaded with
+``curl`` from
 the upstream release and verified against pinned sha256 digests, the bundled
 Wiki Root Links plugin is copied from the package and enabled, Obsidian's
 new-link format is seeded when the vault has none, and top-level
@@ -235,10 +238,10 @@ Because the merge driver lives in each clone's local git config while
 per clone.
 
 The command exits 0 even when the Front Matter Title download fails —
-download failures (network, ``OFFLINE_MODE=true``, a digest mismatch) are
-stderr warnings, never the exit code; re-run online to finish setup, while
-the bundled plugin installs either way. It fails (exit 2) on an
-unresolvable wiki, malformed ``.obsidian/*.json``, or an untrusted
+download failures (network, ``OFFLINE_MODE=true``, no ``curl`` on ``PATH``, a
+digest mismatch) are stderr warnings, never the exit code; re-run online to
+finish setup, while the bundled plugin installs either way. It fails (exit
+2) on an unresolvable wiki, malformed ``.obsidian/*.json``, or a
 ``.wiki/wiki.py`` hook. Obsidian's Restricted Mode step is manual; the
 reminder prints on stderr only when attached to a terminal.
 
@@ -257,42 +260,6 @@ reminder prints on stderr only when attached to a terminal.
 
    $ wiki config
    Updated Obsidian config.
-
-``wiki trust``
---------------
-
-.. code-block:: text
-
-   wiki trust [--path <dir>]
-
-Records the resolved wiki root in the user-global trust store
-(``~/.wiki/settings.json``; the ``WIKI_CONFIG_DIR`` environment variable
-overrides the ``~/.wiki`` home) so the wiki's ``.wiki/wiki.py`` hook may run.
-A hook is a Python file whose ``__all__`` names exactly one
-`wiki.core.wiki.Wiki` subclass; it runs arbitrary code with your privileges,
-which is why every command refuses an untrusted one. Only trust a wiki whose
-hook you have read.
-
-Resolving the root for ``trust`` never executes the hook. The command refuses
-a path that is not a real wiki (neither ``.wiki/settings.json`` nor
-``_index.md`` present). Trusting a wiki with no hook is harmless
-future-proofing; the output notes it.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 22 58
-
-   * - Option
-     - Default
-     - Behavior
-   * - ``--path``
-     - the enclosing wiki root
-     - Wiki root directory (see `Wiki root resolution`_).
-
-.. code-block:: console
-
-   $ wiki trust
-   Trusted wiki: /home/user/myproject/wiki
 
 ``wiki read``
 -------------
@@ -393,8 +360,11 @@ wikis (the text output rounds it to three decimals for display; ``--json``
 carries the full float).
 
 The exit code follows the grep convention: matches exit 0; no match prints
-``No matches found.`` on stderr and exits 1; an invalid FTS5 query, unavailable
-FTS5 support, or unresolved wiki exits 2. With ``--json``, no match still
+``No matches found.`` on stderr and exits 1; an invalid FTS5 query, an
+unresolved wiki, or an index that cannot be used exits 2. The last prints
+``cannot use the search index`` with SQLite's reason, such as a database
+another process holds locked for more than 30 seconds. The binary carries its
+own SQLite, built with FTS5. With ``--json``, no match still
 prints a document on stdout, the empty list ``[]``.
 
 .. list-table::
@@ -449,9 +419,11 @@ prints a document on stdout, the empty list ``[]``.
    wiki match <pattern> [name] [--path <dir>] [-f|--field <fields>]
               [-i|--ignore-case] [-a|--all] [--lines | --lineno]
 
-Matches wiki content lines against a Python regular expression. The exit code
+Matches wiki content lines against a regular expression in Python's ``re``
+syntax. The exit code
 follows the grep convention: a match exits 0; no match prints ``No matches
-found.`` on stderr and exits 1; an error (invalid regex, no resolvable wiki, a
+found.`` on stderr and exits 1; an error (invalid regex, a regex outside the
+supported set, no resolvable wiki, a
 refused hook) exits 2. Scripts should branch on the exit code, not parse the
 output.
 
@@ -477,6 +449,17 @@ says so in one line on stderr and names the form that does, ``\[\[``. A
 doubled ``--``, ``&&``, ``~~`` or ``||`` inside a character class is not a set
 operation in a Python regex and draws a line of its own. Neither line changes
 the matches or the exit code.
+
+The engine runs a subset of Python's ``re``. A pattern that Python compiles
+and that holds a construct outside the set fails with exit 2, naming the
+first such construct: ``'<pattern>' is a regex this engine does not run:
+unsupported construct: <construct>``. The constructs are atomic groups,
+possessive quantifiers, conditional groups, the ``a`` flag, ``\N{...}``
+named characters, a backreference under the ``i`` flag, a repeat of what can
+match the empty text, and groups nested more than 20 deep. A pattern past the
+engine's size limits fails the same way, and so does a search whose
+backtracking runs out on a line, naming the file
+(``cannot match the regex '<pattern>' against a line of <path>``).
 
 A page that is not valid UTF-8 cannot be matched. It is skipped and named on
 stderr (``Skipping <path>: unreadable, or not valid UTF-8``, the line

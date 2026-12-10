@@ -12,19 +12,24 @@ everything consistent. The commands run top to bottom in an empty project.
 Installation
 ------------
 
-The tool ships on PyPI as the ``plasma-wiki`` distribution and installs a
-single console command named ``wiki``. It requires Python 3.11 or newer.
+The tool ships on PyPI as the ``plasma-wiki`` distribution, which installs a
+single native command named ``wiki``. Install it as a tool with uv or pipx:
 
 .. code-block:: console
 
-   $ pip install plasma-wiki
+   $ uv tool install plasma-wiki
 
-``wiki --version`` prints the installed package version, confirming the
-``wiki`` command is on ``PATH``.
+``pipx install plasma-wiki`` works the same way. ``wiki --version`` prints the
+installed version, confirming the ``wiki`` command is on ``PATH``.
 
-To keep the tool in an isolated environment, use ``pipx install plasma-wiki``
-or ``uv tool install plasma-wiki`` instead — the resulting ``wiki`` command is
-identical.
+The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
+and ARM64, with glibc or musl. On any other platform the install builds the
+binary from the source distribution, which needs a Rust toolchain. The binary
+runs no Python, though the installers need Python 3.11 or newer. At run time
+it needs ``git``, ``bash`` with the usual POSIX tools for merges of
+``_index.md`` files (see :doc:`/guide/merge-driver`), and ``curl`` for the
+plugin download in ``wiki init`` and ``wiki config`` (see
+:doc:`/guide/obsidian`).
 
 Installing the agent skill
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -49,9 +54,10 @@ through the CLI. ``wiki install`` copies it into both the Claude Code
      - Install under the current directory instead of the home directory
        (default: off — the skill installs user-wide).
    * - ``--link``
-     - Symlink the bundled skill instead of copying it, so source edits apply
-       without re-installing (default: off). Requires the package files on
-       disk (e.g. an editable install); a zipped install raises an error.
+     - Symlink the skill folder of the source checkout the binary was built
+       from instead of copying it, so source edits apply without
+       re-installing (default: off). A binary installed from a wheel has no
+       such folder, so the command fails before it writes anything.
 
 ``wiki install`` replaces any prior install at each destination. After
 upgrading the package, re-run it to refresh a copied skill. The skill is also

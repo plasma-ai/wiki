@@ -1,4 +1,4 @@
-//! Tests for the reader: what the parity differential cannot show.
+//! Tests for the reader: what the v1 comparison's differential cannot show.
 //!
 //! The differential holds the events and the errors of every text it draws
 //! to the oracle's loader. These tests pin the reader's own contract: the

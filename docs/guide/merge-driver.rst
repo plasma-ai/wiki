@@ -65,7 +65,10 @@ when the environment is rebuilt or moved), so the CLI must be on ``PATH``
 when git runs the merge — an isolated install via ``pipx`` or ``uv tool``
 takes care of that. When it is not, the driver runs git's own text merge
 instead, its conflicts marked as the wiki's are, so a merge without the CLI
-still shows both sides. An external driver never sees ``git merge -X``
+still shows both sides. The index merge is a bash script the binary carries,
+so a clone also needs ``bash`` and the usual POSIX tools (``awk``, ``sed``,
+``grep``) on ``PATH``; without ``bash`` an index merge exits 2, which git
+records as a conflict. An external driver never sees ``git merge -X``
 options, so ``-X ours`` and ``-X theirs`` do not apply to the files it
 merges.
 
@@ -88,8 +91,8 @@ Frontmatter
    for a normalized ``created:``, the earlier, both compared as instants
    under the wiki's timestamp policy (``timestamp.timezone``/
    ``timestamp.format`` in ``settings.json``). A stamp either side spells in a form the policy does
-   not parse, or a wiki whose hook or settings cannot load, leaves the
-   current branch's. The remaining, authored keys —
+   not parse, or a wiki that holds a ``.wiki/wiki.py`` hook or whose settings
+   cannot load, leaves the current branch's. The remaining, authored keys —
    ``title:``, ``desc:``, ``category:``, ``tags:``, ``sources:``,
    ``created:`` (ordinarily), and any custom keys — get a normal three-way
    merge that can conflict.
@@ -129,19 +132,13 @@ Link block
 
    When the whole file merges cleanly, the driver then rewrites the H1 from
    the merged ``title:`` (else ``name:``) and puts the rows in the order
-   ``wiki update`` writes them, sorting with the wiki's own class — a
-   trusted ``.wiki/wiki.py`` hook's ``category_order`` included — and
-   rendering them as update does. It does so only when that class leaves
-   the current branch's own index as written: an index another class wrote
-   (a subclass's update with its own category order) stays as merged, as
-   does one whose hook cannot load or run — the H1 the current branch's, the
+   ``wiki update`` writes them, sorting and rendering them as update does. It
+   does so only when the current branch's own index is in the form update
+   writes: an index in another form stays as merged, as does every index of a
+   wiki that holds a ``.wiki/wiki.py`` hook — the H1 the current branch's, the
    other side's rows below its own. A merge with two rows for one target
    stays as merged too, since only ``wiki update``, which reads the
-   filesystem, can choose between them. The check
-   sees a class's category order only where the current branch's rows span
-   two or more categories, so a merge that brings a second category into an
-   index with fewer is sorted in this class's order even when a subclass's
-   update orders categories its own way. A clean merge in which each side
+   filesystem, can choose between them. A clean merge in which each side
    only added, deleted, or retitled entries is then current as merged.
 
 Below ``***``
@@ -159,8 +156,9 @@ settled. A stamp either side spells in a form the policy does not parse
 leaves both sides' stamps as they are. A Markdown file inside the wiki that
 the wiki does not manage — one ``exclude.patterns`` or the repository's
 gitignore keeps out of the index, or one under a dot folder — gets a plain
-text merge, its stamps untouched, as does every page when the wiki's hook or
-settings cannot load. Markdown outside the wiki never reaches the driver.
+text merge, its stamps untouched, as does every page of a wiki that holds a
+hook or whose settings cannot load. Markdown outside the wiki never reaches
+the driver.
 
 A merge of two branches that each added or deleted pages, ran
 ``wiki update``, and edited different prose therefore resolves cleanly and
@@ -247,9 +245,8 @@ side only added, deleted, or retitled entries checks clean — the driver
 already set its H1 and row order and kept each side's deletions — but some
 clean merges still leave rows to regenerate, such as: a row one side changed
 and the other deleted is kept, pointing at nothing; when both sides change
-the same row, the current branch's text wins; a merge that changes the
-hook's ``category_order`` sorts by the order the current branch had; a merge
-with two rows for one target, or a line in the escape-damage shape, is left
+the same row, the current branch's text wins; a merge with two rows for one
+target, or a line in the escape-damage shape, is left
 for the update to resolve. Resolving conflicts by hand can leave the H1 or
 rows to regenerate too. Before the merge is committed — with
 ``--no-commit``, ``--squash``, or a conflict elsewhere — a file the driver
@@ -275,9 +272,9 @@ merge, and every other file — including an ``_index.md`` outside any wiki,
 such as a static-site generator's content page — gets a plain three-way text
 merge, its conflicts labeled ``ours``/``theirs``. The exit code passes
 through to git: nonzero means conflicts were left in the file. After a clean
-index merge the command sets the H1 and the row order with the wiki's class,
-loaded as every command loads it — except that a hook it cannot load or run,
-or an index that class did not write, skips that step rather than failing
+index merge the command sets the H1 and the row order as ``wiki update``
+writes them — except that a wiki that holds a hook, or an index not in the
+form update writes, skips that step rather than failing
 the merge. The rewrite replaces the file whole: a write that fails leaves it
 as merged, its exit code intact.
 

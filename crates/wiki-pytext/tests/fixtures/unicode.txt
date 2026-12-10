@@ -1,7 +1,7 @@
 # What the interpreter of the oracle makes of every code point, by table.
 #
-# `python -m parity tables --write` writes this file from the answers of the
-# interpreter that `parity/oracle.toml` names, whose Unicode tables are
+# The `tables --write` command of the v1 comparison writes this file from the
+# answers of the interpreter its oracle names, whose Unicode tables are
 # version 16.0.0. Never edit it by hand.
 #
 # A table holds each code point it lists and no other. A set lists its code
