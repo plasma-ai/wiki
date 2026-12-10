@@ -246,11 +246,11 @@ mod tests {
     /// Checks that a signal ends the command once its notes are said, after
     /// either signal condensed, as v1 prints what it holds once the run has
     /// unwound, or each line under `--full`, which v1 streams.
-    #[test_case(None, false, false ; "no signal")]
-    #[test_case(Some(SIGINT), false, false ; "sigint")]
-    #[test_case(Some(SIGTERM), false, false ; "sigterm")]
-    #[test_case(Some(SIGTERM), true, false ; "sigterm under full")]
-    fn a_signal_ends_the_command_after_its_notes(signal: Option<c_int>, full: bool, silent: bool) {
+    #[test_case(None, false ; "no signal")]
+    #[test_case(Some(SIGINT), false ; "sigint")]
+    #[test_case(Some(SIGTERM), false ; "sigterm")]
+    #[test_case(Some(SIGTERM), true ; "sigterm under full")]
+    fn a_signal_ends_the_command_after_its_notes(signal: Option<c_int>, full: bool) {
         let args = LintArgs {
             name: None,
             path: None,
@@ -262,12 +262,7 @@ mod tests {
             path: "a.md".to_owned(),
         }];
         let said = said(&notes, &args, signal);
-        let lines = if silent {
-            Vec::new()
-        } else {
-            vec![notes[0].description()]
-        };
-        assert_eq!(said.lines, lines);
+        assert_eq!(said.lines, [notes[0].description()]);
         assert_eq!(said.ended, signal.is_some());
     }
 }

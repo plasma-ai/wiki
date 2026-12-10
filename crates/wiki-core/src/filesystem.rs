@@ -31,12 +31,12 @@ use crate::context::Interrupted;
 const NEW_FILE_MODE: u32 = 0o666;
 
 /// The mode the temporary file of a file that is there is made with, less
-/// the process's umask, as Python's `mkstemp` makes one: no other user
-/// reads the file's new text before it takes the mode the file keeps.
+/// the process's umask, as v1 makes one: no other user reads the file's
+/// new text before it takes the mode the file keeps.
 const STAGED_MODE: u32 = 0o600;
 
-/// The random characters of a temporary file's name, as many as Python's
-/// `mkstemp` gives it.
+/// The random characters of a temporary file's name, as many as v1 gives
+/// it.
 const RANDOM_CHARACTERS: usize = 8;
 
 /// The failure of [`write_atomic`], each step's as Python's `OSError` of
@@ -99,9 +99,8 @@ pub struct MakeFoldersError {
 ///
 /// The temporary file's name opens with a dot and the file's name, so a
 /// walk of the wiki passes it by. Where the file is there, the temporary
-/// file is made under mode 0600, less the umask, as Python's `mkstemp`
-/// makes one, so no other user reads the new text before it takes the
-/// file's mode. Where the file is not there, it is made under the mode a
+/// file is made under mode 0600, less the umask, as v1 makes one, so no
+/// other user reads the new text before it takes the file's mode. Where the file is not there, it is made under the mode a
 /// new file is made with, the mode it keeps, so it shows no other user
 /// more than the new file does. It is closed before it takes its last mode
 /// and the file's place, as v1 closes it, so a failure the system reports
@@ -321,7 +320,7 @@ fn kept_mode(
 }
 
 /// Makes a file in `folder` whose name is `prefix` and random characters,
-/// as Python's `mkstemp` names one, under `mode` less the umask, which is
+/// as v1 names one, under `mode` less the umask, which is
 /// removed when it is dropped.
 ///
 /// The file is opened here, so a failure keeps the number of its error and
@@ -386,8 +385,8 @@ mod tests {
     use super::*;
 
     /// Checks that the temporary file of a file that is there is made under
-    /// mode 0600, before a byte of the new text is written, as Python's
-    /// `mkstemp` makes it, and that of a new file under a new file's mode,
+    /// mode 0600, before a byte of the new text is written, as v1 makes it,
+    /// and that of a new file under a new file's mode,
     /// which it returns.
     #[test]
     fn a_staged_file_shows_no_other_user_more_than_the_file_does() -> anyhow::Result<()> {
