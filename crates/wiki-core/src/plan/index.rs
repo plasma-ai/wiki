@@ -1174,7 +1174,7 @@ fn merge_links(
 /// then each row whose label gives a category, by its category and then
 /// its name, then the rest by their labels, comparing texts by their code
 /// points.
-fn sort_links(links: Vec<Link>) -> Vec<Link> {
+pub(crate) fn sort_links(links: Vec<Link>) -> Vec<Link> {
     let mut parents = Vec::new();
     let mut categorized = Vec::new();
     let mut uncategorized = Vec::new();

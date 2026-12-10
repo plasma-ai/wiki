@@ -12,6 +12,7 @@ use clap::error::ErrorKind;
 use wiki_core::timing::Timings;
 
 use crate::app::args::Cli;
+use crate::app::args::Command;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -25,6 +26,7 @@ mod install;
 mod lint;
 mod map;
 mod matching;
+mod merge;
 mod new;
 pub(crate) mod outcome;
 pub(crate) mod output;
@@ -49,10 +51,11 @@ const PINNED_CLOCK_NOTICE: &str =
 /// names. A public one then judges `WIKI_FREEZE_TIME` before it does
 /// anything else: a set value opens stderr with [`PINNED_CLOCK_NOTICE`], and
 /// an invalid one is the command's error. A private command's exit code is
-/// its caller's protocol, so it never reads the variable. A public command
-/// runs to its end past a stderr whose reader has gone, whose lines it
-/// drops, as v1 runs one. Where `timings` is
-/// given, the engine records the wall time of each stage in it.
+/// its caller's protocol, so it never reads the variable, and the merge
+/// driver, which runs no parallel stage, never reads `WIKI_THREADS` either.
+/// A public command runs to its end past a stderr whose reader has gone,
+/// whose lines it drops, as v1 runs one. Where `timings` is given, the
+/// engine records the wall time of each stage in it.
 pub(crate) fn run(
     output: &mut Output,
     config: &Config,
@@ -64,7 +67,9 @@ pub(crate) fn run(
         Err(error) => return answer(output, error),
     };
     interrupt.watch().map_err(CommandError::WatchSignals)?;
-    threads::build_pool(config)?;
+    if !matches!(cli.command, Command::Merge(_)) {
+        threads::build_pool(config)?;
+    }
     let public = cli.command.is_public();
     // A private command's exit code is its caller's protocol, so only a
     // public one runs on past a stderr whose reader has gone.

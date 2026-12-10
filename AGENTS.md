@@ -904,6 +904,13 @@ full-text table, so a binary whose C code does not work leaves none.
   Python's `OSError` text as its whole message, with no `source`, where the
   subprocess convention keeps the `io::Error` as the source: a renderer that
   prints each cause would print the cause twice.
+- **The merge driver runs v1's index merge script.** `wiki_core::merge` embeds
+  `wiki/_assets/git/merge_index.sh` and runs it with `bash -c` and v1's fixed
+  arguments, so the index merge is v1's by construction; the steps around it are
+  ported, and a step that fails leaves the files as the merge left them. Its
+  children write only the files git hands the driver and the script's own
+  temporary folder, which an interrupted merge abandons, so the kill of a
+  stopped run is safe there, as it is in v1.
 - **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
   v1's scrub of the environment: every `GIT_*` variable is dropped but
   `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git,
@@ -1420,8 +1427,10 @@ full-text table, so a binary whose C code does not work leaves none.
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
-  binary's call alone. The size of the pool changes no output: the harness runs
-  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
+  binary's call alone. The `_merge` driver runs no parallel stage and git reads
+  its exit code as the merge's outcome, so it builds no pool and reads no
+  `WIKI_THREADS`. The size of the pool changes no output: the harness runs the
+  engine with `WIKI_THREADS=1` beside the default, and the core tests of
   `parallel` and `floor` hold one thread and four to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
