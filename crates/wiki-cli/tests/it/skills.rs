@@ -1,6 +1,7 @@
 //! Tests for the `install` command, which places the bundled skills.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 
 use insta::assert_snapshot;
 
@@ -19,6 +20,26 @@ fn install_names_each_skill_it_places_on_stdout() -> TestResult {
     for agent in [".claude", ".agents"] {
         let skill = sandbox.home().join(agent).join("skills/wiki/SKILL.md");
         assert!(skill.is_file(), "{} should exist", skill.display());
+    }
+    Ok(())
+}
+
+/// Checks that the skill's files and folders take the modes a package
+/// installs them with whatever the umask, as v1 copies them with theirs.
+#[test]
+fn install_writes_the_package_modes_under_any_umask() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.observe(sandbox.shell("umask 077; exec \"$0\" install"))?;
+    assert!(output.status.success(), "{output}");
+    let skill = sandbox.home().join(".claude/skills/wiki");
+    for (path, mode) in [
+        (skill.clone(), 0o755),
+        (skill.join("SKILL.md"), 0o644),
+        (skill.join("agents"), 0o755),
+        (skill.join("agents/openai.yaml"), 0o644),
+    ] {
+        let found = fs::metadata(&path)?.permissions().mode() & 0o7777;
+        assert_eq!(found, mode, "{}", path.display());
     }
     Ok(())
 }

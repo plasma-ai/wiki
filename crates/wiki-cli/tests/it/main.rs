@@ -4,6 +4,7 @@
 
 mod build_script;
 mod clock;
+mod init;
 mod interrupt;
 mod lint;
 mod map;

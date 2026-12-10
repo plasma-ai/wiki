@@ -502,9 +502,11 @@ other line of one is drift:
   the place of `print_version`, and the test of the panic hook.
 - `crates/wiki-cli/src/config.rs`: the fields `user_home`, `config_dir`,
   `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
-  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`, and
-  `timings`, with the imports they need; the doc of `home`; and the doc and the
-  `#[expect]` reason of `from_env`, which also reads the working folder.
+  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`,
+  `timings`, and `env`, the environment `init` and `config` read `OFFLINE_MODE`
+  from and run `curl` in, with the imports they need; the doc of `home`; and the
+  doc and the `#[expect]` reason of `from_env`, which also reads the working
+  folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
 - `crates/wiki-cli/tests/it/support.rs`: its `mod` lines, whose helpers of
@@ -512,7 +514,8 @@ other line of one is drift:
   of `normalize`.
 - `crates/wiki-core/Cargo.toml`: `license.workspace = true` (The manifests carry
   the license); the `[dependencies]`, which take `libc`, `rayon`, `rusqlite`
-  with its `bundled` feature, `tempfile`, a dev-dependency in the seed,
+  with its `bundled` feature, `sha2`, which checks a downloaded Obsidian plugin
+  against its pinned digest, `tempfile`, a dev-dependency in the seed,
   `wiki-format` and `wiki-pytext`; and the `[dev-dependencies]`, which take
   `proptest` and `test-case`.
 - `crates/wiki-core/build.rs`: `#![forbid(unsafe_code)]` (One crate holds
@@ -524,7 +527,9 @@ other line of one is drift:
 - `crates/wiki-core/src/skill.rs`: `install` and `link` hand each skill to a
   callback as soon as it is placed, one skill after another into each agent's
   directory in turn, where the seed returns them all once every agent's
-  directory is made, so the command narrates each as v1 does (below); and the
+  directory is made, so the command narrates each as v1 does (below); each file
+  and directory of a skill takes the mode a package installs it with, 0644 and
+  0755, whatever the umask, as v1 copies its package's modes; and the
   `#[expect]` of the three functions that make a disallowed call.
   `crates/wiki-core/tests/it/skill.rs` follows: its imports, the `#[expect]` of
   its tests and of `temp_root`, the helpers `install` and `link`, which collect
@@ -793,23 +798,24 @@ full-text table, so a binary whose C code does not work leaves none.
   `completion.rs` and `install.rs`. `cargo shear` is told they are left out.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
-  and `CommandError`, and each command a module of its own (`install.rs`,
-  `lint.rs`, `map.rs`, `matching.rs`, `read.rs`, `search.rs`, `update.rs`,
-  `probe.rs`). The parser takes what v1's takes wherever a script could notice:
-  each option overrides itself, `-h` and `--help` print one page, a run with no
-  command prints it on stderr with exit 2, a short option's value given after an
-  `=` in its own argument (`-l=1:2`) keeps the `=`, as click reads it, since the
-  command line is split there before clap reads it, and `--version` prints the
-  bare version; every help text is v1's, given as an attribute, since clap drops
-  the period of a doc comment's summary, and an unknown argument gets clap's own
-  message (D2). A valued option a command adds takes `allow_hyphen_values`, as
-  click reads a value that opens with a dash, and an option whose empty value
-  the command refuses in v1's words takes it as an `OsString` (`--path ""`). A
-  parameter error that v1's command raises is a `CommandError` whose message
-  opens with `Invalid value: `, printed with no usage lines (D2 excuses them).
-  The writer has three paths: `data` (and `data_text`, which adds no newline)
-  for a command's product and `status` for its narration, both on stdout, where
-  v1 prints them, and `notice` for what v1 prints on stderr. stdout is written
+  and `CommandError`, and each command a module of its own (`config.rs`,
+  `init.rs`, `install.rs`, `lint.rs`, `map.rs`, `matching.rs`, `merge.rs`,
+  `new.rs`, `read.rs`, `search.rs`, `update.rs`, `probe.rs`). The parser takes
+  what v1's takes wherever a script could notice: each option overrides itself,
+  `-h` and `--help` print one page, a run with no command prints it on stderr
+  with exit 2, a short option's value given after an `=` in its own argument
+  (`-l=1:2`) keeps the `=`, as click reads it, since the command line is split
+  there before clap reads it, and `--version` prints the bare version; every
+  help text is v1's, given as an attribute, since clap drops the period of a doc
+  comment's summary, and an unknown argument gets clap's own message (D2). A
+  valued option a command adds takes `allow_hyphen_values`, as click reads a
+  value that opens with a dash, and an option whose empty value the command
+  refuses in v1's words takes it as an `OsString` (`--path ""`). A parameter
+  error that v1's command raises is a `CommandError` whose message opens with
+  `Invalid value: `, printed with no usage lines (D2 excuses them). The writer
+  has three paths: `data` (and `data_text`, which adds no newline) for a
+  command's product and `status` for its narration, both on stdout, where v1
+  prints them, and `notice` for what v1 prints on stderr. stdout is written
   through a copy of its descriptor, since std's own handle reports a write to a
   descriptor opened for reading as done. It is buffered, and flushed after each
   line of narration, before each notice and once after the command: the streams

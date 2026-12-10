@@ -20,6 +20,8 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
     Commands:
       install  Install the wiki skill for Claude Code and Codex.
+      init     Initialize a wiki with a root _index.md file.
+      config   Install or refresh the Obsidian integration config.
       read     Return content for a named wiki entry.
       search   Search wiki pages through ranked full-text retrieval.
       match    Match wiki content lines against a regex pattern.
@@ -45,6 +47,44 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
           --link
               Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing.
+
+      -h, --help
+              Show this message and exit.
+    ");
+    assert_snapshot!(sandbox.run(&["init", "--help"])?, @r#"
+    Initialize a wiki with a root _index.md file.
+
+    The wiki name defaults to the project (cwd) name, or the --path folder name. By default the naming policy is lenient (only structural characters, a leading dot, and the reserved _index stem are rejected); stricter rules are opt-in per wiki via naming.validate in .wiki/settings.json, which --settings seeds at creation. The wiki is created at {cwd}/wiki/ when no --path is given. An existing wiki keeps its settings: when --settings names something else, one stderr line says it was not applied, and the exit code stays 0.
+
+    Usage: wiki init [OPTIONS] [name]
+
+    Arguments:
+      [name]
+              Wiki name (must satisfy the configured naming policy, lenient by default). Defaults to the project (cwd) name, or the --path folder name.
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to {cwd}/wiki/.
+
+          --settings <SETTINGS>
+              Initial .wiki/settings.json contents, as a JSON object (e.g. {"naming": {"validate": ["ascii", "identifier"]}}).
+
+          --quiet
+              Suppress the Obsidian hint and other non-error output.
+
+      -h, --help
+              Show this message and exit.
+    "#);
+    assert_snapshot!(sandbox.run(&["config", "--help"])?, @"
+    Install or refresh the Obsidian integration config.
+
+    Copies .wiki/obsidian/ into .obsidian/ (downloading pinned plugin code), copies the bundled Wiki Root Links plugin from the package and enables it, seeds Obsidian's new-link format (newLinkFormat: absolute in .obsidian/app.json) when the vault has none (a value you have chosen stands), restores a missing .wiki/settings.json ({}), registers the git merge driver in the repo's local config, and maps it in .gitattributes -- **/_index.md at the repo root, *.md in the wiki root -- skipping a file with pending edits (you commit both yourself). Run once per clone. Exits 0 even when a plugin download fails -- download failures are stderr warnings (re-run online to finish setup), never the exit code. A missing .wiki/settings.json that git still holds is not restored: the command stops and says to restore it from git.
+
+    Usage: wiki config [OPTIONS]
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
 
       -h, --help
               Show this message and exit.

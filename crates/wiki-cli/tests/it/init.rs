@@ -1,0 +1,198 @@
+//! Tests for `init` and `config` that v1's tests do not hold: what each
+//! prints on each stream and how it exits, on a new folder, on a wiki that
+//! stands, and where it refuses, in v1's order. The comparison with v1 on
+//! written trees holds the bytes of every file they write.
+
+use std::fs;
+
+use insta::assert_snapshot;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// Checks that `init` makes the wiki at `wiki` in the working folder, names
+/// it on stdout, and warns on stderr that it downloaded no plugin; that a
+/// second run leaves the wiki as it stands and says so; that `--settings`
+/// other than what the wiki holds is named as not applied; and that
+/// `--quiet` keeps stdout empty.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads what the run wrote"
+)]
+fn init_makes_a_wiki_once_and_then_leaves_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| {
+        let mut command = sandbox.command(args);
+        command.env("OFFLINE_MODE", "true");
+        sandbox.observe(command)
+    };
+    assert_snapshot!(run(&["init"])?, @"
+    Initialized wiki at: [ROOT]/work/wiki
+    ------- stderr -------
+    Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
+    ");
+    assert!(
+        sandbox
+            .work()
+            .join("wiki/.obsidian/plugins/wiki-root-links/main.js")
+            .is_file()
+    );
+    let index = fs::read_to_string(sandbox.work().join("wiki/_index.md"))?;
+    assert!(index.starts_with("---\nname: work\n"), "{index}");
+    assert_snapshot!(run(&["init", "--settings", "{\"lint\": {}}"])?, @"
+    Wiki already initialized at: [ROOT]/work/wiki
+    ------- stderr -------
+    --settings was not applied: init leaves the settings of the wiki at [ROOT]/work/wiki as they are.
+    ");
+    assert_snapshot!(run(&["init", "--quiet"])?, @"");
+    Ok(())
+}
+
+/// Checks that `init` refuses, each in v1's words with exit 2 and nothing
+/// written: an empty `--path`, `--settings` that is no JSON object, a
+/// folder inside a wiki, the home directory, a bad `OFFLINE_MODE`, a
+/// name the naming policy refuses, and a working folder that is gone.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn init_refuses_in_v1s_order() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::create_dir_all(sandbox.work().join("w/.wiki"))?;
+    fs::write(sandbox.work().join("w/.wiki/settings.json"), "{}\n")?;
+    let run = |args: &[&str], offline: &str| {
+        let mut command = sandbox.command(args);
+        command.env("OFFLINE_MODE", offline);
+        sandbox.observe(command)
+    };
+    assert_snapshot!(run(&["init", "--path", "", "--settings", "["], "true")?, @"
+    ------- stderr -------
+    Error: Invalid value: --path must not be empty.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["init", "--settings", "{bad"], "true")?, @"
+    ------- stderr -------
+    Error: Invalid value: --settings must be valid JSON (Expecting property name enclosed in double quotes: line 1 column 2 (char 1)).
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["init", "--settings", "[1]"], "true")?, @"
+    ------- stderr -------
+    Error: Invalid value: --settings must be a JSON object.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["init", "--path", "w/inner"], "true")?, @"
+    ------- stderr -------
+    Error: Cannot initialize inside the wiki at: [ROOT]/work/w (nested wikis are not supported).
+    [exit status: 2]
+    ");
+    let home = sandbox.home();
+    let home = home
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("home should be text"))?;
+    assert_snapshot!(run(&["init", "--path", home], "true")?, @"
+    ------- stderr -------
+    Error: Cannot initialize a wiki at the home directory: [ROOT]/home (.wiki/settings.json there is the user-global trust store).
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["init"], "maybe")?, @r#"
+    ------- stderr -------
+    Error: OFFLINE_MODE must be "true" or "false", got 'maybe'.
+    [exit status: 2]
+    "#);
+    assert_snapshot!(run(&["init", "a b", "--settings", "{\"naming\": {\"validate\": [\"identifier\"]}}"], "true")?, @"
+    ------- stderr -------
+    Error: Invalid wiki name 'a b': fails the 'identifier' rule
+    [exit status: 2]
+    ");
+    let mut gone = sandbox.shell("mkdir gone && cd gone && rmdir ../gone && exec \"$0\" init");
+    gone.env("OFFLINE_MODE", "true");
+    assert_snapshot!(sandbox.observe(gone)?, @"
+    ------- stderr -------
+    Error: [Errno 2] No such file or directory
+    [exit status: 2]
+    ");
+    assert!(!sandbox.work().join("wiki").exists());
+    assert!(!sandbox.work().join("w/inner").exists());
+    Ok(())
+}
+
+/// Checks that `config` restores a missing settings file with its notice,
+/// warns that it downloaded no plugin, and runs again with no notice; and
+/// that it refuses a vault file that is no JSON, naming it.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn config_installs_the_vault_and_names_a_broken_file() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.work().join("w");
+    fs::create_dir(&root)?;
+    fs::write(root.join("_index.md"), "---\nname: w\n---\n\n# w\n\n***\n")?;
+    let run = || {
+        let mut command = sandbox.command(&["config", "--path", "w"]);
+        command.env("OFFLINE_MODE", "true");
+        sandbox.observe(command)
+    };
+    assert_snapshot!(run()?, @"
+    ------- stderr -------
+    [ROOT]/work/w: .wiki/settings.json missing; restore it from git, or run `wiki update` to recreate it with default settings
+    Restored missing .wiki/settings.json ({} -- all defaults)
+    Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
+    ");
+    assert_snapshot!(run()?, @"
+    ------- stderr -------
+    Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
+    ");
+    fs::write(root.join(".obsidian/app.json"), "{oops\n")?;
+    assert_snapshot!(run()?, @"
+    ------- stderr -------
+    Error: Malformed JSON in .obsidian/app.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+    [exit status: 2]
+    ");
+    Ok(())
+}
+
+/// Checks that `init` and `config` in a repository whose attributes file
+/// git does not track leave the file alone and say so, after the settings
+/// a seed holds to no effect; that `config` on a staged config with no
+/// plugin to download says it updated the config; and that `--settings`
+/// is named as not applied only where the wiki holds other settings, a
+/// missing file holding none.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn setup_names_what_it_leaves_alone() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    fs::write(sandbox.work().join(".gitattributes"), "*.txt text\n")?;
+    let run = |args: &[&str]| {
+        let mut command = sandbox.command(args);
+        command.env("OFFLINE_MODE", "true");
+        sandbox.observe(command)
+    };
+    assert_snapshot!(run(&["init", "--quiet", "--settings", "{\"bogus\": 1}"])?, @"
+    ------- stderr -------
+    .wiki/settings.json: unknown key 'bogus' (ignored)
+    Skipping [ROOT]/work/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
+    Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
+    ");
+    let wiki = sandbox.work().join("wiki");
+    fs::remove_dir_all(wiki.join(".wiki/obsidian/plugins/obsidian-front-matter-title-plugin"))?;
+    assert_snapshot!(run(&["config", "--path", "wiki"])?, @"
+    Updated Obsidian config.
+    ------- stderr -------
+    Skipping [ROOT]/work/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
+    ");
+    assert_snapshot!(run(&["init", "--quiet", "--settings", "{\"bogus\": 1}"])?, @"");
+    fs::remove_file(wiki.join(".wiki/settings.json"))?;
+    assert_snapshot!(run(&["init", "--quiet", "--settings", "{}"])?, @"
+    ------- stderr -------
+    --settings was not applied: init leaves the settings of the wiki at [ROOT]/work/wiki as they are.
+    ");
+    Ok(())
+}

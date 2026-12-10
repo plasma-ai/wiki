@@ -19,6 +19,8 @@ use clap::Parser;
 use clap::Subcommand;
 use wiki_core::Context;
 
+use crate::app::config;
+use crate::app::init;
 use crate::app::install;
 use crate::app::lint;
 use crate::app::map;
@@ -202,6 +204,8 @@ fn cluster(command: &clap::Command, letters: &[u8]) -> Cluster {
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     Install(install::InstallArgs),
+    Init(init::InitArgs),
+    Config(config::ConfigArgs),
     Read(read::ReadArgs),
     Search(search::SearchArgs),
     Match(matching::MatchArgs),
@@ -221,6 +225,8 @@ impl Command {
     pub(crate) fn is_public(&self) -> bool {
         match self {
             Self::Install(_)
+            | Self::Init(_)
+            | Self::Config(_)
             | Self::Read(_)
             | Self::Search(_)
             | Self::Match(_)
@@ -242,6 +248,8 @@ impl Command {
     ) -> Result<CommandOutcome, CommandError> {
         match self {
             Self::Install(args) => install::run(output, args, config),
+            Self::Init(args) => init::run(output, args, config, context),
+            Self::Config(args) => config::run(output, args, config, context),
             Self::Read(args) => read::run(output, args, config, context),
             Self::Search(args) => search::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),

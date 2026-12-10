@@ -325,6 +325,19 @@ impl Settings {
         }
     }
 
+    /// Returns the settings of the wiki at `root` as [`Settings::new`] does,
+    /// with the keys and values `seed` standing for the file, which is never
+    /// read: `init` checks the settings it is about to write before the file
+    /// stands, as v1 primes its cached `_settings` with them.
+    pub fn seeded(root: PathBuf, tzpath: Vec<PathBuf>, seed: Vec<(String, Value)>) -> Self {
+        let settings = Self::new(root, tzpath);
+        settings
+            .file
+            .set(Ok(seed))
+            .expect("a new cell should take a value");
+        settings
+    }
+
     /// Checks every block, in the order `docs/configuration.rst` lists them,
     /// as v1's `_validate_settings` does before a command that reads policy
     /// resolves a scope, walks, emits a notice or writes. The one check that
