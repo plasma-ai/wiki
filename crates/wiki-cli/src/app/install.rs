@@ -14,8 +14,8 @@ use crate::config::Config;
 /// The arguments of `install`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Install the wiki skill for Claude Code and Codex.",
-    long_about = "Install the wiki skill for Claude Code and Codex.\n\n\
+    about = "Install the wiki skill for Claude Code and Codex",
+    long_about = "Install the wiki skill for Claude Code and Codex\n\n\
         Copies the bundled skill into the Claude (.claude/skills) and Codex \
         (.agents/skills) skill directories. Targets your home directory by \
         default, or the current project with --project. --link symlinks the \
@@ -23,20 +23,21 @@ use crate::config::Config;
         edits apply without re-installing."
 )]
 pub(crate) struct InstallArgs {
-    #[arg(long, help = "Install the skill in cwd rather than home directory.")]
+    #[arg(long, help = "Install the skill in cwd rather than home directory")]
     project: bool,
     #[arg(
         long,
         help = "Symlink the bundled skill instead of copying (requires the package \
             files on disk, e.g. an editable install), so source edits apply without \
-            re-installing."
+            re-installing"
     )]
     link: bool,
 }
 
 /// Runs the `install` command: copies or links each bundled skill into the
-/// skills directory of each agent, and names each one as it is placed, as
-/// v1 does, so a failed line stops the command before the next one.
+/// skills directory of each agent, and names each one on stderr as it is
+/// placed, as v1 does, so a failed line stops the command before the next
+/// one.
 pub(crate) fn run(
     output: &mut Output,
     args: &InstallArgs,

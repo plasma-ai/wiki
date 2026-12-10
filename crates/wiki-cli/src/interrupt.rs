@@ -86,7 +86,7 @@ impl Interrupt {
     }
 
     /// Returns whether a command whose run returned ends once it has said
-    /// the notices it prints, with no answer on stdout, where `signal` is
+    /// the notices it prints, with no answer or count, where `signal` is
     /// the signal that arrived: any signal. v1 meets a signal between any
     /// two of its steps, so one that arrives before the answer prints keeps
     /// it from printing, where the engine's run may have passed its last
@@ -141,7 +141,10 @@ fn ignored(signal: c_int) -> io::Result<bool> {
     Ok(action.sa_sigaction == libc::SIG_IGN)
 }
 
-/// Ends the process by `signal`, as if no handler had been installed.
+/// Ends the process by `signal`, as if no handler had been installed: the
+/// default action is restored and the signal raised again, so the parent
+/// sees the signal that stopped the run, as a shell that stops a loop on it
+/// and reports 130 for Ctrl-C needs.
 pub(crate) fn terminate(signal: c_int) -> ExitCode {
     // The default action of SIGINT and SIGTERM ends the process, so this
     // returns only when that action could not be taken.

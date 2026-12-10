@@ -41,7 +41,7 @@ fn the_text_form_prints_score_path_and_snippet() -> TestResult {
       0.000  notes/other.md
              # other A >>walrus<<, a >>walrus<<, and a seal.
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     ");
     assert_snapshot!(sandbox.run(&["search", "walrus", "--tag", "beta", "--path", &path])?, @"
       0.000  keep.md
@@ -81,7 +81,7 @@ fn the_json_form_lists_the_pages() -> TestResult {
       }
     }
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     "##);
     assert_snapshot!(cut_scores(sandbox.run(&["search", "walrus", "notes", "--json", "--path", &path])?), @r##"
     {
@@ -125,23 +125,23 @@ fn refusals_exit_2() -> TestResult {
     };
     assert_snapshot!(run(&["walrus", "--prefix", "--raw"])?, @"
     ------- stderr -------
-    Error: Invalid value: --prefix and --raw are mutually exclusive.
+    error: Invalid value: --prefix and --raw are mutually exclusive.
     [exit status: 2]
     ");
     assert_snapshot!(run(&["walrus", "--limit", "0"])?, @"
     ------- stderr -------
-    Error: Invalid value: --limit must be >= 1.
+    error: Invalid value: --limit must be >= 1.
     [exit status: 2]
     ");
     assert_snapshot!(run(&["  "])?, @"
     ------- stderr -------
-    Error: Please provide a non-empty query.
+    error: Please provide a non-empty query.
     [exit status: 2]
     ");
     assert_snapshot!(run(&["walrus OR", "--raw"])?, @r#"
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
-    Error: Invalid FTS5 query 'walrus OR': fts5: syntax error near ""
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
+    error: Invalid FTS5 query 'walrus OR': fts5: syntax error near ""
     [exit status: 2]
     "#);
     Ok(())

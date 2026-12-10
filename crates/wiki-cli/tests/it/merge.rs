@@ -349,13 +349,13 @@ fn a_merge_that_cannot_finish_fails_the_run() -> TestResult {
     command.env("PATH", sandbox.home());
     assert_eq!(
         sandbox.observe(command)?.to_string(),
-        "------- stderr -------\nError: [Errno 2] No such file or directory: 'git'\n[exit status: 2]\n"
+        "------- stderr -------\nerror: [Errno 2] No such file or directory: 'git'\n[exit status: 2]\n"
     );
     let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "w/p.md"]);
     command.env("PATH", stub_git(&sandbox, "kill -INT $PPID\nsleep 5")?);
     assert_eq!(
         sandbox.observe(command)?.to_string(),
-        "------- stderr -------\nInterrupted.\n[exit status: 130]\n"
+        "[signal: 2 (SIGINT)]\n"
     );
     assert_eq!(fs::read_to_string(sandbox.work().join(".ours"))?, "b\n");
     Ok(())

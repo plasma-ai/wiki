@@ -41,21 +41,21 @@ fn map_prints_the_tree_its_notices_and_why_it_is_empty() -> TestResult {
     core/ (7/12): The core section.
       design (5): A design document.
     ------- stderr -------
-    core/_index.md is missing its *** delimiter; run `wiki update`
+    warning: core/_index.md is missing its *** delimiter; run `wiki update`
     ");
     assert_snapshot!(map(&["--stat"])?, @"
     2 lines, 64 chars, 10 words
     ------- stderr -------
-    core/_index.md is missing its *** delimiter; run `wiki update`
+    warning: core/_index.md is missing its *** delimiter; run `wiki update`
     ");
     assert_snapshot!(map(&["--category", "x"])?, @"
     No entries match.
     ------- stderr -------
-    core/_index.md is missing its *** delimiter; run `wiki update`
+    warning: core/_index.md is missing its *** delimiter; run `wiki update`
     ");
     assert_snapshot!(map(&["core", "--no-markdown"])?, @"
     ------- stderr -------
-    core/_index.md is missing its *** delimiter; run `wiki update`
+    warning: core/_index.md is missing its *** delimiter; run `wiki update`
     ");
 
     let empty = wiki(&sandbox, "", &[])?;
@@ -85,11 +85,11 @@ fn the_options_reach_the_tree_and_a_failure_is_printed() -> TestResult {
     core/ (7/12): The core ...
       design (5): A design ...
     ------- stderr -------
-    core/_index.md is missing its *** delimiter; run `wiki update`
+    warning: core/_index.md is missing its *** delimiter; run `wiki update`
     ");
     assert_snapshot!(map(&["nope"])?, @"
     ------- stderr -------
-    Error: Wiki folder not found: 'nope'
+    error: Wiki folder not found: 'nope'
     [exit status: 2]
     ");
     Ok(())
@@ -103,17 +103,17 @@ fn the_options_are_checked_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["map", "--path", "", "--depth", "-1"])?, @"
     ------- stderr -------
-    Error: Invalid value: --path must not be empty.
+    error: Invalid value: --path must not be empty.
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["map", "--desc-limit", "-2", "--depth", "-1"])?, @"
     ------- stderr -------
-    Error: Invalid value: --depth must be >= 0.
+    error: Invalid value: --depth must be >= 0.
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["map", "--desc-limit", "-2"])?, @"
     ------- stderr -------
-    Error: Invalid value: --desc-limit must be >= -1.
+    error: Invalid value: --desc-limit must be >= -1.
     [exit status: 2]
     ");
     Ok(())
@@ -127,12 +127,12 @@ fn a_repeated_number_option_reads_its_last_value() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["map", "--depth", "x", "--depth", "-1"])?, @"
     ------- stderr -------
-    Error: Invalid value: --depth must be >= 0.
+    error: Invalid value: --depth must be >= 0.
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["map", "--desc-limit", "x", "--desc-limit", "-2"])?, @"
     ------- stderr -------
-    Error: Invalid value: --desc-limit must be >= -1.
+    error: Invalid value: --desc-limit must be >= -1.
     [exit status: 2]
     ");
     let mut command = sandbox.command(&["map", "--depth", "1", "--depth", "x"]);
@@ -216,7 +216,7 @@ fn a_scope_index_that_fails_to_read_asks_git_nothing() -> TestResult {
         assert_eq!(
             sandbox.observe(command)?.to_string(),
             "------- stderr -------\n\
-             Error: _index.md: not valid UTF-8 at byte 22; re-save the file as UTF-8\n\
+             error: _index.md: not valid UTF-8 at byte 22; re-save the file as UTF-8\n\
              [exit status: 2]\n",
             "{options:?}"
         );

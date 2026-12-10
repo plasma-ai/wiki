@@ -28,7 +28,17 @@ fn help_describes_the_probe() -> TestResult {
               List the functions the probe answers for and read no request
 
       -h, --help
-              Show this message and exit.
+              Show this message and exit
+
+    Global Options:
+          --color <WHEN>
+              Control when output is colored
+
+              [default: auto]
+              [possible values: auto, always, never]
+
+      -q, --quiet
+              Print no status messages or hints
     ");
     Ok(())
 }

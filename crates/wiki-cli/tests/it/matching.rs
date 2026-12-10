@@ -34,7 +34,7 @@ const FROZEN: &str = "2026-01-02T03:04:05Z";
 
 /// The line a run that pins the clock opens stderr with.
 const PINNED_CLOCK_NOTICE: &str =
-    "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
+    "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
 
 /// The lines of the page SIGINT stops in the middle of.
 const MANY_LINES: usize = 4_000;
@@ -84,19 +84,19 @@ fn each_form_prints_the_lines_in_the_walks_order() -> TestResult {
     core/keep.md
     notes/other.md
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     ");
     assert_snapshot!(run(&["--lines", "-a"])?, @"
     core/keep.md:9: Content for keep, running.
     notes/data.txt:2: Content
     notes/other.md:8: The Lemma holds.
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     ");
     assert_snapshot!(run(&["--lineno", "notes"])?, @"
     notes/other.md:8
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     ");
     Ok(())
 }
@@ -131,17 +131,17 @@ fn a_field_is_searched_by_its_value() -> TestResult {
     assert_snapshot!(run("^Content for keep$", " desc , tags")?, @r#"
     core/keep.md:3: desc: "Content for keep"
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     "#);
     assert_snapshot!(run("^name|running", "tags")?, @"
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     No matches found.
     [exit status: 1]
     ");
     assert_snapshot!(run(".", "")?, @"
     ------- stderr -------
-    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     No matches found.
     [exit status: 1]
     ");
@@ -149,7 +149,8 @@ fn a_field_is_searched_by_its_value() -> TestResult {
 }
 
 /// Checks that the hint lines print on stderr before the matches, and
-/// before the error of a pattern Python rejects, each once, in v1's order.
+/// before the error of a pattern Python rejects, each once, in v1's order,
+/// and that `--quiet` silences them and nothing else.
 #[test]
 fn the_hint_lines_print_before_the_matches_and_the_error() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -158,17 +159,23 @@ fn the_hint_lines_print_before_the_matches_and_the_error() -> TestResult {
         .to_string();
     assert_snapshot!(sandbox.run(&["match", "[[][a&&b](", "--path", &path])?, @r"
     ------- stderr -------
-    An unescaped '[[' opens a character class; match a wikilink with '\[\['.
-    A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written.
-    Error: Invalid regex '[[][a&&b](': missing ), unterminated subpattern at position 9
+    hint: An unescaped '[[' opens a character class; match a wikilink with '\[\['.
+    hint: A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written.
+    error: Invalid regex '[[][a&&b](': missing ), unterminated subpattern at position 9
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["match", "[[][a&&b]", "--path", &path])?, @r"
     page.md
     ------- stderr -------
-    An unescaped '[[' opens a character class; match a wikilink with '\[\['.
-    A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written.
+    hint: An unescaped '[[' opens a character class; match a wikilink with '\[\['.
+    hint: A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written.
     ");
+    assert_snapshot!(sandbox.run(&["match", "[[][a&&b](", "-q", "--path", &path])?, @r"
+    ------- stderr -------
+    error: Invalid regex '[[][a&&b](': missing ), unterminated subpattern at position 9
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["--quiet", "match", "[[][a&&b]", "--path", &path])?, @"page.md");
     Ok(())
 }
 
@@ -183,7 +190,7 @@ fn a_number_too_long_for_int_is_the_error_in_place_of_the_hints() -> TestResult 
     let pattern = format!("[[]a{{{}}}", "9".repeat(5_000));
     assert_snapshot!(sandbox.run(&["match", &pattern, "--path", &path])?, @"
     ------- stderr -------
-    Error: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit
+    error: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit
     [exit status: 2]
     ");
     Ok(())
@@ -201,13 +208,13 @@ fn a_pattern_outside_the_supported_set_is_refused_in_one_line() -> TestResult {
         .to_string();
     assert_snapshot!(sandbox.run(&["match", r"[[](a)\1", "-i", "--path", &path])?, @r"
     ------- stderr -------
-    Error: '[[](a)\\1' is a regex this engine does not run: unsupported construct: backreference under flag i
+    error: '[[](a)\\1' is a regex this engine does not run: unsupported construct: backreference under flag i
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["match", r"[[](a)\1", "--path", &path])?, @r"
     page.md
     ------- stderr -------
-    An unescaped '[[' opens a character class; match a wikilink with '\[\['.
+    hint: An unescaped '[[' opens a character class; match a wikilink with '\[\['.
     ");
     Ok(())
 }
@@ -226,8 +233,8 @@ fn the_settings_are_checked_after_the_hints_and_before_the_pattern() -> TestResu
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["match", "[[(", "--path", &path])?, @r"
     ------- stderr -------
-    An unescaped '[[' opens a character class; match a wikilink with '\[\['.
-    Error: The map block must be a JSON object in .wiki/settings.json.
+    hint: An unescaped '[[' opens a character class; match a wikilink with '\[\['.
+    error: The map block must be a JSON object in .wiki/settings.json.
     [exit status: 2]
     ");
     Ok(())
@@ -241,7 +248,7 @@ fn lines_and_lineno_together_are_refused_before_the_wiki_is_found() -> TestResul
     let missing = sandbox.work().join("missing").display().to_string();
     assert_snapshot!(sandbox.run(&["match", "x", "--lines", "--lineno", "--path", &missing])?, @"
     ------- stderr -------
-    Error: Invalid value: --lines and --lineno are mutually exclusive.
+    error: Invalid value: --lines and --lineno are mutually exclusive.
     [exit status: 2]
     ");
     Ok(())
@@ -283,32 +290,31 @@ fn a_pattern_or_a_name_that_is_not_utf8_is_a_usage_error() -> TestResult {
     Ok(())
 }
 
-/// Checks that SIGINT in the middle of a search prints `Interrupted.` and
-/// exits 130, as v1 does, with nothing on stdout, long before the search of
-/// the whole page would end.
+/// Checks that SIGINT in the middle of a search ends the run by the signal,
+/// with nothing more printed, long before the search of the whole page
+/// would end.
 #[test]
-fn sigint_in_the_middle_of_a_search_exits_130() -> TestResult {
+fn sigint_in_the_middle_of_a_search_ends_the_run_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
     // The filter keeps every line, and on each the backtracking engine
     // tries each way to split the run of `a` before the lookahead fails.
     let page = format!("{} q!\n", "a".repeat(40)).repeat(MANY_LINES);
     let output = search_until(&sandbox, &page, r"\w*\w* q(?=c)", "INT")?;
-    assert_eq!(output.status.code(), Some(130));
-    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
+    assert_eq!(output.status.signal(), Some(signal::SIGINT));
+    assert_eq!(String::from_utf8(output.stderr)?, "");
     assert_eq!(String::from_utf8(output.stdout)?, "");
     Ok(())
 }
 
 /// Checks that SIGINT in the middle of the search of one line, which the
-/// backtracking engine would take ages over, prints `Interrupted.` and
-/// exits 130, as v1 does: the run stops between the rounds of the line's
-/// search.
+/// backtracking engine would take ages over, ends the run by the signal:
+/// the run stops between the rounds of the line's search.
 #[test]
-fn sigint_in_the_middle_of_a_long_line_exits_130() -> TestResult {
+fn sigint_in_the_middle_of_a_long_line_ends_the_run_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
     let output = search_until(&sandbox, ENDLESS_LINE, ENDLESS, "INT")?;
-    assert_eq!(output.status.code(), Some(130));
-    assert_eq!(String::from_utf8(output.stderr)?, "Interrupted.\n");
+    assert_eq!(output.status.signal(), Some(signal::SIGINT));
+    assert_eq!(String::from_utf8(output.stderr)?, "");
     assert_eq!(String::from_utf8(output.stdout)?, "");
     Ok(())
 }
