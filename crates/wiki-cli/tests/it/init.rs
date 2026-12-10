@@ -342,10 +342,11 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
 /// Checks that `init` refuses whatever it would refuse before its first
 /// write, in v1's words and with exit 2: every check of the run comes
 /// first, the walk of the tree and the plan of its sweep, with the root
-/// index held in memory, the word-count cache, the vault files the install
-/// of the staged config merges and the attributes files the wiring of the
-/// merge driver reads. The tree stays as it was: no settings file, root
-/// index, staged config, vault file, attributes line or git config.
+/// index held in memory, the word-count cache, the paths the install of the
+/// staged config makes and the vault files it merges, and the attributes
+/// files the wiring of the merge driver reads. The tree stays as it was: no
+/// settings file, root index, staged config, vault file, attributes line or
+/// git config.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -356,7 +357,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
         b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
     let cache = format!(r#"{{"core/design.md": {{"words": {}}}}}"#, "9".repeat(5000));
-    let rows: [(&str, &str, &[u8], String); 24] = [
+    let rows: [(&str, &str, &[u8], String); 33] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -496,6 +497,60 @@ fn init_refuses_before_its_first_write() -> TestResult {
                 .to_owned(),
         ),
         (
+            "wiki/.obsidian",
+            "write",
+            b"x\n",
+            "Cannot install the Obsidian config: .obsidian is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian",
+            "link",
+            b"gone",
+            "Cannot install the Obsidian config: .obsidian is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/plugins",
+            "write",
+            b"x\n",
+            "Cannot install the Obsidian config: .obsidian/plugins is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/plugins/wiki-root-links",
+            "write",
+            b"x\n",
+            "Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin",
+            "write",
+            b"x\n",
+            "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/plugins/wiki-root-links/main.js",
+            "folder",
+            b"",
+            "Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links/main.js is a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
+            "folder",
+            b"",
+            "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin/data.json is a folder.".to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian",
+            "write",
+            b"x\n",
+            "Cannot install the Obsidian config: .wiki/obsidian is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian",
+            "link",
+            b"gone",
+            "Cannot install the Obsidian config: .wiki/obsidian is not a folder.".to_owned(),
+        ),
+        (
             "wiki/.gitattributes",
             "unreadable",
             b"*.md text\n",
@@ -525,6 +580,10 @@ fn init_refuses_before_its_first_write() -> TestResult {
             path.parent()
                 .expect("a planted file should lie in a folder"),
         )?;
+        // A planted file or link takes the place of a folder the tree holds.
+        if path.is_dir() && fault != "folder" {
+            fs::remove_dir_all(&path)?;
+        }
         match fault {
             "fifo" => {
                 let made = Command::new("mkfifo").arg(&path).status()?;

@@ -13,9 +13,10 @@
 //! which the sweep cannot read, is refused, and the sweep is planned, with
 //! the root index the run writes held in memory, and a file that holds a
 //! conflict marker refused; a root not made yet holds no tree, and is
-//! walked and planned once it is made. The word-count cache is read, and
-//! the vault files the install of the staged config merges are checked.
-//! Only then are the root and the settings file written and the settings
+//! walked and planned once it is made. The word-count cache is read, and a
+//! root index or settings file the run holds to write that was made while
+//! it read the tree is refused, never written over. Only then are the root
+//! and the settings file written and the settings
 //! warnings said, and the walk's notices after them. The staged config is
 //! seeded, the root index written where there is none, and the plan written
 //! under the one stamp of the run. The notices of the plan are not said, as
@@ -105,10 +106,16 @@ pub enum InitError {
     /// The settings file or the root index cannot be written.
     #[error(transparent)]
     Write(WriteAtomicError),
-    /// A vault file the install of the staged config merges does not read
-    /// or merge, or the staged config cannot be seeded.
+    /// The staged config cannot be seeded.
     #[error(transparent)]
     Config(ConfigError),
+    /// A root index or settings file the run holds to write was made while
+    /// it read the tree.
+    #[error("Cannot initialize: {name} was made during init.")]
+    MadeDuringRun {
+        /// The file, below the root.
+        name: &'static str,
+    },
     /// The walk of the tree fails.
     #[error(transparent)]
     Walk(WalkError),
@@ -369,12 +376,13 @@ fn initialized(
     } else {
         None
     };
-    // The refresh of the word counts after the writes reads the cache, and
-    // the install of the staged config after init reads and merges the
-    // vault's files: a file either refuses is refused here, before the
-    // writes.
+    // The refresh of the word counts after the writes reads the cache, so a
+    // cache it refuses is refused here, before the writes.
     counts::read_cache(root)?;
-    obsidian::check_vault(root)?;
+    refuse_made_during_run(
+        root,
+        [(root_text.is_some(), INDEX), (seed.is_some(), SETTINGS)],
+    )?;
     // Write the root and the settings file, the root's marker; the warnings
     // then name a file that stands.
     filesystem::make_folders(root)?;
@@ -448,6 +456,20 @@ fn initialized(
     Ok(())
 }
 
+/// Refuses each of `files`, whether the run holds it to write and its name
+/// below `root`, that the run holds and that stands there now: the plan
+/// holds the root index the run writes, so the check for a concurrent edit
+/// cannot see one made while the run read the tree, and the user's file is
+/// never written over.
+fn refuse_made_during_run(root: &Path, files: [(bool, &'static str); 2]) -> Result<(), InitError> {
+    for (held, name) in files {
+        if held && fs::symlink_metadata(root.join(name)).is_ok() {
+            return Err(InitError::MadeDuringRun { name });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,5 +517,36 @@ mod tests {
             InitError::from(CountsError::Walk(git())),
             InitError::Counts(_)
         ));
+    }
+
+    /// Checks that a root index or settings file the run holds to write is
+    /// refused where one stands, a broken link among them, and that a file
+    /// the run does not hold is not.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files another writer makes"
+    )]
+    fn a_file_made_during_the_run_is_refused() -> anyhow::Result<()> {
+        let top = tempfile::TempDir::new()?;
+        let root = top.path();
+        fs::create_dir(root.join(".wiki"))?;
+        fs::write(root.join(INDEX), "# Mine\n")?;
+        std::os::unix::fs::symlink("gone.json", root.join(SETTINGS))?;
+        for (files, made) in [
+            ([(true, INDEX), (true, SETTINGS)], Some(INDEX)),
+            ([(false, INDEX), (true, SETTINGS)], Some(SETTINGS)),
+            ([(false, INDEX), (false, SETTINGS)], None),
+        ] {
+            let refused = match refuse_made_during_run(root, files) {
+                Err(InitError::MadeDuringRun { name }) => Some(name),
+                Err(error) => anyhow::bail!("{error}"),
+                Ok(()) => None,
+            };
+            assert_eq!(refused, made, "{files:?}");
+        }
+        fs::remove_file(root.join(INDEX))?;
+        assert!(refuse_made_during_run(root, [(true, INDEX), (false, SETTINGS)]).is_ok());
+        Ok(())
     }
 }

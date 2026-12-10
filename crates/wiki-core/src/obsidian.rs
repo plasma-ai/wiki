@@ -129,6 +129,40 @@ impl StagedConfig<'_> {
             .collect())
     }
 
+    /// Refuses a path of the wrong kind where the copy of each staged plugin
+    /// into the vault's plugins folder `plugins` writes.
+    fn refuse_plugin_kinds(&self, root: &Path, plugins: &Path) -> Result<(), ConfigError> {
+        match self {
+            Self::Folder(folder) => {
+                let source = folder.join("plugins");
+                if !fs::metadata(&source).is_ok_and(|metadata| metadata.is_dir()) {
+                    return Ok(());
+                }
+                for name in sorted_names(&source)? {
+                    let from = source.join(&name);
+                    if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+                        refuse_copy_kinds(root, &from, &plugins.join(&name))?;
+                    }
+                }
+            }
+            Self::Template => {
+                let Some(source) = asset::OBSIDIAN.get_dir("plugins") else {
+                    return Ok(());
+                };
+                for child in source.dirs() {
+                    let name = child
+                        .path()
+                        .file_name()
+                        .expect("a folder of an embedded folder should have a name");
+                    if !name.as_bytes().starts_with(b".") {
+                        refuse_template_kinds(root, child, &plugins.join(name))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the bytes of the top-level file `name`.
     fn read(&self, name: &OsStr) -> Result<Vec<u8>, ConfigError> {
         match self {
@@ -177,6 +211,22 @@ pub enum ConfigError {
     #[error("Not a regular file: {}", path::py_display(.path))]
     NotFile {
         /// The file.
+        path: PathBuf,
+    },
+    /// A folder the install makes stands as something else, such as a file
+    /// or a broken link.
+    #[error(
+        "Cannot install the Obsidian config: {} is not a folder.",
+        path::py_display(.path)
+    )]
+    NotFolder {
+        /// The folder, below the root.
+        path: PathBuf,
+    },
+    /// A file the install writes stands as a folder.
+    #[error("Cannot install the Obsidian config: {} is a folder.", path::py_display(.path))]
+    IsFolder {
+        /// The file, below the root.
         path: PathBuf,
     },
     /// A file cannot be written.
@@ -346,24 +396,42 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
     }
 }
 
-/// Checks each file of the vault that the install of the staged config of
-/// the wiki at `root` reads and merges, as [`update_config`] reads them,
-/// and writes nothing: `init` checks them before its first write, so a file
-/// the install would refuse leaves the tree as it was. Where no staged
-/// config stands, the bundled template the install seeds is read in its
-/// place.
+/// Checks what the install of the staged config of the wiki at `root`
+/// writes, as v1's `_check_vault` does, and writes nothing: `init` checks
+/// before its first write, so an install ([`update_config`]) that would
+/// stop part way is refused with the tree as it was. Each folder the install
+/// makes must be missing or a folder, each file it writes must be no folder,
+/// and each vault file it merges must read and merge. Where no staged config
+/// stands, the bundled template the install seeds is read in its place. A
+/// plugin's downloaded code is not checked, as only a run online writes it.
 ///
 /// # Errors
 ///
-/// Returns the failure [`update_config`] returns for a file it reads or
-/// merges.
+/// Returns [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`] for a
+/// path of the wrong kind, and the failure [`update_config`] returns for a
+/// file it reads or merges, or a folder of the staged config it lists.
 pub fn check_vault(root: &Path) -> Result<(), ConfigError> {
     let staged = root.join(STAGED);
+    let plugins = root.join(VAULT).join("plugins");
+    // The folders the install makes, then the files it writes in each
+    // plugin's folder, in the order it makes them.
+    refuse_not_folder(root, &staged)?;
     let source = if fs::metadata(&staged).is_ok() {
         StagedConfig::Folder(&staged)
     } else {
         StagedConfig::Template
     };
+    refuse_not_folder(root, &root.join(VAULT))?;
+    refuse_not_folder(root, &plugins)?;
+    source.refuse_plugin_kinds(root, &plugins)?;
+    for id in BUNDLED {
+        let target = plugins.join(id);
+        refuse_not_folder(root, &target)?;
+        for name in BUNDLED_ASSETS {
+            refuse_folder(root, &target.join(name))?;
+        }
+    }
+    // The top-level JSON files the install reads and merges.
     vault_texts(root, &source)?;
     Ok(())
 }
@@ -667,6 +735,74 @@ fn copy_tree(source: &Path, target: &Path, context: Context<'_>) -> Result<(), C
         }
     }
     Ok(())
+}
+
+/// Refuses a path of the wrong kind where [`copy_tree`] of the folder
+/// `source` into `target` writes.
+fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
+    refuse_not_folder(root, target)?;
+    for name in sorted_names(source)? {
+        let from = source.join(&name);
+        let to = target.join(&name);
+        if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+            refuse_copy_kinds(root, &from, &to)?;
+        } else {
+            refuse_folder(root, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a path of the wrong kind where the embedded folder `dir`, a
+/// plugin of the template, is copied into `target`, a dot-named entry
+/// passed over as [`write_template`] passes one over.
+fn refuse_template_kinds(root: &Path, dir: &Dir<'_>, target: &Path) -> Result<(), ConfigError> {
+    refuse_not_folder(root, target)?;
+    for entry in dir.entries() {
+        let name = entry
+            .path()
+            .file_name()
+            .expect("an entry of an embedded folder should have a name");
+        if name.as_bytes().starts_with(b".") {
+            continue;
+        }
+        let to = target.join(name);
+        match entry {
+            DirEntry::Dir(child) => refuse_template_kinds(root, child, &to)?,
+            DirEntry::File(_) => refuse_folder(root, &to)?,
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the path `path` below `root`, a folder the install makes, where
+/// something stands there that is not a folder or a symlink to one.
+fn refuse_not_folder(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    let stands = fs::symlink_metadata(path).is_ok();
+    if stands && !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(ConfigError::NotFolder {
+            path: below(root, path),
+        });
+    }
+    Ok(())
+}
+
+/// Refuses the path `path` below `root`, a file the install writes, where a
+/// folder of its own stands there: a written file replaces a symlink.
+fn refuse_folder(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(ConfigError::IsFolder {
+            path: below(root, path),
+        });
+    }
+    Ok(())
+}
+
+/// Returns the path `path` below `root`.
+fn below(root: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(root)
+        .expect("a path the install makes should lie below the root")
+        .to_path_buf()
 }
 
 /// Reads the file `path` of the staged config or the vault, as v1 reads
