@@ -70,19 +70,21 @@ releases.
   or a folder, is refused with `Not a regular file: <path>` and exit 2. Before,
   `config` waited for a writer to open such a JSON file that is a FIFO, and
   failed with `[Errno 21] Is a directory` for a folder. 1.x now does the same.
-- `wiki new`, and `wiki update` of a folder below the root, refuse an
-  `_index.md` anywhere in the wiki that is not a regular file, or is the same
-  file as another file of the walk, before they write anything, with exit 2.
-  Before, each wrote the new index or the folder's files first, and then stopped
-  with exit 2. 1.x now does the same.
+- `wiki init`, `wiki new`, and `wiki update` of a folder below the root, refuse
+  an `_index.md` anywhere in the wiki that is neither a regular file nor a
+  folder, such as a FIFO, is a broken link or is the same file as another file
+  of the walk, before they write anything, with exit 2. `wiki init` refuses one
+  that is a folder the same way, as its sweep cannot read it. Before,
+  `wiki init` wrote the settings file, the Obsidian template and the root index
+  first, `wiki new` the new index and `wiki update` the folder's files, and each
+  then stopped with exit 2. 1.x now does the same.
 - An `_index.md` that is a broken link, a symlink that reaches no file because
   its target is missing, it loops or its path runs through a file, stops every
   command that walks the wiki with `Cannot read <index> (a broken link).` and
   exit 2, before any write, where an index that is not a regular file stops it.
-  `wiki init` refuses a root `_index.md` that is a broken link the same way,
-  before it writes anything. Before, `wiki update` swept such an index into a
-  fresh one, `wiki init` replaced a root one with a fresh index, and `wiki new`
-  refused one as an index to edit. 1.x now does the same.
+  Before, `wiki update` swept such an index into a fresh one, `wiki init`
+  replaced a root one with a fresh index, and `wiki new` refused one as an index
+  to edit. 1.x now does the same.
 - `wiki init`, `wiki config` and `wiki lint` refuse a `.gitattributes` that is
   not a regular file, such as a FIFO, in the repository's top folder, the wiki
   root or any folder between, with `Cannot read <path> (not a regular file).`,

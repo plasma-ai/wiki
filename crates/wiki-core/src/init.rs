@@ -7,13 +7,16 @@
 //! file git still holds that is missing, are refused; the settings are the
 //! file where one stands, and else the seed the run is about to write,
 //! checked before anything is written, with the link folders an alias leads
-//! back into the root; and the name is held to the naming policy. Only then
-//! are the root and the settings file written and the settings warnings
-//! said. The staged config is seeded, the root index written where there is
-//! none, and the whole tree swept under the one stamp of the run: a plan,
-//! the refusal of a file that holds a conflict marker, and the writes. The
-//! notices of the plan are not said, as v1 drops them. The word counts are
-//! refreshed last.
+//! back into the root; and the name is held to the naming policy. The tree
+//! is walked next, before anything is written, so an index the walk refuses,
+//! or one that is a folder, which the sweep cannot read, leaves the tree as
+//! it was; a root not made yet is walked once it is made.
+//! Only then are the root and the settings file written and the settings
+//! warnings said, and the walk's notices after them. The staged config is
+//! seeded, the root index written where there is none, and the whole tree
+//! swept under the one stamp of the run: a plan, the refusal of a file that
+//! holds a conflict marker, and the writes. The notices of the plan are not
+//! said, as v1 drops them. The word counts are refreshed last.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -60,7 +63,6 @@ use crate::sweep;
 use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
-use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
@@ -298,16 +300,33 @@ fn initialized(
             violation,
         });
     }
-    // A root index that is a link reaching no file is refused as the sweep
-    // refuses it, not replaced by a fresh one.
-    let index = root.join(INDEX);
-    if let Err(error) = fs::metadata(&index)
-        && walk::is_broken_link(&index, &error)
-    {
-        return Err(InitError::Walk(WalkError::IndexBrokenLink {
-            path: PathBuf::from(INDEX),
-        }));
-    }
+    // Walk the tree before anything is written, so an index the walk
+    // refuses, a root one that is a link reaching no file among them, leaves
+    // the tree as it was. A root not made yet holds no tree. The walk's
+    // notices wait for the settings warnings, which lead.
+    let mut listing = Listing::new(root.to_path_buf(), PatternSource::Settings(&settings), git);
+    let early = if root.is_dir() {
+        let Run {
+            result,
+            notices: walked,
+        } = context.time(
+            || Stage::Walk,
+            || listing.walk(&RelativePath::root(), context),
+        );
+        let tree = result?;
+        // An index that is a folder passes the walk, but the sweep reads the
+        // index of every folder walked, so it is refused here, in the
+        // sweep's words, rather than after the writes.
+        for folder in tree.folders.iter().filter(|folder| !folder.index) {
+            let index = PathBuf::from(folder.path.as_str()).join(INDEX);
+            if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
+                return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
+            }
+        }
+        Some((tree, walked))
+    } else {
+        None
+    };
     let policy = settings.timestamp().map_err(InitError::Settings)?;
     let now = clock::utc_now(policy, options.pinned);
     // Write the root and the settings file, the root's marker; the warnings
@@ -330,6 +349,7 @@ fn initialized(
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
     obsidian::seed_template(root, context)?;
+    let index = root.join(INDEX);
     if fs::metadata(&index).is_err() {
         let frontmatter =
             wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
@@ -338,16 +358,23 @@ fn initialized(
     }
     // Sweep the whole tree under the run's stamp, refusing a file that holds
     // a conflict marker rather than baking one side of it into a rewrite.
-    let mut listing = Listing::new(root.to_path_buf(), PatternSource::Settings(&settings), git);
-    let Run {
-        result,
-        notices: walked,
-    } = context.time(
-        || Stage::Walk,
-        || listing.walk(&RelativePath::root(), context),
-    );
-    notices.extend(walked);
-    let tree = result?;
+    let tree = match early {
+        Some((tree, walked)) => {
+            notices.extend(walked);
+            tree
+        }
+        None => {
+            let Run {
+                result,
+                notices: walked,
+            } = context.time(
+                || Stage::Walk,
+                || listing.walk(&RelativePath::root(), context),
+            );
+            notices.extend(walked);
+            result?
+        }
+    };
     let titles_required = settings.titles_required().map_err(InitError::Settings)?;
     let Run { result, .. } = context.time(
         || Stage::Read,

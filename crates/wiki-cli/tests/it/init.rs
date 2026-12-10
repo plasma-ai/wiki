@@ -6,7 +6,10 @@
 
 use std::fs;
 use std::fs::Permissions;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 use insta::assert_snapshot;
@@ -332,4 +335,113 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
         assert_eq!(written, expected, "{command} {fifo}");
     }
     Ok(())
+}
+
+/// Checks that `init` refuses an index its sweep would refuse, one that is
+/// a FIFO, a link reaching no file, a page of the walk or a folder, below
+/// the root or at it, in v1's words and with exit 2, before it writes
+/// anything: the walk runs before the first write, so the tree stays as it
+/// was.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs `mkfifo` from its own `PATH`, and writes the files of the tree it builds"
+)]
+fn init_refuses_an_index_the_walk_refuses_before_writing() -> TestResult {
+    for (index, fault, reason) in [
+        ("core/_index.md", "fifo", "not a regular file"),
+        ("core/_index.md", "gone.md", "a broken link"),
+        (
+            "core/_index.md",
+            "design.md",
+            "the same file as core/design.md",
+        ),
+        ("core/_index.md", "folder", "not a regular file"),
+        ("_index.md", "fifo", "not a regular file"),
+        ("_index.md", "gone.md", "a broken link"),
+        ("_index.md", "folder", "not a regular file"),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let wiki = sandbox.work().join("wiki");
+        fs::create_dir_all(wiki.join("core"))?;
+        fs::write(wiki.join("core/design.md"), "# Design\n\nBody.\n")?;
+        if fault == "fifo" {
+            let made = Command::new("mkfifo").arg(wiki.join(index)).status()?;
+            anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+        } else if fault == "folder" {
+            fs::create_dir(wiki.join(index))?;
+        } else {
+            unix::fs::symlink(fault, wiki.join(index))?;
+        }
+        let before = tree(&wiki)?;
+        let mut run = sandbox.command(&["init", "--path", "wiki"]);
+        run.env("OFFLINE_MODE", "true");
+        let output = sandbox.observe(run)?;
+        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert_eq!(
+            output.stderr,
+            format!("error: Cannot read {index} ({reason}).\n"),
+            "{output}"
+        );
+        assert_eq!(tree(&wiki)?, before, "{index} {fault}");
+    }
+    Ok(())
+}
+
+/// Checks that `init` says its settings warnings ahead of the notice of a
+/// gitignore fence git cannot draw, in a repository git cannot read: the
+/// walk runs before the settings file is written, and its notice waits for
+/// the warnings, which lead.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn init_says_its_settings_warnings_before_an_unavailable_fence() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    fs::write(sandbox.work().join(".git/HEAD"), "not a ref\n")?;
+    let wiki = sandbox.work().join("wiki");
+    fs::create_dir_all(wiki.join("core"))?;
+    fs::write(wiki.join("core/design.md"), "# Design\n\nBody.\n")?;
+    let mut run = sandbox.command(&["init", "--path", "wiki", "--settings", r#"{"nameing": {}}"#]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    assert!(
+        output.stderr.starts_with(
+            "warning: .wiki/settings.json: unknown key 'nameing' (ignored)\n\
+            warning: Gitignore fence unavailable: `git check-ignore` failed inside the enclosing \
+            repository (is git installed?); indexing proceeds unfenced, so paths the repository \
+            ignores are adopted\n"
+        ),
+        "{output}"
+    );
+    Ok(())
+}
+
+/// Returns every entry below `root` with what it is, a link with its target
+/// and a file with its bytes, in the order of their paths.
+fn tree(root: &Path) -> TestResult<Vec<(PathBuf, String)>> {
+    let mut entries = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            let kind = if metadata.is_symlink() {
+                format!("link to {}", fs::read_link(&path)?.display())
+            } else if metadata.is_dir() {
+                pending.push(path.clone());
+                "folder".to_owned()
+            } else if metadata.is_file() {
+                String::from_utf8_lossy(&fs::read(&path)?).into_owned()
+            } else {
+                "other".to_owned()
+            };
+            entries.push((path.strip_prefix(root)?.to_path_buf(), kind));
+        }
+    }
+    entries.sort();
+    Ok(entries)
 }
