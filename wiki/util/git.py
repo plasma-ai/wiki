@@ -117,3 +117,36 @@ def _git(
         return None
     output = os.fsdecode(result.stdout).strip()
     return output
+
+
+def refuse_irregular_attributes(path: pathlib.Path) -> None:
+    """Refuse an attributes file git reads for ``path`` that is not regular.
+
+    git reads the ``.gitattributes`` of the repository's top level and of
+    each folder down to ``path`` for a file there, and its read of a FIFO
+    waits for a writer, so ``git check-attr`` would hang, as would the
+    merge driver's wiring, which reads the files itself. ``path`` may not
+    exist yet, as at ``wiki init``: the folders that do are judged, from
+    the nearest one up. Outside a repository nothing is judged, and a
+    file that cannot be looked at is left to git.
+
+    Raises:
+        ValueError: If one of those files is not a regular file, such as
+            a FIFO, naming it relative to ``path``.
+
+    """
+    # the nearest folder that exists answers for a path not yet made
+    start = path
+    while not start.is_dir():
+        start = start.parent
+    cdup = _git(['rev-parse', '--show-cdup'], cwd=start, check=False)
+    if cdup is None:
+        return
+    # each '..' is resolved by the kernel, as git walks the folders on disk,
+    # so a link in the spelling of path never misplaces the top level
+    lead = '../' * len(path.relative_to(start).parts)
+    for depth in range(len(pathlib.PurePosixPath(cdup).parts), -1, -1):
+        name = '../' * depth + '.gitattributes'
+        attributes = start / name
+        if os.path.exists(attributes) and not os.path.isfile(attributes):
+            raise ValueError(f'Cannot read {lead}{name} (not a regular file).')

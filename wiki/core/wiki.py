@@ -15,7 +15,6 @@ import operator
 import os
 import pathlib
 import re
-import shutil
 import unicodedata
 import urllib.request
 import zoneinfo
@@ -1304,8 +1303,13 @@ class Wiki:
         all is unwired by choice, and one the repository ignores merges
         nothing, so neither draws a note. The repository's own rules
         decide what is ignored, as for the fence, so the note reads the
-        same on every clone.
+        same on every clone. An attributes file git would read for the
+        root that is not a regular file is refused first
+        (:func:`wiki.util.git.refuse_irregular_attributes`).
         """
+        # an attributes file git reads for the root that is not regular, such
+        # as a FIFO, would hold check-attr until a writer came
+        wiki.util.git.refuse_irregular_attributes(self._root)
         cmd = [
             '--no-optional-locks',
             'check-attr',
@@ -1631,7 +1635,10 @@ class Wiki:
         form lint reads -- and leaves a value the vault already carries
         alone. Other installed plugins are left untouched. A missing
         ``.wiki/obsidian/`` is seeded from the stock template first, so
-        an adopted tree gets the full setup. Also guarantees the
+        an adopted tree gets the full setup. A dot-named entry of the
+        staged config, such as an AppleDouble file, is passed over, and a
+        file the run makes takes the mode a new file gets in its folder
+        (:func:`_obsidian.copy_folder`). Also guarantees the
         declared-root marker: a missing ``.wiki/settings.json`` is
         restored as ``{}`` with a notice, unless git still holds it
         (:meth:`_refuse_lost_settings`).
@@ -1661,11 +1668,12 @@ class Wiki:
         plugins_dir = config_dir / 'plugins'
         if plugins_dir.is_dir():
             for source in sorted(plugins_dir.iterdir()):
-                if not source.is_dir():
+                # a dot-named entry, such as an AppleDouble file, is no plugin
+                if source.name.startswith('.') or (not source.is_dir()):
                     continue
                 # copy curated settings into the vault
                 target = obsidian_dir / 'plugins' / source.name
-                shutil.copytree(source, target, dirs_exist_ok=True)
+                _obsidian.copy_folder(source, target)
                 # download pinned plugin code from its release, unless offline
                 release_url = _OBSIDIAN_PLUGINS.get(source.name)
                 if release_url and offline:
@@ -1750,6 +1758,10 @@ class Wiki:
                 wiki.util.fs.write_atomic(target / asset, text)
         # create or merge each top-level json file
         for source in sorted(config_dir.glob('*.json')):
+            # a dot-named file, such as the ._<name> AppleDouble file macOS
+            # keeps on an exFAT or SMB volume, is no part of the config
+            if source.name.startswith('.'):
+                continue
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is
             try:
@@ -2068,7 +2080,8 @@ class Wiki:
                 symlinked segment, excluded from indexing (a pattern or
                 the repo's gitignore fence), already a file or an
                 indexed folder, or named blank, with white space at an
-                end, or against the naming policy.
+                end, or against the naming policy, or an index from the
+                root down to its parent is not a regular file.
             ValueError: If the wiring sweep would refuse -- merge
                 conflict markers in the authored input or the parent
                 scope, a nested declared wiki within it, or a missing
@@ -2164,6 +2177,15 @@ class Wiki:
                 f' run `wiki new` on it first (each level carries its'
                 f' own authored index).'
             )
+        # an index from the root down to the parent that is not a regular
+        # file, such as a FIFO, stops any run that reads it: refuse it here,
+        # before the write, rather than in the sweep with the index written
+        chain = folder.parent.relative_to(self._root).parts
+        for depth in range(len(chain) + 1):
+            index = self._root.joinpath(*chain[:depth], WIKI_INDEX)
+            if os.path.exists(index) and not os.path.isfile(index):
+                relpath = str(index.relative_to(self._root))
+                raise ValueError(f'Cannot read {relpath} (not a regular file).')
         # any entry at the index's name counts as one, a dangling link too
         index_path = folder / WIKI_INDEX
         index_exists = (

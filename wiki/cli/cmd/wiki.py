@@ -62,6 +62,7 @@ from wiki.core.wiki import (
     Wiki,
     WriteSkipEvent,
 )
+from wiki.util.git import refuse_irregular_attributes
 
 __all__ = [
     'version',
@@ -360,6 +361,9 @@ def init(app: typer.Typer) -> typer.Typer:
                 typer.echo(f'Wiki already initialized at: {path}')
             _echo_unapplied_settings(path, settings)
             return
+        # an attributes file the merge driver's wiring would read and wait on
+        # is refused before anything is written
+        refuse_irregular_attributes(path)
         # initialize wiki, streaming its notices to stderr
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
@@ -427,6 +431,9 @@ def config(
         # merge Obsidian config, streaming notices (the restored-marker
         # line the help text documents) to stderr
         wiki = resolve(path)
+        # an attributes file the merge driver's wiring would read and wait on
+        # is refused before anything is written
+        refuse_irregular_attributes(wiki._root)
         wiki.on_notice = _echo_notice
         warnings = wiki.update_config()
         if warnings:

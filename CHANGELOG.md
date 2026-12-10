@@ -410,8 +410,11 @@ may include breaking changes, each listed under a Breaking heading.
   folder's default ACL sets that mode in place of the umask: under
   `u::rwx,g::rwx,o::---` and umask 022 a new `_index.md` is 0660. Before, wiki
   set it to `0666` less the umask, 0644. A file that already exists keeps its
-  mode, as before. The Obsidian template files that `init` and `config` copy
-  keep the mode they have in the package.
+  mode, as before. The same holds for the Obsidian template that `init` and
+  `config` copy into `.wiki/obsidian/`, and for the staged plugin settings
+  `config` copies into `.obsidian/plugins/`, folders included. Before, the
+  template kept the modes it has in the package, and each copied file took the
+  mode and modification time of the file it was copied from.
 - A SIGINT or SIGTERM that arrives while a file is written leaves no
   `.<name>.XXXXXXXX` temporary file beside it. A SIGTERM now unwinds the run as
   a SIGINT does, so `update`, `new` and `lint` print their notes, and then ends
@@ -448,6 +451,24 @@ may include breaking changes, each listed under a Breaking heading.
   that is a FIFO is rebuilt, as a corrupt one is, by `wiki map` and
   `wiki update`. Before, each of these waited for a writer to open the FIFO, and
   a page swapped for a folder failed with Python's `Is a directory` error.
+- `wiki init` and `wiki config` pass over a dot-named file or folder in
+  `.wiki/obsidian/`, such as the `._<name>` AppleDouble files macOS keeps on an
+  exFAT or SMB volume, and `.DS_Store`: none is read or copied into
+  `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
+  malformed JSON error, and a dot-named file in a staged plugin's folder was
+  copied into the vault. A staged plugin file that is not a regular file, such
+  as a FIFO, is refused with `Not a regular file: <path>` and exit 2.
+- `wiki new` refuses an `_index.md` from the wiki root down to the new folder's
+  parent that is not a regular file, such as a FIFO, with
+  `Cannot read <path> (not a regular file).` and exit 2, before it writes
+  anything. Before, a FIFO root index above a parent below the root was left
+  alone, and the new index and its parent's row were written.
+- `wiki init`, `wiki config` and `wiki lint` refuse a `.gitattributes` that is
+  not a regular file, such as a FIFO, in the repository's top folder, the wiki
+  root or any folder between, with `Cannot read <path> (not a regular file).`,
+  the path relative to the wiki root, and exit 2, before they write anything.
+  Before, `config` waited for a writer to open the FIFO, and `lint` waited
+  inside `git check-attr`.
 
 ## [1.10.0] - 2026-11-27
 

@@ -13,6 +13,7 @@ authoring path lives in core.
 
 from __future__ import annotations
 
+import os
 import pathlib
 from typing import Any
 
@@ -32,6 +33,7 @@ __all__ = [
     'test_new_refuses_unreachable_targets',
     'test_new_preflights_sweep_refusals_before_writing',
     'test_new_never_replaces_an_index_written_during_its_preflight',
+    'test_new_refuses_an_index_above_it_that_is_not_regular',
     'test_new_judges_a_mis_cased_target_in_its_on_disk_casing',
 ]
 
@@ -359,6 +361,41 @@ def test_new_never_replaces_an_index_written_during_its_preflight(
     assert index.read_text(encoding='utf-8') == 'another writer\n'
     assert sorted(path.name for path in index.parent.iterdir()) == ['_index.md']
     assert (tmp_path / 'tools' / '_index.md').read_text(encoding='utf-8') == parent
+
+
+@pytest.mark.parametrize(
+    argnames=('fifo', 'name'),
+    argvalues=[
+        pytest.param('_index.md', 'tools/backup', id='root'),
+        pytest.param('tools/_index.md', 'tools/backup/old', id='ancestor'),
+    ],
+)
+def test_new_refuses_an_index_above_it_that_is_not_regular(
+    tmp_path: pathlib.Path,
+    fifo: str,
+    name: str,
+) -> None:
+    """An index from the root down to the parent that is a FIFO is refused first.
+
+    A read of a FIFO waits for a writer, and a sweep that reads the index
+    refuses it, so ``new`` refuses it before the write, naming it, rather
+    than leave the new index and its parent's row written.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
+    # the parent of a deeper target is indexed, with a regular index
+    parent = pathlib.PurePosixPath(name).parent.as_posix()
+    if parent != 'tools':
+        wiki.new(parent, desc='A real desc.', content='Real content.')
+    (tmp_path / fifo).unlink()
+    os.mkfifo(tmp_path / fifo)
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+
+    with pytest.raises(
+        ValueError, match=rf'^Cannot read {fifo} \(not a regular file\)\.$'
+    ):
+        wiki.new(name, desc='A real desc.', content='Real content.')
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+    assert after == before
 
 
 @pytest.mark.parametrize(argnames='name', argvalues=['notes/x', 'Notes/x'])

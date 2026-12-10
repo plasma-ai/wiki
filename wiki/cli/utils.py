@@ -954,8 +954,16 @@ def _append_attributes(
 
     """
     # git reads the file as bytes, in any encoding: a byte that is not UTF-8
-    # rides through the append as it is, escaped here and restored at the write
-    data = path.read_bytes() if path.exists() else b''
+    # rides through the append as it is, escaped here and restored at the write;
+    # a file that is not regular, such as a FIFO, is refused before the read
+    data = b''
+    if path.exists():
+        try:
+            fd = wiki.util.fs.open_regular(path)
+        except wiki.exceptions._NotRegularFileError:
+            raise ValueError(f'Cannot read {path} (not a regular file).') from None
+        with os.fdopen(fd, 'rb') as handle:
+            data = handle.read()
     current = data.decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]

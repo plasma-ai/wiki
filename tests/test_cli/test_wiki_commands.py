@@ -153,6 +153,7 @@ __all__ = [
     'test_init_writes_gitattributes_without_committing',
     'test_init_and_config_append_to_gitattributes_that_is_not_utf8',
     'test_init_and_config_name_a_gitattributes_they_skip',
+    'test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo',
     'test_lint_notes_pages_unmapped_to_the_merge_driver',
     'test_merge_driver_merges_authored_frontmatter',
     'test_merge_driver_moves_regenerated_keys_with_their_bodies',
@@ -4549,6 +4550,45 @@ def test_init_and_config_name_a_gitattributes_they_skip(
     assert '.gitattributes' not in config.stdout + config.stderr
     index_block = b'\n# Wiki index merge driver\n**/_index.md merge=wiki\n'
     assert attributes.read_bytes() == b'*.png binary\n' + index_block
+
+
+@_needs_git
+@pytest.mark.parametrize(argnames='command', argvalues=['init', 'config', 'lint'])
+@pytest.mark.parametrize(
+    argnames=('fifo', 'shown'),
+    argvalues=[
+        pytest.param('.gitattributes', '../.gitattributes', id='repository'),
+        pytest.param('wiki/.gitattributes', '.gitattributes', id='wiki'),
+    ],
+)
+def test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+    command: str,
+    fifo: str,
+    shown: str,
+) -> None:
+    """A ``.gitattributes`` that is a FIFO stops ``init``, ``config`` and ``lint``.
+
+    git reads the attributes file of the repository's top level and of
+    the wiki root, as the merge driver's wiring does, and a read of a FIFO
+    waits for a writer; each command refuses it with exit 2, naming it
+    relative to the wiki root, before it writes anything.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    if command == 'init':
+        root.mkdir()
+    else:
+        assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    (tmp_path / fifo).unlink(missing_ok=True)
+    os.mkfifo(tmp_path / fifo)
+    before = _tree(tmp_path)
+
+    result = _wiki(tmp_path, command, '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Error: Cannot read {shown} (not a regular file).'
+    assert result.stderr.splitlines()[-1] == error
+    assert _tree(tmp_path) == before
 
 
 @_needs_git
