@@ -11,6 +11,8 @@
 //! A file is stamped as it is written, and only where the write changes
 //! its text: a write that only takes carriage returns out leaves the stamp
 //! the file holds, and so does a write of a text with no closed block.
+//! Neither the plan nor `update`'s restamp changes a block the plan reports
+//! as malformed, so only a block the plan read as well formed is stamped.
 //!
 //! The writes are serial, so a write that fails leaves every file before
 //! it written and no file after it touched, and each write is whole or not

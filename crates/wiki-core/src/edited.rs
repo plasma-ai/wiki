@@ -1,7 +1,8 @@
 //! The files edited since their `updated` stamp, as v1's
 //! `_edited_since_stamp` finds them with `_head_texts`: a tracked file whose
 //! text differs from HEAD's while its stamp still reads as HEAD's, last
-//! written after the period of that stamp and the grace after it. `update`
+//! written after the period of that stamp and the grace after it, or
+//! holding a carriage return, which no write of the tool leaves. `update`
 //! stamps each again, as a write of the tool would.
 //!
 //! git answers twice. `git status` names the files that differ from HEAD,
@@ -25,6 +26,7 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::git;
 use crate::git::Git;
+use crate::plan::Kept;
 use crate::plan::Listed;
 use crate::plan::Plan;
 use crate::plan::Position;
@@ -186,7 +188,8 @@ pub fn status(
 /// whose `updated` stamp is missing or is not HEAD's: a write since HEAD
 /// moved it. One whose last write falls within the stamp's period or the
 /// grace after its moment ([`stamp::last_write_stamped`]) is the write that
-/// stamped it, and one that is gone before its time is read is the
+/// stamped it, unless its bytes hold a carriage return, which no write of
+/// the tool leaves; and one that is gone before its time is read is the
 /// writer's to skip.
 ///
 /// # Errors
@@ -271,7 +274,13 @@ pub(crate) fn edited_since_stamp(
         else {
             continue;
         };
-        if stamp::last_write_stamped(&stamp, modified, policy).map_err(EditedError::OutOfRange)? {
+        // No write of the tool leaves a carriage return, so a file that
+        // holds one was edited whenever it was written, and the run rewrites
+        // it for its line ends anyway: the write stamps it, once.
+        if !crlf(plan, position)
+            && stamp::last_write_stamped(&stamp, modified, policy)
+                .map_err(EditedError::OutOfRange)?
+        {
             continue;
         }
         edited.push((position, path.clone()));
@@ -283,6 +292,12 @@ pub(crate) fn edited_since_stamp(
 /// one and keeps it.
 fn baseline(plan: &Plan, position: Position) -> Option<&str> {
     plan.kept(position).and_then(|kept| kept.baseline())
+}
+
+/// Returns whether the bytes the plan read of the file at `position` hold a
+/// carriage return.
+fn crlf(plan: &Plan, position: Position) -> bool {
+    plan.kept(position).is_some_and(Kept::crlf)
 }
 
 /// Returns HEAD's text of each of `names` that HEAD holds, each relative to
