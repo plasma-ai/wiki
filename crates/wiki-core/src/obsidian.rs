@@ -777,9 +777,40 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::atomic::AtomicBool;
 
+    use include_dir::File;
     use tempfile::TempDir;
 
     use super::*;
+
+    /// Checks that the template is written whole but for a dot-named entry,
+    /// such as the `.DS_Store` a build machine's folder can hold, as v1
+    /// passes one over in the package's folder.
+    #[test]
+    fn a_dot_named_entry_of_the_template_is_passed_over() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let staged = top.path().join("obsidian");
+        static TEMPLATE: Dir<'_> = Dir::new(
+            "obsidian",
+            &[
+                DirEntry::File(File::new("obsidian/.DS_Store", b"\x00")),
+                DirEntry::File(File::new("obsidian/app.json", b"{}")),
+                DirEntry::Dir(Dir::new(
+                    "obsidian/plugins",
+                    &[DirEntry::File(File::new("obsidian/plugins/._x", b"\x00"))],
+                )),
+            ],
+        );
+        write_template(&TEMPLATE, &staged, Context::new(&AtomicBool::new(false)))?;
+        let mut written: Vec<PathBuf> = Vec::new();
+        for folder in [&staged, &staged.join("plugins")] {
+            for entry in fs::read_dir(folder)? {
+                written.push(entry?.path());
+            }
+        }
+        written.sort();
+        assert_eq!(written, [staged.join("app.json"), staged.join("plugins")]);
+        Ok(())
+    }
 
     /// Checks that an interrupt from the settings restore or from a write
     /// becomes the run's own, and that any other failure keeps its own

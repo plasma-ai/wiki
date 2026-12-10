@@ -3,6 +3,7 @@
 //! stand, in their own line endings, unless they have uncommitted changes.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -124,7 +125,8 @@ fn a_wiki_outside_a_repository_is_left_as_it_is() -> TestResult {
 
 /// Checks that a driver git cannot register, its config locked by another
 /// writer, is refused with git's status and words, and that an attributes
-/// file that is no regular file, a folder here, is refused, naming it.
+/// file that is no regular file, a folder here, or that cannot be read is
+/// refused, naming it.
 #[test]
 fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let (_guard, top, git) = repository()?;
@@ -145,6 +147,18 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
         refused.map_err(|error| error.to_string()),
         Err(format!(
             "Cannot read {} (not a regular file).",
+            shown.display()
+        ))
+    );
+    fs::remove_dir(&shown)?;
+    write(&shown, "*.png binary\n")?;
+    fs::set_permissions(&shown, fs::Permissions::from_mode(0o000))?;
+    let refused = merge_driver::configure(&git, &top, support::running());
+    fs::set_permissions(&shown, fs::Permissions::from_mode(0o644))?;
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err(format!(
+            "[Errno 13] Permission denied: '{}'",
             shown.display()
         ))
     );

@@ -179,10 +179,9 @@ pub fn refuse_irregular_attributes(
     let mut start = path;
     let mut lead = String::new();
     while !fs::metadata(start).is_ok_and(|metadata| metadata.is_dir()) {
-        let Some(parent) = start.parent() else {
-            return Ok(());
-        };
-        start = parent;
+        start = start
+            .parent()
+            .expect("a wiki's root should lie below the root of the file system");
         lead.push_str("../");
     }
     let Some(cdup) = git.read(start, &["rev-parse", "--show-cdup"], context)? else {
