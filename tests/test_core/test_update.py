@@ -55,6 +55,7 @@ __all__ = [
     'test_update_refuses_nested_wiki',
     'test_update_ignores_wikis_above_the_root',
     'test_update_refuses_conflict_markers',
+    'test_update_refuses_an_index_that_is_not_a_file_of_its_own',
     'test_update_survives_backslash_digit_name',
     'test_repair_frontmatter_survives_backslash_timestamp',
     'test_update_accepts_block_scalar_desc',
@@ -561,6 +562,59 @@ def test_update_refuses_conflict_markers(tmp_path: pathlib.Path, width: int) -> 
     )
     wiki.update()
     assert '<<<<<<< HEAD' in page.read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize(
+    argnames=('made', 'error'),
+    argvalues=[
+        ('fifo', r'Cannot read core/_index\.md \(not a regular file\)\.'),
+        (
+            'design.md',
+            r'Cannot read core/_index\.md \(the same file as core/design\.md\)\.',
+        ),
+        ('../../outside.md', None),
+        ('gone.md', None),
+    ],
+    ids=['fifo', 'symlink-to-a-page', 'symlink-out-of-the-wiki', 'dangling-symlink'],
+)
+def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
+    tmp_path: pathlib.Path,
+    made: str,
+    error: Optional[str],
+) -> None:
+    """An index that is no regular file or is a page of the walk refuses the sweep.
+
+    A FIFO would hold the run in its read until a writer came, and an
+    index that is a page would be written as both on alternate runs, so
+    the write and the dry run refuse alike, naming the index, before
+    anything is written. A symlink to a file the walk does not keep, or
+    to nothing, is no such index.
+    """
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    wiki = _make_wiki(root, folders={'core': ['design']})
+    (tmp_path / 'outside.md').write_text('# Outside\n', encoding='utf-8')
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    # stand the index in as a FIFO or as a symlink to the target
+    if made == 'fifo':
+        os.mkfifo(index)
+    else:
+        index.symlink_to(made)
+
+    # a symlink to a file the walk does not keep, or to nothing, is swept
+    if error is None:
+        wiki.update()
+        return
+
+    # the write and the dry run refuse alike, and nothing is written
+    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    with pytest.raises(ValueError, match=error):
+        wiki.update(check=True)
+    with pytest.raises(ValueError, match=error):
+        wiki.update()
+    after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    assert after == before
 
 
 @pytest.mark.parametrize('kind', ['folder', 'page'])

@@ -396,6 +396,21 @@ may include breaking changes, each listed under a Breaking heading.
   entries, and the second was read or, nested past the interpreter's stack,
   stopped a command that reads the counts, such as `wiki map`, with Python's
   error.
+- An `_index.md` that is not a file of its own stops every command that walks
+  the wiki with an error that names it, and exit 2. One that is not a regular
+  file, such as a FIFO, gives
+  `Cannot read notes/_index.md (not a regular file).` Before, a command that
+  read it, such as `wiki update`, waited for a writer to open it. One that is
+  the same file as another file of the walk, through a symlink or a name that
+  differs only in case on a case-insensitive filesystem, gives
+  `Cannot read notes/_index.md (the same file as notes/page.md).` Before, the
+  index and the page overwrote each other on alternate runs, so `wiki update`
+  never settled. The commands that walk the wiki are `wiki update`, `wiki new`,
+  `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it sweeps a tree,
+  and `wiki read` of a name it does not find. `wiki map` stops only at an index
+  that is not a regular file, as it counts words. A symlink to a file outside
+  the wiki, or to nothing, is read as before. `Wiki` raises the error as a
+  `ValueError`.
 
 ## [1.10.0] - 2026-11-27
 

@@ -39,6 +39,8 @@ __all__ = [
     'test_update_check_separates_pending_from_error',
     'test_page_that_is_not_utf8_stops_a_command_naming_the_byte',
     'test_json_file_that_is_not_utf8_is_malformed_at_the_byte',
+    'test_index_that_is_no_regular_file_stops_every_policy_command',
+    'test_index_that_is_a_page_of_the_walk_stops_every_walking_command',
     'test_init_creates_root_index',
     'test_init_guards_existing_wiki',
     'test_init_seeds_settings',
@@ -661,6 +663,109 @@ def test_json_file_that_is_not_utf8_is_malformed_at_the_byte(
     error = f'Error: Malformed JSON in {name}: not valid UTF-8 at byte {len(valid)}'
     assert result.stderr.splitlines() == [error]
     assert 'codec' not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    argnames='fault',
+    argvalues=['fifo', 'symlink-to-a-fifo', 'fifo-in-another-case'],
+)
+def test_index_that_is_no_regular_file_stops_every_policy_command(
+    tmp_path: pathlib.Path,
+    fault: str,
+) -> None:
+    """An ``_index.md`` that is no regular file stops each command in one line.
+
+    A read of a FIFO waits for a writer, so a command that read one would
+    hang; the index is judged by the file it is, behind a symlink or a case
+    variant of its name on a case-insensitive filesystem, and each command
+    names it, exits 2 and writes nothing.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    if fault == 'fifo':
+        os.mkfifo(index)
+    elif fault == 'symlink-to-a-fifo':
+        os.mkfifo(root / 'core' / 'pipe')
+        index.symlink_to('pipe')
+    else:
+        os.mkfifo(root / 'core' / '_INDEX.md')
+        if not index.exists():
+            pytest.skip('requires a case-insensitive filesystem')
+    before = _tree(root)
+
+    # each command says the one line and writes nothing
+    error = 'Error: Cannot read core/_index.md (not a regular file).'
+    for args in (*_POLICY_COMMANDS, ('lint', '--json')):
+        result = _wiki(root, *args, '--path', str(root))
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr.splitlines() == [error], args
+        assert _tree(root) == before, args
+
+
+@pytest.mark.parametrize(
+    argnames=('fault', 'error'),
+    argvalues=[
+        (
+            'symlink-to-a-page-of-its-folder',
+            'Cannot read core/_index.md (the same file as core/design.md).',
+        ),
+        (
+            'symlink-to-a-page-of-another-folder',
+            'Cannot read guides/_index.md (the same file as core/design.md).',
+        ),
+        (
+            'page-in-another-case',
+            'Cannot read core/_index.md (the same file as core/_Index.md).',
+        ),
+    ],
+    ids=[
+        'symlink-to-a-page-of-its-folder',
+        'symlink-to-a-page-of-another-folder',
+        'page-in-another-case',
+    ],
+)
+def test_index_that_is_a_page_of_the_walk_stops_every_walking_command(
+    tmp_path: pathlib.Path,
+    fault: str,
+    error: str,
+) -> None:
+    """An ``_index.md`` that is a page of the walk stops each command that walks it.
+
+    Through a symlink, or a case variant of its name on a case-insensitive
+    filesystem, a run would read and write the one file both as the index
+    and as the page, and no run would converge. Each command that walks the
+    wiki names the index and the page, exits 2 and writes nothing.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    _write(root / 'guides' / 'setup.md', _page('Setup', 'A setup.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    if fault == 'symlink-to-a-page-of-its-folder':
+        (root / 'core' / '_index.md').unlink()
+        (root / 'core' / '_index.md').symlink_to('design.md')
+    elif fault == 'symlink-to-a-page-of-another-folder':
+        (root / 'guides' / '_index.md').unlink()
+        (root / 'guides' / '_index.md').symlink_to('../core/design.md')
+    else:
+        (root / 'core' / '_index.md').rename(root / 'core' / '_Index.md')
+        if not (root / 'core' / '_index.md').exists():
+            pytest.skip('requires a case-insensitive filesystem')
+    before = _tree(root)
+
+    # each command that walks the wiki says the one line and writes nothing;
+    # map reads one folder at a time, and only the whole walk finds the page
+    for args in (*_POLICY_COMMANDS, ('lint', '--json')):
+        if args[0] == 'map':
+            continue
+        result = _wiki(root, *args, '--path', str(root))
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr.splitlines() == [f'Error: {error}'], args
+        assert _tree(root) == before, args
 
 
 # ------ init

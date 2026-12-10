@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import tempfile
 import unicodedata
 import urllib.request
@@ -4026,8 +4027,8 @@ class Wiki:
         # match on the final component of the requested name
         leaf = pathlib.Path(name).name
         matches = []
-        for folder in self._find_dirs(self._root):
-            for page in self._find_pages(folder):
+        for _, pages in self._walk(self._root):
+            for page in pages:
                 if (page.suffix == '.md') and (page.stem == leaf):
                     matches.append(self._path_to_name(page))
         # only suggest when the match is unambiguous
@@ -4726,7 +4727,9 @@ class Wiki:
         entry against the exclusions once between them. A folder
         vanishing before the listing (a concurrent delete) raises
         ``FileNotFoundError``; each caller answers it as an empty
-        listing or an absent folder.
+        listing or an absent folder. An index that is there and is
+        neither a file nor a folder, such as a FIFO, raises
+        ``ValueError`` naming it, before anything reads it.
         """
         children = []
         pages = []
@@ -4736,6 +4739,16 @@ class Wiki:
                     children.append(path)
             elif path.is_file() and not self._is_excluded_file(path):
                 pages.append(path)
+        # NOTE: a read of a FIFO waits for a writer, so the index is judged by
+        #   the file it is, behind a symlink or a case variant of its name; a
+        #   path that reaches no file (a dangling symlink) is left to the reads
+        index = folder / WIKI_INDEX
+        try:
+            status = os.stat(index)
+        except OSError:
+            return children, pages
+        if not (stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)):
+            raise _unreadable_index_error(self._relpath(index), 'not a regular file')
         return children, pages
 
     def _walk(self: Wiki, folder: pathlib.Path) -> list[_WalkStep]:
@@ -4748,9 +4761,13 @@ class Wiki:
         a page or folder created after the walk (a concurrent create)
         stays absent from every pass it serves; the next run converges.
         A single pass over the tree streams :meth:`_iter_walk` instead of
-        holding every folder's listing at once.
+        holding every folder's listing at once. An index that is the same
+        file as a file the walk keeps is refused
+        (:meth:`_refuse_shared_index`).
         """
-        return list(self._iter_walk(folder))
+        walk = list(self._iter_walk(folder))
+        self._refuse_shared_index(walk)
+        return walk
 
     def _iter_walk(self: Wiki, folder: pathlib.Path) -> Iterator[_WalkStep]:
         """Yield every non-excluded folder under ``folder``, pre-order, with files.
@@ -4760,7 +4777,9 @@ class Wiki:
         ancestor's frame holding its listing until its children are
         walked, so a pass that reads the tree once holds a depth's worth
         of listings where :meth:`_walk`'s list holds every folder's for
-        a run of several passes.
+        a run of several passes. Only the whole walk can find an index
+        that is the same file as a file it keeps, so the stream refuses
+        none.
         """
         try:
             children, pages = self._find_entries(folder)
@@ -4770,6 +4789,45 @@ class Wiki:
         for child in children:
             for step in self._iter_walk(child):
                 yield step
+
+    def _refuse_shared_index(self: Wiki, walk: list[_WalkStep]) -> None:
+        """Refuse an index of ``walk`` that is the same file as a file it keeps.
+
+        A run would read and write the one file both as the index and as
+        the file, each overwriting the other, so no run converges. Only an
+        index found through a symlink, or through a case variant of its
+        name on a case-insensitive filesystem, can be one, so a walk that
+        finds none stats nothing more. The ``ValueError`` names the first
+        file in walk order that such an index is.
+        """
+        # key each index found through a symlink or a case variant of its
+        # name by the file it is; a path that reaches no file is no index
+        aliased: dict[tuple[int, int], pathlib.Path] = {}
+        for folder, pages in walk:
+            index = folder / WIKI_INDEX
+            variant = any(page.name.casefold() == WIKI_INDEX for page in pages)
+            if not (variant or os.path.islink(index)):
+                continue
+            try:
+                status = os.stat(index)
+            except OSError:
+                continue
+            if stat.S_ISREG(status.st_mode):
+                aliased.setdefault((status.st_dev, status.st_ino), index)
+        if not aliased:
+            return
+        # name the first kept file that is such an index; a file vanishing
+        # since the walk listed it (a concurrent delete) is no file it is
+        for _, pages in walk:
+            for page in pages:
+                try:
+                    status = os.stat(page)
+                except OSError:
+                    continue
+                index = aliased.get((status.st_dev, status.st_ino))
+                if index is not None:
+                    reason = f'the same file as {self._relpath(page)}'
+                    raise _unreadable_index_error(self._relpath(index), reason)
 
     def _search_files(
         self: Wiki,
@@ -4789,11 +4847,11 @@ class Wiki:
 
         """
         result = []
-        for directory in self._find_dirs(folder):
+        for directory, pages in self._walk(folder):
             index = directory / WIKI_INDEX
             if index.is_file():
                 result.append(index)
-            for page in self._find_pages(directory):
+            for page in pages:
                 if all_files or (page.suffix == '.md'):
                     result.append(page)
         return result
@@ -5404,7 +5462,7 @@ class Wiki:
                 missing fields; :meth:`_apply_plan` reuses it to
                 re-stamp ``updated:``).
             walk: The scope's walk, when the caller took it already;
-                streamed here otherwise.
+                taken here otherwise.
 
         Returns:
             Tuple of ``(overlay, baseline, notices)`` where ``baseline``
@@ -5416,11 +5474,11 @@ class Wiki:
             across all indexes and pages.
 
         """
-        # stream the scope's walk unless the caller handed one in: the judge
-        # below is the one pass over it, and its list serves the page pass
-        # and, reversed, orders the index pass, which lists each folder afresh
+        # walk the scope unless the caller handed a walk in: the judge below
+        # is the one pass over it, and its list serves the page pass and,
+        # reversed, orders the index pass, which lists each folder afresh
         if walk is None:
-            walk = self._iter_walk(folder)
+            walk = self._walk(folder)
         # re-judge each walked folder before planning from it, its walked
         # subtree with it (each descendant probes as a plain directory through
         # a swap; the walk is pre-order, so a dropped parent is known by then);
@@ -7799,6 +7857,11 @@ def _malformed_json_error(name: str, e: Exception) -> ValueError:
 def _unreadable_settings_error(reason: str) -> ValueError:
     """Build the unreadable-settings error, naming the file and the cause."""
     return ValueError(f'Cannot read {WIKI_SETTINGS} ({reason}).')
+
+
+def _unreadable_index_error(index: str, reason: str) -> ValueError:
+    """Build the unreadable-index error, naming the index and the cause."""
+    return ValueError(f'Cannot read {index} ({reason}).')
 
 
 def _link_folder_error(folder: str, reason: str) -> ValueError:
