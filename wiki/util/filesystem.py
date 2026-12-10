@@ -9,8 +9,11 @@ import errno
 import os
 import pathlib
 import secrets
+import stat
 import tempfile
 from typing import Union
+
+from wiki.exceptions import _NotRegularFileError
 
 __all__ = []
 
@@ -118,6 +121,30 @@ def replace_temp(
             os.chmod(tmp, probe.stat().st_mode & 0o777)
             probe.unlink()
     os.replace(tmp, path)
+
+
+def open_regular(path: pathlib.Path) -> int:
+    """Open ``path`` for reading and return its descriptor, if a regular file.
+
+    A read of a FIFO waits for a writer, and its open waits too unless it
+    is non-blocking, so the open is ``O_NONBLOCK`` and the file is judged
+    on the open descriptor, which no swap of the name can change; a
+    regular file's descriptor is then made blocking again for the read.
+
+    Raises:
+        _NotRegularFileError: If ``path`` is not a regular file, such as a
+            FIFO or a folder.
+
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _NotRegularFileError(f'Not a regular file: {path}')
+        os.set_blocking(fd, True)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 # ------ helper functions

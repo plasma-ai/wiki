@@ -48,6 +48,10 @@ class PageDecodeError(UnicodeDecodeError):
 # ------ helper classes
 
 
+class _NotRegularFileError(OSError):
+    """A file opened for reading is not a regular file, such as a FIFO."""
+
+
 class _PluginChecksumError(ValueError):
     """A downloaded plugin asset failed its pinned-digest check."""
 

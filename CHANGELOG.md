@@ -437,6 +437,16 @@ may include breaking changes, each listed under a Breaking heading.
   however the accents of either name are composed. Before, `wiki new café/x` or
   `wiki update café` typed composed, for a folder `Café` stored decomposed,
   rewrote the `name`, heading and links of the folder's pages as `café`.
+- Every read of a page or an index refuses a file that is not a regular file,
+  such as a FIFO or a folder, with `Cannot read <path> (not a regular file).`
+  and exit 2, before it reads a byte. A page swapped for a FIFO just before a
+  command reads it, such as between the plan and the write of `wiki update` or
+  after the walk of `wiki match`, stops the command that way, and `wiki update`
+  writes nothing from the page on; `wiki search` skips the page with its note on
+  a page it cannot read. A root `_index.md` that is a FIFO stops
+  `wiki map --no-words`, which reads it for the wiki's name. Before, each of
+  these waited for a writer to open the FIFO, and a page swapped for a folder
+  failed with Python's `Is a directory` error.
 
 ## [1.10.0] - 2026-11-27
 

@@ -112,6 +112,7 @@ __all__ = [
     'test_map_says_no_entries_match_when_narrowed_to_nothing',
     'test_map_stat_and_desc_limit_bounds',
     'test_map_shows_a_cached_count_only_where_its_entry_is_fresh',
+    'test_map_refuses_a_root_index_that_is_a_fifo',
     'test_match_output_modes',
     'test_match_field_and_ignore_case',
     'test_match_all_includes_non_markdown',
@@ -3517,6 +3518,31 @@ def test_map_shows_a_cached_count_only_where_its_entry_is_fresh(
     assert result.returncode == 0, result.stdout + result.stderr
     shown = entry['words'] if kept else counted.group(1)
     assert re.search(rf'^note \({shown}\)', result.stdout, re.MULTILINE), result.stdout
+
+
+@pytest.mark.parametrize(argnames='args', argvalues=[[], ['--no-words']])
+def test_map_refuses_a_root_index_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+    args: list[str],
+) -> None:
+    """A root ``_index.md`` that is a FIFO stops the map at once, naming it.
+
+    The map reads the root index for the wiki's name even when it counts
+    no words, and a read of a FIFO would wait for a writer, so the read
+    refuses it with exit 2.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'note.md', _page('Note', 'A note.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    (root / '_index.md').unlink()
+    os.mkfifo(root / '_index.md')
+
+    result = _wiki(root, 'map', '--path', str(root), *args)
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = 'Error: Cannot read _index.md (not a regular file).'
+    assert result.stderr.splitlines()[-1] == error
+    assert result.stdout == ''
 
 
 # ------ match

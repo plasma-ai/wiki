@@ -35,7 +35,11 @@ from wiki.constants import (
     WIKI_INDEX,
     WIKI_SETTINGS,
 )
-from wiki.exceptions import PageDecodeError, _PluginChecksumError
+from wiki.exceptions import (
+    PageDecodeError,
+    _NotRegularFileError,
+    _PluginChecksumError,
+)
 from wiki.typing import Link, PathLike
 
 from . import _obsidian, _search, _tzif, format
@@ -2968,7 +2972,7 @@ class Wiki:
             # vanishing between the walk and the read (a concurrent delete)
             # matches as absent from the walk
             try:
-                text = path.read_text(encoding='utf-8')
+                text = self._read_text(path)
             except FileNotFoundError:
                 continue
             except UnicodeDecodeError:
@@ -4831,15 +4835,31 @@ class Wiki:
                     result.append(page)
         return result
 
+    def _open_file(self: Wiki, path: pathlib.Path) -> int:
+        """Open ``path`` for reading, refusing a file that is not regular.
+
+        A read of a FIFO -- one standing as an index, or raced into a
+        page's place since the walk -- would hold the run until a writer
+        came, so :func:`wiki.util.fs.open_regular` judges the open file
+        and the ``ValueError`` names it, in the settings file's words.
+        """
+        try:
+            return wiki.util.fs.open_regular(path)
+        except _NotRegularFileError:
+            relpath = str(path.relative_to(self._root))
+            raise ValueError(f'Cannot read {relpath} (not a regular file).') from None
+
     def _read_text(self: Wiki, path: pathlib.Path) -> str:
         """Read ``path`` as UTF-8, naming the file on undecodable bytes.
 
         A bare ``UnicodeDecodeError`` carries only a byte offset --
         unactionable on a tree of thousands of files -- so the re-raise
-        leads with the offending file's relative path.
+        leads with the offending file's relative path. A file that is not
+        regular is refused (:meth:`_open_file`).
         """
         try:
-            return path.read_text(encoding='utf-8')
+            with os.fdopen(self._open_file(path), encoding='utf-8') as handle:
+                return handle.read()
         except UnicodeDecodeError as e:
             relpath = str(path.relative_to(self._root))
             raise PageDecodeError(
@@ -4857,12 +4877,14 @@ class Wiki:
         Universal-newline reads translate ``\r\n`` (and a lone ``\r``) to
         ``\n``, so a CRLF file reads -- and plans -- as identical to its
         normalized form; this byte probe is what makes the drift visible
-        to update and lint.
+        to update and lint. A file that is not regular is refused
+        (:meth:`_open_file`).
         """
         # a file vanishing between its read and the probe (a concurrent
         # delete) has no drift left to normalize
         try:
-            return b'\r' in path.read_bytes()
+            with os.fdopen(self._open_file(path), 'rb') as handle:
+                return b'\r' in handle.read()
         except FileNotFoundError:
             return False
 
