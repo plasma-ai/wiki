@@ -739,7 +739,7 @@ Other files under ``.wiki/``
 indexed, and you should not author content there. Besides ``settings.json``
 it holds:
 
-``.wiki/cache/word_counts.json``
+``.wiki/cache/word_counts.v2.json``
    The derived word-count cache behind ``wiki map``'s counts. Stale entries
    recompute lazily; the cache directory writes its own ``.gitignore``
    (containing ``*``), so it never needs host-repo ignore configuration.
@@ -753,6 +753,11 @@ it holds:
    it while a query holds the database open. Safe to delete at any time; a
    missing, corrupt, or read-only database, or one whose journal file the
    process cannot write, is discarded and rebuilt on the next search.
+
+``.wiki/cache/word_counts.json`` and ``.wiki/cache/search.db``
+   The word-count cache and ``wiki search`` index of wiki 1.x, present only
+   where 1.x has run. wiki 2.0 never reads, changes or removes them. Safe to
+   delete at any time; 1.x rebuilds them on demand.
 
 ``.wiki/obsidian/``
    The staged Obsidian configuration template that ``wiki init`` and

@@ -225,7 +225,7 @@ The cache
 ---------
 
 ``wiki map`` shows word counts — ``(N)`` per page, ``(page/tree)`` per folder.
-The counts are derived state, cached in ``.wiki/cache/word_counts.json`` as
+The counts are derived state, cached in ``.wiki/cache/word_counts.v2.json`` as
 one entry per markdown file keyed by root-relative path, each carrying the
 file's mtime, size, and word count. Counts cover the body only — everything
 below the frontmatter, including the H1 and an index's link block — matching
