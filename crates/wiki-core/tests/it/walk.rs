@@ -411,6 +411,23 @@ fn an_index_in_another_case_is_refused_where_the_volume_folds_case() -> TestResu
     Ok(())
 }
 
+/// Checks that a FIFO whose name differs from the index's in case alone is
+/// refused as the index where the volume folds case, and passed by where it
+/// does not, as any FIFO is.
+#[test]
+fn a_fifo_index_in_another_case_is_refused_where_the_volume_folds_case() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/area/page.md", "")])?;
+    let root = sandbox.top.join("w");
+    support::fifo(&root.join("area/_INDEX.md"))?;
+    let folds = root.join("area/_index.md").exists();
+    let (walked, _) = walk(&root, &[], "", &support::git());
+    let refused = walked.err().map(|error| error.to_string());
+    let expected = folds.then_some("Cannot read area/_index.md (not a regular file).");
+    assert_eq!(refused.as_deref(), expected);
+    Ok(())
+}
+
 /// Checks that an index that is no file of its own is refused, naming it:
 /// one that is no regular file, such as a FIFO, whose read would wait for a
 /// writer, there or behind a link; and a link to a file the walk keeps, in

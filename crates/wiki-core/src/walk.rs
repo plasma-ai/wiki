@@ -513,13 +513,15 @@ impl<'a> Listing<'a> {
     /// first file in the walk's order that it is.
     fn refuse_shared_index(&self, tree: &Tree, aliased: &[Aliased]) -> Result<(), WalkError> {
         for file in tree.folders.iter().flat_map(|folder| &folder.files) {
-            let Ok(metadata) = fs::metadata(self.root.join(file.as_str())) else {
-                continue;
-            };
-            if let Some(index) = aliased
-                .iter()
-                .find(|index| (index.device, index.inode) == (metadata.dev(), metadata.ino()))
-            {
+            // A file gone since the walk listed it is no file the index is.
+            let shared = fs::metadata(self.root.join(file.as_str()))
+                .ok()
+                .and_then(|metadata| {
+                    aliased.iter().find(|index| {
+                        (index.device, index.inode) == (metadata.dev(), metadata.ino())
+                    })
+                });
+            if let Some(index) = shared {
                 return Err(WalkError::IndexNotOwn {
                     index: PathBuf::from(OsStr::from_bytes(&index.path)),
                     file: PathBuf::from(file.as_str()),
