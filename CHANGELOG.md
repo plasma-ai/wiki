@@ -15,10 +15,11 @@ may include breaking changes, each listed under a Breaking heading.
   `%z`, whether a directive or a literal one (`%z%H`), since it can read as the
   offset's seconds, and so is a format whose stamp does not parse back, such as
   `%Y %Y`. A NUL character anywhere in the format is refused too, since a stamp
-  that holds one never reads back. Before, wiki accepted any `strftime` string:
-  some blanked every stamp (`%Ez`), some made lint report every file (`%s`), and
-  `%Y %Y` crashed lint. A wiki with such a format changes it and rewrites its
-  stamps by hand, as any format change requires.
+  that holds one never reads back, and so is a format longer than 1,024
+  characters, before any other rule is checked. Before, wiki accepted any
+  `strftime` string: some blanked every stamp (`%Ez`), some made lint report
+  every file (`%s`), and `%Y %Y` crashed lint. A wiki with such a format changes
+  it and rewrites its stamps by hand, as any format change requires.
 - A number on the command line takes an optional sign and plain digits only, and
   must fit a signed 64-bit integer. That covers the bounds of a `wiki read`
   slice and the options `map --depth`, `map --desc-limit` and `search --limit`.
@@ -323,27 +324,28 @@ may include breaking changes, each listed under a Breaking heading.
   out of order, after 9599-12-30T22:00:00Z or too early for 64-bit arithmetic; a
   first local time type of daylight time at another offset than standard time; a
   transition that sets the clock back past the one before it, or two in a row
-  that set it back over the same local times; a daylight time type a day or more
-  from standard time; a first header that gives version 1 as a digit, or a
-  footer rule after a second header below version 2; and a footer rule with a
-  zero-based day, `J59`, daylight time a day or more from standard time, two
-  changes within three days of each other or of a year's end, or a first change
-  within four days of the last transition. On Python before 3.13.13, and 3.14
-  before 3.14.4, it is also a file with two or more transitions whose last
-  transition is to a daylight time type that is not the last type and that no
-  earlier transition gave an offset, from a daylight time type or from a
-  standard time type at the same offset: `zoneinfo` there reads past the end of
-  the transitions for it, and could crash the process; Python 3.13.13, 3.14.4
-  and later read it. Before, wiki wrote stamps from such a file, some with the
-  wrong offset, and called a file with no TZif data an unknown zone. A file cut
-  short, or a footer that did not open with a line break, stopped a command with
-  Python's own error, and a footer with no closing line break hung the command
-  on Python 3.11 and 3.12 and was called an unknown zone on later versions. No
-  zone of the current IANA data is refused, as the `tzdata` package holds it or
-  as `zic` builds it in full. Two that `zic` builds otherwise are, since
-  `zoneinfo` writes some stamps from them with the wrong time: a zone whose
-  rules end in daylight time all year, and `America/Ojinaga` as `zic` 2022g
-  builds it slim.
+  that set it back over the same local times; a local time that one transition
+  skips and another repeats, such as a clock set forward an hour and back a
+  second later; a daylight time type a day or more from standard time; a first
+  header that gives version 1 as a digit, or a footer rule after a second header
+  below version 2; and a footer rule with a zero-based day, `J59`, daylight time
+  a day or more from standard time, two changes within three days of each other
+  or of a year's end, or a first change within four days of the last transition.
+  On Python before 3.13.13, and 3.14 before 3.14.4, it is also a file with two
+  or more transitions whose last transition is to a daylight time type that is
+  not the last type and that no earlier transition gave an offset, from a
+  daylight time type or from a standard time type at the same offset: `zoneinfo`
+  there reads past the end of the transitions for it, and could crash the
+  process; Python 3.13.13, 3.14.4 and later read it. Before, wiki wrote stamps
+  from such a file, some with the wrong offset, and called a file with no TZif
+  data an unknown zone. A file cut short, or a footer that did not open with a
+  line break, stopped a command with Python's own error, and a footer with no
+  closing line break hung the command on Python 3.11 and 3.12 and was called an
+  unknown zone on later versions. No zone of the current IANA data is refused,
+  as the `tzdata` package holds it or as `zic` builds it in full. Two that `zic`
+  builds otherwise are, since `zoneinfo` writes some stamps from them with the
+  wrong time: a zone whose rules end in daylight time all year, and
+  `America/Ojinaga` as `zic` 2022g builds it slim.
 - A `timestamp.timezone` whose zone file cannot be read, or that gives an offset
   of a day or more from UTC in a local time type or its footer rule, is a
   settings error in the same form, such as
@@ -357,6 +359,43 @@ may include breaking changes, each listed under a Breaking heading.
   with no zone file is. Before, a command stopped with Python's own error:
   `Is a directory` for a folder on Python 3.11 and 3.12, and
   `File name too long` for a long name wherever `tzdata` is installed.
+- When stdout cannot take a command's output (a full device, a file descriptor
+  open only for reading, a full non-blocking pipe), the command exits 2 after
+  its one `Error:` line, such as `Error: [Errno 28] No space left on device`.
+  Before, Python failed again to write the output it still held as it exited: it
+  printed `Exception ignored while flushing sys.stdout` and the error once more,
+  and the exit code was 120. A reader that closes the pipe early, as `| head`
+  does, still ends the command with exit 0. `--help`, a command's `--help` and
+  `--version` that stdout cannot take exit 1 with nothing on stderr, as they do
+  when a reader closes the pipe. Before, they printed a Python traceback and
+  exited 120.
+- A stderr that takes no write no longer stops a command, which does its work
+  and writes its stdout as with stderr open. Where a reader closed stderr's
+  pipe, the command runs to its end and exits 0, as with a closed stdout, and so
+  does one that loses stdout too, as `wiki lint 2>&1 | head -n 1` can. A usage
+  error, a run with no command, and an `Error:` line that meets the closed pipe
+  first exit 1. A stderr closed at startup (`2>&-`) or open only for reading
+  drops every line and changes no exit code. Before, a closed pipe stopped a
+  command at its first line on stderr, so `wiki update --full` wrote nothing,
+  and the run exited 120; a stderr open only for reading did the same; and with
+  stderr closed at startup, a usage error was printed on stdout, and `wiki init`
+  and `wiki config` exited 2 after a setup with nothing to warn of.
+- `wiki new` refuses a folder name on its path that is blank or that opens or
+  ends with white space, such as
+  `Invalid folder name 'notes ': opens or ends with white space`, and writes
+  nothing. The check comes before the naming policy for each name, and the first
+  name on the path that breaks either is the one named. Before, `wiki new ' '`
+  created a folder named with one space, which `wiki read` could not reach, and
+  `wiki new 'notes/sub '` created one beside `notes/sub`.
+- A page's words are counted again where `.wiki/cache/word_counts.json` holds a
+  count for it below 0 or above the file's size in bytes, which no run writes,
+  since a word takes a byte at least. Before, `wiki map` showed that count. A
+  cache file that holds a lone surrogate escape, such as `"\ud800"`, or that is
+  nested more than 512 levels deep holds no entry, as one that is not JSON does,
+  so every page is counted again. Before, the first was read for its other
+  entries, and the second was read or, nested past the interpreter's stack,
+  stopped a command that reads the counts, such as `wiki map`, with Python's
+  error.
 
 ## [1.10.0] - 2026-11-27
 
