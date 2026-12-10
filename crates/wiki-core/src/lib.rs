@@ -25,6 +25,7 @@ pub mod lint;
 pub mod map;
 pub mod marker;
 pub mod matching;
+pub mod merge;
 pub mod merge_driver;
 pub mod name;
 pub mod new;

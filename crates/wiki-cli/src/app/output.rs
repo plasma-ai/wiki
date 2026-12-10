@@ -147,6 +147,14 @@ impl Output {
         self.write_stderr(&text)
     }
 
+    /// Writes what a child process wrote, as it wrote it: `stdout` to stdout
+    /// and, once stdout is flushed, `stderr` to stderr.
+    pub(crate) fn passthrough(&mut self, stdout: &[u8], stderr: &[u8]) -> Result<(), WriteError> {
+        self.stdout.write_all(stdout).map_err(WriteError)?;
+        self.flush()?;
+        self.stderr.write_all(stderr).map_err(WriteError)
+    }
+
     /// Writes what is buffered for stdout.
     pub(crate) fn flush(&mut self) -> Result<(), WriteError> {
         self.stdout.flush().map_err(WriteError)

@@ -9,6 +9,7 @@ mod interrupt;
 mod lint;
 mod map;
 mod matching;
+mod merge;
 mod new;
 mod probe;
 mod read;

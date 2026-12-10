@@ -799,16 +799,16 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`config.rs`,
-  `init.rs`, `install.rs`, `lint.rs`, `map.rs`, `matching.rs`, `new.rs`,
-  `read.rs`, `update.rs`, `probe.rs`). The parser takes what v1's takes wherever
-  a script could notice: each option overrides itself, `-h` and `--help` print
-  one page, a run with no command prints it on stderr with exit 2, a short
-  option's value given after an `=` in its own argument (`-l=1:2`) keeps the
-  `=`, as click reads it, since the command line is split there before clap
-  reads it, and `--version` prints the bare version; every help text is v1's,
-  given as an attribute, since clap drops the period of a doc comment's summary,
-  and an unknown argument gets clap's own message (D2). A valued option a
-  command adds takes `allow_hyphen_values`, as click reads a value that opens
+  `init.rs`, `install.rs`, `lint.rs`, `map.rs`, `matching.rs`, `merge.rs`,
+  `new.rs`, `read.rs`, `update.rs`, `probe.rs`). The parser takes what v1's
+  takes wherever a script could notice: each option overrides itself, `-h` and
+  `--help` print one page, a run with no command prints it on stderr with exit
+  2, a short option's value given after an `=` in its own argument (`-l=1:2`)
+  keeps the `=`, as click reads it, since the command line is split there before
+  clap reads it, and `--version` prints the bare version; every help text is
+  v1's, given as an attribute, since clap drops the period of a doc comment's
+  summary, and an unknown argument gets clap's own message (D2). A valued option
+  a command adds takes `allow_hyphen_values`, as click reads a value that opens
   with a dash, and an option whose empty value the command refuses in v1's words
   takes it as an `OsString` (`--path ""`). A parameter error that v1's command
   raises is a `CommandError` whose message opens with `Invalid value: `, printed
@@ -903,6 +903,13 @@ full-text table, so a binary whose C code does not work leaves none.
   Python's `OSError` text as its whole message, with no `source`, where the
   subprocess convention keeps the `io::Error` as the source: a renderer that
   prints each cause would print the cause twice.
+- **The merge driver runs v1's index merge script.** `wiki_core::merge` embeds
+  `wiki/_assets/git/merge_index.sh` and runs it with `bash -c` and v1's fixed
+  arguments, so the index merge is v1's by construction; the steps around it are
+  ported, and a step that fails leaves the files as the merge left them. Its
+  children write only the files git hands the driver and the script's own
+  temporary folder, which an interrupted merge abandons, so the kill of a
+  stopped run is safe there, as it is in v1.
 - **Every git call goes through `wiki_core::git::Git`.** It keeps v1's argv and
   v1's scrub of the environment: every `GIT_*` variable is dropped but
   `GIT_CEILING_DIRECTORIES` and `GIT_OPTIONAL_LOCKS`, which only restrict git,
@@ -1419,8 +1426,10 @@ full-text table, so a binary whose C code does not work leaves none.
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
-  binary's call alone. The size of the pool changes no output: the harness runs
-  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
+  binary's call alone. The `_merge` driver runs no parallel stage and git reads
+  its exit code as the merge's outcome, so it builds no pool and reads no
+  `WIKI_THREADS`. The size of the pool changes no output: the harness runs the
+  engine with `WIKI_THREADS=1` beside the default, and the core tests of
   `parallel` and `floor` hold one thread and four to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
