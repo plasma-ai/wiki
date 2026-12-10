@@ -172,12 +172,12 @@ fn read_checks_its_slice_before_the_wiki() -> TestResult {
     let missing = sandbox.work().join("nonexistent").display().to_string();
     assert_snapshot!(sandbox.run(&["read", "a/p", "--path", &missing, "--lines", "zz"])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: 'zz' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: 'zz' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     assert_snapshot!(sandbox.run(&["read", "a/p", "--path", &missing, "--lines", "0:1"])?, @"
     ------- stderr -------
-    Error: No wiki at: [ROOT]/work/nonexistent (missing .wiki/settings.json and _index.md).
+    error: No wiki at: [ROOT]/work/nonexistent (missing .wiki/settings.json and _index.md).
     [exit status: 2]
     ");
     Ok(())
@@ -199,42 +199,42 @@ fn read_errors() -> TestResult {
     };
     assert_snapshot!(read(&["-l", "1"])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: '1' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: '1' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-w", "+1:9223372036854775808"])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: '+1:9223372036854775808' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: '+1:9223372036854775808' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-l", "0:12345678901234567890"])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: '0:12345678901234567890' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: '0:12345678901234567890' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-c", "1_0:"])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: '1_0:' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: '1_0:' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-l", ""])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: '' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: '' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-l", "0:1", "-w", "0:1"])?, @"
     ------- stderr -------
-    Error: Invalid value: --lines and --words are mutually exclusive.
+    error: Invalid value: --lines and --words are mutually exclusive.
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-l", "", "-c", "0:1"])?, @"
     ------- stderr -------
-    Error: Invalid value: --lines and --chars are mutually exclusive.
+    error: Invalid value: --lines and --chars are mutually exclusive.
     [exit status: 2]
     ");
     assert_snapshot!(read(&["-l=1:2"])?, @"
     ------- stderr -------
-    Error: Invalid value: Invalid slice format: '=1:2' (expected n:m, n:, or :m).
+    error: Invalid value: Invalid slice format: '=1:2' (expected n:m, n:, or :m).
     [exit status: 2]
     ");
     Ok(())
@@ -273,7 +273,7 @@ fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
     command.env("HOME", "");
     assert_snapshot!(sandbox.observe(command)?, @"
     ------- stderr -------
-    Error: No wiki at: / (missing .wiki/settings.json and _index.md).
+    error: No wiki at: / (missing .wiki/settings.json and _index.md).
     [exit status: 2]
     ");
     Ok(())
@@ -319,18 +319,15 @@ fn a_reader_that_closes_stdout_in_a_long_page_ends_the_run_silently() -> TestRes
 }
 
 /// Checks that a signal ends a run whose write of a long page waits on a
-/// reader that never reads, as it ends v1's: SIGINT prints `Interrupted.` and
-/// exits 130, SIGTERM ends the run by the signal, and what reached stdout is
-/// the start of the page, cut short.
+/// reader that never reads, as it ends v1's: SIGINT and SIGTERM each end the
+/// run by the signal, with nothing on stderr, and what reached stdout is the
+/// start of the page, cut short.
 #[test]
 fn a_signal_ends_a_long_page_that_nothing_reads() -> TestResult {
     let sandbox = Sandbox::new()?;
     let page = long_page();
     let root = wiki(&sandbox, &[("long.md", &page)])?;
-    for (name, code, signal, stderr) in [
-        ("INT", Some(130), None, "Interrupted.\n"),
-        ("TERM", None, Some(signal::SIGTERM), ""),
-    ] {
+    for (name, killed) in [("INT", signal::SIGINT), ("TERM", signal::SIGTERM)] {
         let mut command = sandbox.command(&["read", "long", "--path", &root.display().to_string()]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn()?;
@@ -353,9 +350,8 @@ fn a_signal_ends_a_long_page_that_nothing_reads() -> TestResult {
         stdout.read_to_end(&mut rest)?;
         let output = child.wait_with_output()?;
         let shown = [&head[..], &rest].concat();
-        assert_eq!(output.status.code(), code, "{name}");
-        assert_eq!(output.status.signal(), signal, "{name}");
-        assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
+        assert_eq!(output.status.signal(), Some(killed), "{name}");
+        assert_eq!(String::from_utf8(output.stderr)?, "", "{name}");
         assert!(
             page.as_bytes().starts_with(&shown),
             "{name}: not the start of the page"
@@ -377,8 +373,8 @@ fn a_warning_of_the_walk_prints_bare_before_the_error() -> TestResult {
     command.env("PATH", "/nonexistent");
     assert_snapshot!(sandbox.observe(command)?, @"
     ------- stderr -------
-    Gitignore fence unavailable: `git check-ignore` failed inside the enclosing repository (is git installed?); indexing proceeds unfenced, so paths the repository ignores are adopted
-    Error: Wiki entry not found: 'missing'
+    warning: Gitignore fence unavailable: `git check-ignore` failed inside the enclosing repository (is git installed?); indexing proceeds unfenced, so paths the repository ignores are adopted
+    error: Wiki entry not found: 'missing'
     [exit status: 2]
     ");
     Ok(())
@@ -402,7 +398,7 @@ fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let before = read_tree(&root)?;
     assert_snapshot!(sandbox.run(&["read", "page", "--path", &path])?, @r#"
     ------- stderr -------
-    Error: the wiki has a hook, "[ROOT]/work/w/.wiki/wiki.py", and this version of wiki runs no hook
+    error: the wiki has a hook, "[ROOT]/work/w/.wiki/wiki.py", and this version of wiki runs no hook
     [exit status: 2]
     "#);
     assert_eq!(read_tree(&root)?, before);
@@ -429,7 +425,7 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["read", "missing", "--path", &path])?, @r"
     ------- stderr -------
-    Error: caf\udce9.md: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it
+    error: caf\udce9.md: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert_eq!(read_tree(&root)?, before);
@@ -472,7 +468,7 @@ fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult
     )?;
     assert_snapshot!(sandbox.run(&["read", "hidden", "--path", &path])?, @r"
     ------- stderr -------
-    Error: .attic/caf\udce9.txt: not valid UTF-8 at byte 4; re-save the file as UTF-8
+    error: .attic/caf\udce9.txt: not valid UTF-8 at byte 4; re-save the file as UTF-8
     [exit status: 2]
     ");
     Ok(())

@@ -50,8 +50,8 @@ const PART: usize = 1 << 16;
 /// The arguments of `read`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Return content for a named wiki entry.",
-    long_about = "Return content for a named wiki entry.\n\n\
+    about = "Return content for a named wiki entry",
+    long_about = "Return content for a named wiki entry\n\n\
         Prints the content verbatim with no appended newline, so redirected \
         output round-trips byte-for-byte for LF files (reads normalize CRLF); a \
         slice keeps the frontmatter and appends a trailing newline."
@@ -59,7 +59,7 @@ const PART: usize = 1 << 16;
 pub(crate) struct ReadArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it (D16).
-    #[arg(help = "File or directory path to read (relative to wiki root).")]
+    #[arg(help = "File or directory path to read (relative to wiki root)")]
     name: String,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
@@ -68,28 +68,28 @@ pub(crate) struct ReadArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     #[arg(
         short,
         long,
         allow_hyphen_values = true,
-        help = "Slice the body by line range (0-indexed half-open; e.g. n:m, n:, :m)."
+        help = "Slice the body by line range (0-indexed half-open; e.g. n:m, n:, :m)"
     )]
     lines: Option<OsString>,
     #[arg(
         short,
         long,
         allow_hyphen_values = true,
-        help = "Slice the body by word range (0-indexed half-open; e.g. n:m, n:, :m)."
+        help = "Slice the body by word range (0-indexed half-open; e.g. n:m, n:, :m)"
     )]
     words: Option<OsString>,
     #[arg(
         short,
         long,
         allow_hyphen_values = true,
-        help = "Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)."
+        help = "Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)"
     )]
     chars: Option<OsString>,
 }
@@ -127,7 +127,7 @@ pub(crate) fn run(
     let Run { result, notices } = read::read(&mut listing, &args.name, slice, context);
     for notice in notices {
         if notice.level() == Level::Warning {
-            output.notice(&notice.description())?;
+            output.event(&notice)?;
         }
     }
     for part in parts(&result?) {

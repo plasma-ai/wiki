@@ -349,13 +349,13 @@ fn a_merge_that_cannot_finish_fails_the_run() -> TestResult {
     command.env("PATH", sandbox.home());
     assert_eq!(
         sandbox.observe(command)?.to_string(),
-        "------- stderr -------\nError: [Errno 2] No such file or directory: 'git'\n[exit status: 2]\n"
+        "------- stderr -------\nerror: [Errno 2] No such file or directory: 'git'\n[exit status: 2]\n"
     );
     let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "w/p.md"]);
     command.env("PATH", stub_git(&sandbox, "kill -INT $PPID\nsleep 5")?);
     assert_eq!(
         sandbox.observe(command)?.to_string(),
-        "------- stderr -------\nInterrupted.\n[exit status: 130]\n"
+        "[signal: 2 (SIGINT)]\n"
     );
     assert_eq!(fs::read_to_string(sandbox.work().join(".ours"))?, "b\n");
     Ok(())
@@ -388,30 +388,6 @@ fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
     let mut command = sandbox.command(&args);
     command.stderr(writer);
     assert_eq!(command.output()?.status.code(), open.status.code());
-    Ok(())
-}
-
-/// Checks that Ctrl-C while git runs, after a reader has closed stderr,
-/// stops the merge with nothing written and exits 1, as v1 ends a private
-/// command whose `Interrupted.` meets the closed pipe.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
-#[test]
-fn an_interrupt_with_stderr_closed_exits_1() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
-    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "w/p.md"]);
-    command
-        .env("PATH", stub_git(&sandbox, "kill -INT $PPID\nsleep 5")?)
-        .stderr(writer);
-    let output = command.output()?;
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(String::from_utf8(output.stdout)?, "");
-    assert_eq!(fs::read_to_string(sandbox.work().join(".ours"))?, "b\n");
     Ok(())
 }
 

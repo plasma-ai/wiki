@@ -22,8 +22,8 @@ use crate::config::Config;
 /// The arguments of `config`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Install or refresh the Obsidian integration config.",
-    long_about = "Install or refresh the Obsidian integration config.\n\n\
+    about = "Install or refresh the Obsidian integration config",
+    long_about = "Install or refresh the Obsidian integration config\n\n\
         Copies .wiki/obsidian/ into .obsidian/ (downloading pinned plugin code), copies \
         the bundled Wiki Root Links plugin from the package and enables it, seeds \
         Obsidian's new-link format (newLinkFormat: absolute in .obsidian/app.json) when \
@@ -44,7 +44,7 @@ pub(crate) struct ConfigArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
 }
@@ -54,7 +54,7 @@ pub(crate) struct ConfigArgs {
 ///
 /// The notices print on stderr as the run makes them. The warnings of a
 /// setup left unfinished, such as a plugin not downloaded, print on stderr
-/// and leave the exit status 0; without any, the run says on stdout that it
+/// and leave the exit status 0; without any, the run says on stderr that it
 /// updated the config, and, on a terminal, names the one manual step. Each
 /// attributes file left as it stood for its uncommitted changes is named on
 /// stderr last.
@@ -80,23 +80,20 @@ pub(crate) fn run(
         context,
     );
     for notice in &notices {
-        output.notice(&notice.description())?;
+        output.event(notice)?;
     }
     let warnings = result?;
     if warnings.is_empty() {
         output.status("Updated Obsidian config.")?;
-        if output.stderr_terminal() {
-            output.notice("")?;
-            output.notice(init::OBSIDIAN_SETUP_HINT)?;
-        }
+        output.terminal_hint(init::OBSIDIAN_SETUP_HINT)?;
     } else {
         for warning in &warnings {
-            output.notice(warning)?;
+            output.warning(warning)?;
         }
     }
     let skipped = merge_driver::configure(&config.git, &resolved.root, context)?;
     for line in &skipped {
-        output.notice(line)?;
+        output.warning(line)?;
     }
     Ok(CommandOutcome::Success)
 }

@@ -46,8 +46,8 @@ To start with a stricter naming policy, seed settings at creation:
    $ wiki init --settings '{"naming": {"validate": ["ascii", "identifier"], "allow": "-"}}'
 
 ``--settings`` takes a JSON object and is validated before anything is written;
-see :doc:`/configuration` for every key. ``--quiet`` suppresses non-error
-output. Re-running ``wiki init`` on an existing wiki prints ``Wiki already
+see :doc:`/configuration` for every key. ``--quiet`` suppresses the progress
+lines and hints; warnings and errors still print. Re-running ``wiki init`` on an existing wiki prints ``Wiki already
 initialized at: <path>`` and changes nothing — in particular, ``--settings`` is
 ignored once ``.wiki/settings.json`` exists, and a stderr line says so when
 the file holds something else (``--settings was not applied: ...``).

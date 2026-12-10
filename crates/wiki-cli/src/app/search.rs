@@ -33,8 +33,8 @@ use crate::config::Config;
 /// The arguments of `search`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Search wiki pages through ranked full-text retrieval.",
-    long_about = "Search wiki pages through ranked full-text retrieval.\n\n\
+    about = "Search wiki pages through ranked full-text retrieval",
+    long_about = "Search wiki pages through ranked full-text retrieval\n\n\
         The derived FTS5 index refreshes incrementally before each query. Follows \
         the grep convention: a match exits 0, no match prints a notice on stderr \
         and exits 1, and an error (invalid query, no resolvable wiki) exits 2, so \
@@ -43,9 +43,9 @@ use crate::config::Config;
 pub(crate) struct SearchArgs {
     // The query, the name and the tag are taken as UTF-8, as SQLite and the
     // resolution read them, so one that is not is a usage error (D16).
-    #[arg(help = "Terms to search, combined with AND by default.")]
+    #[arg(help = "Terms to search, combined with AND by default")]
     query: String,
-    #[arg(help = "Restrict scope to named subtree (relative path).")]
+    #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
@@ -54,7 +54,7 @@ pub(crate) struct SearchArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     // The number is read once the parse has kept the last value given, as
@@ -63,7 +63,7 @@ pub(crate) struct SearchArgs {
         long,
         allow_hyphen_values = true,
         value_name = "INTEGER",
-        help = "Maximum number of ranked pages to return (at least 1; defaults to 10)."
+        help = "Maximum number of ranked pages to return (at least 1; defaults to 10)"
     )]
     limit: Option<OsString>,
     #[arg(skip)]
@@ -71,14 +71,14 @@ pub(crate) struct SearchArgs {
     #[arg(
         long,
         allow_hyphen_values = true,
-        help = "Require a frontmatter tag token."
+        help = "Require a frontmatter tag token"
     )]
     tag: Option<String>,
-    #[arg(long, help = "Treat the final query term as a prefix.")]
+    #[arg(long, help = "Treat the final query term as a prefix")]
     prefix: bool,
-    #[arg(long, help = "Interpret the query as raw FTS5 syntax.")]
+    #[arg(long, help = "Interpret the query as raw FTS5 syntax")]
     raw: bool,
-    #[arg(long, help = "Emit structured JSON results.")]
+    #[arg(long, help = "Emit structured JSON results")]
     json: bool,
 }
 
@@ -150,7 +150,7 @@ pub(crate) fn run(
         search::search(&mut listing, &settings, &query, name, limit, context);
     for notice in notices {
         if notice.level() == Level::Warning {
-            output.notice(&notice.description())?;
+            output.event(&notice)?;
         }
     }
     let found = result?;

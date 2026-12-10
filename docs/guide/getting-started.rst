@@ -119,8 +119,9 @@ The command sets up:
        and validated before anything is written; ignored when the settings
        file already exists, with a stderr line when the file holds something
        else.
-   * - ``--quiet``
-     - Suppress the Obsidian hint and other non-error output (default: off).
+   * - ``-q``, ``--quiet``
+     - Suppress the progress lines and the Obsidian hint; warnings and errors
+       still print (default: off). A global option of every command.
 
 ``wiki init`` is safe to re-run: when the root ``_index.md`` already exists it
 prints ``Wiki already initialized at: <path>`` and exits without touching
@@ -178,8 +179,9 @@ indexes:
    Added 2 new links
    Updated 3 files.
 
-The count lines are narration on stderr; the ``Updated N files.`` summary is
-the command's stdout. The adopted page now carries a full frontmatter block,
+The count lines and the ``Updated N files.`` summary are narration on stderr;
+a writing run prints nothing on stdout. The adopted page now carries a full
+frontmatter block,
 with a ``desc: ...`` placeholder waiting to be authored:
 
 .. code-block:: markdown

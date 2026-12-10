@@ -30,7 +30,7 @@ fn a_command_refuses_a_count_that_is_not_positive() -> TestResult {
     command.env("WIKI_THREADS", "0");
     assert_snapshot!(sandbox.observe(command)?, @r#"
     ------- stderr -------
-    Error: WIKI_THREADS must be a positive integer up to 256, not "0"
+    error: WIKI_THREADS must be a positive integer up to 256, not "0"
     [exit status: 2]
     "#);
     for args in [&["--version"][..], &["--help"], &["_probe", "--help"]] {

@@ -13,6 +13,8 @@
 use wiki_core::notice::Notice;
 
 use crate::app::outcome::CommandError;
+use crate::app::output::Label;
+use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::interrupt::Interrupt;
 
@@ -32,9 +34,9 @@ const NOTE_POINTER: &str = "Run with --full to list each note.";
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Said {
     /// The lines, in the order they print.
-    pub(crate) lines: Vec<String>,
-    /// Whether the command ends once they are said, with no answer on
-    /// stdout, since a signal has arrived
+    pub(crate) lines: Vec<Line>,
+    /// Whether the command ends once they are said, with no answer or
+    /// count, since a signal has arrived
     /// ([`Interrupt::ends`](crate::interrupt::Interrupt::ends)).
     pub(crate) ended: bool,
 }
@@ -55,12 +57,18 @@ impl Said {
             if !self.ended && interrupt.signal().is_some() {
                 break;
             }
-            output.notice(line)?;
+            output.line(line)?;
         }
         if self.ended || Interrupt::ends(interrupt.signal()) {
             return Err(CommandError::Interrupted);
         }
         Ok(())
+    }
+
+    /// Returns the text of each line, for a test of what a command says.
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        self.lines.iter().map(|line| line.text.as_str()).collect()
     }
 }
 
@@ -95,19 +103,20 @@ struct Counted<'a, R> {
 /// once condensed, as v1's `_condense` gives them with `pointer` as the
 /// closing line, in a check where `check` is set. A count line of a kind
 /// whose notices `unlisted` holds draws no closing line: the pointer's
-/// command never lists such a notice.
+/// command never lists such a notice. A line takes the label of its kind,
+/// and the closing line is a hint.
 pub(crate) fn condense(
     notices: &[Notice],
     pointer: &str,
     unlisted: impl Fn(&Notice) -> bool,
     check: bool,
-) -> Vec<String> {
+) -> Vec<Line> {
     // Count each kind and remember where its first notice stood.
     let mut counted: Vec<Counted<'_, Row>> = Vec::new();
-    let mut lines: Vec<(usize, String)> = Vec::new();
+    let mut lines: Vec<(usize, Line)> = Vec::new();
     for (position, notice) in notices.iter().enumerate() {
         let Some(row) = row(notice) else {
-            lines.push((position, notice.description()));
+            lines.push((position, Line::notice(notice)));
             continue;
         };
         match counted
@@ -157,10 +166,10 @@ pub(crate) fn condense(
                 many.replace("{n}", &count.to_string())
             }
         };
-        lines.push((position, line));
+        lines.push((position, Line::of(first, line)));
     }
     if pointed {
-        lines.push((notices.len(), pointer.to_owned()));
+        lines.push((notices.len(), Line::new(Label::Hint, pointer)));
     }
     lines.sort_unstable_by_key(|&(position, _)| position);
     lines.into_iter().map(|(_, line)| line).collect()
@@ -171,14 +180,15 @@ pub(crate) fn condense(
 /// in `lint`'s table counts its notes into its row's line, which stands where
 /// its first note stood, but a lone note, which prints as it is; a note of
 /// any other kind prints as it is, in its place; and where a kind is
-/// counted, a closing line says how to list each note.
-pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<String> {
+/// counted, a closing line says how to list each note. A line takes the
+/// label of its kind, and the closing line is a hint.
+pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<Line> {
     // Count each kind and remember where its first note stood.
     let mut counted: Vec<Counted<'_, &str>> = Vec::new();
-    let mut lines: Vec<(usize, String)> = Vec::new();
+    let mut lines: Vec<(usize, Line)> = Vec::new();
     for (position, note) in notes.iter().enumerate() {
         let Some(many) = note_row(note) else {
-            lines.push((position, note.description()));
+            lines.push((position, Line::notice(note)));
             continue;
         };
         match counted
@@ -208,10 +218,10 @@ pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<String> {
             pointed = true;
             many.replace("{n}", &count.to_string())
         };
-        lines.push((position, line));
+        lines.push((position, Line::of(first, line)));
     }
     if pointed {
-        lines.push((notes.len(), NOTE_POINTER.to_owned()));
+        lines.push((notes.len(), Line::new(Label::Hint, NOTE_POINTER)));
     }
     lines.sort_unstable_by_key(|&(position, _)| position);
     lines.into_iter().map(|(_, line)| line).collect()
@@ -392,6 +402,11 @@ mod tests {
         false
     }
 
+    /// Returns the text of each of `lines`.
+    fn texts(lines: Vec<Line>) -> Vec<String> {
+        lines.into_iter().map(|line| line.text).collect()
+    }
+
     /// Returns a notice that a check prunes the row `target` from the root's
     /// index.
     fn prune(target: &str) -> Notice {
@@ -426,7 +441,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            condense(&notices, POINTER, all_listed, true),
+            texts(condense(&notices, POINTER, all_listed, true)),
             [
                 Notice::GitFenceUnavailable.description(),
                 "Would prune 2 broken links".to_owned(),
@@ -435,9 +450,21 @@ mod tests {
             ]
         );
         assert_eq!(
-            condense(&notices[1..2], POINTER, all_listed, false),
+            texts(condense(&notices[1..2], POINTER, all_listed, false)),
             ["Pruned 1 broken link"]
         );
+    }
+
+    /// Checks that each line takes the label of its kind, a warning for a
+    /// kind v1 logs as one, and that the closing line is a hint.
+    #[test]
+    fn a_line_takes_the_label_of_its_kind() {
+        let notices = [skip("a b.md"), prune("x"), skip("c d.md")];
+        let labels: Vec<Label> = condense(&notices, POINTER, all_listed, false)
+            .into_iter()
+            .map(|line| line.label)
+            .collect();
+        assert_eq!(labels, [Label::Warning, Label::Plain, Label::Hint]);
     }
 
     /// Checks that two notes of a kind that changes no file count into its
@@ -446,7 +473,7 @@ mod tests {
     fn repeated_notes_are_counted_and_the_pointer_closes_the_run() {
         let notices = [skip("a b.md"), prune("x"), skip("c d.md")];
         assert_eq!(
-            condense(&notices, POINTER, all_listed, true),
+            texts(condense(&notices, POINTER, all_listed, true)),
             [
                 "Skipped 2 invalid names",
                 "Would prune 1 broken link",
@@ -465,12 +492,12 @@ mod tests {
         let unlisted = |notice: &Notice| matches!(notice, Notice::WriteSkip { .. });
         let notices = [skipped(), skipped()];
         assert_eq!(
-            condense(&notices, CHECK_POINTER, unlisted, false),
+            texts(condense(&notices, CHECK_POINTER, unlisted, false)),
             ["Skipped 2 concurrently-edited files (re-run `wiki update`)"]
         );
         let notices = [skipped(), skip("a b.md"), skipped(), skip("c d.md")];
         assert_eq!(
-            condense(&notices, CHECK_POINTER, unlisted, false),
+            texts(condense(&notices, CHECK_POINTER, unlisted, false)),
             [
                 "Skipped 2 concurrently-edited files (re-run `wiki update`)",
                 "Skipped 2 invalid names",
@@ -572,7 +599,7 @@ mod tests {
         for (notice, checked, written) in cases {
             let notices = [notice.clone(), notice];
             for (check, line) in [(true, checked), (false, written)] {
-                let lines = condense(&notices, POINTER, all_listed, check);
+                let lines = texts(condense(&notices, POINTER, all_listed, check));
                 assert_eq!(lines.first().map(String::as_str), Some(line));
             }
         }
@@ -638,7 +665,10 @@ mod tests {
             ),
         ];
         for (note, line) in cases {
-            assert_eq!(condense_notes(slice::from_ref(&note)), [note.description()]);
+            assert_eq!(
+                texts(condense_notes(slice::from_ref(&note))),
+                [note.description()]
+            );
             let notes = [
                 note.clone(),
                 Notice::GitFenceUnavailable,
@@ -646,7 +676,7 @@ mod tests {
                 Notice::GitFenceUnavailable,
             ];
             assert_eq!(
-                condense_notes(&notes),
+                texts(condense_notes(&notes)),
                 [
                     line.to_owned(),
                     Notice::GitFenceUnavailable.description(),

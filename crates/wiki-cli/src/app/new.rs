@@ -30,8 +30,8 @@ use crate::interrupt::Interrupt;
 /// The arguments of `new`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Create an indexed folder with an authored desc and content.",
-    long_about = "Create an indexed folder with an authored desc and content.\n\n\
+    about = "Create an indexed folder with an authored desc and content",
+    long_about = "Create an indexed folder with an authored desc and content\n\n\
         The generator for deliberate index creation: it refuses to emit without both \
         inputs, since descriptions and content are authored, never auto-stubbed -- a \
         mechanically generated adoption lands lint-complete instead of hiding a \
@@ -48,7 +48,7 @@ pub(crate) struct NewArgs {
     // UTF-8 is refused in v1's words once the options are checked.
     #[arg(
         value_parser = OsStringValueParser::new(),
-        help = "Folder to create and index (relative path below the wiki root)."
+        help = "Folder to create and index (relative path below the wiki root)"
     )]
     name: OsString,
     // An empty value is taken, so the command refuses it in v1's words.
@@ -58,27 +58,28 @@ pub(crate) struct NewArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     #[arg(
         long,
         allow_hyphen_values = true,
         value_parser = OsStringValueParser::new(),
-        help = "Authored description for the index frontmatter."
+        help = "Authored description for the index frontmatter"
     )]
     desc: OsString,
     #[arg(
         long,
         allow_hyphen_values = true,
         value_parser = OsStringValueParser::new(),
-        help = "Authored content for the section below the *** delimiter."
+        help = "Authored content for the section below the *** delimiter"
     )]
     content: OsString,
 }
 
 /// Runs the `new` command: writes the index of the folder the name names
-/// and sweeps its parent, then says which index it made, as v1 does.
+/// and sweeps its parent, then says on stderr which index it made, as v1
+/// does.
 ///
 /// The arguments are checked in v1's order, before the wiki is found: an
 /// empty `--path`, then the name, `--desc` and `--content`, each refused
@@ -207,7 +208,7 @@ mod tests {
         "two skips and two invalid names"
     )]
     fn a_skip_is_counted_but_not_pointed_to(notices: &[Notice], lines: &[&str]) {
-        assert_eq!(said(notices, None).lines, lines);
+        assert_eq!(said(notices, None).texts(), lines);
     }
 
     /// Checks that a signal ends the command once its notices are said,
@@ -222,7 +223,7 @@ mod tests {
         ended: bool,
     ) {
         let said = said(&[skipped("a.md")], signal);
-        assert_eq!(said.lines, lines);
+        assert_eq!(said.texts(), lines);
         assert_eq!(said.ended, ended);
     }
 }

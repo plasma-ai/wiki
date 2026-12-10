@@ -20,9 +20,6 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::signal;
 
-/// The number of SIGINT.
-const SIGINT: i32 = 2;
-
 /// One request of the probe.
 const REQUEST: &str = "{\"name\": \"py_repr\", \"args\": {\"text\": \"x\"}}\n";
 
@@ -33,18 +30,19 @@ const ANSWER: &str = "{\"returned\":\"'x'\"}\n";
 const PATIENCE: Duration = Duration::from_millis(300);
 
 /// Checks that SIGINT lets the run go on to its next check of the signal,
-/// where it stops: the request read after the signal is not answered, the
-/// run prints `Interrupted.` and exits 130, as v1 does.
+/// where it stops: the request read after the signal is not answered, and
+/// the run, once it has unwound, ends by the signal with nothing printed, so
+/// a shell reports 130 and stops a loop over it.
 #[test]
-fn sigint_stops_the_run_at_its_next_check_and_exits_130() -> TestResult {
+fn sigint_stops_the_run_at_its_next_check_and_ends_it_by_the_signal() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
     signal::send(&probe.child, "INT")?;
     probe.assert_running()?;
     probe.stdin.write_all(REQUEST.as_bytes())?;
     let (status, stdout, stderr) = probe.finish()?;
-    assert_eq!(status.code(), Some(130), "{stderr}");
-    assert_eq!((stdout.as_str(), stderr.as_str()), ("", "Interrupted.\n"));
+    assert_eq!(status.signal(), Some(signal::SIGINT), "{stderr}");
+    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
     Ok(())
 }
 
@@ -62,11 +60,10 @@ fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
     Ok(())
 }
 
-/// Checks that SIGINT whose `Interrupted.` meets a closed stderr ends the
-/// run with exit 1, as v1's parser ends a run whose write meets a closed
-/// pipe outside the command body.
+/// Checks that SIGINT ends the run by the signal though stderr is closed:
+/// a failed write to stderr changes no ending.
 #[test]
-fn sigint_exits_1_when_stderr_is_closed() -> TestResult {
+fn sigint_ends_the_run_by_the_signal_when_stderr_is_closed() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
     drop(probe.child.stderr.take());
@@ -74,7 +71,7 @@ fn sigint_exits_1_when_stderr_is_closed() -> TestResult {
     probe.assert_running()?;
     probe.stdin.write_all(REQUEST.as_bytes())?;
     let (status, stdout, _) = probe.finish()?;
-    assert_eq!(status.code(), Some(1));
+    assert_eq!(status.signal(), Some(signal::SIGINT));
     assert_eq!(stdout, "");
     Ok(())
 }
@@ -96,7 +93,7 @@ fn a_second_signal_ends_the_run_at_once() -> TestResult {
         anyhow::ensure!(Instant::now() < deadline, "the run did not end");
         thread::sleep(signal::POLL);
     };
-    assert_eq!(status.signal(), Some(SIGINT));
+    assert_eq!(status.signal(), Some(signal::SIGINT));
     Ok(())
 }
 
