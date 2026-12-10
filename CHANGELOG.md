@@ -396,6 +396,15 @@ may include breaking changes, each listed under a Breaking heading.
   entries, and the second was read or, nested past the interpreter's stack,
   stopped a command that reads the counts, such as `wiki map`, with Python's
   error.
+- `wiki update` stamps a tracked file saved with CRLF line ends that differs
+  from the last commit as edited, however soon after its `updated:` stamp it was
+  saved, and writes it once. Before, an edit saved within a minute of the stamp
+  was rewritten for its line ends alone, which moved its modification time, so
+  the next run stamped it and wrote it again.
+- `wiki update` leaves a frontmatter block it reports as malformed as written,
+  even in a file edited since its stamp. Before, it stamped the block, put it in
+  order and stripped its blank lines, which could leave a block the next run
+  repaired and wrote again.
 
 ## [1.10.0] - 2026-11-27
 

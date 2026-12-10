@@ -1135,11 +1135,14 @@ class Wiki:
         the period, or within the stamp grace (``_STAMP_GRACE``) after
         the stamp (a run takes its stamp as it starts, and its writes
         land after), counts as stamped: only a later modification is an
-        edit. Only the plan's files are judged, so a path the walk skips
-        (excluded, gitignored, under a dot folder) never is, nor is a
-        file HEAD does not hold or one with no ``updated:`` on either
-        side. Outside a repository, or before its first commit, nothing
-        is; a fresh clone matches HEAD, so nothing is there either.
+        edit. A file whose bytes hold a carriage return is an edit
+        whenever it was modified, since no tool write leaves one, and the
+        run rewrites it for its line ends anyway. Only the plan's files
+        are judged, so a path the walk skips (excluded, gitignored,
+        under a dot folder) never is, nor is a file HEAD does not hold or
+        one with no ``updated:`` on either side. Outside a repository, or
+        before its first commit, nothing is; a fresh clone matches HEAD,
+        so nothing is there either.
         """
         if not self._in_repository():
             return []
@@ -1219,6 +1222,12 @@ class Wiki:
             try:
                 mtime = path.stat().st_mtime
             except OSError:
+                continue
+            # no tool write leaves a carriage return, so a file holding one
+            # was edited whenever it was modified, and this run rewrites it
+            # for its line ends anyway: the write stamps it, once
+            if self._has_crlf(path):
+                result.append(path)
                 continue
             # a file last modified within its stamp's period, or within the
             # grace after the stamp, is the write that stamped it
@@ -1963,8 +1972,17 @@ class Wiki:
         self._refuse_conflicted(baseline)
         # restamp a file edited since its stamp, as a tool write would: the
         # overlay carries each file's original stamp, so the plan alone
-        # leaves a hand edit's stamp behind it
+        # leaves a hand edit's stamp behind it; a block the plan reports as
+        # malformed is left as the plan left it, since a stamp written into
+        # it can leave a block the next run repairs and writes again
+        malformed = {
+            event.path
+            for event in notices
+            if isinstance(event, FrontmatterMalformedEvent)
+        }
         for path in self._edited_since_stamp(folder, baseline):
+            if str(path.relative_to(self._root)) in malformed:
+                continue
             content = overlay[path]
             block, _ = format.extract_frontmatter(content.split('\n'))
             overlay[path] = format.restamp_updated(block, now) + content[len(block) :]
@@ -5528,7 +5546,9 @@ class Wiki:
             # re-stamp updated: only on a real content change; a write forced
             # solely to normalize CRLF->LF (content == disk) must not re-stamp
             # -- on a verbatim passthrough of an unclosed-frontmatter page the
-            # re.sub would rewrite an authored body line the parse left as body
+            # re.sub would rewrite an authored body line the parse left as body;
+            # neither the plan nor update's restamp changes a block the plan
+            # reports as malformed, so only a well-formed block is stamped
             if (current is None) or (content != current):
                 # the stamp lives in the frontmatter block alone, so a body
                 # line spelled like one is never touched, and a passthrough
