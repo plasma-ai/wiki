@@ -215,11 +215,68 @@ pub fn plan(
     listed: &Listed,
     context: Context<'_>,
 ) -> Run<Plan, PlanError> {
+    planned(
+        listing,
+        settings,
+        tree,
+        now,
+        titles_required,
+        listed,
+        None,
+        context,
+    )
+}
+
+/// Plans every file as [`plan`] does, with `root_text` read as the text of
+/// the root index, which is not written yet: `init` plans a new wiki before
+/// its first write, and writes the root index that text before it writes
+/// the plan. No file is listed.
+///
+/// # Errors
+///
+/// Returns the failure [`plan`] returns.
+pub fn plan_unwritten_root(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    tree: Tree,
+    now: String,
+    titles_required: bool,
+    root_text: &str,
+    context: Context<'_>,
+) -> Run<Plan, PlanError> {
+    planned(
+        listing,
+        settings,
+        tree,
+        now,
+        titles_required,
+        &Listed::default(),
+        Some(root_text),
+        context,
+    )
+}
+
+/// Plans every file as [`plan`] does, with `root_text`, where given, read
+/// as the text of the root index.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an input of the plan: the listing, the naming policy, the walk, the stamp, the titles policy, the files git lists, the root index not written yet and the run"
+)]
+fn planned(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    tree: Tree,
+    now: String,
+    titles_required: bool,
+    listed: &Listed,
+    root_text: Option<&str>,
+    context: Context<'_>,
+) -> Run<Plan, PlanError> {
     let root = listing.root().to_path_buf();
     let tree = judge(&root, tree);
     let staged = crate::plan::stage_pages(&root, &tree, &now, titles_required, listed, context)
         .and_then(|pages| {
-            let drafts = stage_index_blocks(&root, &tree, &now, titles_required, context)?;
+            let drafts = stage_blocks(&root, &tree, &now, titles_required, root_text, context)?;
             let indexes = stage_index_rows(
                 &root, &tree, &pages, drafts, &now, settings, listed, context,
             )?;
@@ -293,14 +350,29 @@ pub fn stage_index_blocks(
     titles_required: bool,
     context: Context<'_>,
 ) -> Result<Vec<Result<IndexDraft, PlanError>>, Interrupted> {
+    stage_blocks(root, tree, now, titles_required, None, context)
+}
+
+/// Runs stage A for indexes as [`stage_index_blocks`] does, with
+/// `root_text`, where given, read as the text of the root index.
+fn stage_blocks(
+    root: &Path,
+    tree: &Tree,
+    now: &str,
+    titles_required: bool,
+    root_text: Option<&str>,
+    context: Context<'_>,
+) -> Result<Vec<Result<IndexDraft, PlanError>>, Interrupted> {
     let numbered: Vec<(usize, &Folder)> = tree.folders.iter().rev().enumerate().collect();
     parallel::map(&numbered, context, |&(number, folder)| {
+        let held = root_text.filter(|_| folder.path.is_root());
         Ok(draft_index(
             root,
             &folder.path,
             Position::Index(number),
             now,
             titles_required,
+            held,
         ))
     })
 }
@@ -560,18 +632,26 @@ fn finish_index(
     })
 }
 
-/// Reads the index of `folder` below `root` and settles its block, as the
-/// steps of v1's `_plan_index` before its listing do.
+/// Reads the index of `folder` below `root`, or takes `held` as its text
+/// where it is not written yet, and settles its block, as the steps of v1's
+/// `_plan_index` before its listing do.
 fn draft_index(
     root: &Path,
     folder: &RelativePath,
     position: Position,
     now: &str,
     titles_required: bool,
+    held: Option<&str>,
 ) -> Result<IndexDraft, PlanError> {
-    // Read the index once, and name it.
+    // Read the index once, and name it; an index not written yet is held.
     let path = index_of(folder);
-    let source = read::read_source(root, &path)?;
+    let source = match held {
+        Some(text) => Source {
+            text: Some(text.to_owned()),
+            crlf: false,
+        },
+        None => read::read_source(root, &path)?,
+    };
     let parsed = source
         .text
         .as_deref()

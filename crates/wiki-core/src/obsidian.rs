@@ -98,6 +98,80 @@ const APP_DEFAULTS: [(&str, &str); 1] = [("newLinkFormat", "absolute")];
 /// v1's socket timeout.
 const TIMEOUT_SECONDS: &str = "10";
 
+/// Where the top-level files of a staged config are read from.
+enum StagedConfig<'a> {
+    /// The staged config that stands, at this path.
+    Folder(&'a Path),
+    /// The bundled template, which a run seeds where none stands.
+    Template,
+}
+
+impl StagedConfig<'_> {
+    /// Returns the name of each top-level `.json` file, in the order of
+    /// their code points, but for a dot-named one ([`sorted_names`]).
+    fn json_names(&self) -> Result<Vec<OsString>, ConfigError> {
+        let names = match self {
+            Self::Folder(folder) => sorted_names(folder)?,
+            Self::Template => {
+                let mut names: Vec<OsString> = asset::OBSIDIAN
+                    .files()
+                    .filter_map(|file| file.path().file_name())
+                    .filter(|name| !name.as_bytes().starts_with(b"."))
+                    .map(OsStr::to_os_string)
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        Ok(names
+            .into_iter()
+            .filter(|name| name.as_bytes().ends_with(b".json"))
+            .collect())
+    }
+
+    /// Refuses a path of the wrong kind where the copy of each staged plugin
+    /// into the vault's plugins folder `plugins` writes.
+    fn refuse_plugin_kinds(&self, root: &Path, plugins: &Path) -> Result<(), ConfigError> {
+        match self {
+            Self::Folder(folder) => {
+                let source = folder.join("plugins");
+                if !fs::metadata(&source).is_ok_and(|metadata| metadata.is_dir()) {
+                    return Ok(());
+                }
+                for name in sorted_names(&source)? {
+                    let from = source.join(&name);
+                    if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+                        refuse_copy_kinds(root, &from, &plugins.join(&name))?;
+                    }
+                }
+            }
+            Self::Template => {
+                let source = asset::OBSIDIAN
+                    .get_dir("plugins")
+                    .expect("the template should hold its plugins");
+                for (name, entry) in visible(source.entries()) {
+                    if let DirEntry::Dir(child) = entry {
+                        refuse_template_kinds(root, child, &plugins.join(name))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the bytes of the top-level file `name`.
+    fn read(&self, name: &OsStr) -> Result<Vec<u8>, ConfigError> {
+        match self {
+            Self::Folder(folder) => read_regular(&folder.join(name)),
+            Self::Template => Ok(asset::OBSIDIAN
+                .get_file(Path::new(name))
+                .expect("a listed file of the template should be there")
+                .contents()
+                .to_vec()),
+        }
+    }
+}
+
 /// `OFFLINE_MODE` holds a value other than `true` or `false`.
 #[derive(Debug, thiserror::Error)]
 #[error("{OFFLINE_MODE} must be \"true\" or \"false\", got {shown}.")]
@@ -133,6 +207,22 @@ pub enum ConfigError {
     #[error("Not a regular file: {}", path::py_display(.path))]
     NotFile {
         /// The file.
+        path: PathBuf,
+    },
+    /// A folder the install makes stands as something else, such as a file
+    /// or a broken link.
+    #[error(
+        "Cannot install the Obsidian config: {} is not a folder.",
+        path::py_display(.path)
+    )]
+    NotFolder {
+        /// The folder, below the root.
+        path: PathBuf,
+    },
+    /// A file the install writes stands as a folder.
+    #[error("Cannot install the Obsidian config: {} is a folder.", path::py_display(.path))]
+    IsFolder {
+        /// The file, below the root.
         path: PathBuf,
     },
     /// A file cannot be written.
@@ -247,10 +337,11 @@ pub fn seed_template(root: &Path, context: Context<'_>) -> Result<(), ConfigErro
 /// vault; each top-level `.json` file of the staged config is written into
 /// the vault where it holds none, and merged into the vault's own where it
 /// does ([`merge_settings`]); the bundled plugins are enabled; and each key
-/// of `app.json` the vault holds no value for is seeded. Other plugins, and
-/// a value the vault already holds, are left as they are. A dot-named entry
-/// of the staged config, such as an AppleDouble file, is passed over, and a
-/// file or folder the run makes takes the mode an ordinary create gives it.
+/// of `app.json` the vault holds no value for is seeded, each of these files
+/// read and merged before any is written. Other plugins, and a value the
+/// vault already holds, are left as they are. A dot-named entry of the
+/// staged config, such as an AppleDouble file, is passed over, and a file or
+/// folder the run makes takes the mode an ordinary create gives it.
 ///
 /// # Errors
 ///
@@ -299,6 +390,46 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
             name: name.to_owned(),
         }),
     }
+}
+
+/// Checks what the install of the staged config of the wiki at `root`
+/// writes, as v1's `_check_vault` does, and writes nothing: `init` checks
+/// before its first write, so an install ([`update_config`]) that would
+/// stop part way is refused with the tree as it was. Each folder the install
+/// makes must be missing or a folder, each file it writes must be no folder,
+/// and each vault file it merges must read and merge. Where no staged config
+/// stands, the bundled template the install seeds is read in its place. A
+/// plugin's downloaded code is not checked, as only a run online writes it.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`] for a
+/// path of the wrong kind, and the failure [`update_config`] returns for a
+/// file it reads or merges, or a folder of the staged config it lists.
+pub fn check_vault(root: &Path) -> Result<(), ConfigError> {
+    let staged = root.join(STAGED);
+    let plugins = root.join(VAULT).join("plugins");
+    // The folders the install makes, then the files it writes in each
+    // plugin's folder, in the order it makes them.
+    refuse_not_folder(root, &staged)?;
+    let source = if fs::metadata(&staged).is_ok() {
+        StagedConfig::Folder(&staged)
+    } else {
+        StagedConfig::Template
+    };
+    refuse_not_folder(root, &root.join(VAULT))?;
+    refuse_not_folder(root, &plugins)?;
+    source.refuse_plugin_kinds(root, &plugins)?;
+    for id in BUNDLED {
+        let target = plugins.join(id);
+        refuse_not_folder(root, &target)?;
+        for name in BUNDLED_ASSETS {
+            refuse_folder(root, &target.join(name))?;
+        }
+    }
+    // The top-level JSON files the install reads and merges.
+    vault_texts(root, &source)?;
+    Ok(())
 }
 
 /// Installs the staged config as [`update_config`] does, and pushes each
@@ -358,43 +489,66 @@ fn updated(
             filesystem::write_atomic(&target.join(name), file.contents(), context)?;
         }
     }
-    // Write or merge each top-level JSON file of the staged config.
-    for name in sorted_names(&staged)? {
-        if !name.as_bytes().ends_with(b".json") {
-            continue;
-        }
-        let source = staged.join(&name);
-        let shown = name.to_string_lossy();
-        let bytes = read_regular(&source)?;
+    // Write or merge each top-level JSON file of the staged config, each
+    // read and merged before any is written.
+    for (path, bytes) in vault_texts(root, &StagedConfig::Folder(&staged))? {
+        filesystem::write_atomic(&path, &bytes, context)?;
+    }
+    Ok(warnings)
+}
+
+/// Returns the text of each top-level file of the vault of the wiki at
+/// `root` that the install writes, in the order it writes them, as v1's
+/// `_plan_vault` does: each top-level `.json` file of the staged config is
+/// written into the vault where it holds none, and merged into the vault's
+/// own where it does ([`merge_settings`]); the bundled plugins are then
+/// enabled, and each key of `app.json` the vault holds no value for is
+/// seeded. A later step reads the text an earlier one planned, so every file
+/// is read and merged before the install writes one.
+///
+/// # Errors
+///
+/// Returns the failure v1 raises first: a staged file that cannot be read,
+/// is not UTF-8 or does not read as JSON, a vault file that cannot be read,
+/// is not UTF-8 or does not read as JSON, and two values that do not merge.
+fn vault_texts(
+    root: &Path,
+    staged: &StagedConfig<'_>,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, ConfigError> {
+    let vault = root.join(VAULT);
+    let mut texts = Vec::new();
+    for name in staged.json_names()? {
+        let shown = name.to_string_lossy().into_owned();
+        let bytes = staged.read(&name)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: format!("{STAGED}/{shown}"),
             reason: invalid_utf8(error.start()),
         })?;
         let target = vault.join(&name);
         if fs::metadata(&target).is_err() {
-            filesystem::write_atomic(&target, text.as_bytes(), context)?;
+            plan_text(&mut texts, target, text.into_owned().into_bytes());
             continue;
         }
         let source = json::loads(&text).map_err(ConfigError::StagedJson)?;
-        let existing = read_vault_json(&target)?;
+        let existing = read_vault_json(&target, &texts)?;
         let merged = merge_settings(&existing, &source, &shown)?;
-        write_json(&target, &merged, context)?;
+        plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
-    let existing = if fs::metadata(&target).is_ok() {
-        read_vault_json(&target)?
+    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
+        read_vault_json(&target, &texts)?
     } else {
         Value::List(Vec::new())
     };
     let bundled = Value::List(BUNDLED.map(|id| Value::Str(id.to_owned())).to_vec());
     let merged = merge_settings(&existing, &bundled, "community-plugins.json")?;
-    write_json(&target, &merged, context)?;
+    plan_text(&mut texts, target, json_text(&merged));
     // Seed each key of app.json the vault holds no value for: a value the
     // user chose stands.
     let target = vault.join("app.json");
-    let existing = if fs::metadata(&target).is_ok() {
-        read_vault_json(&target)?
+    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
+        read_vault_json(&target, &texts)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -408,9 +562,9 @@ fn updated(
         .collect();
     if !missing.is_empty() {
         let merged = merge_settings(&existing, &Value::Dict(missing), "app.json")?;
-        write_json(&target, &merged, context)?;
+        plan_text(&mut texts, target, json_text(&merged));
     }
-    Ok(warnings)
+    Ok(texts)
 }
 
 /// Downloads the assets of the plugin `pinned` from its release into its
@@ -579,6 +733,79 @@ fn copy_tree(source: &Path, target: &Path, context: Context<'_>) -> Result<(), C
     Ok(())
 }
 
+/// Refuses a path of the wrong kind where [`copy_tree`] of the folder
+/// `source` into `target` writes.
+fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
+    refuse_not_folder(root, target)?;
+    for name in sorted_names(source)? {
+        let from = source.join(&name);
+        let to = target.join(&name);
+        if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+            refuse_copy_kinds(root, &from, &to)?;
+        } else {
+            refuse_folder(root, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a path of the wrong kind where the embedded folder `dir`, a
+/// plugin of the template, is copied into `target`, a dot-named entry
+/// passed over as [`write_template`] passes one over.
+fn refuse_template_kinds(root: &Path, dir: &Dir<'_>, target: &Path) -> Result<(), ConfigError> {
+    refuse_not_folder(root, target)?;
+    for (name, entry) in visible(dir.entries()) {
+        let to = target.join(name);
+        match entry {
+            DirEntry::Dir(child) => refuse_template_kinds(root, child, &to)?,
+            DirEntry::File(_) => refuse_folder(root, &to)?,
+        }
+    }
+    Ok(())
+}
+
+/// Returns each entry of `entries`, a folder of the template, with its
+/// name, but for a dot-named one, which [`write_template`] passes over.
+fn visible<'a>(entries: &'a [DirEntry<'a>]) -> impl Iterator<Item = (&'a OsStr, &'a DirEntry<'a>)> {
+    entries.iter().filter_map(|entry| {
+        let name = entry
+            .path()
+            .file_name()
+            .expect("an entry of an embedded folder should have a name");
+        (!name.as_bytes().starts_with(b".")).then_some((name, entry))
+    })
+}
+
+/// Refuses the path `path` below `root`, a folder the install makes, where
+/// something stands there that is not a folder or a symlink to one.
+fn refuse_not_folder(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    let stands = fs::symlink_metadata(path).is_ok();
+    if stands && !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(ConfigError::NotFolder {
+            path: below(root, path),
+        });
+    }
+    Ok(())
+}
+
+/// Refuses the path `path` below `root`, a file the install writes, where a
+/// folder of its own stands there: a written file replaces a symlink.
+fn refuse_folder(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(ConfigError::IsFolder {
+            path: below(root, path),
+        });
+    }
+    Ok(())
+}
+
+/// Returns the path `path` below `root`.
+fn below(root: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(root)
+        .expect("a path the install makes should lie below the root")
+        .to_path_buf()
+}
+
 /// Reads the file `path` of the staged config or the vault, as v1 reads
 /// one through its `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
 /// FIFO waits for a writer, and the file is judged on the open handle, which
@@ -625,7 +852,9 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     Ok(names)
 }
 
-/// Reads the vault's JSON file `path`, as v1's `_read_vault_json` does.
+/// Reads the vault's JSON file `path`, as v1's `_read_vault_json` does: the
+/// text an earlier step of the install planned for it in `texts`, where
+/// there is one, or else the file's.
 ///
 /// # Errors
 ///
@@ -633,12 +862,15 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 /// [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
-fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
+fn read_vault_json(path: &Path, texts: &[(PathBuf, Vec<u8>)]) -> Result<Value, ConfigError> {
     let name = format!(
         "{VAULT}/{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
-    let bytes = read_regular(path)?;
+    let bytes = match texts.iter().find(|(planned, _)| planned == path) {
+        Some((_, bytes)) => bytes.clone(),
+        None => read_regular(path)?,
+    };
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),
         reason: invalid_utf8(error.start()),
@@ -649,9 +881,9 @@ fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
     })
 }
 
-/// Writes `value` to the file `path` as v1 writes a merged file: Python's
-/// JSON text indented by two spaces, and a line break.
-fn write_json(path: &Path, value: &Value, context: Context<'_>) -> Result<(), ConfigError> {
+/// Returns `value` as v1 writes a merged file: Python's JSON text indented
+/// by two spaces, and a line break.
+fn json_text(value: &Value) -> Vec<u8> {
     let mut text = json::dumps(
         value,
         DumpOptions {
@@ -660,8 +892,21 @@ fn write_json(path: &Path, value: &Value, context: Context<'_>) -> Result<(), Co
         },
     );
     text.push('\n');
-    filesystem::write_atomic(path, text.as_bytes(), context)?;
-    Ok(())
+    text.into_bytes()
+}
+
+/// Plans `bytes` as the text of the file `path` in `texts`: in the place of
+/// the text planned for it before, where there is one, and else last.
+fn plan_text(texts: &mut Vec<(PathBuf, Vec<u8>)>, path: PathBuf, bytes: Vec<u8>) {
+    match texts.iter_mut().find(|(planned, _)| *planned == path) {
+        Some((_, planned)) => *planned = bytes,
+        None => texts.push((path, bytes)),
+    }
+}
+
+/// Returns whether `texts` plans a text for the file `path`.
+fn is_planned(texts: &[(PathBuf, Vec<u8>)], path: &Path) -> bool {
+    texts.iter().any(|(planned, _)| planned == path)
 }
 
 /// Merges the object `source` into `target`, as v1's `wiki.util.dict.merge`
@@ -810,6 +1055,71 @@ mod tests {
         }
         written.sort();
         assert_eq!(written, [staged.join("app.json"), staged.join("plugins")]);
+        Ok(())
+    }
+
+    /// Checks that each path the copy of a staged plugin writes is checked,
+    /// below its folders too, and a file beside the plugins or a dot-named
+    /// entry, which the copy passes over, is not.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the staged config and the vault it checks"
+    )]
+    fn a_staged_plugin_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let root = top.path();
+        let staged = root.join(STAGED).join("plugins");
+        fs::create_dir_all(staged.join("p/sub"))?;
+        fs::create_dir_all(staged.join(".hidden"))?;
+        fs::write(staged.join("p/data.json"), "{}")?;
+        fs::write(staged.join("p/sub/x.json"), "{}")?;
+        fs::write(staged.join("p/.x.json"), "{}")?;
+        fs::write(staged.join("note.txt"), "")?;
+        let vault = root.join(VAULT).join("plugins");
+        for path in ["note.txt", ".hidden", "p/.x.json/y"] {
+            fs::create_dir_all(vault.join(path))?;
+        }
+        check_vault(root)?;
+        fs::create_dir_all(vault.join("p/sub/x.json"))?;
+        let refused = check_vault(root).map_err(|error| error.to_string());
+        let shown =
+            "Cannot install the Obsidian config: .obsidian/plugins/p/sub/x.json is a folder.";
+        assert_eq!(refused, Err(shown.to_owned()));
+        fs::remove_dir_all(vault.join("p/sub"))?;
+        fs::write(vault.join("p/sub"), "")?;
+        let refused = check_vault(root).map_err(|error| error.to_string());
+        let shown = "Cannot install the Obsidian config: .obsidian/plugins/p/sub is not a folder.";
+        assert_eq!(refused, Err(shown.to_owned()));
+        Ok(())
+    }
+
+    /// Checks that each path the copy of a plugin of the template writes is
+    /// checked, below its folders too, but for a dot-named entry, which
+    /// [`write_template`] passes over.
+    #[test]
+    fn a_plugin_of_the_template_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let root = top.path();
+        static PLUGIN: Dir<'_> = Dir::new(
+            "plugins/p",
+            &[
+                DirEntry::File(File::new("plugins/p/.DS_Store", b"\x00")),
+                DirEntry::Dir(Dir::new(
+                    "plugins/p/sub",
+                    &[DirEntry::File(File::new("plugins/p/sub/x.json", b"{}"))],
+                )),
+            ],
+        );
+        let target = root.join("p");
+        fs::create_dir_all(target.join(".DS_Store"))?;
+        refuse_template_kinds(root, &PLUGIN, &target)?;
+        fs::create_dir_all(target.join("sub/x.json"))?;
+        let refused = refuse_template_kinds(root, &PLUGIN, &target);
+        assert!(
+            matches!(&refused, Err(ConfigError::IsFolder { path }) if path == Path::new("p/sub/x.json")),
+            "{refused:?}"
+        );
         Ok(())
     }
 
