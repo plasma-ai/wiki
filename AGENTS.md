@@ -123,6 +123,12 @@ cargo shear --locked
 The Cargo workspace under `crates/` is tested with `cargo-nextest`, and the
 pre-commit hooks run `cargo fmt` and `cargo clippy` on it.
 
+`.github/workflows/nightly.yaml` is a fifth workflow beside the four CI
+workflows: a schedule fires only on the default branch, so it dispatches the
+tests workflow and `v2`'s lint workflow, whose dispatch runs only the advisories
+check, on `v2` each night, and `dev` carries `main`'s copy byte for byte, so a
+release merge changes nothing.
+
 ## Consistency
 
 The single most important pattern in this codebase is the pattern of **adhering
@@ -829,20 +835,22 @@ full-text table, so a binary whose C code does not work leaves none.
   `Error: <message>`, with v1's message and the message of each cause after it,
   and exits 2; a closed stdout or stderr in a command ends the run with exit 0,
   and help, the version or the line of a failure that meets a failed write exits
-  1, as in v1. A command watches for SIGINT and SIGTERM from its start
-  (`src/interrupt.rs`), each but one the process inherited as ignored, which
-  stays ignored as in v1: the first sets a flag that `wiki_core::Context`
-  carries into the engine, which returns `Interrupted` at its next check, and a
-  second ends the process at once. The error of an operation that checks the
-  context has an `Interrupted(#[from] Interrupted)` variant of its own; where it
-  wraps a lower error that has one, its conversion from that error is written by
-  hand and lifts the interrupt to its own variant, and `CommandError`'s
-  conversion from it, written by hand too, sends the variant to
-  `CommandError::Interrupted` (`ResolveWikiError` is the first). `main` reads
-  the flag before it maps any result: after SIGINT the run prints `Interrupted.`
-  and exits 130, and after SIGTERM it ends by the signal. A public command then
-  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line while it is set;
-  what the parser answers itself and the probe read no clock.
+  1, as in v1. These outcomes on a stream that takes no write are this
+  repository's exception to the org's exit-code convention. A command watches
+  for SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but one the
+  process inherited as ignored, which stays ignored as in v1: the first sets a
+  flag that `wiki_core::Context` carries into the engine, which returns
+  `Interrupted` at its next check, and a second ends the process at once. The
+  error of an operation that checks the context has an
+  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
+  error that has one, its conversion from that error is written by hand and
+  lifts the interrupt to its own variant, and `CommandError`'s conversion from
+  it, written by hand too, sends the variant to `CommandError::Interrupted`
+  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
+  result: after SIGINT the run prints `Interrupted.` and exits 130, and after
+  SIGTERM it ends by the signal. A public command then judges `WIKI_FREEZE_TIME`
+  and opens stderr with v1's line while it is set; what the parser answers
+  itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
