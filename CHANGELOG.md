@@ -405,11 +405,13 @@ may include breaking changes, each listed under a Breaking heading.
   even in a file edited since its stamp. Before, it stamped the block, put it in
   order and stripped its blank lines, which could leave a block the next run
   repaired and wrote again.
-- A file that `wiki update`, `wiki new`, `wiki init` or `wiki config` creates
-  takes the mode any new file gets in its folder. On Linux, a folder's default
-  ACL sets that mode in place of the umask: under `u::rwx,g::rwx,o::---` and
-  umask 022 a new `_index.md` is 0660. Before, wiki set it to `0666` less the
-  umask, 0644. A file that already exists keeps its mode, as before.
+- A file that `wiki update`, `wiki new`, `wiki init` or `wiki config` writes for
+  the first time takes the mode any new file gets in its folder. On Linux, a
+  folder's default ACL sets that mode in place of the umask: under
+  `u::rwx,g::rwx,o::---` and umask 022 a new `_index.md` is 0660. Before, wiki
+  set it to `0666` less the umask, 0644. A file that already exists keeps its
+  mode, as before. The Obsidian template files that `init` and `config` copy
+  keep the mode they have in the package.
 - A SIGINT or SIGTERM that arrives while a file is written leaves no
   `.<name>.XXXXXXXX` temporary file beside it. A SIGTERM now unwinds the run as
   a SIGINT does, so `update`, `new` and `lint` print their notes, and then ends

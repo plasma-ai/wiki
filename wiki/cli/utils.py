@@ -15,6 +15,7 @@ import re
 import signal
 import stat
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -209,9 +210,12 @@ def guard_sigterm() -> Iterator[None]:
     once the run has unwound, the process ends by the signal, as an
     unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
     and so does one after the block. A SIGTERM the process inherited as
-    ignored stays ignored.
+    ignored stays ignored, and off the main thread, where Python sets no
+    signal handler, the block runs unguarded.
     """
-    if signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+    if (threading.current_thread() is not threading.main_thread()) or (
+        signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
+    ):
         yield
         return
     signal.signal(signal.SIGTERM, _terminate)

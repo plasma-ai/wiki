@@ -67,6 +67,7 @@ __all__ = [
     'test_interrupt_reports_and_exits_130',
     'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
     'test_guard_sigterm_restores_the_action_it_found',
+    'test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread',
     'test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
@@ -1058,6 +1059,31 @@ def test_guard_sigterm_restores_the_action_it_found(inherited: Any) -> None:
         signal.signal(signal.SIGTERM, previous)
     assert (inside == inherited) == (inherited == signal.SIG_IGN)
     assert after == inherited
+
+
+def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
+    """Off the main thread, the guard runs its block and sets no handler.
+
+    Python sets a signal handler only on the main thread, so a host that
+    runs the CLI on a worker thread runs it as before, unguarded.
+    """
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            with utils.guard_sigterm():
+                outcome.append(signal.getsignal(signal.SIGTERM))
+        except Exception as error:
+            outcome.append(error)
+
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        worker = threading.Thread(target=run)
+        worker.start()
+        worker.join()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert outcome == [signal.SIG_DFL]
 
 
 def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
