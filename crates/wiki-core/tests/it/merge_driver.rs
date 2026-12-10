@@ -122,6 +122,32 @@ fn a_wiki_outside_a_repository_is_left_as_it_is() -> TestResult {
     Ok(())
 }
 
+/// Checks that a driver git cannot register, its config locked by another
+/// writer, is refused with git's status and words, and that an attributes
+/// file that cannot be read is refused, naming it.
+#[test]
+fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
+    let (_guard, top, git) = repository()?;
+    write(top.join(".git/config.lock"), "")?;
+    let refused = merge_driver::configure(&git, &top, support::running());
+    let refused = refused.map_err(|error| error.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.starts_with("git config merge.wiki.name wiki merge (auto-resolve generated sections) failed (exit 255): ")),
+        "{refused:?}"
+    );
+    fs::remove_file(top.join(".git/config.lock"))?;
+    fs::create_dir(top.join(".gitattributes"))?;
+    let refused = merge_driver::configure(&git, &top, support::running());
+    let shown = top.join(".gitattributes");
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err(format!("[Errno 21] Is a directory: '{}'", shown.display()))
+    );
+    Ok(())
+}
+
 /// Makes a repository in a temporary folder, and returns the folder,
 /// resolved, and how a run runs git there, with no config but git's own.
 fn repository() -> TestResult<(TempDir, PathBuf, Git)> {

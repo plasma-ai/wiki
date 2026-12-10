@@ -92,6 +92,41 @@ fn a_refused_name_writes_nothing() -> TestResult {
     Ok(())
 }
 
+/// Checks that a run on a folder whose settings file and root index stand
+/// keeps both as they are, the seed it is given unwritten, and that a
+/// settings file the filesystem cannot reach is refused, never seeded over.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, and reads what the run wrote"
+)]
+fn a_settings_file_and_root_index_that_stand_are_kept() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    fs::create_dir(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{\"lint\": {}}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: Kept\n---\n\n# Kept\n\n***\n",
+    )?;
+    let Run { result, notices } = run(&root, "Notes", Some(Vec::new()));
+    result?;
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(
+        fs::read_to_string(root.join(".wiki/settings.json"))?,
+        "{\"lint\": {}}\n"
+    );
+    assert!(fs::read_to_string(root.join("_index.md"))?.starts_with("---\nname: Kept\n"));
+
+    let (_guard, root) = temp_root()?;
+    fs::write(root.join(".wiki"), "")?;
+    let Run { result, .. } = run(&root, "Notes", None);
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("Cannot read .wiki/settings.json (Not a directory).".to_owned())
+    );
+    Ok(())
+}
+
 /// Runs `init` on `root` with the name `name` and the settings `seed`,
 /// offline and under the pinned clock.
 fn run(

@@ -774,6 +774,80 @@ mod tests {
 
     use super::*;
 
+    /// Checks that an interrupt from the settings restore or from a write
+    /// becomes the run's own, and that any other failure keeps its own
+    /// variant.
+    #[test]
+    fn an_interrupt_from_any_step_is_the_runs_own() {
+        let stopped = [
+            ConfigError::from(SweepError::Interrupted(Interrupted)),
+            ConfigError::from(WriteAtomicError::Interrupted(Interrupted)),
+        ];
+        for error in stopped {
+            assert!(matches!(error, ConfigError::Interrupted(_)), "{error:?}");
+        }
+        assert!(matches!(
+            ConfigError::from(SweepError::LegacyLayout),
+            ConfigError::Settings(_)
+        ));
+        let failed = WriteAtomicError::Write {
+            error: io::Error::other("no room"),
+        };
+        assert!(matches!(ConfigError::from(failed), ConfigError::Write(_)));
+    }
+
+    /// Checks that a download whose assets match their digests places both,
+    /// fetching each from its own URL, and that a run asked to stop while
+    /// curl runs stops with nothing placed.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test writes a stand-in curl")]
+    fn a_download_that_matches_its_digests_places_both_assets() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let bin = top.path().join("bin");
+        let plugin = top.path().join("plugin");
+        fs::create_dir(&bin)?;
+        fs::create_dir(&plugin)?;
+        let curl = bin.join("curl");
+        let script = "#!/bin/sh\ncase \"$*\" in *main.js) printf code;; *) printf '{}';; esac\n";
+        fs::write(&curl, script)?;
+        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
+        // The digests of `code` and of `{}`.
+        let pinned = Pinned {
+            id: "plugin",
+            url: "https://example.invalid/{asset}",
+            assets: [
+                (
+                    "main.js",
+                    "5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b",
+                ),
+                (
+                    "manifest.json",
+                    "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                ),
+            ],
+        };
+        let env = [(OsString::from("PATH"), bin.clone().into_os_string())];
+        let interrupted = AtomicBool::new(false);
+        let downloaded = download(&pinned, &plugin, &env, Context::new(&interrupted))?;
+        assert_eq!(downloaded, None);
+        assert_eq!(fs::read(plugin.join("main.js"))?, b"code");
+        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}");
+        // The run is asked to stop while curl runs.
+        fs::write(&curl, "#!/bin/sh\nsleep 5\n")?;
+        let interrupted = AtomicBool::new(true);
+        let stopped = download(
+            &pinned,
+            &top.path().join("none"),
+            &env,
+            Context::new(&interrupted),
+        );
+        assert!(
+            matches!(stopped, Err(ConfigError::Interrupted(_))),
+            "{stopped:?}"
+        );
+        Ok(())
+    }
+
     /// Checks that a fetch reads no config file of the user's: a `.curlrc`
     /// in `HOME` that sets `remote-name` writes the asset into a folder of
     /// its own and leaves curl's output empty where curl reads it.

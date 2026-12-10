@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -42,11 +43,21 @@ const OFFLINE_WARNING: &str = "Skipped obsidian-front-matter-title-plugin downlo
     "objects"
 )]
 #[test_case(
+    "[null, [1, 2]]",
+    "[null, [1, 2], [2]]",
+    Ok("[null, [1, 2], [2]]") ;
+    "arrays of null and arrays"
+)]
+#[test_case(
     "[1]",
     r#"{"a": 1}"#,
     Err("Cannot merge dict into list: .obsidian/app.json") ;
     "an object into an array"
 )]
+#[test_case("true", "[1]", Err("Cannot merge list into bool: .obsidian/app.json") ; "into a bool")]
+#[test_case("1", "[1]", Err("Cannot merge list into int: .obsidian/app.json") ; "into an int")]
+#[test_case("1.5", "[1]", Err("Cannot merge list into float: .obsidian/app.json") ; "into a float")]
+#[test_case(r#""s""#, "[1]", Err("Cannot merge list into str: .obsidian/app.json") ; "into a str")]
 #[test_case(
     "null",
     "[1]",
@@ -78,6 +89,107 @@ fn a_staged_file_merges_into_the_vaults(
 fn offline_mode_reads_true_or_false(value: Option<&str>, offline: Result<bool, &str>) {
     let answer = obsidian::is_offline(value.map(OsStr::new)).map_err(|error| error.to_string());
     assert_eq!(answer, offline.map_err(str::to_owned));
+}
+
+/// Checks that a value of `OFFLINE_MODE` that is not UTF-8 is refused, with
+/// its bytes shown as Python decodes them.
+#[test]
+fn offline_mode_refuses_a_value_that_is_not_utf8() {
+    let answer = obsidian::is_offline(Some(OsStr::from_bytes(b"tr\xffue")));
+    assert_eq!(
+        answer.map_err(|error| error.to_string()),
+        Err("OFFLINE_MODE must be \"true\" or \"false\", got 'tr\\udcffue'.".to_owned())
+    );
+}
+
+/// Checks that a staged config of the user's own, with no plugin whose code
+/// is downloaded, installs with no warning: a staged plugin's folders are
+/// copied whole, a file beside the plugins is passed by, and the bundled
+/// plugin is enabled and `app.json` seeded in a vault that has neither.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the staged config it builds, and reads what the run wrote"
+)]
+fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let staged = root.join(".wiki/obsidian/plugins");
+    fs::create_dir_all(staged.join("notes/deep"))?;
+    fs::write(root.join("_index.md"), "x\n")?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(staged.join("README"), "Not a plugin.\n")?;
+    fs::write(staged.join("notes/deep/data.json"), "{\"deep\": 1}\n")?;
+    let Run { result, notices } = install(&root, None, OsString::new())?;
+    assert_eq!(result?, Vec::<String>::new());
+    assert!(notices.is_empty(), "{notices:?}");
+    let vault = root.join(".obsidian");
+    assert_eq!(
+        fs::read_to_string(vault.join("plugins/notes/deep/data.json"))?,
+        "{\"deep\": 1}\n"
+    );
+    assert!(!vault.join("plugins/README").exists());
+    assert_eq!(
+        fs::read_to_string(vault.join("community-plugins.json"))?,
+        "[\n  \"wiki-root-links\"\n]\n"
+    );
+    assert!(fs::read_to_string(vault.join("app.json"))?.contains("newLinkFormat"));
+    // A staged config with no plugins folder installs the same way.
+    fs::remove_dir_all(&staged)?;
+    let Run { result, .. } = install(&root, None, OsString::new())?;
+    assert_eq!(result?, Vec::<String>::new());
+    Ok(())
+}
+
+/// Checks that a file the install cannot read, merge or write is refused,
+/// naming it as v1 does: a staged or vault JSON file that is not UTF-8, a
+/// vault `app.json` that is no object, and a file whose place a folder
+/// holds.
+#[test_case(
+    ".wiki/obsidian/app.json",
+    Some(b"{\xff}\n"),
+    "Malformed JSON in .wiki/obsidian/app.json: not valid UTF-8 at byte 1" ;
+    "a staged file not UTF-8"
+)]
+#[test_case(
+    ".obsidian/app.json",
+    Some(b"{\xff}\n"),
+    "Malformed JSON in .obsidian/app.json: not valid UTF-8 at byte 1" ;
+    "a vault file not UTF-8"
+)]
+#[test_case(
+    ".obsidian/app.json",
+    Some(b"[]\n"),
+    "Cannot merge dict into list: .obsidian/app.json" ;
+    "a vault app.json no object"
+)]
+#[test_case(
+    ".obsidian/app.json",
+    None,
+    "[Errno 21] Is a directory: '[ROOT]/.obsidian/app.json'" ;
+    "a vault file a folder"
+)]
+#[test_case(
+    ".obsidian/plugins/notes/data.json",
+    None,
+    "[Errno 21] Is a directory: '[ROOT]/.obsidian/plugins/notes/data.json'" ;
+    "a plugin file a folder"
+)]
+fn a_file_the_install_cannot_take_is_named(
+    broken: &str,
+    contents: Option<&[u8]>,
+    refusal: &str,
+) -> TestResult {
+    let (_guard, root) = temp_root()?;
+    broken_vault(&root, broken, contents)?;
+    let Run { result, .. } = install(&root, None, OsString::new())?;
+    let shown = root
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("root should be text"))?;
+    assert_eq!(
+        result.map_err(|error| error.to_string().replace(shown, "[ROOT]")),
+        Err(refusal.to_owned())
+    );
+    Ok(())
 }
 
 /// Checks that an install into a vault that holds a user's own settings
@@ -158,6 +270,11 @@ fn an_install_keeps_the_users_own_settings() -> TestResult {
 /// and write no plugin code, where the rest of the install is written.
 #[test_case(None, "Could not download obsidian-front-matter-title-plugin (" ; "no curl")]
 #[test_case(
+    Some("echo 'curl: (7) Failed to connect' >&2; exit 7"),
+    "Could not download obsidian-front-matter-title-plugin (curl: (7) Failed to connect). Re-run" ;
+    "a fetch that fails"
+)]
+#[test_case(
     Some("printf 'not the release'"),
     "Refused obsidian-front-matter-title-plugin: main.js digest " ;
     "a changed asset"
@@ -179,6 +296,26 @@ fn a_failed_download_writes_no_plugin_code(curl: Option<&str>, warning: &str) ->
         root.join(".obsidian/plugins/wiki-root-links/main.js")
             .is_file()
     );
+    Ok(())
+}
+
+/// Writes a wiki at `root` whose staged plugin `notes` holds a settings
+/// file, with `contents` at `broken`, or a folder there where it is `None`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the vault it builds"
+)]
+fn broken_vault(root: &Path, broken: &str, contents: Option<&[u8]>) -> TestResult {
+    let staged = root.join(".wiki/obsidian/plugins/notes");
+    fs::create_dir_all(&staged)?;
+    fs::create_dir(root.join(".obsidian"))?;
+    fs::write(root.join("_index.md"), "x\n")?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(staged.join("data.json"), "{}\n")?;
+    match contents {
+        Some(contents) => fs::write(root.join(broken), contents)?,
+        None => fs::create_dir_all(root.join(broken))?,
+    }
     Ok(())
 }
 

@@ -283,3 +283,44 @@ impl From<LintError> for CommandError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use wiki_core::child::RunChildError;
+    use wiki_core::sweep::SweepError;
+
+    use super::*;
+
+    /// Checks that an interrupt from the engine's steps of `init` and
+    /// `config` becomes the run's own, which exits 130, and that any other
+    /// failure keeps its step's variant.
+    #[test]
+    fn an_interrupt_from_the_setup_steps_is_the_runs_own() {
+        let stopped = [
+            CommandError::from(ResolveRootError::Interrupted(Interrupted)),
+            CommandError::from(InitError::Interrupted(Interrupted)),
+            CommandError::from(ConfigError::Interrupted(Interrupted)),
+            CommandError::from(MergeDriverError::Interrupted(Interrupted)),
+        ];
+        for error in stopped {
+            assert!(matches!(error, CommandError::Interrupted), "{error:?}");
+        }
+        assert!(matches!(
+            CommandError::from(ResolveRootError::NotFound),
+            CommandError::ResolveRoot(_)
+        ));
+        assert!(matches!(
+            CommandError::from(InitError::Sweep(SweepError::LegacyLayout)),
+            CommandError::Init(_)
+        ));
+        assert!(matches!(
+            CommandError::from(ConfigError::Settings(SweepError::LegacyLayout)),
+            CommandError::Config(_)
+        ));
+        let failed = RunChildError::Io(io::Error::other("no git"));
+        assert!(matches!(
+            CommandError::from(MergeDriverError::Git(failed)),
+            CommandError::MergeDriver(_)
+        ));
+    }
+}

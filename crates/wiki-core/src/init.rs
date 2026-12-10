@@ -370,3 +370,53 @@ fn initialized(
     result?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::child::RunChildError;
+
+    /// Checks that an interrupt from any step of a run becomes the run's
+    /// own, and that any other failure of a step keeps its step's variant.
+    #[test]
+    fn an_interrupt_from_any_step_is_the_runs_own() {
+        let git = || WalkError::Git(RunChildError::Io(io::Error::other("no git")));
+        let write = || WriteAtomicError::Write {
+            error: io::Error::other("no room"),
+        };
+        let stopped = [
+            InitError::from(SweepError::Interrupted(Interrupted)),
+            InitError::from(WriteAtomicError::Interrupted(Interrupted)),
+            InitError::from(ConfigError::Interrupted(Interrupted)),
+            InitError::from(WalkError::Interrupted(Interrupted)),
+            InitError::from(PlanError::Interrupted(Interrupted)),
+            InitError::from(ApplyError::Interrupted(Interrupted)),
+            InitError::from(CountsError::Interrupted(Interrupted)),
+        ];
+        for error in stopped {
+            assert!(matches!(error, InitError::Interrupted(_)), "{error:?}");
+        }
+        assert!(matches!(
+            InitError::from(SweepError::LegacyLayout),
+            InitError::Sweep(_)
+        ));
+        assert!(matches!(InitError::from(write()), InitError::Write(_)));
+        assert!(matches!(
+            InitError::from(ConfigError::Write(write())),
+            InitError::Config(_)
+        ));
+        assert!(matches!(InitError::from(git()), InitError::Walk(_)));
+        assert!(matches!(
+            InitError::from(PlanError::Walk(git())),
+            InitError::Plan(_)
+        ));
+        assert!(matches!(
+            InitError::from(ApplyError::Write(write())),
+            InitError::Apply(_)
+        ));
+        assert!(matches!(
+            InitError::from(CountsError::Walk(git())),
+            InitError::Counts(_)
+        ));
+    }
+}

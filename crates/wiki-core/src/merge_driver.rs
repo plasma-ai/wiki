@@ -258,3 +258,36 @@ fn append(
     filesystem::write_atomic(path, &text, context)?;
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that an interrupt from git or from a write becomes the run's
+    /// own, and that any other failure keeps its own variant.
+    #[test]
+    fn an_interrupt_from_any_step_is_the_runs_own() {
+        let stopped = [
+            MergeDriverError::from(RunChildError::Interrupted(Interrupted)),
+            MergeDriverError::from(WriteAtomicError::Interrupted(Interrupted)),
+        ];
+        for error in stopped {
+            assert!(
+                matches!(error, MergeDriverError::Interrupted(_)),
+                "{error:?}"
+            );
+        }
+        let failed = RunChildError::Io(io::Error::other("no git"));
+        assert!(matches!(
+            MergeDriverError::from(failed),
+            MergeDriverError::Git(_)
+        ));
+        let failed = WriteAtomicError::Write {
+            error: io::Error::other("no room"),
+        };
+        assert!(matches!(
+            MergeDriverError::from(failed),
+            MergeDriverError::Write(_)
+        ));
+    }
+}
