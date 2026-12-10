@@ -102,7 +102,7 @@ The quickstart from ``examples/README.md``:
 
 ``wiki map`` renders the index rows, not a directory listing — one line per
 entry, with the description from the link row and the page's body word count
-in parentheses. The first run materializes ``.wiki/cache/word_counts.json``;
+in parentheses. The first run materializes ``.wiki/cache/word_counts.v2.json``;
 the cache directory writes its own ``.gitignore`` so the derived state never
 appears as untracked noise, and deleting it is always safe. The companion
 ``--stat`` flag sizes the dump instead of printing it:

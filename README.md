@@ -127,7 +127,7 @@ title everywhere: `wiki update` seeds a `title: null` placeholder on every entry
 missing one and `wiki lint` fails each placeholder until a title is authored.
 
 Word counts shown by `wiki map` are computed from page bodies and cached in
-`.wiki/cache/word_counts.json` under the wiki root — never stored in
+`.wiki/cache/word_counts.v2.json` under the wiki root — never stored in
 frontmatter, so editing a page dirties nothing else. The cache directory ignores
 itself via its own `.gitignore` and can be deleted at any time; it is rebuilt on
 demand. In the map, a page shows its own count and a folder shows `page/tree`
