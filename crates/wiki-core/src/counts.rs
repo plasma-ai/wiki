@@ -192,8 +192,7 @@ pub fn load_counts(
 /// Reads the cache of the wiki at `root`, as v1 does before its walk.
 ///
 /// Only a regular file, or a link to one, is read: anything else holds no
-/// entry, so a FIFO at the path holds no run in its open. v1 opens what
-/// stands there; the cache rule compares no byte of the file.
+/// entry, so a FIFO at the path holds no run in its open.
 ///
 /// # Errors
 ///
