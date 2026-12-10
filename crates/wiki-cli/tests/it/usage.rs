@@ -23,6 +23,7 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
       init     Initialize a wiki with a root _index.md file.
       config   Install or refresh the Obsidian integration config.
       read     Return content for a named wiki entry.
+      search   Search wiki pages through ranked full-text retrieval.
       match    Match wiki content lines against a regex pattern.
       update   Update wiki files.
       new      Create an indexed folder with an authored desc and content.
@@ -159,6 +160,42 @@ fn help_holds_the_commands_options_and_sentences_of_v1() -> TestResult {
 
       -c, --chars <CHARS>
               Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m).
+
+      -h, --help
+              Show this message and exit.
+    ");
+    assert_snapshot!(sandbox.run(&["search", "--help"])?, @"
+    Search wiki pages through ranked full-text retrieval.
+
+    The derived FTS5 index refreshes incrementally before each query. Follows the grep convention: a match exits 0, no match prints a notice on stderr and exits 1, and an error (invalid query, no resolvable wiki) exits 2, so scripts should branch on the exit code rather than parse the output.
+
+    Usage: wiki search [OPTIONS] <QUERY> [NAME]
+
+    Arguments:
+      <QUERY>
+              Terms to search, combined with AND by default.
+
+      [NAME]
+              Restrict scope to named subtree (relative path).
+
+    Options:
+          --path <PATH>
+              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/.
+
+          --limit <INTEGER>
+              Maximum number of ranked pages to return (at least 1; defaults to 10).
+
+          --tag <TAG>
+              Require a frontmatter tag token.
+
+          --prefix
+              Treat the final query term as a prefix.
+
+          --raw
+              Interpret the query as raw FTS5 syntax.
+
+          --json
+              Emit structured JSON results.
 
       -h, --help
               Show this message and exit.
