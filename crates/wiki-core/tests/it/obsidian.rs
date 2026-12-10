@@ -143,7 +143,8 @@ fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> Test
 /// Checks that a file the install cannot read, merge or write is refused,
 /// naming it as v1 does: a staged or vault JSON file that is not UTF-8, a
 /// vault `app.json` that is no object, and a file whose place a folder
-/// holds.
+/// holds. A refusal that names the temporary file of a write, whose name is
+/// random, is held to its words up to that name.
 #[test_case(
     ".wiki/obsidian/app.json",
     Some(b"{\xff}\n"),
@@ -171,7 +172,7 @@ fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> Test
 #[test_case(
     ".obsidian/plugins/notes/data.json",
     None,
-    "[Errno 21] Is a directory: '[ROOT]/.obsidian/plugins/notes/data.json'" ;
+    "[Errno 21] Is a directory: '[ROOT]/.obsidian/plugins/notes/.data.json." ;
     "a plugin file a folder"
 )]
 fn a_file_the_install_cannot_take_is_named(
@@ -185,17 +186,24 @@ fn a_file_the_install_cannot_take_is_named(
     let shown = root
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("root should be text"))?;
-    assert_eq!(
-        result.map_err(|error| error.to_string().replace(shown, "[ROOT]")),
-        Err(refusal.to_owned())
-    );
+    let refused = result
+        .err()
+        .map(|error| error.to_string().replace(shown, "[ROOT]"))
+        .ok_or_else(|| anyhow::anyhow!("{broken} should be refused"))?;
+    let named = if refusal.ends_with('.') {
+        refused.starts_with(refusal)
+    } else {
+        refused == refusal
+    };
+    assert!(named, "{refused}");
     Ok(())
 }
 
 /// Checks that an install into a vault that holds a user's own settings
 /// keeps what v1 keeps and writes what v1 writes: the settings file is
-/// restored with its notice, the staged config seeded at the template's
-/// modes, a staged plugin's settings copied over the vault's, the bundled
+/// restored with its notice, the staged config seeded at the modes a new
+/// file and folder take, a staged plugin's settings copied over the vault's
+/// file, which keeps its mode, the bundled
 /// plugin written and enabled after the plugins the vault enables, and a
 /// new-link format the user chose kept; and that a second run changes
 /// nothing.
@@ -216,6 +224,14 @@ fn an_install_keeps_the_users_own_settings() -> TestResult {
     )?;
     fs::write(vault.join("community-plugins.json"), "[\"calendar\"]\n")?;
     fs::write(plugin.join("data.json"), "{\"user\": 1}\n")?;
+    fs::set_permissions(plugin.join("data.json"), fs::Permissions::from_mode(0o600))?;
+    // A new file and folder take the modes the umask leaves them.
+    fs::write(root.join("new file"), "")?;
+    fs::create_dir(root.join("new folder"))?;
+    let (file_mode, folder_mode) = (
+        mode(&root.join("new file"))?,
+        mode(&root.join("new folder"))?,
+    );
 
     let Run { result, notices } = install(&root, Some("true"), support::path())?;
     assert_eq!(result?, [OFFLINE_WARNING]);
@@ -230,11 +246,12 @@ fn an_install_keeps_the_users_own_settings() -> TestResult {
         "{}\n"
     );
     let staged_plugins = root.join(".wiki/obsidian/plugins");
-    assert_eq!(mode(&root.join(".wiki/obsidian"))?, 0o755);
+    assert_eq!(mode(&root.join(".wiki/obsidian"))?, folder_mode);
     assert_eq!(
         mode(&staged_plugins.join("obsidian-front-matter-title-plugin/data.json"))?,
-        0o644
+        file_mode
     );
+    assert_eq!(mode(&plugin.join("data.json"))?, 0o600);
     assert_eq!(
         fs::read(plugin.join("data.json"))?,
         fs::read(staged_plugins.join("obsidian-front-matter-title-plugin/data.json"))?
@@ -262,6 +279,78 @@ fn an_install_keeps_the_users_own_settings() -> TestResult {
     assert_eq!(result?, [OFFLINE_WARNING]);
     assert!(notices.is_empty(), "{notices:?}");
     assert_eq!(read_tree(&root)?, before);
+    Ok(())
+}
+
+/// Checks that a dot-named entry of the staged config is neither read nor
+/// copied, as v1 passes it over: macOS keeps a `._<name>` AppleDouble file
+/// of binary metadata beside each file on an exFAT or SMB volume, and one
+/// beside `community-plugins.json` is no JSON, one beside a plugin's folder
+/// no plugin.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the staged config it builds"
+)]
+fn a_dot_named_entry_of_the_staged_config_is_passed_over() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let staged = root.join(".wiki/obsidian");
+    fs::create_dir_all(staged.join("plugins/notes"))?;
+    fs::create_dir_all(staged.join("plugins/.hidden"))?;
+    fs::write(root.join("_index.md"), "x\n")?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(staged.join("plugins/notes/data.json"), "{}\n")?;
+    fs::write(staged.join("plugins/.hidden/data.json"), "{}\n")?;
+    let appledouble = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X\xff";
+    for name in [
+        "._community-plugins.json",
+        "plugins/._notes",
+        "plugins/notes/._data.json",
+        "plugins/notes/.DS_Store",
+    ] {
+        fs::write(staged.join(name), appledouble)?;
+    }
+    let Run { result, .. } = install(&root, None, OsString::new())?;
+    assert_eq!(result?, Vec::<String>::new());
+    let names = |folder: &str| -> TestResult<Vec<OsString>> {
+        let mut names = fs::read_dir(root.join(folder))?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<Vec<_>, _>>()?;
+        names.sort();
+        Ok(names)
+    };
+    assert_eq!(
+        names(".obsidian")?,
+        ["app.json", "community-plugins.json", "plugins"]
+    );
+    assert_eq!(names(".obsidian/plugins")?, ["notes", "wiki-root-links"]);
+    assert_eq!(names(".obsidian/plugins/notes")?, ["data.json"]);
+    Ok(())
+}
+
+/// Checks that a file of a staged plugin that is a FIFO is refused, never
+/// read, in v1's words: a read of a FIFO waits for a writer.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the staged config it builds"
+)]
+fn a_staged_file_that_is_no_regular_file_is_refused() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let staged = root.join(".wiki/obsidian/plugins/notes");
+    fs::create_dir_all(&staged)?;
+    fs::write(root.join("_index.md"), "x\n")?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    support::fifo(&staged.join("data.json"))?;
+    let Run { result, .. } = install(&root, None, OsString::new())?;
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(format!(
+            "Not a regular file: {}",
+            staged.join("data.json").display()
+        ))
+    );
+    assert!(!root.join(".obsidian/plugins/notes/data.json").exists());
     Ok(())
 }
 

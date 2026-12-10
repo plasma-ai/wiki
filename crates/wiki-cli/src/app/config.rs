@@ -71,6 +71,9 @@ pub(crate) fn run(
         Inside::Resolve,
         context,
     )?;
+    // An attributes file the wiring would read and wait on is refused before
+    // anything is written.
+    merge_driver::refuse_irregular_attributes(&config.git, &resolved.root, context)?;
     let Run { result, notices } = obsidian::update_config(
         &config.git,
         &resolved.root,

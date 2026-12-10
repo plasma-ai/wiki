@@ -43,6 +43,8 @@ use crate::lint::Findings;
 use crate::lint::FolderFindings;
 use crate::lint::Issue;
 use crate::lint::LinkCheck;
+use crate::merge_driver;
+use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
@@ -100,6 +102,10 @@ pub enum LintError {
     /// [`Git::run`](crate::git::Git::run)), to read the merge driver's wiring.
     #[error(transparent)]
     Git(RunChildError),
+    /// An attributes file git reads for the root is not a regular file, or
+    /// git cannot be run to find them.
+    #[error(transparent)]
+    Attributes(MergeDriverError),
     /// The walk of the scope fails, or the cause of a row's target cannot
     /// be asked.
     #[error(transparent)]
@@ -153,6 +159,17 @@ impl From<RunChildError> for LintError {
         match error {
             RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
             error => Self::Git(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<MergeDriverError> for LintError {
+    fn from(error: MergeDriverError) -> Self {
+        match error {
+            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Attributes(error),
         }
     }
 }
@@ -568,13 +585,16 @@ fn walk(
 /// root. A wiki with no mapping at all is unwired by choice, and one its
 /// repository ignores merges nothing, so neither draws a note: whether it
 /// is ignored is the probe that draws the fence, so its notice, where git
-/// cannot draw it, is pushed onto `notices` here.
+/// cannot draw it, is pushed onto `notices` here. An attributes file git
+/// would read for the root that is not a regular file is refused first
+/// ([`merge_driver::refuse_irregular_attributes`]).
 ///
 /// # Errors
 ///
-/// Returns [`LintError::Git`] where git cannot be run for a reason other than a
-/// missing file (see [`Git::run`](crate::git::Git::run)), and the errors of the
-/// fence's probe.
+/// Returns [`LintError::Attributes`] for that file, [`LintError::Git`]
+/// where git cannot be run for a reason other than a missing file (see
+/// [`Git::run`](crate::git::Git::run)), and the errors of the fence's
+/// probe.
 fn warn_merge_wiring(
     listing: &mut Listing<'_>,
     context: Context<'_>,
@@ -582,6 +602,9 @@ fn warn_merge_wiring(
 ) -> Result<(), LintError> {
     let root = listing.root().to_path_buf();
     let git = listing.git();
+    // An attributes file that is not regular, such as a FIFO, would hold
+    // check-attr until a writer came.
+    merge_driver::refuse_irregular_attributes(git, &root, context)?;
     let args = [
         "--no-optional-locks",
         "check-attr",

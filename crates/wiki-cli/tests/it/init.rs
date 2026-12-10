@@ -1,9 +1,12 @@
 //! Tests for `init` and `config` that v1's tests do not hold: what each
 //! prints on each stream and how it exits, on a new folder, on a wiki that
-//! stands, and where it refuses, in v1's order. The comparison with v1 on
+//! stands, and where it refuses, in v1's order, and the modes of the files
+//! they write. The comparison with v1 on
 //! written trees holds the bytes of every file they write.
 
 use std::fs;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
 use insta::assert_snapshot;
@@ -228,5 +231,105 @@ fn setup_names_what_it_leaves_alone() -> TestResult {
     ------- stderr -------
     warning: --settings was not applied: init leaves the settings of the wiki at [ROOT]/work/wiki as they are.
     ");
+    Ok(())
+}
+
+/// Checks that the Obsidian template `init` seeds and the plugin settings it
+/// copies into the vault take the modes an ordinary create gives a new file
+/// and folder under the umask, as v1 writes them, never the package's; and
+/// that `config` leaves a vault file that stands at its own mode.
+#[test]
+fn setup_writes_new_files_at_the_modes_of_the_umask() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |script: &str| {
+        let mut command = sandbox.shell(script);
+        command.env("OFFLINE_MODE", "true");
+        sandbox.observe(command)
+    };
+    let made = run("umask 027; exec \"$0\" init")?;
+    assert!(made.status.success(), "{made}");
+    let wiki = sandbox.work().join("wiki");
+    let mut pending = vec![wiki.join(".wiki/obsidian"), wiki.join(".obsidian/plugins")];
+    let mut seen = 0;
+    while let Some(path) = pending.pop() {
+        let metadata = fs::metadata(&path)?;
+        let expected = if metadata.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+            0o750
+        } else {
+            0o640
+        };
+        assert_eq!(
+            metadata.permissions().mode() & 0o7777,
+            expected,
+            "{}",
+            path.display()
+        );
+        seen += 1;
+    }
+    assert!(seen > 8, "{seen}");
+    let kept = wiki.join(".obsidian/plugins/obsidian-front-matter-title-plugin/data.json");
+    fs::set_permissions(&kept, Permissions::from_mode(0o600))?;
+    let configured = run("umask 027; exec \"$0\" config --path wiki")?;
+    assert!(configured.status.success(), "{configured}");
+    assert_eq!(fs::metadata(&kept)?.permissions().mode() & 0o7777, 0o600);
+    Ok(())
+}
+
+/// Checks that `init` and `config` refuse an attributes file that is a FIFO,
+/// at the repository's top or in the wiki's root, which git and the wiring
+/// would read and wait on, in v1's words and with exit 2, before either
+/// writes anything.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs `mkfifo` from its own `PATH`, and writes the files of the tree it builds"
+)]
+fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
+    for (command, fifo, shown) in [
+        ("init", ".gitattributes", "../.gitattributes"),
+        ("init", "wiki/.gitattributes", ".gitattributes"),
+        ("config", ".gitattributes", "../.gitattributes"),
+        ("config", "wiki/.gitattributes", ".gitattributes"),
+    ] {
+        let sandbox = Sandbox::new()?;
+        sandbox.git(&sandbox.work(), &["init", "-q"])?;
+        let wiki = sandbox.work().join("wiki");
+        fs::create_dir(&wiki)?;
+        if command == "config" {
+            fs::create_dir(wiki.join(".wiki"))?;
+            fs::write(wiki.join(".wiki/settings.json"), "{}\n")?;
+            fs::write(
+                wiki.join("_index.md"),
+                "---\nname: wiki\n---\n\n# wiki\n\n***\n",
+            )?;
+        }
+        let made = Command::new("mkfifo")
+            .arg(sandbox.work().join(fifo))
+            .status()?;
+        anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+        let mut run = sandbox.command(&[command, "--path", "wiki"]);
+        run.env("OFFLINE_MODE", "true");
+        let output = sandbox.observe(run)?;
+        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert_eq!(
+            output.stderr,
+            format!("error: Cannot read {shown} (not a regular file).\n"),
+            "{output}"
+        );
+        let mut written: Vec<_> = fs::read_dir(&wiki)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<_, _>>()?;
+        written.sort();
+        let expected: &[&str] = match (command, fifo) {
+            ("init", ".gitattributes") => &[],
+            ("init", _) => &[".gitattributes"],
+            (_, ".gitattributes") => &[".wiki", "_index.md"],
+            _ => &[".gitattributes", ".wiki", "_index.md"],
+        };
+        assert_eq!(written, expected, "{command} {fifo}");
+    }
     Ok(())
 }

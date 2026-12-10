@@ -318,7 +318,7 @@ fn initialized(
         filesystem::write_atomic(&path, text.as_bytes(), context)?;
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
-    obsidian::seed_template(root)?;
+    obsidian::seed_template(root, context)?;
     let index = root.join(INDEX);
     if fs::metadata(&index).is_err() {
         let frontmatter =

@@ -124,7 +124,7 @@ fn a_wiki_outside_a_repository_is_left_as_it_is() -> TestResult {
 
 /// Checks that a driver git cannot register, its config locked by another
 /// writer, is refused with git's status and words, and that an attributes
-/// file that cannot be read is refused, naming it.
+/// file that is no regular file, a folder here, is refused, naming it.
 #[test]
 fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let (_guard, top, git) = repository()?;
@@ -143,8 +143,40 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let shown = top.join(".gitattributes");
     assert_eq!(
         refused.map_err(|error| error.to_string()),
-        Err(format!("[Errno 21] Is a directory: '{}'", shown.display()))
+        Err(format!(
+            "Cannot read {} (not a regular file).",
+            shown.display()
+        ))
     );
+    Ok(())
+}
+
+/// Checks that an attributes file git reads for a wiki that is a FIFO, at
+/// the repository's top, in a folder between, or in the wiki's root, is
+/// refused, named relative to the wiki's root, also where the root is not
+/// made yet; and that a wiki outside a repository, or one whose files are
+/// all regular, passes.
+#[test_case(".gitattributes", "wiki", "../.gitattributes" ; "the top's")]
+#[test_case("wiki/.gitattributes", "wiki/sub", "../.gitattributes" ; "one between")]
+#[test_case("wiki/.gitattributes", "wiki", ".gitattributes" ; "the root's")]
+#[test_case("wiki/.gitattributes", "wiki/new/deeper", "../../.gitattributes" ; "above a root not made")]
+fn an_attributes_file_that_is_a_fifo_is_refused(fifo: &str, root: &str, shown: &str) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    fs::create_dir_all(top.join("wiki/sub"))?;
+    write(top.join(".gitattributes"), "*.png binary\n")?;
+    let refuse = || {
+        merge_driver::refuse_irregular_attributes(&git, &top.join(root), support::running())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(refuse(), Ok(()));
+    fs::remove_file(top.join(".gitattributes"))?;
+    support::fifo(&top.join(fifo))?;
+    assert_eq!(
+        refuse(),
+        Err(format!("Cannot read {shown} (not a regular file)."))
+    );
+    fs::remove_dir_all(top.join(".git"))?;
+    assert_eq!(refuse(), Ok(()));
     Ok(())
 }
 

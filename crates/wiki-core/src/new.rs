@@ -9,8 +9,8 @@
 //! the root, lies outside it or below a wiki of its own, holds a name the
 //! naming policy refuses, crosses a link, is excluded by a pattern or by the
 //! repository's ignore rules, or is a file; then its parent must be a
-//! folder, and an indexed one below the root, and the folder must hold no
-//! index yet.
+//! folder, and an indexed one below the root, each index from the root down
+//! to it a regular file, and the folder must hold no index yet.
 //!
 //! The index is rendered before anything is written, under the stamp of the
 //! clock's first read, so authored input that holds a conflict marker is
@@ -156,6 +156,14 @@ pub enum NewError {
     ParentNotIndexed {
         /// The parent, relative to the root.
         parent: String,
+    },
+    /// An index from the root down to the target's parent is not a regular
+    /// file, such as a FIFO, whose read would wait for a writer, in the
+    /// words the settings file is refused in.
+    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    IndexNotFile {
+        /// The index, relative to the root.
+        path: PathBuf,
     },
     /// The target holds an index already.
     #[error("Index already exists: {index} (edit it; the generator never overwrites).")]
@@ -545,6 +553,15 @@ fn prepared(
         return Err(NewError::ParentNotIndexed {
             parent: shown(&scope),
         });
+    }
+    // An index from the root down to the parent that is not a regular file,
+    // such as a FIFO, stops any run that reads it: it is refused here,
+    // before the write, and not in the sweep with the index written.
+    for end in 0..parts.len() {
+        let index = Path::new(&parent[..end].join("/")).join(INDEX);
+        if fs::metadata(root.join(&index)).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err(NewError::IndexNotFile { path: index });
+        }
     }
     // Any entry at the index's name counts as one, a link that leads
     // nowhere too.

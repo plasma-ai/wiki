@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Read as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
+use std::process::Command;
 use std::process::Stdio;
 use std::thread;
 use std::time::Instant;
@@ -472,6 +473,38 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
         assert_eq!(output.status.signal(), signal, "{name}");
         assert_eq!(String::from_utf8(output.stderr)?, stderr, "{name}");
         assert_eq!(String::from_utf8(output.stdout)?, "", "{name}");
+    }
+    Ok(())
+}
+
+/// Checks that an attributes file that is a FIFO, at the repository's top
+/// or in the wiki's root, fails `lint` at once with v1's words and exit 2:
+/// `git check-attr` would read it and wait for a writer.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs `mkfifo` from its own `PATH` in the tree it builds"
+)]
+fn an_attributes_file_that_is_a_fifo_fails_the_lint() -> TestResult {
+    for (fifo, shown) in [
+        (".gitattributes", "../.gitattributes"),
+        ("w/.gitattributes", ".gitattributes"),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let root = wiki(&sandbox)?;
+        sandbox.git(&sandbox.work(), &["init", "-q"])?;
+        let made = Command::new("mkfifo")
+            .arg(sandbox.work().join(fifo))
+            .status()?;
+        anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+        let path = root.display().to_string();
+        let output = sandbox.run(&["lint", "--path", &path])?;
+        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert_eq!(
+            output.stderr,
+            format!("error: Cannot read {shown} (not a regular file).\n"),
+            "{output}"
+        );
     }
     Ok(())
 }

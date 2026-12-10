@@ -5,8 +5,11 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::fs::OpenOptions;
 use std::io;
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -65,6 +68,14 @@ pub enum MergeDriverError {
         path: PathBuf,
         /// The error of the read.
         error: io::Error,
+    },
+    /// An attributes file is not a regular file, such as a FIFO, whose read
+    /// would wait for a writer, in the words the settings file is refused
+    /// in.
+    #[error("Cannot read {shown} (not a regular file).")]
+    NotFile {
+        /// The file, as the refusal names it.
+        shown: String,
     },
     /// An attributes file cannot be written.
     #[error(transparent)]
@@ -145,6 +156,55 @@ pub fn configure(
     Ok(skipped.into_iter().flatten().collect())
 }
 
+/// Refuses an attributes file git reads for the wiki at `path` that is not a
+/// regular file, as v1's `refuse_irregular_attributes` does: git reads the
+/// attributes file of the repository's top folder and of each folder down
+/// to `path` for a file there, and its read of a FIFO waits for a writer, so
+/// `git check-attr` would hang, as would [`configure`], which reads the
+/// files itself. `path` may not exist yet, as at `init`: the folders that
+/// do are judged, from the nearest one up. Outside a repository nothing is
+/// judged, and a file that cannot be looked at is left to git.
+///
+/// # Errors
+///
+/// Returns [`MergeDriverError::NotFile`], which names the file relative to
+/// `path`, the failure of git where it cannot be run, and
+/// [`MergeDriverError::Interrupted`] where `context` asks the run to stop.
+pub fn refuse_irregular_attributes(
+    git: &Git,
+    path: &Path,
+    context: Context<'_>,
+) -> Result<(), MergeDriverError> {
+    // The nearest folder that is there answers for a path not yet made.
+    let mut start = path;
+    let mut lead = String::new();
+    while !fs::metadata(start).is_ok_and(|metadata| metadata.is_dir()) {
+        let Some(parent) = start.parent() else {
+            return Ok(());
+        };
+        start = parent;
+        lead.push_str("../");
+    }
+    let Some(cdup) = git.read(start, &["rev-parse", "--show-cdup"], context)? else {
+        return Ok(());
+    };
+    // The kernel resolves each `..` as git walks the folders on disk, so a
+    // link in the spelling of `path` never misplaces the top folder.
+    let depth = cdup
+        .split(|byte| *byte == b'/')
+        .filter(|part| !part.is_empty())
+        .count();
+    for up in (0..=depth).rev() {
+        let name = format!("{}{ATTRIBUTES}", "../".repeat(up));
+        if fs::metadata(start.join(&name)).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err(MergeDriverError::NotFile {
+                shown: format!("{lead}{name}"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Sets the key `key` of the local config of the repository at `repo` to
 /// `value`, as v1 runs `git config` and fails where it fails.
 fn set(
@@ -192,10 +252,7 @@ fn append(
     context: Context<'_>,
 ) -> Result<Option<String>, MergeDriverError> {
     let data = if fs::metadata(path).is_ok() {
-        fs::read(path).map_err(|error| MergeDriverError::Read {
-            path: path.to_path_buf(),
-            error,
-        })?
+        read_regular(path)?
     } else {
         Vec::new()
     };
@@ -257,6 +314,36 @@ fn append(
     }
     filesystem::write_atomic(path, &text, context)?;
     Ok(None)
+}
+
+/// Reads the attributes file `path`, as v1 reads one through its
+/// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
+/// FIFO waits for a writer, and the file is judged on the open handle.
+/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+///
+/// # Errors
+///
+/// Returns [`MergeDriverError::NotFile`], which names the file whole, for a
+/// file that is not regular, and [`MergeDriverError::Read`] where it cannot
+/// be opened or read.
+fn read_regular(path: &Path) -> Result<Vec<u8>, MergeDriverError> {
+    let failed = |error| MergeDriverError::Read {
+        path: path.to_path_buf(),
+        error,
+    };
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(failed)?;
+    if !file.metadata().map_err(failed)?.file_type().is_file() {
+        return Err(MergeDriverError::NotFile {
+            shown: path::py_display(path),
+        });
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(failed)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
