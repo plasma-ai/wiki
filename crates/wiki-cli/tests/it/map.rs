@@ -225,7 +225,7 @@ fn a_scope_index_that_fails_to_read_asks_git_nothing() -> TestResult {
 }
 
 /// Checks that a root index that is a FIFO, whose read would wait for a
-/// writer, fails `map --no-words` at once with v1's line and exit 2: the
+/// writer, fails `map --no-words` at once with v1's words and exit 2: the
 /// map reads the root index for the wiki's name, though it counts no words.
 #[test]
 #[expect(
@@ -243,8 +243,8 @@ fn a_root_index_that_is_a_fifo_fails_the_map() -> TestResult {
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["map", "--path", &path, "--no-words"])?, @"
     ------- stderr -------
-    [ROOT]/work/e: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it
-    Error: Cannot read _index.md (not a regular file).
+    warning: [ROOT]/work/e: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it
+    error: Cannot read _index.md (not a regular file).
     [exit status: 2]
     ");
     Ok(())
