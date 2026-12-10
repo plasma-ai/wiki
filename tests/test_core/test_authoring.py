@@ -33,6 +33,7 @@ __all__ = [
     'test_new_refuses_unreachable_targets',
     'test_new_preflights_sweep_refusals_before_writing',
     'test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing',
+    'test_new_takes_a_folder_index_above_the_parent_as_the_walk_does',
 ]
 
 
@@ -385,6 +386,22 @@ def test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing(
         Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
     after = {p: p.read_bytes() for p in tmp_path.rglob('*.md') if p.is_file()}
     assert after == before
+
+
+def test_new_takes_a_folder_index_above_the_parent_as_the_walk_does(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An index above the parent that is a folder does not stop ``new``.
+
+    Only an index that is neither a file nor a folder stops the walk, so
+    ``new`` takes a folder there as every other command takes it.
+    """
+    _make_wiki(tmp_path, folders={'tools': [], 'tools/sub': ['report']})
+    index = tmp_path / 'tools' / '_index.md'
+    index.unlink()
+    index.mkdir()
+    Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
+    assert (tmp_path / 'tools' / 'sub' / 'backup' / '_index.md').is_file()
 
 
 # ------ helpers

@@ -34,6 +34,7 @@ __all__ = [
     'test_init_rejects_bad_settings_before_writing',
     'test_init_rejects_invalid_wiki_name',
     'test_init_refuses_conflict_markers',
+    'test_init_refuses_a_root_index_that_is_a_broken_link_before_writing',
     'test_settings_reject_malformed_values',
     'test_settings_blocks_are_validated_in_the_documented_order',
     'test_settings_error_spells_the_wrong_value_as_json',
@@ -315,6 +316,22 @@ def test_init_refuses_conflict_markers(tmp_path: pathlib.Path) -> None:
         Wiki(tmp_path).init()
     after = {path: path.read_text(encoding='utf-8') for path in tmp_path.rglob('*.md')}
     assert after == before
+
+
+def test_init_refuses_a_root_index_that_is_a_broken_link_before_writing(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``init`` refuses a root index that is a broken link, writing nothing.
+
+    The sweep refuses such an index, so ``init`` refuses it before it
+    writes the settings file, rather than replace it with a fresh index.
+    """
+    (tmp_path / '_index.md').symlink_to('gone.md')
+    message = re.escape('Cannot read _index.md (a broken link).')
+    with pytest.raises(ValueError, match=message):
+        Wiki(tmp_path).init()
+    assert (tmp_path / '_index.md').is_symlink()
+    assert not (tmp_path / '.wiki').exists()
 
 
 @pytest.mark.parametrize(

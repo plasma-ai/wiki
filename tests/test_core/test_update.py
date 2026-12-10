@@ -22,7 +22,7 @@ from typing import Optional
 import pytest
 import yaml
 
-from tests._helpers import _needs_git
+from tests._helpers import _needs_git, _needs_unprivileged
 from wiki.core import format
 from wiki.core.wiki import Wiki
 from wiki.exceptions import PageDecodeError
@@ -56,6 +56,9 @@ __all__ = [
     'test_update_ignores_wikis_above_the_root',
     'test_update_refuses_conflict_markers',
     'test_update_refuses_an_index_that_is_not_a_file_of_its_own',
+    'test_scoped_update_refuses_an_index_beside_its_scope_first',
+    'test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh',
+    'test_update_fails_at_the_read_of_an_index_link_it_may_not_follow',
     'test_update_survives_backslash_digit_name',
     'test_repair_frontmatter_survives_backslash_timestamp',
     'test_update_accepts_block_scalar_desc',
@@ -623,6 +626,96 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
         wiki.update(check=True)
     with pytest.raises(ValueError, match=error):
         wiki.update()
+    after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    argnames=('made', 'reason'),
+    argvalues=[('fifo', 'not a regular file'), ('gone.md', 'a broken link')],
+    ids=['fifo', 'broken-link'],
+)
+def test_scoped_update_refuses_an_index_beside_its_scope_first(
+    tmp_path: pathlib.Path,
+    made: str,
+    reason: str,
+) -> None:
+    """A write of one folder refuses an index beside its scope before it writes.
+
+    The refresh of the counts walks the whole wiki after the writes, so the
+    run walks it first: an index there that is no file of its own stops the
+    run, naming the index, with the scope and the counts cache untouched.
+    """
+    wiki = _make_wiki(tmp_path, folders={'notes': ['alpha'], 'other': ['gamma']})
+    (tmp_path / 'notes' / 'new.md').write_text(
+        '# new\n\nNew content.\n', encoding='utf-8'
+    )
+    index = tmp_path / 'other' / '_index.md'
+    index.unlink()
+    # stand the index in as a FIFO or as a symlink to the target
+    if made == 'fifo':
+        os.mkfifo(index)
+    else:
+        index.symlink_to(made)
+
+    # the write refuses, naming the index, and nothing is written
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+    error = re.escape(f'Cannot read other/_index.md ({reason}).')
+    with pytest.raises(ValueError, match=error):
+        wiki.update(name='notes')
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+    assert after == before
+
+
+@_needs_unprivileged
+def test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A scoped write past a folder it cannot list writes its scope, then fails.
+
+    The walk of the whole wiki ahead of the writes refuses only an index
+    that is no file of its own, so a folder outside the scope that cannot
+    be listed is met where the refresh of the counts walks it.
+    """
+    wiki = _make_wiki(tmp_path, folders={'notes': ['alpha'], 'other': ['beta']})
+    (tmp_path / 'notes' / 'bare.md').write_text('Text.\n', encoding='utf-8')
+    other = tmp_path / 'other'
+    os.chmod(other, 0o000)
+    try:
+        with pytest.raises(PermissionError, match=re.escape(str(other))):
+            wiki.update(name='notes')
+    finally:
+        os.chmod(other, 0o700)
+    assert (
+        (tmp_path / 'notes' / 'bare.md').read_text(encoding='utf-8').startswith('---\n')
+    )
+
+
+@_needs_unprivileged
+def test_update_fails_at_the_read_of_an_index_link_it_may_not_follow(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An index linked through a folder the run may not enter is no broken link.
+
+    The link may reach a file, so the walk takes it and the run fails where
+    it reads the index, naming it, before anything is written.
+    """
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    wiki = _make_wiki(root, folders={'notes': ['alpha']})
+    locked = tmp_path / 'locked'
+    locked.mkdir()
+    (locked / 'index.md').write_text('# Locked\n', encoding='utf-8')
+    index = root / 'notes' / '_index.md'
+    index.unlink()
+    index.symlink_to('../../locked/index.md')
+    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    os.chmod(locked, 0o000)
+    try:
+        with pytest.raises(PermissionError, match=r'notes/_index\.md'):
+            wiki.update()
+    finally:
+        os.chmod(locked, 0o700)
     after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
     assert after == before
 

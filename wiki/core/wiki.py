@@ -234,6 +234,9 @@ class Wiki:
         # whether an enclosing operation has said the settings warnings, so
         # the operation it runs inside repeats none
         self._settings_warned = False
+        # whether an enclosing operation has refused an index the walk of the
+        # root refuses, so the operation it runs inside walks for none
+        self._unwalkable_refused = False
 
     @functools.cached_property
     def _root_name(self: Wiki) -> str:
@@ -1565,6 +1568,16 @@ class Wiki:
         violation = self._name_violation(name)
         if violation is not None:
             raise ValueError(f'Invalid wiki name {name!r}: {violation}')
+        # a root index that is a broken link is refused as the sweep refuses
+        # it, not replaced by a fresh one
+        root_index = self._root / WIKI_INDEX
+        try:
+            os.stat(root_index)
+        except OSError as e:
+            if _is_broken_link(root_index, e):
+                raise _unreadable_index_error(
+                    self._relpath(root_index), 'a broken link'
+                ) from e
         # alias current timestamp
         now = self._utc_now()
         # initialize wiki root
@@ -1579,7 +1592,6 @@ class Wiki:
         # seed .wiki/obsidian from stock template
         _obsidian.seed_template(self._root)
         # create root index
-        root_index = self._root / WIKI_INDEX
         if not root_index.exists():
             frontmatter = format.build_frontmatter(
                 name=name,
@@ -1947,13 +1959,17 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
+        # the root's walk the counts refresh takes, when the run has made one
+        counts_walk = None
         # a dry run reports without mutating, so the marker guarantee
         # applies only to a writing run
         if not check:
             # a write of one folder refuses, before it writes, an index the
-            # counts refresh would refuse after the writes
-            if folder != self._root:
-                self._refuse_unwalkable()
+            # counts refresh would refuse after the writes, and hands that
+            # refresh the walk; the sweep `new` runs inside refuses none, as
+            # `new` refused before its write
+            if (folder != self._root) and not self._unwalkable_refused:
+                counts_walk = self._refuse_unwalkable()
             # restore the declared-root marker before reading policy from it
             for event in self._ensure_settings():
                 self._dispatch_notice(event)
@@ -1991,9 +2007,9 @@ class Wiki:
         result = self._apply_plan(overlay, baseline, now)
         # refresh the counts cache, announcing a recreated .wiki/cache/ rather
         # than restoring a deleted directory silently; the counts cover the
-        # whole wiki, which only an unscoped run's walk has listed
+        # whole wiki, which an unscoped run's walk or a scoped write's
+        # refusal has listed
         recreated = not (self._root / WIKI_CACHE).exists()
-        counts_walk = None
         if folder == self._root:
             counts_walk = walk
         self._load_counts(walk=counts_walk)
@@ -2140,10 +2156,11 @@ class Wiki:
                 f' run `wiki new` on it first (each level carries its'
                 f' own authored index).'
             )
-        # an index from the root down to the parent that is no regular file,
-        # such as a FIFO, or one down to the target that is a broken link,
-        # stops any run that reads it: it is refused here, before the write,
-        # and not in the sweep with the index written
+        # an index from the root down to the parent that is neither a file nor
+        # a folder, such as a FIFO, or one down to the target that is a broken
+        # link, stops any run that reads it, as it stops the walk: it is
+        # refused here, before the write, and not in the sweep with the index
+        # written
         levels = folder.relative_to(self._root).parts
         for end in range(len(levels) + 1):
             index = self._root.joinpath(*levels[:end], WIKI_INDEX)
@@ -2155,7 +2172,8 @@ class Wiki:
                         self._relpath(index), 'a broken link'
                     ) from e
                 continue
-            if (end < len(levels)) and not stat.S_ISREG(status.st_mode):
+            mode = status.st_mode
+            if (end < len(levels)) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
                 raise _unreadable_index_error(
                     self._relpath(index), 'not a regular file'
                 )
@@ -2219,12 +2237,15 @@ class Wiki:
         wiki.util.fs.write_atomic(index_path, text)
         # the scoped sweep adds the folder's own rows and the parent's new
         # row, propagating the desc, so the adoption lands converged; the
-        # settings warnings are out already
+        # settings warnings are out already, and so is the refusal of an
+        # index the walk refuses
         self._settings_warned = True
+        self._unwalkable_refused = True
         try:
             self.update(name=scope)
         finally:
             self._settings_warned = False
+            self._unwalkable_refused = False
         return str(index_path.relative_to(self._root))
 
     @format.run_scoped
@@ -4861,7 +4882,7 @@ class Wiki:
                     reason = f'the same file as {self._relpath(page)}'
                     raise _unreadable_index_error(self._relpath(index), reason)
 
-    def _refuse_unwalkable(self: Wiki) -> None:
+    def _refuse_unwalkable(self: Wiki) -> Optional[list[_WalkStep]]:
         """Refuse an index anywhere in the wiki that a walk of the root refuses.
 
         A run that writes one folder below the root walks the whole wiki
@@ -4869,11 +4890,16 @@ class Wiki:
         the root here first: an index that is no file of its own raises the
         walk's ``ValueError`` before anything is written. Any other failure
         of the walk is left to the refresh, where the run meets it.
+
+        Returns:
+            The root's walk, for the refresh of the counts, or ``None``
+            when the walk failed.
+
         """
         try:
-            self._walk(self._root)
+            return self._walk(self._root)
         except OSError:
-            pass
+            return None
 
     def _search_files(
         self: Wiki,
