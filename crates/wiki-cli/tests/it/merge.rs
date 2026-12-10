@@ -157,17 +157,24 @@ fn an_index_merge_takes_updates_row_order() -> TestResult {
 }
 
 /// Checks that a pathname that reads as a help flag is merged, not
-/// answered with help: a help page would exit 0 with nothing merged, which
-/// git takes for a clean merge.
-#[test]
-fn a_pathname_like_a_help_flag_is_merged() -> TestResult {
+/// answered with help, whatever global options come before the command: a
+/// help page would exit 0 with nothing merged, which git takes for a clean
+/// merge.
+#[test_case(&[] ; "alone")]
+#[test_case(&["--color", "never"] ; "after a global option and its value")]
+#[test_case(&["-q", "--color=always"] ; "after global options")]
+fn a_pathname_like_a_help_flag_is_merged(globals: &[&str]) -> TestResult {
     let sandbox = Sandbox::new()?;
     for pathname in ["-h", "--help", "-x"] {
-        let (run, merged) = merge(&sandbox, &[], ["a\n", "b\n", "c\n"], "7", pathname)?;
+        lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
+        let mut args = globals.to_vec();
+        args.extend(["_merge", ".base", ".ours", ".theirs", "7", pathname]);
+        let run = sandbox.run(&args)?;
+        let merged = fs::read(sandbox.work().join(".ours"))?;
         assert_eq!(run.status.code(), Some(1), "{pathname}");
         assert_eq!(run.stdout, "", "{pathname}");
         assert_eq!(
-            merged, "<<<<<<< ours\nb\n=======\nc\n>>>>>>> theirs\n",
+            merged, b"<<<<<<< ours\nb\n=======\nc\n>>>>>>> theirs\n",
             "{pathname}"
         );
     }
