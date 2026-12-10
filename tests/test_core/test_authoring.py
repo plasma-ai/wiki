@@ -13,7 +13,9 @@ authoring path lives in core.
 
 from __future__ import annotations
 
+import os
 import pathlib
+import re
 
 import pytest
 
@@ -30,6 +32,7 @@ __all__ = [
     'test_new_refuses_unauthored_inputs',
     'test_new_refuses_unreachable_targets',
     'test_new_preflights_sweep_refusals_before_writing',
+    'test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing',
 ]
 
 
@@ -324,6 +327,64 @@ def test_new_preflights_sweep_refusals_before_writing(
     with pytest.raises(ValueError, match='encloses the wiki at'):
         wiki.new('tools/backup', desc='A real desc.', content='Real content.')
     assert not (tmp_path / 'tools' / 'backup').exists()
+
+
+@pytest.mark.parametrize(
+    argnames=('index', 'made', 'reason'),
+    argvalues=[
+        ('_index.md', 'fifo', 'not a regular file'),
+        ('tools/_index.md', 'fifo', 'not a regular file'),
+        ('other/_index.md', 'fifo', 'not a regular file'),
+        ('_index.md', 'gone.md', 'a broken link'),
+        ('tools/_index.md', 'gone.md', 'a broken link'),
+        ('other/_index.md', 'gone.md', 'a broken link'),
+        ('tools/sub/backup/_index.md', 'gone.md', 'a broken link'),
+        ('tools/sub/backup/_index.md', '_index.md', 'a broken link'),
+    ],
+    ids=[
+        'fifo-at-the-root',
+        'fifo-above-the-parent',
+        'fifo-beside-the-scope',
+        'broken-link-at-the-root',
+        'broken-link-above-the-parent',
+        'broken-link-beside-the-scope',
+        'broken-link-at-the-target',
+        'looped-link-at-the-target',
+    ],
+)
+def test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing(
+    tmp_path: pathlib.Path,
+    index: str,
+    made: str,
+    reason: str,
+) -> None:
+    """An index the run would read that is no file of its own refuses ``new`` first.
+
+    A FIFO would hold the run in its read until a writer came, and a
+    symlink that reaches no file would be swept into a placeholder index;
+    one from the root down to the target, or anywhere the refresh of the
+    counts walks, is refused naming it before the index is written.
+    """
+    _make_wiki(
+        tmp_path,
+        folders={'tools': [], 'tools/sub': ['report'], 'other': ['note']},
+    )
+    (tmp_path / 'tools' / 'sub' / 'backup').mkdir()
+    path = tmp_path / index
+    path.unlink(missing_ok=True)
+    # stand the index in as a FIFO or as a symlink to the target
+    if made == 'fifo':
+        os.mkfifo(path)
+    else:
+        path.symlink_to(made)
+    before = {p: p.read_bytes() for p in tmp_path.rglob('*.md') if p.is_file()}
+
+    # the refusal names the index, and nothing is written
+    error = re.escape(f'Cannot read {index} ({reason}).')
+    with pytest.raises(ValueError, match=error):
+        Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
+    after = {p: p.read_bytes() for p in tmp_path.rglob('*.md') if p.is_file()}
+    assert after == before
 
 
 # ------ helpers

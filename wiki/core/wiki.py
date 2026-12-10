@@ -1950,6 +1950,10 @@ class Wiki:
         # a dry run reports without mutating, so the marker guarantee
         # applies only to a writing run
         if not check:
+            # a write of one folder refuses, before it writes, an index the
+            # counts refresh would refuse after the writes
+            if folder != self._root:
+                self._refuse_unwalkable()
             # restore the declared-root marker before reading policy from it
             for event in self._ensure_settings():
                 self._dispatch_notice(event)
@@ -2136,6 +2140,25 @@ class Wiki:
                 f' run `wiki new` on it first (each level carries its'
                 f' own authored index).'
             )
+        # an index from the root down to the parent that is no regular file,
+        # such as a FIFO, or one down to the target that is a broken link,
+        # stops any run that reads it: it is refused here, before the write,
+        # and not in the sweep with the index written
+        levels = folder.relative_to(self._root).parts
+        for end in range(len(levels) + 1):
+            index = self._root.joinpath(*levels[:end], WIKI_INDEX)
+            try:
+                status = os.stat(index)
+            except OSError as e:
+                if _is_broken_link(index, e):
+                    raise _unreadable_index_error(
+                        self._relpath(index), 'a broken link'
+                    ) from e
+                continue
+            if (end < len(levels)) and not stat.S_ISREG(status.st_mode):
+                raise _unreadable_index_error(
+                    self._relpath(index), 'not a regular file'
+                )
         index_path = folder / WIKI_INDEX
         if index_path.exists():
             relpath = index_path.relative_to(self._root)
@@ -2182,6 +2205,10 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
+        # the sweep of a folder below the root refuses an index beside its
+        # scope only as it refreshes the counts, after the write
+        if parent != self._root:
+            self._refuse_unwalkable()
         _, baseline, _ = self._plan(parent, now=now, walk=walk)
         self._refuse_conflicted(baseline)
         # free the pre-flight's walk and baseline before the sweep below walks and
@@ -4728,8 +4755,8 @@ class Wiki:
         vanishing before the listing (a concurrent delete) raises
         ``FileNotFoundError``; each caller answers it as an empty
         listing or an absent folder. An index that is there and is
-        neither a file nor a folder, such as a FIFO, raises
-        ``ValueError`` naming it, before anything reads it.
+        neither a file nor a folder, such as a FIFO, or that is a broken
+        link, raises ``ValueError`` naming it, before anything reads it.
         """
         children = []
         pages = []
@@ -4741,11 +4768,16 @@ class Wiki:
                 pages.append(path)
         # NOTE: a read of a FIFO waits for a writer, so the index is judged by
         #   the file it is, behind a symlink or a case variant of its name; a
-        #   path that reaches no file (a dangling symlink) is left to the reads
+        #   broken link is refused too, and any other failure to reach the file
+        #   is left to the reads
         index = folder / WIKI_INDEX
         try:
             status = os.stat(index)
-        except OSError:
+        except OSError as e:
+            if _is_broken_link(index, e):
+                raise _unreadable_index_error(
+                    self._relpath(index), 'a broken link'
+                ) from e
             return children, pages
         if not (stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)):
             raise _unreadable_index_error(self._relpath(index), 'not a regular file')
@@ -4828,6 +4860,20 @@ class Wiki:
                 if index is not None:
                     reason = f'the same file as {self._relpath(page)}'
                     raise _unreadable_index_error(self._relpath(index), reason)
+
+    def _refuse_unwalkable(self: Wiki) -> None:
+        """Refuse an index anywhere in the wiki that a walk of the root refuses.
+
+        A run that writes one folder below the root walks the whole wiki
+        only when it refreshes the counts, after the writes, so it walks
+        the root here first: an index that is no file of its own raises the
+        walk's ``ValueError`` before anything is written. Any other failure
+        of the walk is left to the refresh, where the run meets it.
+        """
+        try:
+            self._walk(self._root)
+        except OSError:
+            pass
 
     def _search_files(
         self: Wiki,
@@ -7862,6 +7908,17 @@ def _unreadable_settings_error(reason: str) -> ValueError:
 def _unreadable_index_error(index: str, reason: str) -> ValueError:
     """Build the unreadable-index error, naming the index and the cause."""
     return ValueError(f'Cannot read {index} ({reason}).')
+
+
+def _is_broken_link(path: pathlib.Path, error: OSError) -> bool:
+    """Return whether ``path``, whose ``os.stat`` raised ``error``, is a broken link.
+
+    A broken link is a symlink that reaches no file: its target is missing,
+    it loops, or its path runs through a file. A symlink the run may not
+    follow is no broken link.
+    """
+    missing = error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+    return missing and os.path.islink(path)
 
 
 def _link_folder_error(folder: str, reason: str) -> ValueError:

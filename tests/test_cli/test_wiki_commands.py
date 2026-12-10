@@ -666,19 +666,36 @@ def test_json_file_that_is_not_utf8_is_malformed_at_the_byte(
 
 
 @pytest.mark.parametrize(
-    argnames='fault',
-    argvalues=['fifo', 'symlink-to-a-fifo', 'fifo-in-another-case'],
+    argnames=('fault', 'reason'),
+    argvalues=[
+        ('fifo', 'not a regular file'),
+        ('symlink-to-a-fifo', 'not a regular file'),
+        ('fifo-in-another-case', 'not a regular file'),
+        ('symlink-to-nothing', 'a broken link'),
+        ('symlink-to-itself', 'a broken link'),
+        ('symlink-to-nothing-in-another-case', 'a broken link'),
+    ],
+    ids=[
+        'fifo',
+        'symlink-to-a-fifo',
+        'fifo-in-another-case',
+        'symlink-to-nothing',
+        'symlink-to-itself',
+        'symlink-to-nothing-in-another-case',
+    ],
 )
 def test_index_that_is_no_regular_file_stops_every_policy_command(
     tmp_path: pathlib.Path,
     fault: str,
+    reason: str,
 ) -> None:
     """An ``_index.md`` that is no regular file stops each command in one line.
 
     A read of a FIFO waits for a writer, so a command that read one would
-    hang; the index is judged by the file it is, behind a symlink or a case
-    variant of its name on a case-insensitive filesystem, and each command
-    names it, exits 2 and writes nothing.
+    hang, and a symlink that reaches no file would be swept into a
+    placeholder index; the index is judged by the file it is, behind a
+    symlink or a case variant of its name on a case-insensitive filesystem,
+    and each command names it, exits 2 and writes nothing.
     """
     root = tmp_path / 'wiki'
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
@@ -691,14 +708,22 @@ def test_index_that_is_no_regular_file_stops_every_policy_command(
     elif fault == 'symlink-to-a-fifo':
         os.mkfifo(root / 'core' / 'pipe')
         index.symlink_to('pipe')
-    else:
+    elif fault == 'symlink-to-nothing':
+        index.symlink_to('gone.md')
+    elif fault == 'symlink-to-itself':
+        index.symlink_to('_index.md')
+    elif fault == 'fifo-in-another-case':
         os.mkfifo(root / 'core' / '_INDEX.md')
         if not index.exists():
+            pytest.skip('requires a case-insensitive filesystem')
+    else:
+        (root / 'core' / '_INDEX.md').symlink_to('gone.md')
+        if not os.path.lexists(index):
             pytest.skip('requires a case-insensitive filesystem')
     before = _tree(root)
 
     # each command says the one line and writes nothing
-    error = 'Error: Cannot read core/_index.md (not a regular file).'
+    error = f'Error: Cannot read core/_index.md ({reason}).'
     for args in (*_POLICY_COMMANDS, ('lint', '--json')):
         result = _wiki(root, *args, '--path', str(root))
         assert result.returncode == 2, (args, result.stdout + result.stderr)

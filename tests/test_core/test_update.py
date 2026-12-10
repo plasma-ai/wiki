@@ -573,9 +573,18 @@ def test_update_refuses_conflict_markers(tmp_path: pathlib.Path, width: int) -> 
             r'Cannot read core/_index\.md \(the same file as core/design\.md\)\.',
         ),
         ('../../outside.md', None),
-        ('gone.md', None),
+        ('gone.md', r'Cannot read core/_index\.md \(a broken link\)\.'),
+        ('_index.md', r'Cannot read core/_index\.md \(a broken link\)\.'),
+        ('design.md/x', r'Cannot read core/_index\.md \(a broken link\)\.'),
     ],
-    ids=['fifo', 'symlink-to-a-page', 'symlink-out-of-the-wiki', 'dangling-symlink'],
+    ids=[
+        'fifo',
+        'symlink-to-a-page',
+        'symlink-out-of-the-wiki',
+        'dangling-symlink',
+        'looped-symlink',
+        'symlink-through-a-file',
+    ],
 )
 def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     tmp_path: pathlib.Path,
@@ -584,11 +593,12 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
 ) -> None:
     """An index that is no regular file or is a page of the walk refuses the sweep.
 
-    A FIFO would hold the run in its read until a writer came, and an
+    A FIFO would hold the run in its read until a writer came, a symlink
+    that reaches no file would be swept into a placeholder index, and an
     index that is a page would be written as both on alternate runs, so
     the write and the dry run refuse alike, naming the index, before
-    anything is written. A symlink to a file the walk does not keep, or
-    to nothing, is no such index.
+    anything is written. A symlink to a file the walk does not keep is no
+    such index.
     """
     root = tmp_path / 'wiki'
     root.mkdir()
@@ -602,7 +612,7 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     else:
         index.symlink_to(made)
 
-    # a symlink to a file the walk does not keep, or to nothing, is swept
+    # a symlink to a file the walk does not keep is swept
     if error is None:
         wiki.update()
         return
