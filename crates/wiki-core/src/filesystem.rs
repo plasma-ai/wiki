@@ -462,7 +462,7 @@ mod tests {
     /// Checks that where the file system makes no hard link, a free name is
     /// written under a new file's mode, and a file or a link that leads
     /// nowhere holding the name is left as it was, with no temporary file
-    /// left behind.
+    /// left behind; and that a rename that fails then reads as one.
     #[test]
     #[expect(
         clippy::disallowed_methods,
@@ -504,11 +504,27 @@ mod tests {
             unlinkable
         )?);
         assert_eq!(fs::read_link(&dangling)?, top.path().join("missing"));
-        let mut names: Vec<_> = fs::read_dir(top.path())?
-            .map(|entry| Ok(entry?.file_name()))
-            .collect::<io::Result<_>>()?;
+        let mut names = Vec::new();
+        for entry in fs::read_dir(top.path())? {
+            names.push(entry?.file_name());
+        }
         names.sort();
         assert_eq!(names, ["dangling.md", "file.md", "free.md", "new"]);
+        // The rename fails, in a folder locked once the bytes are staged.
+        let locked = top.path().join("locked");
+        fs::create_dir(&locked)?;
+        let target = locked.join("x.md");
+        let locking = |_: &Path, _: &Path| {
+            fs::set_permissions(&locked, Permissions::from_mode(0o555))?;
+            Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        };
+        let written = write_new_by(&target, b"text\n", Context::new(&RUNNING), locking);
+        fs::set_permissions(&locked, Permissions::from_mode(0o755))?;
+        let failed = written.expect_err("a rename in a locked folder should fail");
+        assert!(
+            matches!(failed, WriteAtomicError::Replace { ref to, .. } if *to == target),
+            "{failed:?}"
+        );
         Ok(())
     }
 
