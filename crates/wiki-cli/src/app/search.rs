@@ -20,6 +20,7 @@ use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 
 use crate::app::map;
@@ -96,8 +97,8 @@ impl SearchArgs {
 }
 
 /// Runs the `search` command: prints each page the query finds, best first,
-/// with its score and a snippet of its body, or with `--json` a list of
-/// them, as v1 does; no page found is the answer no.
+/// with its score and a snippet of its body, or with `--json` one object
+/// that holds them; no page found is the answer no.
 ///
 /// The options are checked in v1's order, before the wiki is found: an empty
 /// `--path`, then `--prefix` given with `--raw`, then the limit. A notice of
@@ -154,7 +155,7 @@ pub(crate) fn run(
     }
     let found = result?;
     // With `--json`, stdout holds one document whatever the outcome, so a
-    // program reads no page found as an empty list.
+    // program reads no page found as an empty list of results.
     if args.json {
         let options = DumpOptions {
             indent: Some(2),
@@ -178,19 +179,28 @@ pub(crate) fn run(
     Ok(CommandOutcome::Success)
 }
 
-/// Returns the JSON document of the pages `found`: a list of objects, each
-/// with the page's path, its snippet and its score.
+/// Returns the JSON document of the pages `found`, shaped as `lint --json`'s:
+/// the list of results, each with the page's path, its snippet and its
+/// score, and the count of them.
 fn document(found: &[Found]) -> Value {
-    Value::List(
-        found
-            .iter()
-            .map(|page| {
-                Value::Dict(vec![
-                    ("path".to_owned(), Value::Str(page.path.clone())),
-                    ("snippet".to_owned(), Value::Str(page.snippet.clone())),
-                    ("score".to_owned(), Value::Float(page.score)),
-                ])
-            })
-            .collect(),
-    )
+    let results = found
+        .iter()
+        .map(|page| {
+            Value::Dict(vec![
+                ("path".to_owned(), Value::Str(page.path.clone())),
+                ("snippet".to_owned(), Value::Str(page.snippet.clone())),
+                ("score".to_owned(), Value::Float(page.score)),
+            ])
+        })
+        .collect();
+    Value::Dict(vec![
+        ("results".to_owned(), Value::List(results)),
+        (
+            "summary".to_owned(),
+            Value::Dict(vec![(
+                "results".to_owned(),
+                Value::Int(Int::from(found.len())),
+            )]),
+        ),
+    ])
 }

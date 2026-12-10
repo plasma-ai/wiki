@@ -109,7 +109,7 @@ command stay confined to the wiki root.
 
 Frontmatter timestamps default to UTC in ISO-8601. To change them, set a
 timezone (any IANA name) and format (a strftime string of `%Y`, `%m`, `%d`,
-`%H`, `%M`, `%S`, `%z`, `%%` and literal text) under `timestamp` in
+`%H`, `%M`, `%S`, `%z`, `%:z`, `%%` and literal text) under `timestamp` in
 `.wiki/settings.json`. The stamps are tool-owned: `created:` is written when a
 file gains frontmatter and kept from then on, and `updated:` is rewritten on
 every write that changes content (a write that only normalizes CRLF line endings

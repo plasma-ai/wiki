@@ -370,6 +370,51 @@ fn a_write_writes_names_as_utf8_under_any_locale() -> TestResult {
     Ok(())
 }
 
+/// Checks that a wiki in a named zone finds the zone's file in the folder
+/// `TZDIR` names, not in one `PYTHONTZPATH` names, and stamps a page with
+/// the offset written as RFC 3339 writes it.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads those the run wrote"
+)]
+fn a_zoned_wiki_stamps_with_the_zone_tzdir_holds() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    fs::write(
+        root.join(".wiki/settings.json"),
+        "{\"timestamp\": {\"timezone\": \"Test/Zone\"}}\n",
+    )?;
+    // A zone of TZif data with no transition and one type, five hours and
+    // three quarters east of UTC.
+    let zones = sandbox.work().join("zones");
+    fs::create_dir_all(zones.join("Test"))?;
+    let mut zone = b"TZif".to_vec();
+    zone.extend([0; 16]);
+    for count in [0_u32, 0, 0, 0, 1, 4] {
+        zone.extend(count.to_be_bytes());
+    }
+    zone.extend(20_700_i32.to_be_bytes());
+    zone.extend(b"\x00\x00ABC\x00");
+    fs::write(zones.join("Test/Zone"), &zone)?;
+    let mut command = sandbox.command(&["update", "--path", &path]);
+    command.env("PYTHONTZPATH", &zones);
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    Error: Unknown timestamp.timezone 'Test/Zone' in .wiki/settings.json.
+    [exit status: 2]
+    ");
+    let mut command = sandbox.command(&["update", "--path", &path]);
+    command.env("TZDIR", &zones).env("WIKI_FREEZE_TIME", FROZEN);
+    assert_eq!(sandbox.observe(command)?.status.code(), Some(0));
+    assert!(
+        fs::read_to_string(root.join("notes/beta.md"))?
+            .contains("\ncreated: 2026-03-04T10:51:07+05:45\nupdated: 2026-03-04T10:51:07+05:45\n")
+    );
+    Ok(())
+}
+
 /// Checks that a write of one folder refuses a name that is not UTF-8
 /// outside the folder, with exit 2 and a message that names it, before it
 /// writes anything, though its walk of the folder does not reach the name

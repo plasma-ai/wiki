@@ -84,14 +84,14 @@ rather than authoring or auditing page by page yourself:
   `git restore --staged --worktree .wiki/settings.json` after a `git rm`, or
   `git restore --ignore-skip-worktree-bits .wiki/settings.json` when a sparse
   checkout leaves the file out.
-- **Unknown settings keys are ignored, with a warning.** A key in
-  `settings.json` that wiki does not know is ignored, so a misspelled key leaves
-  its policy off: `wiki init` (when it scaffolds a wiki), `update`, `new` and
-  `lint` name each one on stderr
-  (`.wiki/settings.json: unknown key 'exclude.pattern' (ignored)`) and exit as
-  they would without it; `lint --json` carries them in its document and
-  `lint --count` only counts them. `wiki init --settings` seeds the file at
-  creation only: on an existing wiki it changes nothing, exits 0, and prints
+- **Unknown settings keys fail lint.** A key in `settings.json` that wiki does
+  not know is ignored, so a misspelled key leaves its policy off: `wiki lint`
+  reports each one as an issue
+  (`.wiki/settings.json: unknown key 'exclude.pattern' (ignored)`, typed
+  `unknown_settings_key` in `--json`) and exits 1, while `wiki init` (when it
+  scaffolds a wiki), `update` and `new` print the same line on stderr and go on.
+  Fix or remove the key. `wiki init --settings` seeds the file at creation only:
+  on an existing wiki it changes nothing, exits 0, and prints
   `--settings was not applied: ...` on stderr when the wiki's settings differ.
 - **Exclusions are configurable.** Beyond the built-ins (dot-paths, symlinks,
   `_index.md`), gitignore-style globs in `exclude.patterns` in
@@ -122,10 +122,11 @@ rather than authoring or auditing page by page yourself:
   undetected unless the value stops parsing under the configured format, which
   `wiki lint` fails. `created`/`updated` default to UTC in `%Y-%m-%dT%H:%M:%SZ`;
   set `timestamp.timezone` (an IANA name) and `timestamp.format` (a strftime
-  string of `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%z`, `%%` and literal text; any
-  other directive is a settings error, and so is a digit straight after `%z`) in
-  `.wiki/settings.json` to change them — use `%z` rather than a literal `Z` for
-  a non-UTC zone.
+  string of `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%z` (`+0100`), `%:z`
+  (`+01:00`), `%%` and literal text; any other directive is a settings error,
+  and so is a digit straight after an offset) in `.wiki/settings.json` to change
+  them — use `%:z` or `%z` rather than a literal `Z` for a non-UTC zone. A zone
+  alone stamps in `%Y-%m-%dT%H:%M:%S%:z`.
 - **Names are path-derived; titles are authored.** `wiki update` sets each
   page's `name` and H1 heading to the path-joined name (e.g. `core/design`) so
   names stay consistent with the tree structure — to rename an entry, move its

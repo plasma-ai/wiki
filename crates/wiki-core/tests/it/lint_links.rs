@@ -128,7 +128,6 @@ impl Sandbox {
         Places {
             cwd: Ok(&self.top),
             home: Some(&self.home),
-            config_dir: None,
         }
     }
 }

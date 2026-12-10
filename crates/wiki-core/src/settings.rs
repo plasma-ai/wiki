@@ -39,6 +39,8 @@ use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
 
 use crate::exclusion::Exclusions;
+use crate::lint::Issue;
+use crate::lint::IssueKind;
 use crate::notice::Notice;
 
 /// The control folder that declares a wiki's root.
@@ -47,11 +49,12 @@ pub(crate) const WIKI_DIR: &str = ".wiki";
 /// The settings file, below a wiki's root.
 pub const SETTINGS: &str = ".wiki/settings.json";
 
-/// What v1's check of a `timestamp.format` finds each `%` with: the `%` and
-/// the character after it, or the `%` alone where it ends the format.
+/// What the check of a `timestamp.format` finds each `%` with: `%:z`, the
+/// `%` and the character after it, or the `%` alone where it ends the
+/// format.
 pub static TIMESTAMP_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(
-        "%.?",
+        "%(?::z|.?)",
         Flags {
             dot_all: true,
             ..Flags::default()
@@ -60,11 +63,11 @@ pub static TIMESTAMP_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
     .expect("the gateway should compile the timestamp directive")
 });
 
-/// What v1's check of a `timestamp.format` cuts the format into: each
+/// What the check of a `timestamp.format` cuts the format into: each
 /// directive, and each character of the literal text.
 pub static TIMESTAMP_TOKEN: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(
-        "%.|[^%]",
+        "%:z|%.|[^%]",
         Flags {
             dot_all: true,
             ..Flags::default()
@@ -75,10 +78,13 @@ pub static TIMESTAMP_TOKEN: LazyLock<Pattern> = LazyLock::new(|| {
 
 /// The `timestamp.format` directives: each writes a number of fixed width,
 /// the offset or a percent sign, alike on every platform.
-const STAMP_DIRECTIVES: [&str; 8] = ["%Y", "%m", "%d", "%H", "%M", "%S", "%z", "%%"];
+const STAMP_DIRECTIVES: [&str; 9] = ["%Y", "%m", "%d", "%H", "%M", "%S", "%z", "%:z", "%%"];
 
-/// What opens on a digit, which no `%z` may be followed by: a reader takes
-/// two digits straight after `%z` as the offset's seconds wherever the rest
+/// The directives that write the offset.
+const STAMP_OFFSETS: [&str; 2] = ["%z", "%:z"];
+
+/// What opens on a digit, which no offset may be followed by: a reader takes
+/// two digits straight after an offset as its seconds wherever the rest
 /// still reads.
 const STAMP_DIGITS: [&str; 16] = [
     "%Y", "%m", "%d", "%H", "%M", "%S", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
@@ -98,8 +104,9 @@ const STAMP_PROBES: [i64; 2] = [1_700_950_496, 1_702_462_354];
 /// The format of a stamp in UTC, whose literal `Z` states the zone.
 const UTC_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
-/// The format of a stamp in a named zone, which writes its offset.
-const ZONED_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%z";
+/// The format of a stamp in a named zone, which writes its offset as
+/// RFC 3339 does, `+01:00`.
+const ZONED_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 
 /// How much of a wrong value an error prints before it cuts the value: one
 /// terminal's width, so the value alone never wraps the error.
@@ -471,13 +478,40 @@ impl Settings {
     /// Returns the [`CheckSettingsError`] of the file, or of the naming block
     /// where the warning about `leading_digits` reads it.
     pub fn warnings(&self) -> Result<Vec<Notice>, CheckSettingsError> {
+        Ok(self
+            .ineffective()?
+            .into_iter()
+            .map(Ineffective::notice)
+            .collect())
+    }
+
+    /// Returns what `lint` reports of the settings the file holds to no
+    /// effect, each in the file's order: an `unknown_settings_key` issue for
+    /// each key no setting has, on the line its warning says, and the
+    /// `settings_warning` notice of each other one, as [`Self::warnings`]
+    /// returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`CheckSettingsError`] of [`Self::warnings`].
+    pub fn lint_warnings(&self) -> Result<(Vec<Issue>, Vec<Notice>), CheckSettingsError> {
+        let (unknown, others): (Vec<_>, Vec<_>) = self
+            .ineffective()?
+            .into_iter()
+            .partition(|ineffective| ineffective.unknown);
+        Ok((
+            unknown.into_iter().map(Ineffective::issue).collect(),
+            others.into_iter().map(Ineffective::notice).collect(),
+        ))
+    }
+
+    /// Returns each setting the file holds to no effect, in the file's
+    /// order, with why it has none.
+    fn ineffective(&self) -> Result<Vec<Ineffective>, CheckSettingsError> {
         let mut warnings = Vec::new();
         for (key, block) in self.file()? {
             let Some(known) = Block::named(key) else {
-                warnings.push((
-                    key.clone(),
-                    format!("unknown key {} (ignored)", repr::py_repr(key)),
-                ));
+                warnings.push(Ineffective::unknown(key.clone()));
                 continue;
             };
             let Value::Dict(leaves) = block else {
@@ -486,8 +520,7 @@ impl Settings {
             for (leaf, value) in leaves {
                 let dotted = format!("{key}.{leaf}");
                 if !known.keys().contains(&leaf.as_str()) {
-                    let reason = format!("unknown key {} (ignored)", repr::py_repr(&dotted));
-                    warnings.push((dotted, reason));
+                    warnings.push(Ineffective::unknown(dotted));
                 } else if dotted == "exclude.patterns" {
                     // A pattern is matched as written, so a space at either
                     // end keeps it off the name it was typed beside.
@@ -503,7 +536,7 @@ impl Settings {
                                 "{dotted} entry {} starts or ends with a space (the space is part of the pattern)",
                                 repr::py_repr(pattern)
                             );
-                            warnings.push((dotted.clone(), reason));
+                            warnings.push(Ineffective::known(dotted.clone(), reason));
                         }
                     }
                 } else if (dotted == "naming.leading_digits")
@@ -513,18 +546,11 @@ impl Settings {
                     let reason = format!(
                         "{dotted} is false without 'identifier' in naming.validate (it has no effect)"
                     );
-                    warnings.push((dotted, reason));
+                    warnings.push(Ineffective::known(dotted, reason));
                 }
             }
         }
-        Ok(warnings
-            .into_iter()
-            .map(|(key, reason)| Notice::SettingsWarning {
-                path: SETTINGS.to_owned(),
-                key,
-                reason,
-            })
-            .collect())
+        Ok(warnings)
     }
 
     /// Returns the naming rule `name` breaks, or `None` for a valid name, as
@@ -731,9 +757,9 @@ pub enum CheckSettingsError {
     /// run (D3).
     #[error("naming.pattern of {SETTINGS} is a regex this engine does not run")]
     UnsupportedPattern(#[source] Arc<CompileError>),
-    /// A `%` of `timestamp.format` opens no directive v1 takes.
+    /// A `%` of `timestamp.format` opens no directive wiki takes.
     #[error(
-        "Unsupported timestamp.format directive {} (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got {format} in {SETTINGS}.",
+        "Unsupported timestamp.format directive {} (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got {format} in {SETTINGS}.",
         repr::py_repr(.directive)
     )]
     Directive {
@@ -742,13 +768,15 @@ pub enum CheckSettingsError {
         /// The format, as `as_json` prints it.
         format: String,
     },
-    /// A digit, or a directive that writes one, follows `%z`.
+    /// A digit, or a directive that writes one, follows `%z` or `%:z`.
     #[error(
-        "timestamp.format must not follow %z with a digit ({} does), got {format} in {SETTINGS}.",
+        "timestamp.format must not follow {offset} with a digit ({} does), got {format} in {SETTINGS}.",
         repr::py_repr(.pair)
     )]
     OffsetDigit {
-        /// `%z` and what follows it.
+        /// The directive that writes the offset.
+        offset: String,
+        /// The directive and what follows it.
         pair: String,
         /// The format, as `as_json` prints it.
         format: String,
@@ -878,6 +906,53 @@ impl fmt::Display for LinkReason {
             Self::Inside => "inside the wiki root (in-wiki links need no allowlist)",
             Self::Alias => "resolves inside the wiki root through an alias",
         })
+    }
+}
+
+/// A setting the settings file holds to no effect.
+struct Ineffective {
+    /// The key of the setting, dotted below its block.
+    key: String,
+    /// Why it has no effect, in v1's words.
+    reason: String,
+    /// Whether no setting has the key.
+    unknown: bool,
+}
+
+impl Ineffective {
+    /// Returns the key `key`, which no setting has.
+    fn unknown(key: String) -> Self {
+        let reason = format!("unknown key {} (ignored)", repr::py_repr(&key));
+        Self {
+            key,
+            reason,
+            unknown: true,
+        }
+    }
+
+    /// Returns the setting of `key`, which has no effect for `reason`.
+    fn known(key: String, reason: String) -> Self {
+        Self {
+            key,
+            reason,
+            unknown: false,
+        }
+    }
+
+    /// Returns the `unknown_settings_key` issue of the setting, on the line
+    /// its notice says.
+    fn issue(self) -> Issue {
+        let line = format!("{SETTINGS}: {}", self.reason);
+        Issue::new(IssueKind::UnknownSettingsKey, SETTINGS, line).with("key", self.key)
+    }
+
+    /// Returns the `settings_warning` notice of the setting.
+    fn notice(self) -> Notice {
+        Notice::SettingsWarning {
+            path: SETTINGS.to_owned(),
+            key: self.key,
+            reason: self.reason,
+        }
     }
 }
 
@@ -1138,15 +1213,16 @@ fn timestamp_policy(
             });
         }
     }
-    // No digit may follow `%z`: a rule for every stamp, where the read-back
-    // below samples two.
+    // No digit may follow an offset: a rule for every stamp, where the
+    // read-back below samples two.
     let tokens: Vec<&str> = TIMESTAMP_TOKEN
         .finditer(format)
         .map(|token| token.as_str())
         .collect();
     for pair in tokens.windows(2) {
-        if (pair[0] == "%z") && STAMP_DIGITS.contains(&pair[1]) {
+        if STAMP_OFFSETS.contains(&pair[0]) && STAMP_DIGITS.contains(&pair[1]) {
             return Err(CheckSettingsError::OffsetDigit {
+                offset: pair[0].to_owned(),
                 pair: pair.concat(),
                 format: quoted(),
             });
@@ -1161,7 +1237,8 @@ fn timestamp_policy(
         Some(key) => timestamp_zone(key, tzpath)?,
         None => TzInfo::UTC,
     };
-    let parsed = Format::new(format).expect("a format of the directives v1 takes should read");
+    let parsed =
+        Format::new(format).expect("a format of the directives the check takes should read");
     // An authored format reads back the stamp it writes, or lint fails
     // every stamp of the wiki; the defaults read back in every zone.
     if authored.is_some() {

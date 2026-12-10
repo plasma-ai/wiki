@@ -493,13 +493,12 @@ other line of one is drift:
   `use` lines and module list, `#![deny(unsafe_code)]` with its comment (One
   crate holds `unsafe`, below), the doc and the body of `main`, `interrupted` in
   the place of `print_version`, and the test of the panic hook.
-- `crates/wiki-cli/src/config.rs`: the fields `user_home`, `config_dir`,
-  `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
-  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`,
-  `timings`, and `env`, the environment `init` and `config` read `OFFLINE_MODE`
-  from and run `curl` in, with the imports they need; the doc of `home`; and the
-  doc and the `#[expect]` reason of `from_env`, which also reads the working
-  folder.
+- `crates/wiki-cli/src/config.rs`: the fields `user_home`, `trace`, `tzpath`,
+  `temp`, `cwd`, `freeze_time`, whose judge is `src/app/clock.rs`, `git`,
+  `threads`, whose judge is `src/app/threads.rs`, `timings`, and `env`, the
+  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in,
+  with the imports they need; the doc of `home`; and the doc and the `#[expect]`
+  reason of `from_env`, which also reads the working folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
 - `crates/wiki-cli/tests/it/support.rs`: its `mod` lines, whose helpers of
@@ -878,12 +877,12 @@ full-text table, so a binary whose C code does not work leaves none.
   a hook (`.wiki/wiki.py`, registry entry D6) once its notices are out; the
   merge driver never resolves a wiki, and a guest wiki is judged without it, so
   neither refuses a hook. The home directory and the parent of the config home
-  (`WIKI_CONFIG_DIR`, or `.wiki` in the home directory) are never a root. The
-  user's own home is read as Python reads it, `HOME` or, where it is not set,
-  the user database through `std::env::home_dir`; no other user is looked up, so
-  a path that opens with another user's `~name` fails with the words of
-  `pathlib`'s own failure to find a home (registry entry D12). Each walk below a
-  folder checks the run's `Context` before it lists a folder.
+  (`.wiki` in the home directory, resolved) are never a root. The user's own
+  home is read as Python reads it, `HOME` or, where it is not set, the user
+  database through `std::env::home_dir`; no other user is looked up, so a path
+  that opens with another user's `~name` fails with the words of `pathlib`'s own
+  failure to find a home (registry entry D12). Each walk below a folder checks
+  the run's `Context` before it lists a folder.
 - **Every child process runs through `wiki_core::child`.** `child::run` is the
   one function that starts a process, and `clippy.toml` disallows
   `std::process::Command::new` everywhere else; a test helper that runs a
@@ -1644,16 +1643,18 @@ full-text table, so a binary whose C code does not work leaves none.
   boundary is ever used, and the crates' Unicode tables are left out. A feature
   that brings one in is a change to the gateway's proof.
 - **A timestamp is written and read as Python's `datetime` does.**
-  `wiki_pytext::time` holds a format of the eight directives v1 takes, writes a
-  datetime in it as `strftime` does, and reads one as `strptime` does: by the
-  pattern CPython's `_strptime` builds from the format, run through the regex
-  gateway, so the probe holds that pattern's text to CPython's as well. A format
-  of some hundred thousand characters is past the gateway's size limit, and
-  `strptime` refuses it. A named zone is the TZif file of its key on the folders
-  `PYTHONTZPATH` names, or on the interpreter's own folders where it is not set,
-  as `zoneinfo` finds it; the configuration module reads the variable, and a key
-  no folder holds a file of is a refusal under registry entry D3. v1 judges the
-  file before `zoneinfo` reads it, and `wiki_pytext::time::tzif` is that judge:
+  `wiki_pytext::time` holds a format of the eight directives v1 takes and `%:z`,
+  writes a datetime in it as `strftime` does, and reads one as `strptime` does:
+  by the pattern CPython's `_strptime` builds from the format, run through the
+  regex gateway, so the probe holds that pattern's text to CPython's as well. A
+  format of some hundred thousand characters is past the gateway's size limit,
+  and `strptime` refuses it. A named zone is the TZif file of its key in the
+  folder `TZDIR` names, or on the interpreter's own folders where it is not set,
+  as `zoneinfo` finds it on its search path; the configuration module reads the
+  variable, and a key no folder holds a file of is a refusal under registry
+  entry D3. `%:z`, which writes the offset with colons, is the one directive
+  `_strptime` does not take: it reads by the group of `%z`. v1 judges the file
+  before `zoneinfo` reads it, and `wiki_pytext::time::tzif` is that judge:
   `wiki.core._tzif` ported function for function, each under v1's name.
   `refusal` runs v1's checks in v1's order, so data with several faults is
   refused for the reason v1 names, and `UnusableError` holds v1's reasons as its

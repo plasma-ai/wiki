@@ -248,10 +248,12 @@ fn linted(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Issue>, LintError> {
-    // Check every block, say what the file holds to no effect, then check
-    // the one rule of links.external that follows a path on disk.
+    // Check every block, say what the file holds to no effect, an unknown
+    // key as an issue, then check the one rule of links.external that
+    // follows a path on disk.
     settings.validate().map_err(LintError::Settings)?;
-    notices.extend(settings.warnings().map_err(LintError::Settings)?);
+    let (mut issues, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
+    notices.extend(warnings);
     let root = listing.root().to_path_buf();
     let folders = settings.links().map_err(LintError::Settings)?;
     link::refuse_aliased_link_folders(&root, folders).map_err(LintError::Settings)?;
@@ -333,10 +335,11 @@ fn linted(
     }
     notices.extend(finished);
     result?;
-    context.time(
+    issues.extend(context.time(
         || Stage::Rules,
         || pass(&tree, page_findings, folder_findings, &mut placed, notices),
-    )
+    )?);
+    Ok(issues)
 }
 
 /// What the stages of the plan hand on, with what the checks found.

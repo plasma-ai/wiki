@@ -8,8 +8,8 @@ Configuration
   indexing exclusions, and external link folders for that wiki;
 - the user's config home, ``~/.wiki`` — never a wiki, and 2.0 keeps nothing
   there (see `The config home: ~/.wiki`_);
-- the environment variables ``OFFLINE_MODE`` and ``WIKI_CONFIG_DIR``, plus
-  the test switch ``WIKI_FREEZE_TIME``.
+- the environment variables ``OFFLINE_MODE`` and ``TZDIR``, plus the test
+  switch ``WIKI_FREEZE_TIME``.
 
 The per-wiki file doubles as the *declared-root marker*: its presence tells
 every command where the wiki begins. This page covers each surface, plus how
@@ -87,8 +87,9 @@ each malformed, and the message names the cause (``Malformed JSON in
 .wiki/settings.json: duplicate key 'exclude'``). The recognized blocks —
 ``naming``, ``timestamp``, ``map``, ``titles``, ``lint``, ``exclude``, and
 ``links`` — are all optional, all objects. A key the wiki does not know, at
-the top level or inside a block, is ignored with a warning (below), while a
-wrong-typed known block or key is an error naming the file and key. The
+the top level or inside a block, is ignored with a warning and fails
+``wiki lint`` (below), while a wrong-typed known block or key is an error
+naming the file and key. The
 error shows the wrong value as JSON
 (``map.indent must be a string, got null in .wiki/settings.json.``), and cuts
 a value longer than 80 characters there with ``...``.
@@ -121,18 +122,22 @@ space (the space is part of the pattern)``. So is ``naming.leading_digits``
 set to ``false`` while ``naming.validate`` does not list ``identifier``, the one
 rule the flag narrows: ``.wiki/settings.json: naming.leading_digits is false
 without 'identifier' in naming.validate (it has no effect)``. The unknown key is
-still ignored and the pattern is not trimmed, and a warning changes no exit
-code and no written file.
+still ignored and the pattern is not trimmed, and a warning changes no written
+file.
 
-``wiki update`` (``--check`` included), ``wiki new`` and ``wiki lint`` print
-the warnings once per run, and ``wiki init`` prints them when it scaffolds a
-wiki: a re-run on an initialized wiki prints none. They come before the
-command's other notes, after any root-resolution diagnostic, and in the order
-the keys stand in the file. ``wiki lint`` counts each as a note, so ``--count``
-shows it in the summary alone, and ``wiki lint --json`` prints no line for it
-and lists it in the document, with the kind ``settings_warning`` and the fields
-``path`` (the settings file), ``key`` and ``reason``; ``lint.strict`` leaves it
-a note. ``wiki read``, ``wiki search``, ``wiki match``, ``wiki map``,
+``wiki update`` (``--check`` included) and ``wiki new`` print the warnings
+once per run, and ``wiki init`` prints them when it scaffolds a wiki: a re-run
+on an initialized wiki prints none. They come before the command's other
+notes, after any root-resolution diagnostic, and in the order the keys stand
+in the file, and they change no exit code. ``wiki lint`` reports each unknown
+key as an issue, on the line of its warning, ahead of the issues of the pages,
+so a misspelled key fails lint: ``wiki lint --json`` types it
+``unknown_settings_key``, with the fields ``path`` (the settings file) and
+``key``. It counts the two other warnings as notes, printed before its other
+notes, so ``--count`` shows them in the summary alone, and ``--json`` prints
+no line for them and lists them in the document, with the kind
+``settings_warning`` and the fields ``path``, ``key`` and ``reason``;
+``lint.strict`` leaves them notes. ``wiki read``, ``wiki search``, ``wiki match``, ``wiki map``,
 ``wiki config`` and the merge driver print none, and a wiki that another
 wiki's ``links.external`` admits keeps its warnings for its own runs.
 
@@ -296,17 +301,22 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    that ``zic`` builds otherwise are, since ``zoneinfo`` writes some stamps
    from them with the wrong time: a zone whose rules end in daylight time
    all year, and ``America/Ojinaga`` as ``zic`` 2022g builds it slim.
-   A named zone is read from the system's zone files, in the folders
-   ``PYTHONTZPATH`` lists, by default ``/usr/share/zoneinfo``,
+   A named zone is read from its zone file in the folder the ``TZDIR``
+   environment variable names, or, where ``TZDIR`` is not set or is empty,
+   in the system's zone folders, ``/usr/share/zoneinfo``,
    ``/usr/lib/zoneinfo``, ``/usr/share/lib/zoneinfo`` and ``/etc/zoneinfo``,
-   so a host with none of them refuses every named zone. wiki 1.x could read a
-   zone from the ``tzdata`` Python package instead.
+   so a host with none of them and no ``TZDIR`` refuses every named zone.
+   wiki 1.x reads the folders ``PYTHONTZPATH`` lists instead, and could read
+   a zone from the ``tzdata`` Python package.
 
 ``timestamp.format``
    strftime string, default ``%Y-%m-%dT%H:%M:%SZ``. When a ``timezone`` is
    configured and no ``format`` is authored, the default becomes
-   ``%Y-%m-%dT%H:%M:%S%z`` — the stock default's literal ``Z`` asserts UTC,
-   so the swap keeps the rendered offset honest. An authored format always
+   ``%Y-%m-%dT%H:%M:%S%:z``, which writes an RFC 3339 stamp such as
+   ``2026-11-25T23:57:25+01:00`` — the stock default's literal ``Z`` asserts
+   UTC, so the swap keeps the rendered offset honest. wiki 1.x writes this
+   default as ``%Y-%m-%dT%H:%M:%S%z``, ``+0100``; its stamps still read, and
+   a wiki that keeps that form sets it as its format. An authored format always
    passes through untouched (a literal ``Z`` alongside a non-UTC zone is the
    author's own claim). Five rules are checked when the policy loads, in
    this order:
@@ -321,17 +331,21 @@ are rendered (see :doc:`/guide/generation` for when they are written).
      values and literal line breaks are rejected. A NUL character is
      rejected too: a stamp that holds one never reads back.
    - The format holds only the directives ``%Y``, ``%m``, ``%d``, ``%H``,
-     ``%M``, ``%S``, ``%z`` and ``%%`` (a percent sign), with literal text
-     around them. Each renders the same text on every machine. Any other
-     ``%`` sequence is rejected by name, a ``%`` that ends the format
-     included: ``Unsupported timestamp.format directive '%b' (must be one of
-     %Y, %m, %d, %H, %M, %S, %z, %%), got "%d %b %Y" in .wiki/settings.json.``
-   - No digit comes straight after ``%z``: not ``%Y``, ``%m``, ``%d``,
-     ``%H``, ``%M`` or ``%S``, and not a literal digit. A parser can read two
-     digits after the offset as the offset's seconds, so some stamps of such
-     a format would read back as another instant. Put ``%z`` last or follow
-     it with a separator: ``timestamp.format must not follow %z with a digit
-     ('%z%H' does), got "%z%H%M" in .wiki/settings.json.``
+     ``%M``, ``%S``, ``%z``, ``%:z`` and ``%%`` (a percent sign), with
+     literal text around them. ``%z`` writes the offset from UTC as
+     ``+0100`` and ``%:z`` as ``+01:00``, each with the seconds after the
+     minutes where the zone's offset has them; either reads an offset
+     written with the colons or without. Each renders the same text on every
+     machine. Any other ``%`` sequence is rejected by name, a ``%`` that ends
+     the format included: ``Unsupported timestamp.format directive '%b'
+     (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got "%d %b %Y" in
+     .wiki/settings.json.``
+   - No digit comes straight after ``%z`` or ``%:z``: not ``%Y``, ``%m``,
+     ``%d``, ``%H``, ``%M`` or ``%S``, and not a literal digit. A parser can
+     read two digits after the offset as the offset's seconds, so some stamps
+     of such a format would read back as another instant. Put the offset last
+     or follow it with a separator: ``timestamp.format must not follow %z
+     with a digit ('%z%H' does), got "%z%H%M" in .wiki/settings.json.``
    - The format reads back the stamp it writes. Two fixed instants are
      rendered in the wiki's zone, parsed under the format and rendered again;
      a format whose stamp fails to parse or comes back as other text is
@@ -596,7 +610,7 @@ A target under a listed folder may lie inside another wiki — the nearest
 folder holding ``.wiki/settings.json`` on the path from the filesystem root
 down to the target, above the entry or below it, so an entry inside another
 wiki still hands its files to that wiki's rules. Your home directory and
-the config home (``~/.wiki``, or ``WIKI_CONFIG_DIR``) are never taken for a
+the config home (``~/.wiki``) are never taken for a
 wiki: a home that counted would enclose
 every wiki beneath it. Such a target is judged by that wiki's own page
 rules, read from its settings: a page links by stem
@@ -665,14 +679,14 @@ clone of a shared wiki together.
 The config home: ``~/.wiki``
 ----------------------------
 
-The user's config home is ``~/.wiki``, or the folder the ``WIKI_CONFIG_DIR``
-environment variable names. wiki 2.0 reads and writes nothing there; wiki 1.x
-keeps its trust store for ``.wiki/wiki.py`` hooks in its ``settings.json``.
-Both the config home and your home directory are exempt from root
-resolution, so a ``settings.json`` in either never declares a wiki root —
-the home exemption holds even when ``WIKI_CONFIG_DIR`` names another folder
-and leaves ``~/.wiki`` behind. ``wiki init`` refuses to scaffold a wiki at the
-home directory for the same reason.
+The user's config home is ``~/.wiki``. wiki 2.0 reads and writes nothing
+there; wiki 1.x keeps its trust store for ``.wiki/wiki.py`` hooks in its
+``settings.json``, and reads the ``WIKI_CONFIG_DIR`` environment variable as
+another folder for it, which 2.0 ignores. Both the config home and your home
+directory are exempt from root resolution, so a ``settings.json`` in either
+never declares a wiki root — where ``~/.wiki`` is a link, the folder that
+holds its target is exempt too. ``wiki init`` refuses to scaffold a wiki at
+the home directory for the same reason.
 
 Environment variables
 ---------------------
@@ -686,9 +700,11 @@ Environment variables
    change — e.g. ``OFFLINE_MODE=1`` fails ``wiki init`` outright. See
    :doc:`/guide/obsidian`.
 
-``WIKI_CONFIG_DIR``
-   Path. Overrides the ``~/.wiki`` config home, the folder root resolution
-   never takes for a wiki.
+``TZDIR``
+   Path. The folder a named ``timestamp.timezone`` is read from, in place of
+   the system's zone folders, as the C library reads it; a relative path is
+   read from the working directory. Unset or empty means the system's
+   folders.
 
 ``WIKI_FREEZE_TIME``
    A test switch, not a setting: an RFC 3339 instant, such as

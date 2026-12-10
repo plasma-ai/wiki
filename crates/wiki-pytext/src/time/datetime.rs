@@ -170,12 +170,17 @@ impl DateTime {
                 Item::Directive(Directive::Second) => {
                     text.push_str(&format!("{:02}", self.civil.second()));
                 }
-                Item::Directive(Directive::Offset) => {
+                Item::Directive(directive @ (Directive::Offset | Directive::ColonOffset)) => {
                     if let Some(offset) = self.offset {
                         if offset.0.abs() >= DAY {
                             return Err(StrftimeError);
                         }
-                        text.push_str(&offset.to_string());
+                        let separator = if *directive == Directive::ColonOffset {
+                            ":"
+                        } else {
+                            ""
+                        };
+                        text.push_str(&offset.written(separator));
                     }
                 }
                 Item::Directive(Directive::Percent) => text.push('%'),
@@ -268,7 +273,8 @@ impl DateTime {
 /// It is written as `%z` writes it: a sign, the hours and the minutes, then
 /// the seconds where the offset holds seconds or microseconds, then a dot
 /// and the microseconds where it holds them, as `+0530`, `-001730` or
-/// `+053000.500000`.
+/// `+053000.500000`; `%:z` puts a colon between the hours, the minutes and
+/// the seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UtcOffset(i64);
 
@@ -277,23 +283,29 @@ impl UtcOffset {
     pub fn microseconds(self) -> i64 {
         self.0
     }
-}
 
-impl fmt::Display for UtcOffset {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// Returns the offset as `%z` writes it, with `separator` between the
+    /// hours, the minutes and the seconds: none for `%z`, a colon for `%:z`.
+    fn written(self, separator: &str) -> String {
         let sign = if self.0 < 0 { '-' } else { '+' };
         let magnitude = self.0.unsigned_abs();
         let microseconds = magnitude % MICROSECONDS.unsigned_abs();
         let seconds = magnitude / MICROSECONDS.unsigned_abs();
         let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-        write!(f, "{sign}{hours:02}{minutes:02}")?;
+        let mut text = format!("{sign}{hours:02}{separator}{minutes:02}");
         if (seconds != 0) || (microseconds != 0) {
-            write!(f, "{seconds:02}")?;
+            text.push_str(&format!("{separator}{seconds:02}"));
         }
         if microseconds != 0 {
-            write!(f, ".{microseconds:06}")?;
+            text.push_str(&format!(".{microseconds:06}"));
         }
-        Ok(())
+        text
+    }
+}
+
+impl fmt::Display for UtcOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.written(""))
     }
 }
 

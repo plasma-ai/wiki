@@ -254,7 +254,7 @@ fn each_block_is_checked_when_it_is_read_and_the_check_reads_them_in_order() -> 
 
 /// Each settings file of one fault, and v1's message for it, from v1 at the
 /// oracle commit: one for each check of each block.
-const FAULTS: [(&str, &str); 62] = [
+const FAULTS: [(&str, &str); 64] = [
     (
         r#"{"naming": 1}"#,
         r#"The naming block must be a JSON object in .wiki/settings.json."#,
@@ -341,11 +341,11 @@ const FAULTS: [(&str, &str); 62] = [
     ),
     (
         r#"{"timestamp": {"format": "%j"}}"#,
-        r#"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got "%j" in .wiki/settings.json."#,
+        r#"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got "%j" in .wiki/settings.json."#,
     ),
     (
         r#"{"timestamp": {"format": "%Y%"}}"#,
-        r#"Unsupported timestamp.format directive '%' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got "%Y%" in .wiki/settings.json."#,
+        r#"Unsupported timestamp.format directive '%' (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got "%Y%" in .wiki/settings.json."#,
     ),
     (
         r#"{"timestamp": {"format": "%z5"}}"#,
@@ -354,6 +354,14 @@ const FAULTS: [(&str, &str); 62] = [
     (
         r#"{"timestamp": {"format": "%z%H"}}"#,
         r#"timestamp.format must not follow %z with a digit ('%z%H' does), got "%z%H" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%Y %:x"}}"#,
+        r#"Unsupported timestamp.format directive '%:' (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got "%Y %:x" in .wiki/settings.json."#,
+    ),
+    (
+        r#"{"timestamp": {"format": "%:z5"}}"#,
+        r#"timestamp.format must not follow %:z with a digit ('%:z5' does), got "%:z5" in .wiki/settings.json."#,
     ),
     (
         r#"{"timestamp": {"format": "%Y %Y"}}"#,
@@ -690,8 +698,10 @@ fn a_name_the_pattern_cannot_finish_on_is_refused() -> TestResult {
 
 /// Checks that the warnings follow the keys in the file's order, each a
 /// `settings_warning` notice of v1's words, and that a valid setting draws
-/// none. A block that is no object draws none either, where the warnings are
-/// asked of a file the check has not passed.
+/// none; and that `lint` takes each unknown key as an issue on its warning's
+/// line, in the same order, and the other warnings as notes. A block that
+/// is no object draws none either, where the warnings are asked of a file
+/// the check has not passed.
 #[test]
 fn the_warnings_follow_the_order_of_the_file() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -736,6 +746,30 @@ fn the_warnings_follow_the_order_of_the_file() -> TestResult {
         .map(|(key, reason)| (key.to_owned(), reason))
         .collect();
     assert_eq!(warnings, expected);
+    let (issues, notes) = settings.lint_warnings()?;
+    let issues: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.kind().name(), issue.text()))
+        .collect();
+    let unknown = |key: &str| format!("{FILE}: unknown key '{key}' (ignored)");
+    let lines = [
+        unknown("exclude.extra"),
+        unknown("nmaing"),
+        unknown("timestamp.zone"),
+        unknown("titles.always"),
+    ];
+    let expected: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|line| ("unknown_settings_key", line.as_str()))
+        .collect();
+    assert_eq!(issues, expected);
+    let notes: Vec<String> = notes.iter().map(Notice::description).collect();
+    let expected: Vec<String> = warnings
+        .iter()
+        .filter(|(_, reason)| !reason.starts_with("unknown key"))
+        .map(|(_, reason)| format!("{FILE}: {reason}"))
+        .collect();
+    assert_eq!(notes, expected);
     let unchecked = sandbox.settings(r#"{"lint": 1, "naming": {}}"#)?;
     assert!(unchecked.warnings()?.is_empty());
     Ok(())
