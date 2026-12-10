@@ -1,7 +1,7 @@
 //! The writers of a frontmatter block, each function under the name its row
-//! of `parity/format_map.toml` states, and each again under that name with
-//! `_checked` after it; and the repair of a block as a planner checks and
-//! writes it, under `repaired`.
+//! of the format map states, and each again under that name with `_checked`
+//! after it; and the repair of a block as a planner checks and writes it,
+//! under `repaired`.
 //!
 //! An answer under a writer's own name is the text of the block it writes.
 //! An answer under the second name is a list of that text and whether the

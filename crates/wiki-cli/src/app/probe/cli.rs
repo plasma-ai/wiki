@@ -1,5 +1,5 @@
 //! The patterns of the command line itself, each under the name its row of
-//! `parity/format_map.toml` states.
+//! the format map states.
 
 use crate::app::clock;
 use crate::app::probe::PatternEntry;

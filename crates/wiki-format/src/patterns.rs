@@ -1,7 +1,8 @@
 //! The patterns of the page format.
 //!
 //! Each item stands for one pattern text v1 hands to `re`, under the name
-//! `parity/format_map.toml` gives the text, and finds what `re` finds with it.
+//! the format map of the v1 comparison gives the text, and finds what `re`
+//! finds with it.
 //! A pattern v1 holds whole is a static, compiled through the regex gateway
 //! from v1's text when it is first used; three that look around the text they
 //! match are hand scanners. A pattern v1 builds for a key is built by a

@@ -5,7 +5,7 @@
 //! once the files are written; a write that fails after others; names
 //! written as UTF-8 under any locale; and a name that is not UTF-8 outside
 //! the folder a write names, refused before it writes. Every test of v1's
-//! also runs against the binary through the parity harness.
+//! also runs against the binary in the v1 comparison.
 
 use std::fs;
 use std::io;

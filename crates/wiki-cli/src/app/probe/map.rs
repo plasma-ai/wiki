@@ -1,5 +1,5 @@
 //! The patterns of `map` and of the checks of an index's delimiter, each
-//! under the name its row of `parity/format_map.toml` states.
+//! under the name its row of the format map states.
 
 use wiki_core::map;
 use wiki_core::marker;

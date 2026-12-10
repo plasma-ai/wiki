@@ -584,7 +584,8 @@ fn a_read_gives_text_as_v1_reads_it() -> TestResult {
 }
 
 /// The trees that hold a name that is not UTF-8, as the refused families of
-/// the harness hold them, and the three that the walk must take as v1 does.
+/// the v1 comparison hold them, and the three that the walk must take as v1
+/// does.
 #[cfg(target_os = "linux")]
 mod not_utf8 {
     use std::collections::BTreeMap;

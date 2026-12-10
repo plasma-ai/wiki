@@ -1,15 +1,14 @@
 //! Tests for timestamps: what the function differential cannot show.
 //!
 //! The differential holds `strftime`, `strptime` and the pattern `strptime`
-//! reads by to Python on drawn cases, under the search path of the harness's
-//! environment, so these tests pin the rest: how the search path is read
-//! from its variable, which directive a format that v1 does not take names,
-//! the offsets and the keys at their edges, the first and the last instant
-//! Python holds, how `zoneinfo` reads a zone file no IANA key names and
-//! which of v1's reasons refuses one, both sides of the size limit of a
-//! format's pattern, that no format and no
-//! text panics, and what the Rust shape adds, a format shared between
-//! threads. Each answer of Python's is CPython 3.14.6's.
+//! reads by to Python on drawn cases, under the search path of the comparison's
+//! environment, so these tests pin the rest: how the search path is read from
+//! its variable, which directive a format that v1 does not take names, the
+//! offsets and the keys at their edges, the first and the last instant Python
+//! holds, how `zoneinfo` reads a zone file no IANA key names and which of v1's
+//! reasons refuses one, both sides of the size limit of a format's pattern,
+//! that no format and no text panics, and what the Rust shape adds, a format
+//! shared between threads. Each answer of Python's is CPython 3.14.6's.
 
 use std::error::Error;
 use std::ffi::OsStr;

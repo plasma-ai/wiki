@@ -28,13 +28,12 @@ below):
 The tool is a Cargo workspace under `crates/`, which maturin builds into a wheel
 that holds only the `wiki` binary. `wiki/skills/` (the plugin skill) and
 `wiki/_assets/` (the Obsidian config templates, the bundled Obsidian plugin and
-the git merge driver) are plain folders: the binary embeds the skill and the
-Obsidian files, and the plugin manifests point at the skill. The engine is a
-port of v1, the Python tool at the commit `parity/oracle.toml` names. v1's
-commands arrive one at a time, and `parity/ported.toml` lists the ones the
-binary has, with the crates whose rows of the format map and routed tests the
-engine answers for in full; beside them the binary holds `install` and the
-hidden `_probe`.
+the git merge driver) are plain folders: the binary embeds the skill, the
+Obsidian files and the merge script, and the plugin manifests point at the
+skill. The engine is a port of v1, the Python tool of the 1.x releases. The
+binary holds every command of v1's but `trust`, since it runs no hook, the
+hidden `_merge` driver among them, which runs v1's merge script as the binary
+embeds it, and beside them the hidden `_probe`.
 
 The workspace has five crates, each the home of one piece of the port.
 Dependencies point one way, up the list below: the first two crates know nothing
@@ -440,12 +439,6 @@ prevents a plausible wrong "fix" — never by narrating what the code visibly
 does, restating signatures, or baking in considered-and-rejected alternatives.
 One load-bearing sentence beats four explanatory ones.
 
-In the Python of `parity/`, step-by-step `# verb noun` comments come before
-logical blocks — but aim for the middle ground: short methods need no comments;
-longer methods label logical blocks, not every line, and never leave long
-stretches of dense logic uncommented. Module-level public data (constants, type
-aliases) carries `#:` doc-comments rather than plain `#` comments.
-
 A module's private helpers sit last, under `# ------ helper classes` and then
 `# ------ helper functions`. A module made almost wholly of private helpers in
 distinct stages splits its helper functions under one `# ------ <stage>` header
@@ -551,8 +544,8 @@ It reads git's files and never runs git, which refuses a checkout that another
 user owns; a build outside a checkout, such as one from the sdist, has no id.
 Under `WIKI_TRACE=<path>` the binary appends its identity record to the file,
 one line that holds the engine's name, its version and its build id, which is
-how the harness knows which binary it ran. The record is written before the
-arguments are parsed, because clap ends a run itself on a usage error or a
+how the v1 comparison knows which binary it ran. The record is written before
+the arguments are parsed, because clap ends a run itself on a usage error or a
 request for help, and only once the bundled SQLite has matched a row of a
 full-text table, so a binary whose C code does not work leaves none.
 
@@ -574,16 +567,17 @@ full-text table, so a binary whose C code does not work leaves none.
   regex gateway of `wiki-pytext`.
 - **The character tables are written from the oracle's interpreter.**
   `crates/wiki-pytext/src/unicode/tables.rs` holds what Python's `str` and `re`
-  make of every character. `python -m parity tables --write` writes it from the
-  answers of the oracle side's interpreter, with the file the crate's tests read
-  (`tests/fixtures/unicode.txt`), and neither file is edited by hand.
-  `python -m parity tables` holds both to the interpreter at every code point,
-  and the crate's tests hold every lookup to the tests' file, so a sync that
-  moves the oracle to other Unicode tables writes them again. A new table is a
-  row of `TABLES` in `parity/tables.py`, a static of `wiki_pytext::unicode` and
-  a case of the crate's tests, in one commit. Code reads what Python makes of a
-  character through those statics, and holds no table and no list of characters
-  of its own.
+  make of every character. The `tables --write` command of the v1 comparison,
+  outside the repository, writes it from the answers of the oracle side's
+  interpreter, with the file the crate's tests read
+  (`tests/fixtures/unicode.txt`), and neither file is edited by hand. Its
+  `tables` command holds both to the interpreter at every code point, and the
+  crate's tests hold every lookup to the tests' file, so a sync that moves the
+  oracle to other Unicode tables writes them again. A new table is a row of the
+  comparison's table list, a static of `wiki_pytext::unicode` and a case of the
+  crate's tests, landing together. Code reads what Python makes of a character
+  through those statics, and holds no table and no list of characters of its
+  own.
 - **Ported code takes Rust's shapes.** No integer sentinel, no kind carried as a
   string, no unnamed tuple of three or more fields and no collected `Vec<char>`.
   A function ported from v1 keeps the order of v1's steps, so the two read side
@@ -604,18 +598,19 @@ full-text table, so a binary whose C code does not work leaves none.
   letter and all (`RegionError`, `UnicodeDecodeError`, `OSError`,
   `StrictLoadError`, the composer's errors), and says so in its doc comment; the
   engine's own refusals take the Rust form of a message.
-- **The format map names every home.** `parity/format_map.toml` gives each
-  function of v1's `wiki.core.format` and `wiki.util.markdown`, and of its
-  helpers of text in `wiki.util` (`str`, `json`, `re` and `glob`), and each
-  pattern text v1 hands to `re`, its Rust path and the name the probe answers
-  under, or the reason the engine has no counterpart. A ported function and a
-  pattern are written where their rows say. A function keeps v1's name, less the
-  underscores it opens with. One that reads or edits one frontmatter block is a
-  method of `Frontmatter`, named as a method is; one that takes two blocks, or
-  builds a file from a block, stays a free function, and its row says so. A
-  change that gives a home another name, splits it or merges two changes the row
-  and states why in its note. A row for a crate whose modules are not laid out
-  names the crate alone, and the change that lays them out completes the path.
+- **The format map names every home.** The format map of the v1 comparison,
+  outside the repository, gives each function of v1's `wiki.core.format` and
+  `wiki.util.markdown`, and of its helpers of text in `wiki.util` (`str`,
+  `json`, `re` and `glob`), and each pattern text v1 hands to `re`, its Rust
+  path and the name the probe answers under, or the reason the engine has no
+  counterpart. A ported function and a pattern are written where their rows say.
+  A function keeps v1's name, less the underscores it opens with. One that reads
+  or edits one frontmatter block is a method of `Frontmatter`, named as a method
+  is; one that takes two blocks, or builds a file from a block, stays a free
+  function, and its row says so. A change that gives a home another name, splits
+  it or merges two changes the row and states why in its note. A row for a crate
+  whose modules are not laid out names the crate alone, and the change that lays
+  them out completes the path.
 - **`wiki-format` is laid out by what a function works on.** `frontmatter` holds
   the value of a block, and below it `block` (what a strict reader composes,
   with its findings), `compose` (the nodes it composes them from, which no other
@@ -708,27 +703,27 @@ full-text table, so a binary whose C code does not work leaves none.
   pattern carries the pattern's name, its doc comment states the text, and it
   offers the operations its row lists. Every row with a probe lists as
   `operations` the ones v1 calls on the pattern, `finditer` for `findall`,
-  `split` and `sub`, and the probe asks both sides those alone;
-  `python -m parity formatmap` holds them to the calls v1's sources make. A
-  static that the gateway runs on the backtracking engine, or whose `$` is
-  outside the multiline flag, says in its doc comment which text v1 runs it on.
-  The patterns of the loader v1 reads a block with, which v1's sources never
-  name, are statics of the module too, after v1's, under the texts the oracle's
-  PyYAML holds: their rows of the format map name where the loader holds each
+  `split` and `sub`, and the probe asks both sides those alone; the comparison's
+  `formatmap` command holds them to the calls v1's sources make. A static that
+  the gateway runs on the backtracking engine, or whose `$` is outside the
+  multiline flag, says in its doc comment which text v1 runs it on. The patterns
+  of the loader v1 reads a block with, which v1's sources never name, are
+  statics of the module too, after v1's, under the texts the oracle's PyYAML
+  holds: their rows of the format map name where the loader holds each
   (`library`) in place of sites, and every run of the probe holds those rows to
   the installed package.
 - **A ported function lands with its probe entry and its cases.** `wiki _probe`
   is a hidden command that answers for one function of the engine at a time
-  (`crates/wiki-cli/src/app/probe.rs`, and Function Differential in the spec): a
-  line of stdin names a function and gives each parameter its argument, and a
-  line of stdout holds what the function returned.
-  `python -m parity probe --engine rust` puts every function the probe lists to
-  the same cases as v1's and fails on a difference. So the change that writes a
+  (`crates/wiki-cli/src/app/probe.rs`, and Function Differential in the
+  comparison's spec): a line of stdin names a function and gives each parameter
+  its argument, and a line of stdout holds what the function returned. The
+  comparison's `probe --engine rust` puts every function the probe lists to the
+  same cases as v1's and fails on a difference. So the change that writes a
   function also writes, in order: its entry in a family module of
   `probe/format/` or `probe/pytext/`, or in `probe/yaml.rs` (`probe/format.rs`
   keeps `_key_pattern`), under the name its row of the format map states as
   `probe`, with `home` as `any::type_name_of_val` of the function, which is the
-  path the harness holds to the row (a pattern's entry is in
+  path the comparison holds to the row (a pattern's entry is in
   `probe/format/patterns.rs`, with its path as text and the operations of its
   row); an adapter that reads each parameter of v1's function under v1's name
   and returns the value as Python holds it, so a tuple, a set and a mapping take
@@ -741,54 +736,52 @@ full-text table, so a binary whose C code does not work leaves none.
   errs at v1's step instead, and the adapter answers the error as v1's exception
   (the repair, the stamps and the check of a repair, with `RepairError`, and the
   readers of a field, with `ReadFieldError`); the function's line in the listing
-  the CLI tests pin (`tests/it/probe.rs`); and its row in `PARAMETERS` of
-  `parity/inputs.py`, which names a kind for each parameter, with a new kind
-  where none draws what a parameter takes. A parameter of v1's that takes the
-  loader a block is composed with has no JSON form: `LOADED` of
-  `parity/plugins/parity_probe.py` names the function with that parameter, the
-  reference side gives it the loader v1's reader chooses, and the adapter and
-  the row state the other parameters alone. Where one argument is what v1 makes
-  of another, such as the block a repair writes of the block it read, the row is
-  a joint row (`inputs.Joint`), whose draw makes the whole case and asks the
-  reference side for v1's part of it. A writer of a block also answers under its
-  name with `_checked` after it, as a list of the block it writes and whether
-  that breaks the block it was given, so a write that breaks a block shows in
-  the verdict too: its entry sits beside the writer's, and `CHECKED` of
-  `parity/plugins/parity_probe.py` puts v1's check to v1's writer under the same
-  name. v1's repair also answers under `repaired`, as its planners check and
-  write what it repairs, and the driver fails a case of a block a planner
-  repairs whose answer on the reference side shows a block written that the
-  strict reader rejects where it accepted the block given and the check held
-  (`unloadable`). The probe driver holds an engine that answers for a writer to
-  each name that checks it too (`unchecked`), and gives those names the writer's
-  recorded calls. A method lists under the module that holds its `impl`
+  the CLI tests pin (`tests/it/probe.rs`); and its row in the comparison's table
+  of parameters, which names a kind for each parameter, with a new kind where
+  none draws what a parameter takes. A parameter of v1's that takes the loader a
+  block is composed with has no JSON form: the comparison names the function
+  with that parameter, the reference side gives it the loader v1's reader
+  chooses, and the adapter and the row state the other parameters alone. Where
+  one argument is what v1 makes of another, such as the block a repair writes of
+  the block it read, the row is a joint row, whose draw makes the whole case and
+  asks the reference side for v1's part of it. A writer of a block also answers
+  under its name with `_checked` after it, as a list of the block it writes and
+  whether that breaks the block it was given, so a write that breaks a block
+  shows in the verdict too: its entry sits beside the writer's, and the
+  reference side puts v1's check to v1's writer under the same name. v1's repair
+  also answers under `repaired`, as its planners check and write what it
+  repairs, and the driver fails a case of a block a planner repairs whose answer
+  on the reference side shows a block written that the strict reader rejects
+  where it accepted the block given and the check held (`unloadable`). The probe
+  driver holds an engine that answers for a writer to each name that checks it
+  too (`unchecked`), and gives those names the writer's recorded calls. A method
+  lists under the module that holds its `impl`
   (`wiki_format::frontmatter::read::<impl wiki_format::frontmatter::Frontmatter>::issues`),
-  and the harness holds it to its row by its type and its name, so the row of a
-  method names the type whichever module the layout puts the method in. A
+  and the comparison holds it to its row by its type and its name, so the row of
+  a method names the type whichever module the layout puts the method in. A
   parameter that takes a frontmatter block or the text of an index gets a kind
   that names that pool, so the function is put to every one the corpora hold,
   and one that takes a part of a block, such as a line, a field or the lines
   below a key line, gets a kind that names the pool and cuts each block into
-  those parts; a function that takes none of them is named in `UNPOOLED` beside
+  those parts; a function that takes none of them is named as unpooled beside
   the rows, and a run on corpora fails for a function that is neither. A
   function that walks a tree on disk takes a root of the pool `roots`, which
   every run that compares it fills with the fixture families and the corpora's
-  snapshots, and is named in `UNDRAWN`: it takes no drawn case, since each would
+  snapshots, and is named as undrawn: it takes no drawn case, since each would
   walk a tree and run git again. A function that resolves a name below such a
   root takes that root once and drawn cases besides, each a name drawn from the
-  tree on disk, and `DRAWN_ON_DISK` caps how many, since each may walk a tree
-  and run git too. The harness compares two answers by their JSON text, so an
+  tree on disk, and the comparison caps how many, since each may walk a tree and
+  run git too. The comparison holds two answers equal by their JSON text, so an
   adapter writes a float with a float's spelling and an integer with an
   integer's. A function that ports Python's own behavior, with no function of v1
-  behind it, also gets its function in `OWN` of
-  `parity/plugins/parity_probe.py`. `ProbeOutcome` holds three of the spec's
-  four answers: a value returned, as a JSON value or, as `Written`, as the
-  engine's own JSON text where a JSON value does not hold it; an exception
-  raised where Python raises, named by a variant of `PythonException` that the
-  first function to raise it adds; and a refusal of input outside the supported
-  set with the engine's message. The fourth, `invalid`, is the adapter's
-  `InvalidRequestError` for a request it does not take. No code outside the
-  probe keeps a Python shape for it.
+  behind it, also gets its function on the reference side. `ProbeOutcome` holds
+  three of the spec's four answers: a value returned, as a JSON value or, as
+  `Written`, as the engine's own JSON text where a JSON value does not hold it;
+  an exception raised where Python raises, named by a variant of
+  `PythonException` that the first function to raise it adds; and a refusal of
+  input outside the supported set with the engine's message. The fourth,
+  `invalid`, is the adapter's `InvalidRequestError` for a request it does not
+  take. No code outside the probe keeps a Python shape for it.
 - **The binary runs wiki's own command line, in v1's forms.** Until the binary
   takes the org's command-line behaviors, it prints what v1 prints, so every
   byte of a run can be compared with v1's. The seeded command line stays in the
@@ -1038,20 +1031,21 @@ full-text table, so a binary whose C code does not work leaves none.
   crate of test helpers would otherwise hold it, because one of its two callers
   is the fuzz crate outside the workspace, and a crate of test helpers would
   have to ship in the sdist; no code of the binary calls it, so the linker drops
-  it. The seeds in `seeds/<target>/` are drawn from the grammars of
-  `parity/inputs.py` (the `YAML` kind for `reader`; pages, indexes, Markdown and
-  the blocks a repair meets for `entry_points`) and never hold text of a wiki;
-  libFuzzer writes what it finds into `corpus/`, which git ignores. libFuzzer
-  starts its length limit at the longest input it is given and raises it slowly,
-  so four seeds of `reader` run to between 17 and 50 KiB, each with a character
-  of two to four bytes across byte 16,384 after a stream the reader reads
-  without an error, and four seeds of `entry_points` run to between 8 and 16 KiB
-  (a long page, a long index, a key past libyaml's 1,024 characters and a long
-  folded value beside a deep flow value): each run then mutates texts near the
-  bound from its start, and the length control stays on, where `-len_control=0`
-  would drop it. The jobs name the target, `--target x86_64-unknown-linux-gnu`:
-  the cargo-fuzz that installs in CI is a musl build, whose own target links
-  libc statically, which AddressSanitizer refuses.
+  it. The seeds in `seeds/<target>/` are drawn from the grammars of the v1
+  comparison's inputs (the `YAML` kind for `reader`; pages, indexes, Markdown
+  and the blocks a repair meets for `entry_points`) and never hold text of a
+  wiki; libFuzzer writes what it finds into `corpus/`, which git ignores.
+  libFuzzer starts its length limit at the longest input it is given and raises
+  it slowly, so four seeds of `reader` run to between 17 and 50 KiB, each with a
+  character of two to four bytes across byte 16,384 after a stream the reader
+  reads without an error, and four seeds of `entry_points` run to between 8 and
+  16 KiB (a long page, a long index, a key past libyaml's 1,024 characters and a
+  long folded value beside a deep flow value): each run then mutates texts near
+  the bound from its start, and the length control stays on, where
+  `-len_control=0` would drop it. The jobs name the target,
+  `--target x86_64-unknown-linux-gnu`: the cargo-fuzz that installs in CI is a
+  musl build, whose own target links libc statically, which AddressSanitizer
+  refuses.
 - **`wiki-pytext` has no fuzz crate.** It reads bytes from outside the
   repository by hand: its JSON scanner reads a settings file, `time::tzif` reads
   a zone file, and the regex gateway parses a user's pattern. Each is held to
@@ -1069,13 +1063,13 @@ full-text table, so a binary whose C code does not work leaves none.
 - **A fuzz target asserts no property v1 breaks.** The one assertion of a target
   is that nothing panics. The engine answers as v1 does, so a property of its
   answers joins a target's check only once v1's own functions are shown to hold
-  it, on the harness's draws and on every corpus block. "A repair that does not
-  break a block is idempotent" stays out: v1 breaks it on blocks a planner
+  it, on the comparison's draws and on every corpus block. "A repair that does
+  not break a block is idempotent" stays out: v1 breaks it on blocks a planner
   repairs, where a line that two byte order marks open loses one mark each run,
   and where the second run drops a comment that holds a quote after a name the
   first run wrote quoted.
 - **The differential is the proof of a ported crate, and its tests pin the
-  rest.** `python -m parity probe` holds a function of `wiki-yaml`,
+  rest.** The comparison's `probe` holds a function of `wiki-yaml`,
   `wiki-pytext` or `wiki-format`, or a glob function of `wiki-core`
   (`glob::translate`, `glob::literal` and `Exclusions::excluded_by`), to v1 on
   every case it draws, so the crate's own tests pin only what the oracle cannot
@@ -1097,10 +1091,9 @@ full-text table, so a binary whose C code does not work leaves none.
   under its own reason; a table of cases is `#[test_case]` attributes, or a
   slice of a named struct whose test collects every wrong row before it asserts.
   `crates/wiki-pytext/tests/it/re.rs` is the file to copy. A helper shared by
-  the test binaries of two crates is written in each of them, such as
-  `oracle_side`, which reads `parity/oracle.toml`; a third user moves it into a
-  crate of test helpers, which the sdist must then ship as the path dependency
-  of a crate it holds.
+  the test binaries of two crates is written in each of them; a third user moves
+  it into a crate of test helpers, which the sdist must then ship as the path
+  dependency of a crate it holds.
 - **Every pattern runs through the regex gateway.** `wiki_pytext::re::Pattern`
   reads a pattern as Python's parser of the oracle's interpreter reads it, all
   of Python's syntax with its errors and its two warnings, and writes it out as
@@ -1118,8 +1111,8 @@ full-text table, so a binary whose C code does not work leaves none.
   under registry entry D3, never a pattern run by rules that are not Python's.
   So the backtracking engine runs a pattern as it is written, without the
   rewrites it makes first by default, two of which read a pattern by rules that
-  are not Python's. The differential excuses a refusal only where the judge
-  (`parity/judge.py`) calls the pattern outside the set, so a construct the
+  are not Python's. The differential excuses a refusal only where the
+  comparison's judge calls the pattern outside the set, so a construct the
   gateway comes to refuse goes into the judge's walk and the spec's table, under
   the Decision that puts it outside, in the same change.
 - **A search on the backtracking engine can run out of its stack.** The
@@ -1435,8 +1428,8 @@ full-text table, so a binary whose C code does not work leaves none.
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
   binary's call alone. The `_merge` driver runs no parallel stage and git reads
   its exit code as the merge's outcome, so it builds no pool and reads no
-  `WIKI_THREADS`. The size of the pool changes no output: the harness runs the
-  engine with `WIKI_THREADS=1` beside the default, and the core tests of
+  `WIKI_THREADS`. The size of the pool changes no output: the v1 comparison runs
+  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
   `parallel` and `floor` hold one thread and four to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
@@ -1538,35 +1531,36 @@ full-text table, so a binary whose C code does not work leaves none.
   with an offset of its own compares as an instant.
 - **`lint` reports issues as data.** `wiki_core::lint::Issue` is v1's `Issue`:
   the line v1 prints, the kind, the path, and the other fields in v1's order,
-  with the row `lint --json` writes; `IssueKind` holds every issue kind of
-  `parity/kinds.toml`, which a test holds it to. The check of one file is a
-  function of a `lint::CheckedFile` and the settings that returns a
-  `Run<Vec<Issue>, _>`: the issues and the notices each in v1's order, the
-  notices kept where the check fails. It runs in the stage that holds the file's
-  text, a page's in stage A and an index's in stage B, where its rows and the
-  fields of its files are at hand, and it reads the `Frontmatter` the planner
-  read, so `lint` reads no file twice and composes no text again. The checks of
-  a file's own text are v1's helpers of the same names, less the underscore
-  (`_diff` is `diff`): each reads what the plan hands on, the six checks of a
-  block run as one, `lint_block`, and the pass places the checks between them
-  that read more than the file. A check that asks the file system about a link's
-  target reads no other file's text, so it runs there too: `LinkCheck` is v1's
-  `_lint_stale_links`, which asks the file system v1's questions as each link is
-  read, so its verdicts follow the volume's rules of case and normal form, and
-  the probe's `lint_stale_links` holds it to v1's on the fixture families and on
-  files of each corpus, on each host. A fence, the wiki's or a guest's, is drawn
-  once a run, and v1 notices one git cannot draw where a question first asks it,
-  while workers ask in any order: a `link::SharedFence` is drawn by the first
-  question that needs it, under its lock, and a check returns what it noticed as
-  a `link::Noticed`, which keeps every question that asked such a fence;
-  `lint::pass` places each file's `Findings`' `Noticed` in v1's order of files,
-  with one set of placed fences for the run, which puts `git_fence_unavailable`
-  at the first, and `CheckedLinks::place` places the check of one file. A fence
-  is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or a
-  guest by the folder it was judged at, so two folders that lead to one root
-  notice twice. A guest whose settings fail is judged again by each question
-  that needs it, since v1 keeps no failed verdict, so every file that needs it
-  fails, and the pass ends the run at the first failed file in v1's order.
+  with the row `lint --json` writes; `IssueKind` holds every issue kind of v1's,
+  which the v1 comparison holds it to, and a test holds the list in the order of
+  the kinds' names. The check of one file is a function of a `lint::CheckedFile`
+  and the settings that returns a `Run<Vec<Issue>, _>`: the issues and the
+  notices each in v1's order, the notices kept where the check fails. It runs in
+  the stage that holds the file's text, a page's in stage A and an index's in
+  stage B, where its rows and the fields of its files are at hand, and it reads
+  the `Frontmatter` the planner read, so `lint` reads no file twice and composes
+  no text again. The checks of a file's own text are v1's helpers of the same
+  names, less the underscore (`_diff` is `diff`): each reads what the plan hands
+  on, the six checks of a block run as one, `lint_block`, and the pass places
+  the checks between them that read more than the file. A check that asks the
+  file system about a link's target reads no other file's text, so it runs there
+  too: `LinkCheck` is v1's `_lint_stale_links`, which asks the file system v1's
+  questions as each link is read, so its verdicts follow the volume's rules of
+  case and normal form, and the probe's `lint_stale_links` holds it to v1's on
+  the fixture families and on files of each corpus, on each host. A fence, the
+  wiki's or a guest's, is drawn once a run, and v1 notices one git cannot draw
+  where a question first asks it, while workers ask in any order: a
+  `link::SharedFence` is drawn by the first question that needs it, under its
+  lock, and a check returns what it noticed as a `link::Noticed`, which keeps
+  every question that asked such a fence; `lint::pass` places each file's
+  `Findings`' `Noticed` in v1's order of files, with one set of placed fences
+  for the run, which puts `git_fence_unavailable` at the first, and
+  `CheckedLinks::place` places the check of one file. A fence is keyed by its
+  wiki as v1 holds one (`link::FenceOwner`): the host, or a guest by the folder
+  it was judged at, so two folders that lead to one root notice twice. A guest
+  whose settings fail is judged again by each question that needs it, since v1
+  keeps no failed verdict, so every file that needs it fails, and the pass ends
+  the run at the first failed file in v1's order.
 - **`lint` runs v1's steps, and its checks in the stages of the plan.**
   `wiki_core::lint::lint` checks the settings, says their warnings and refuses a
   link folder an alias leads into the wiki; resolves the scope and makes the

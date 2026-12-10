@@ -3,7 +3,7 @@
 //! made or its refusal, and the line that closes them; a run that SIGINT or
 //! SIGTERM stops once the index is written; and a name that is not UTF-8
 //! outside the parent, refused before the write. Every test of v1's also
-//! runs against the binary through the parity harness.
+//! runs against the binary in the v1 comparison.
 
 use std::ffi::OsStr;
 use std::fs;

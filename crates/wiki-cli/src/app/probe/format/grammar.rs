@@ -1,5 +1,5 @@
 //! The line grammar of a frontmatter block, each function under the name its
-//! row of `parity/format_map.toml` states.
+//! row of the format map states.
 //!
 //! An answer is in Python's shape: a position is a count of code points, and
 //! one v1 does not find is -1. Where v1 indexes past the end of a text or a

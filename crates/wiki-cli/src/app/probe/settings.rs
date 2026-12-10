@@ -1,7 +1,7 @@
 //! A wiki's settings: the check of a settings file, the policies it gives,
 //! the rule a name breaks under it, and the patterns of the check, each
-//! under the name its row of `parity/format_map.toml` or the reference
-//! side's names state.
+//! under the name its row of the format map or the reference side's names
+//! state.
 //!
 //! A request gives the bytes of a settings file, which the probe writes
 //! into a wiki of its own below the folder for temporary files and removes

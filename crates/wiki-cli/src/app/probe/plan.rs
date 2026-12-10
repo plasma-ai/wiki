@@ -1,7 +1,6 @@
 //! The plan of a run and the scan of a file for merge conflict markers, each
 //! function under the name the reference side's names state, and the
-//! scan's pattern under the name its row of `parity/format_map.toml`
-//! states.
+//! scan's pattern under the name its row of the format map states.
 //!
 //! A page is planned as stage A plans it: its name read from an empty file
 //! at its path, below a wiki's root of its own that is removed once the

@@ -2,7 +2,7 @@
 //! options are checked, each form of the report with the exit code, the
 //! notes that print before an error, and a run that SIGINT or SIGTERM stops
 //! while git is still running. Every test of v1's also runs against the
-//! binary through the parity harness.
+//! binary in the v1 comparison.
 
 use std::fs;
 use std::io::Read as _;

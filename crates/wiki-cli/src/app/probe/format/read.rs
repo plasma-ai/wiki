@@ -1,5 +1,5 @@
 //! The readers of a frontmatter block's fields, each function under the name
-//! its row of `parity/format_map.toml` states.
+//! its row of the format map states.
 //!
 //! An answer is in Python's shape: no value is `None`, a control character
 //! is v1's tuple of its code point and its escape, the fields of a block are

@@ -1,5 +1,5 @@
-//! The rows of an index, each function under the name its row of
-//! `parity/format_map.toml` states.
+//! The rows of an index, each function under the name its row of the
+//! format map states.
 //!
 //! An answer is in Python's shape: a row is a tuple of its target, its label
 //! and its description, and an index with no block has the empty text for
