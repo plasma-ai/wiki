@@ -1,7 +1,6 @@
 //! Python's `datetime` as v1 holds a timestamp: written in a format with
 //! `strftime`, and read from one with `strptime`.
 
-use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -300,12 +299,6 @@ impl UtcOffset {
             text.push_str(&format!(".{microseconds:06}"));
         }
         text
-    }
-}
-
-impl fmt::Display for UtcOffset {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.written(""))
     }
 }
 
