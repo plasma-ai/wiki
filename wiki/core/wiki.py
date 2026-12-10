@@ -2096,6 +2096,12 @@ class Wiki:
             raise ValueError('The root index belongs to `wiki init`.')
         if not folder.is_relative_to(self._root):
             raise self._outside_root(name)
+        # bring the part of the target that exists to its on-disk casing, so
+        # the checks below, the pre-flight and the sweep judge one spelling
+        existing = folder
+        while not existing.is_dir():
+            existing = existing.parent
+        folder = self._true_case(existing) / folder.relative_to(existing)
         self._refuse_enclosing_wiki(folder)
         # refuse names the policy rejects and paths indexing cannot reach --
         # an index written there would be junk no later walk sees or repairs;
@@ -2154,13 +2160,14 @@ class Wiki:
                 f' run `wiki new` on it first (each level carries its'
                 f' own authored index).'
             )
+        # any entry at the index's name counts as one, a dangling link too
         index_path = folder / WIKI_INDEX
-        if index_path.exists():
-            relpath = index_path.relative_to(self._root)
-            raise ValueError(
-                f'Index already exists: {relpath} (edit it;'
-                f' the generator never overwrites).'
-            )
+        index_exists = (
+            f'Index already exists: {index_path.relative_to(self._root)}'
+            f' (edit it; the generator never overwrites).'
+        )
+        if os.path.lexists(index_path):
+            raise ValueError(index_exists)
         # render the index up front: authored input whose marker-shaped
         # lines would refuse the sweep is caught at the boundary, before
         # anything lands on disk
@@ -2205,9 +2212,14 @@ class Wiki:
         # free the pre-flight's walk and baseline before the sweep below walks and
         # plans the scope again, so one copy of the scope sits in memory at a time
         del walk, baseline
-        # write the index, links left to the sweep below
+        # write the index, links left to the sweep below, with a step that
+        # fails on a name taken since the check above, by another run or an
+        # editor, so that index is never replaced
         folder.mkdir(exist_ok=True)
-        wiki.util.fs.write_atomic(index_path, text)
+        try:
+            wiki.util.fs.write_new(index_path, text)
+        except FileExistsError:
+            raise ValueError(index_exists) from None
         # the scoped sweep adds the folder's own rows and the parent's new
         # row, propagating the desc, so the adoption lands converged; the
         # settings warnings are out already

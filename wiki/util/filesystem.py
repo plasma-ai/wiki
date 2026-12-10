@@ -31,20 +31,50 @@ def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
     try:
         fd, mode = create_temp(path, staged)
         tmp = staged[-1]
-        if isinstance(text, bytes):
-            with os.fdopen(fd, 'wb') as handle:
-                handle.write(text)
-        else:
-            # newline='\n' writes LF verbatim on every platform, so a rewrite
-            # normalizes CRLF and never reintroduces it
-            with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
-                handle.write(text)
+        _write(fd, text)
         replace_temp(tmp, path, mode, staged)
     except BaseException:
         # discard every temp file made, leaving the target untouched
         for name in staged:
             name.unlink(missing_ok=True)
         raise
+
+
+def write_new(path: pathlib.Path, text: Union[str, bytes]) -> None:
+    """Write ``text`` to ``path``, a name no entry may hold yet.
+
+    The text is staged as :func:`write_atomic` stages a new file, then
+    hard-linked to ``path``: the link fails when any entry holds the name,
+    a dangling symlink among them, so a file another writer puts there
+    after the caller looked is never replaced. Where the file system makes
+    no hard link, the name is checked again just before the rename, which
+    narrows that window but cannot close it.
+
+    Raises:
+        FileExistsError: If an entry holds ``path``.
+
+    """
+    staged: list[pathlib.Path] = []
+    try:
+        fd = _create(path, 0o666, staged)
+        tmp = staged[-1]
+        _write(fd, text)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            # no hard link on this file system, or a failure the rename
+            # reports too: check the name again just before the rename
+            if os.path.lexists(path):
+                raise FileExistsError(
+                    errno.EEXIST, os.strerror(errno.EEXIST), str(path)
+                ) from None
+            os.replace(tmp, path)
+    finally:
+        # discard the temp name, linked into place or not
+        for name in staged:
+            name.unlink(missing_ok=True)
 
 
 def create_temp(path: pathlib.Path, staged: list[pathlib.Path]) -> tuple[int, int]:
@@ -109,3 +139,15 @@ def _create(path: pathlib.Path, mode: int, staged: list[pathlib.Path]) -> int:
         except FileExistsError:
             staged.pop()
     raise FileExistsError(errno.EEXIST, 'No usable temporary file name found')
+
+
+def _write(fd: int, text: Union[str, bytes]) -> None:
+    """Write ``text`` to the open temp file ``fd`` and close it."""
+    if isinstance(text, bytes):
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(text)
+    else:
+        # newline='\n' writes LF verbatim on every platform, so a rewrite
+        # normalizes CRLF and never reintroduces it
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(text)

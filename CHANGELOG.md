@@ -418,6 +418,18 @@ may include breaking changes, each listed under a Breaking heading.
   the process by the signal, with no `Interrupted.` line. Before, a SIGINT that
   landed just as the temporary file was made, or any SIGTERM during a write,
   left the temporary file behind.
+- `wiki new` never replaces an `_index.md` that appears while it checks the
+  parent folder, such as one another `wiki new` run or an editor writes. It
+  refuses with `Index already exists: <path>` and exits 2, as it does for an
+  index that was there from the start. Before, both runs printed `Created` and
+  one index was lost. An `_index.md` that is a dangling symlink counts as an
+  index too and is refused; before, `wiki new` replaced it with a file.
+- On a case-insensitive file system, `wiki new` reads a target typed in another
+  case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
+  it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
+  index's path and `name` all use that spelling. Before,
+  `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`, the new index
+  was named `notes/x`, and the run checked the excluded folder as its scope.
 
 ## [1.10.0] - 2026-11-27
 

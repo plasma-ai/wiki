@@ -14,6 +14,7 @@ authoring path lives in core.
 from __future__ import annotations
 
 import pathlib
+from typing import Any
 
 import pytest
 
@@ -30,6 +31,8 @@ __all__ = [
     'test_new_refuses_unauthored_inputs',
     'test_new_refuses_unreachable_targets',
     'test_new_preflights_sweep_refusals_before_writing',
+    'test_new_never_replaces_an_index_written_during_its_preflight',
+    'test_new_judges_a_mis_cased_target_in_its_on_disk_casing',
 ]
 
 
@@ -324,6 +327,78 @@ def test_new_preflights_sweep_refusals_before_writing(
     with pytest.raises(ValueError, match='encloses the wiki at'):
         wiki.new('tools/backup', desc='A real desc.', content='Real content.')
     assert not (tmp_path / 'tools' / 'backup').exists()
+
+
+def test_new_never_replaces_an_index_written_during_its_preflight(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An index another writer puts in place after the check is kept.
+
+    A second run or an editor can write the index while the pre-flight
+    walks the parent scope; the write refuses that taken name as the
+    check does, rather than replace the index, and the sweep never runs.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
+    parent = (tmp_path / 'tools' / '_index.md').read_text(encoding='utf-8')
+    index = tmp_path / 'tools' / 'backup' / '_index.md'
+    refuse_conflicted = wiki._refuse_conflicted
+
+    def written_meanwhile(baseline: Any) -> None:
+        """Write the index as the pre-flight's last check runs."""
+        if not index.parent.exists():
+            index.parent.mkdir()
+            index.write_text('another writer\n', encoding='utf-8')
+        refuse_conflicted(baseline)
+
+    monkeypatch.setattr(wiki, '_refuse_conflicted', written_meanwhile)
+    with pytest.raises(
+        ValueError, match=r'Index already exists: tools/backup/_index\.md'
+    ):
+        wiki.new('tools/backup', desc='A real desc.', content='Real content.')
+    assert index.read_text(encoding='utf-8') == 'another writer\n'
+    assert sorted(path.name for path in index.parent.iterdir()) == ['_index.md']
+    assert (tmp_path / 'tools' / '_index.md').read_text(encoding='utf-8') == parent
+
+
+@pytest.mark.parametrize(argnames='name', argvalues=['notes/x', 'Notes/x'])
+def test_new_judges_a_mis_cased_target_in_its_on_disk_casing(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A case-insensitive filesystem's mis-cased target is judged as on disk.
+
+    ``notes`` reaches the on-disk ``Notes``, which an exclude pattern
+    takes out; the spelling typed must not slip past that pattern into a
+    pre-flight of the excluded folder, where a conflict marker would
+    refuse in its place. Both spellings are refused as excluded, before
+    any write, and a mis-cased indexed parent takes its on-disk casing.
+    """
+    # casing only diverges where the filesystem folds case; probe the
+    # tmp_path filesystem rather than assume the platform
+    case_probe = tmp_path / 'CaseProbe'
+    case_probe.mkdir()
+    insensitive = (tmp_path / 'caseprobe').exists()
+    case_probe.rmdir()
+    if not insensitive:
+        pytest.skip('requires a case-insensitive filesystem')
+    _make_wiki(tmp_path, folders={'Notes': ['alpha'], 'tools': []})
+    alpha = tmp_path / 'Notes' / 'alpha.md'
+    conflict = '\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n'
+    alpha.write_text(alpha.read_text(encoding='utf-8') + conflict, encoding='utf-8')
+    _set_exclude_patterns(tmp_path, ['Notes'])
+    wiki = Wiki(tmp_path)
+    with pytest.raises(ValueError, match=r"exclude\.patterns 'Notes'"):
+        wiki.new(name, desc='A real desc.', content='Real content.')
+    assert sorted(path.name for path in (tmp_path / 'Notes').iterdir()) == [
+        '_index.md',
+        'alpha.md',
+    ]
+    # a mis-cased indexed parent writes and names the index in its casing
+    created = wiki.new('TOOLS/x', desc='A real desc.', content='Real content.')
+    assert created == 'tools/x/_index.md'
+    text = (tmp_path / 'tools' / 'x' / '_index.md').read_text(encoding='utf-8')
+    assert 'name: tools/x\n' in text
 
 
 # ------ helpers

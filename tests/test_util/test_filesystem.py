@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
 import stat
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from wiki.util import filesystem
-from wiki.util.filesystem import write_atomic
+from wiki.util.filesystem import write_atomic, write_new
 
 __all__ = [
     'test_write_atomic_writes_lf_bytes',
@@ -24,6 +25,7 @@ __all__ = [
     'test_write_atomic_unencodable_discards_temp',
     'test_write_atomic_interrupt_discards_temp',
     'test_write_atomic_redraws_a_taken_temp_name',
+    'test_write_new_never_replaces_a_taken_name',
 ]
 
 
@@ -226,3 +228,51 @@ def test_write_atomic_redraws_a_taken_temp_name(
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
         ['.page.md.taken', *(['page.md'] if free else [])]
     )
+
+
+@pytest.mark.parametrize(argnames='entry', argvalues=['none', 'file', 'dangling link'])
+@pytest.mark.parametrize(
+    argnames='links', argvalues=[True, False], ids=['hard links', 'no hard links']
+)
+def test_write_new_never_replaces_a_taken_name(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+    links: bool,
+) -> None:
+    """A new file lands under a new file's mode, and a taken name is refused.
+
+    Any entry at the name refuses the write, a dangling link among them,
+    and is left as it was, whether or not the file system makes hard
+    links. No temp file is left either way.
+    """
+    target = tmp_path / '_index.md'
+    if entry == 'file':
+        target.write_text('another writer\n', encoding='utf-8')
+    elif entry == 'dangling link':
+        target.symlink_to(tmp_path / 'missing')
+    if not links:
+
+        def link(*args: Any, **kwargs: Any) -> None:
+            """Fail as a file system without hard links fails."""
+            raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+
+        monkeypatch.setattr(os, 'link', link)
+    umask = os.umask(0o027)
+    try:
+        if entry == 'none':
+            write_new(target, 'text\n')
+        else:
+            with pytest.raises(FileExistsError):
+                write_new(target, 'text\n')
+    finally:
+        os.umask(umask)
+    if entry == 'none':
+        assert target.read_text(encoding='utf-8') == 'text\n'
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        assert target.stat().st_nlink == 1
+    elif entry == 'file':
+        assert target.read_text(encoding='utf-8') == 'another writer\n'
+    else:
+        assert target.readlink() == tmp_path / 'missing'
+    assert list(tmp_path.iterdir()) == [target]
