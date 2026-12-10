@@ -335,6 +335,66 @@ fn the_plain_reader_reads_to_its_limit_on_a_threads_stack() -> TestResult {
     Ok(())
 }
 
+/// Checks that a text past a limit of the plain reader fails on the fault
+/// v1's reader meets first: nesting past the limit at its bracket, in text
+/// order with a syntax error or an integer of more digits than Python reads,
+/// and a lone surrogate only once the whole text has been read. A caller
+/// tells them apart, as the word counts' cache fails a run on the digits
+/// alone.
+#[test_case(&format!("{}{}", past_the_limit(), many_digits()), "nested more than 512"; "nesting before digits")]
+#[test_case(&format!("[{}, {}", many_digits(), past_the_limit()), "Exceeds the limit"; "digits before nesting")]
+#[test_case(&format!("[1 2, {}", past_the_limit()), "Expecting ','"; "syntax before nesting")]
+#[test_case(
+    &format!("{}\"\\ud800\"{}", past_the_limit(), "]".repeat(LOADS_DEPTH_LIMIT + 1)),
+    "nested more than 512";
+    "nesting before a surrogate"
+)]
+#[test_case(&format!("[\"\\ud800\", {}]", many_digits()), "Exceeds the limit"; "digits after a surrogate")]
+fn the_plain_reader_fails_on_the_fault_it_meets_first(text: &str, error: &str) {
+    let read = json::loads(text).map_err(|error| error.to_string());
+    assert!(
+        read.as_ref().is_err_and(|shown| shown.starts_with(error)),
+        "{read:?}"
+    );
+}
+
+/// Checks that the plain reader refuses a string for a surrogate escape that
+/// no escape beside it pairs, and reads a pair in either case: a backslash
+/// an escape holds opens no escape of its own, so the text after it pairs
+/// nothing.
+#[test_case(r#""\ud83d\ude00""#, true; "a pair")]
+#[test_case(r#""\uD83D\uDE00""#, true; "a pair in capitals")]
+#[test_case(r#""\ud800""#, false; "a high surrogate alone")]
+#[test_case(r#""\udc00""#, false; "a low surrogate alone")]
+#[test_case(r#""\ud800\ud800\udc00""#, false; "a high surrogate before a pair")]
+#[test_case(r#""\\ud83d\ude00""#, false; "a low surrogate after an escaped backslash")]
+fn the_plain_reader_refuses_a_surrogate_no_escape_pairs(string: &str, paired: bool) {
+    let read = json::loads(&format!("{{\"x\": {string}}}"))
+        .map(|value| value.py_repr())
+        .map_err(|error| error.to_string());
+    if paired {
+        assert_eq!(read, Ok("{'x': '\u{1F600}'}".to_owned()));
+    } else {
+        assert!(
+            read.as_ref()
+                .is_err_and(|shown| shown.starts_with("lone surrogate")),
+            "{read:?}"
+        );
+    }
+}
+
+/// Returns the opens of arrays nested one level past the plain reader's
+/// limit.
+fn past_the_limit() -> String {
+    "[".repeat(LOADS_DEPTH_LIMIT + 1)
+}
+
+/// Returns an integer of one digit more than Python's `int` reads from a
+/// text.
+fn many_digits() -> String {
+    "1".repeat(json::INT_MAX_STR_DIGITS + 1)
+}
+
 /// Checks that integers of any size compare by their values, as Python's do,
 /// across signs and past 64 bits.
 #[test]

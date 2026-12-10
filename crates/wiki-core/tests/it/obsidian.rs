@@ -142,8 +142,9 @@ fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> Test
 
 /// Checks that a file the install cannot read, merge or write is refused,
 /// naming it as v1 does: a staged or vault JSON file that is not UTF-8, a
-/// vault `app.json` that is no object, and a file whose place a folder
-/// holds.
+/// vault `app.json` that is no object, a vault list of enabled plugins that
+/// is no JSON or not UTF-8, which with no staged list is first read where
+/// the bundled plugins are enabled, and a file whose place a folder holds.
 #[test_case(
     ".wiki/obsidian/app.json",
     Some(b"{\xff}\n"),
@@ -161,6 +162,18 @@ fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> Test
     Some(b"[]\n"),
     "Cannot merge dict into list: .obsidian/app.json" ;
     "a vault app.json no object"
+)]
+#[test_case(
+    ".obsidian/community-plugins.json",
+    Some(br#"[ "a", ]"#),
+    "Malformed JSON in .obsidian/community-plugins.json: Illegal trailing comma before end of array: line 1 column 6 (char 5)" ;
+    "a vault list of enabled plugins no JSON"
+)]
+#[test_case(
+    ".obsidian/community-plugins.json",
+    Some(b"[\"\xff\xfe\"]"),
+    "Malformed JSON in .obsidian/community-plugins.json: not valid UTF-8 at byte 2" ;
+    "a vault list of enabled plugins not UTF-8"
 )]
 #[test_case(
     ".obsidian/app.json",
@@ -265,6 +278,44 @@ fn an_install_keeps_the_users_own_settings() -> TestResult {
     Ok(())
 }
 
+/// Checks that the new-link format is seeded only where the vault holds
+/// none: a format the user chose stays as it is, and so does one the staged
+/// `app.json` carries, which the install writes into the vault before the
+/// seed looks; and that a second run changes nothing.
+#[test_case(None, None, "{\n  \"newLinkFormat\": \"absolute\"\n}\n" ; "no app.json")]
+#[test_case(
+    Some(r#"{"existing": 1}"#),
+    None,
+    "{\n  \"existing\": 1,\n  \"newLinkFormat\": \"absolute\"\n}\n" ;
+    "an app.json with no format"
+)]
+#[test_case(
+    Some(r#"{"newLinkFormat": "relative"}"#),
+    None,
+    r#"{"newLinkFormat": "relative"}"# ;
+    "a format the user chose"
+)]
+#[test_case(
+    None,
+    Some("{\n  \"newLinkFormat\": \"relative\"\n}\n"),
+    "{\n  \"newLinkFormat\": \"relative\"\n}\n" ;
+    "a format the staged app.json carries"
+)]
+fn the_new_link_format_is_seeded_once(
+    app: Option<&str>,
+    staged: Option<&str>,
+    seeded: &str,
+) -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let vault = link_format_vault(&root, app, staged)?;
+    for _ in 0..2 {
+        let Run { result, .. } = install(&root, Some("true"), OsString::new())?;
+        result?;
+        assert_eq!(fs::read(&vault)?, seeded.as_bytes());
+    }
+    Ok(())
+}
+
 /// Checks that a download that cannot run, with no `curl` to run, and one
 /// whose asset is not the pinned one, each leave a warning that says why
 /// and write no plugin code, where the rest of the install is written.
@@ -317,6 +368,29 @@ fn broken_vault(root: &Path, broken: &str, contents: Option<&[u8]>) -> TestResul
         None => fs::create_dir_all(root.join(broken))?,
     }
     Ok(())
+}
+
+/// Writes a wiki at `root` whose staged config is the template's, with
+/// `staged` its `app.json` and `app` the vault's where each is given, and
+/// returns the path of the vault's `app.json`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the vault it builds"
+)]
+fn link_format_vault(root: &Path, app: Option<&str>, staged: Option<&str>) -> TestResult<PathBuf> {
+    fs::create_dir(root.join(".wiki"))?;
+    fs::write(root.join("_index.md"), "x\n")?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    obsidian::seed_template(root)?;
+    let vault = root.join(".obsidian/app.json");
+    if let Some(app) = app {
+        fs::create_dir(root.join(".obsidian"))?;
+        fs::write(&vault, app)?;
+    }
+    if let Some(staged) = staged {
+        fs::write(root.join(".wiki/obsidian/app.json"), staged)?;
+    }
+    Ok(vault)
 }
 
 /// Writes a root index into the wiki at `root`, and a stand-in `curl` that

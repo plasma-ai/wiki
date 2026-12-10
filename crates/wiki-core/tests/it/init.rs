@@ -6,6 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::Run;
 use wiki_core::init;
 use wiki_core::init::InitOptions;
@@ -124,6 +125,69 @@ fn a_settings_file_and_root_index_that_stand_are_kept() -> TestResult {
         result.map_err(|error| error.to_string()),
         Err("Cannot read .wiki/settings.json (Not a directory).".to_owned())
     );
+    Ok(())
+}
+
+/// Checks that a seed the settings check refuses is refused in v1's words,
+/// naming the settings file, before anything is written, so a run with a
+/// sound seed then makes the wiki the refused seed would have stranded.
+#[test_case(r#"{"naming": {"validate": ["bogus"]}}"#, "Unknown naming predicate 'bogus' (must be one of ascii, alpha, alphanum, identifier)"; "a naming predicate")]
+#[test_case(r#"{"timestamp": {"timezone": "Mars/Olympus"}}"#, "Unknown timestamp.timezone 'Mars/Olympus'"; "a time zone")]
+#[test_case(r#"{"timestamp": {"format": "%d %b %Y"}}"#, r#"Unsupported timestamp.format directive '%b' (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got "%d %b %Y""#; "a stamp directive")]
+#[test_case(r#"{"timestamp": {"format": "%Y %Y"}}"#, r#"timestamp.format must read back the stamp it writes ('2023 2023' does not), got "%Y %Y""#; "a stamp that does not read back")]
+#[test_case(r#"{"titles": {"required": "yes"}}"#, r#"titles.required must be a boolean, got "yes""#; "a titles setting")]
+#[test_case(r#"{"map": {"desc_limit": "wide"}}"#, r#"map.desc_limit must be an int >= -1 or null, got "wide""#; "a map setting")]
+#[test_case(r#"{"exclude": {"patterns": ["!vendor"]}}"#, "Invalid exclude.patterns pattern '!vendor': negation ('!') is not supported"; "an exclude pattern")]
+#[test_case(r#"{"links": {"external": ["src"]}}"#, "Invalid links.external folder 'src': inside the wiki root (in-wiki links need no allowlist)"; "a link folder")]
+#[test_case(r#"{"lint": {"strict": "yes"}}"#, r#"lint.strict must be a boolean, got "yes""#; "a lint setting")]
+#[test_case(r#"{"lint": ["strict"]}"#, "The lint block must be a JSON object"; "a lint block")]
+fn a_seed_the_settings_check_refuses_writes_nothing(seed: &str, refusal: &str) -> TestResult {
+    let (_guard, top) = temp_root()?;
+    let root = top.join("wiki");
+    let Value::Dict(seed) = json::loads(seed)? else {
+        anyhow::bail!("the seed should be an object");
+    };
+    let Run { result, .. } = run(&root, "Notes", Some(seed));
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(format!("{refusal} in .wiki/settings.json."))
+    );
+    assert!(!root.exists());
+    let Value::Dict(seed) = json::loads(r#"{"naming": {"validate": ["ascii"]}}"#)? else {
+        anyhow::bail!("the seed should be an object");
+    };
+    let Run { result, .. } = run(&root, "Notes", Some(seed));
+    result?;
+    assert!(root.join("_index.md").is_file());
+    Ok(())
+}
+
+/// Checks that a wiki of the legacy layout is refused with v1's steps to
+/// move it before anything is written: no settings file seeded over the
+/// legacy one, no root index, and no index of the legacy folder.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn a_wiki_of_the_legacy_layout_is_refused_before_anything_is_written() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    fs::create_dir(root.join("_config"))?;
+    fs::write(root.join("_config/settings.json"), "{}\n")?;
+    fs::write(root.join("notes.md"), "# notes\n\nLegacy content.\n")?;
+    let Run { result, .. } = run(&root, "root", None);
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(
+            "Legacy wiki layout. Please perform the following migration:\n  \
+            (1) move `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  \
+            (2) run `wiki config`\n  (3) run `wiki update`"
+                .to_owned()
+        )
+    );
+    assert!(!root.join(".wiki").exists());
+    assert!(!root.join("_index.md").exists());
+    assert!(!root.join("_config/_index.md").exists());
     Ok(())
 }
 

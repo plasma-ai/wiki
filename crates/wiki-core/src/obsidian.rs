@@ -797,8 +797,8 @@ mod tests {
     }
 
     /// Checks that a download whose assets match their digests places both,
-    /// fetching each from its own URL, and that a run asked to stop while
-    /// curl runs stops with nothing placed.
+    /// fetching each from its own URL, under the mode a new file takes, and
+    /// that a run asked to stop while curl runs stops with nothing placed.
     #[test]
     #[expect(clippy::disallowed_methods, reason = "the test writes a stand-in curl")]
     fn a_download_that_matches_its_digests_places_both_assets() -> anyhow::Result<()> {
@@ -832,6 +832,14 @@ mod tests {
         assert_eq!(downloaded, None);
         assert_eq!(fs::read(plugin.join("main.js"))?, b"code");
         assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}");
+        // A file's mode is the one a new file takes, which the umask decides.
+        let made = top.path().join("new");
+        fs::File::create(&made)?;
+        let new = fs::metadata(&made)?.permissions().mode() & 0o777;
+        for name in ["main.js", "manifest.json"] {
+            let mode = fs::metadata(plugin.join(name))?.permissions().mode() & 0o777;
+            assert_eq!(mode, new, "{name}");
+        }
         // The run is asked to stop while curl runs.
         fs::write(&curl, "#!/bin/sh\nsleep 5\n")?;
         let interrupted = AtomicBool::new(true);
