@@ -51,6 +51,9 @@ pub(crate) struct Output {
     stderr: Stream,
     /// Whether stdout is a terminal, where each write is flushed as written.
     interactive: bool,
+    /// Whether stderr is a terminal, where a command adds guidance meant for
+    /// a person alone.
+    stderr_terminal: bool,
 }
 
 impl Output {
@@ -74,9 +77,15 @@ impl Output {
         };
         Self {
             interactive,
+            stderr_terminal: io::stderr().is_terminal(),
             stdout: BufWriter::new(Stream::new(stdout, Arc::clone(&stop))),
             stderr: Stream::new(Box::new(io::stderr()), stop),
         }
+    }
+
+    /// Returns whether stderr is a terminal.
+    pub(crate) fn stderr_terminal(&self) -> bool {
+        self.stderr_terminal
     }
 
     /// Writes one line of the command's product to stdout.

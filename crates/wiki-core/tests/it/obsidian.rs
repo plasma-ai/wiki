@@ -1,0 +1,250 @@
+//! Tests for the Obsidian integration: the merge of a staged file into the
+//! vault's, the reading of `OFFLINE_MODE`, and an install into a vault that
+//! holds a user's own settings.
+
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::path::PathBuf;
+
+use tempfile::TempDir;
+use test_case::test_case;
+use wiki_core::Run;
+use wiki_core::asset;
+use wiki_core::notice::Notice;
+use wiki_core::obsidian;
+use wiki_pytext::json;
+use wiki_pytext::json::DumpOptions;
+
+use crate::support;
+use crate::support::TestResult;
+
+/// The warning of a run that downloads nothing, as `OFFLINE_MODE` asks.
+const OFFLINE_WARNING: &str = "Skipped obsidian-front-matter-title-plugin download \
+    (OFFLINE_MODE). Re-run `wiki config` online to finish setup.";
+
+/// Checks that an array takes each staged item it lacks, as Python's `in`
+/// compares them, numbers by value and objects whatever their order; that
+/// an object is merged key by key, a staged value winning and a new key
+/// last; and that two values of other kinds are refused, as v1 names them.
+#[test_case(
+    r#"[1.0, 1, {"k": 1.0, "j": 2}, "y"]"#,
+    r#"[1, true, "x", {"j": 2, "k": 1}, 0.5, null]"#,
+    Ok(r#"[1.0, 1, {"k": 1.0, "j": 2}, "y", "x", 0.5, null]"#) ;
+    "arrays"
+)]
+#[test_case(
+    r#"{"a": {"y": 2, "z": 3}, "c": null}"#,
+    r#"{"a": {"x": 1, "y": [1]}, "b": "s", "c": {"n": 1}}"#,
+    Ok(r#"{"a": {"y": [1], "z": 3, "x": 1}, "c": {"n": 1}, "b": "s"}"#) ;
+    "objects"
+)]
+#[test_case(
+    "[1]",
+    r#"{"a": 1}"#,
+    Err("Cannot merge dict into list: .obsidian/app.json") ;
+    "an object into an array"
+)]
+#[test_case(
+    "null",
+    "[1]",
+    Err("Cannot merge list into NoneType: .obsidian/app.json") ;
+    "an array into null"
+)]
+fn a_staged_file_merges_into_the_vaults(
+    target: &str,
+    source: &str,
+    merged: Result<&str, &str>,
+) -> TestResult {
+    let target = json::loads(target)?;
+    let source = json::loads(source)?;
+    let answer = obsidian::merge_settings(&target, &source, "app.json")
+        .map(|value| json::dumps(&value, DumpOptions::default()))
+        .map_err(|error| error.to_string());
+    assert_eq!(answer.as_deref().map_err(String::as_str), merged);
+    Ok(())
+}
+
+/// Checks that `OFFLINE_MODE` reads `true` and `false` in any case and with
+/// white space about them, a missing or empty value as `false`, and refuses
+/// any other value in v1's words.
+#[test_case(None, Ok(false) ; "missing")]
+#[test_case(Some(""), Ok(false) ; "empty")]
+#[test_case(Some(" TRUE\n"), Ok(true) ; "true with white space")]
+#[test_case(Some("False"), Ok(false) ; "false")]
+#[test_case(Some("1"), Err("OFFLINE_MODE must be \"true\" or \"false\", got '1'.") ; "a number")]
+fn offline_mode_reads_true_or_false(value: Option<&str>, offline: Result<bool, &str>) {
+    let answer = obsidian::is_offline(value.map(OsStr::new)).map_err(|error| error.to_string());
+    assert_eq!(answer, offline.map_err(str::to_owned));
+}
+
+/// Checks that an install into a vault that holds a user's own settings
+/// keeps what v1 keeps and writes what v1 writes: the settings file is
+/// restored with its notice, the staged config seeded at the template's
+/// modes, a staged plugin's settings copied over the vault's, the bundled
+/// plugin written and enabled after the plugins the vault enables, and a
+/// new-link format the user chose kept; and that a second run changes
+/// nothing.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the vault it builds, and reads what the run wrote"
+)]
+fn an_install_keeps_the_users_own_settings() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let vault = root.join(".obsidian");
+    let plugin = vault.join("plugins/obsidian-front-matter-title-plugin");
+    fs::create_dir_all(&plugin)?;
+    fs::write(root.join("_index.md"), "x\n")?;
+    fs::write(
+        vault.join("app.json"),
+        "{\"newLinkFormat\": \"shortest\", \"spellcheck\": true}\n",
+    )?;
+    fs::write(vault.join("community-plugins.json"), "[\"calendar\"]\n")?;
+    fs::write(plugin.join("data.json"), "{\"user\": 1}\n")?;
+
+    let Run { result, notices } = install(&root, Some("true"), support::path())?;
+    assert_eq!(result?, [OFFLINE_WARNING]);
+    assert_eq!(
+        notices,
+        [Notice::SettingsRestore {
+            path: ".wiki/settings.json".to_owned()
+        }]
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".wiki/settings.json"))?,
+        "{}\n"
+    );
+    let staged_plugins = root.join(".wiki/obsidian/plugins");
+    assert_eq!(mode(&root.join(".wiki/obsidian"))?, 0o755);
+    assert_eq!(
+        mode(&staged_plugins.join("obsidian-front-matter-title-plugin/data.json"))?,
+        0o644
+    );
+    assert_eq!(
+        fs::read(plugin.join("data.json"))?,
+        fs::read(staged_plugins.join("obsidian-front-matter-title-plugin/data.json"))?
+    );
+    for name in ["main.js", "manifest.json"] {
+        let bundled = asset::PLUGINS
+            .get_file(format!("wiki-root-links/{name}"))
+            .map(|file| file.contents().to_vec());
+        assert_eq!(
+            Some(fs::read(vault.join("plugins/wiki-root-links").join(name))?),
+            bundled
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(vault.join("community-plugins.json"))?,
+        "[\n  \"calendar\",\n  \"obsidian-front-matter-title-plugin\",\n  \"wiki-root-links\"\n]\n"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.join("app.json"))?,
+        "{\"newLinkFormat\": \"shortest\", \"spellcheck\": true}\n"
+    );
+
+    let before = read_tree(&root)?;
+    let Run { result, notices } = install(&root, Some("true"), support::path())?;
+    assert_eq!(result?, [OFFLINE_WARNING]);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(read_tree(&root)?, before);
+    Ok(())
+}
+
+/// Checks that a download that cannot run, with no `curl` to run, and one
+/// whose asset is not the pinned one, each leave a warning that says why
+/// and write no plugin code, where the rest of the install is written.
+#[test_case(None, "Could not download obsidian-front-matter-title-plugin (" ; "no curl")]
+#[test_case(
+    Some("printf 'not the release'"),
+    "Refused obsidian-front-matter-title-plugin: main.js digest " ;
+    "a changed asset"
+)]
+fn a_failed_download_writes_no_plugin_code(curl: Option<&str>, warning: &str) -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    stand_in(&root, &bin, curl)?;
+    let Run { result, .. } = install(&root, None, bin.into_os_string())?;
+    let warnings = result?;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with(warning), "{warnings:?}");
+    let plugin = root.join(".obsidian/plugins/obsidian-front-matter-title-plugin");
+    assert!(plugin.join("data.json").is_file());
+    assert!(!plugin.join("main.js").exists());
+    assert!(!plugin.join("manifest.json").exists());
+    assert!(
+        root.join(".obsidian/plugins/wiki-root-links/main.js")
+            .is_file()
+    );
+    Ok(())
+}
+
+/// Writes a root index into the wiki at `root`, and a stand-in `curl` that
+/// runs the shell `script` into the folder `bin`, where one is given.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a stand-in curl and the wiki it builds"
+)]
+fn stand_in(root: &Path, bin: &Path, script: Option<&str>) -> TestResult {
+    fs::write(root.join("_index.md"), "x\n")?;
+    if let Some(script) = script {
+        let program = bin.join("curl");
+        fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// Runs an install into the wiki at `root`, with `offline` the value of
+/// `OFFLINE_MODE` and `curl` found on `path`.
+fn install(
+    root: &Path,
+    offline: Option<&str>,
+    path: OsString,
+) -> TestResult<Run<Vec<String>, obsidian::ConfigError>> {
+    let env = [(OsString::from("PATH"), path)];
+    Ok(obsidian::update_config(
+        &support::git(),
+        root,
+        offline.map(OsStr::new),
+        &env,
+        support::running(),
+    ))
+}
+
+/// Returns the mode of the file or folder `path`.
+fn mode(path: &Path) -> TestResult<u32> {
+    Ok(fs::metadata(path)?.permissions().mode() & 0o7777)
+}
+
+/// Makes a temporary folder and returns it, resolved.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test resolves a temporary directory it has just made"
+)]
+fn temp_root() -> TestResult<(TempDir, PathBuf)> {
+    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+    let root = guard.path().canonicalize()?;
+    Ok((guard, root))
+}
+
+/// Returns each file below `root`, with its mode and bytes.
+fn read_tree(root: &Path) -> TestResult<Vec<(PathBuf, u32, Vec<u8>)>> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push((path.clone(), mode(&path)?, fs::read(&path)?));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}

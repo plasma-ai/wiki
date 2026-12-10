@@ -46,6 +46,9 @@ pub(crate) struct Config {
     /// The file the wall time of each stage of a run is appended to, when
     /// `WIKI_TIMINGS` names one.
     pub(crate) timings: Option<PathBuf>,
+    /// The environment as the binary was given it, which `init` and
+    /// `config` read `OFFLINE_MODE` from and run `curl` in.
+    pub(crate) env: Vec<(OsString, OsString)>,
 }
 
 impl Config {
@@ -83,6 +86,7 @@ impl Config {
             timings: env::var_os("WIKI_TIMINGS")
                 .filter(|timings| !timings.is_empty())
                 .map(PathBuf::from),
+            env: env::vars_os().collect(),
         }
     }
 }

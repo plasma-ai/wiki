@@ -5,11 +5,16 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
+use wiki_core::init::InitError;
 use wiki_core::lint::LintError;
 use wiki_core::map::MapError;
 use wiki_core::matching::MatchError;
+use wiki_core::merge_driver::MergeDriverError;
 use wiki_core::new::NewError;
+use wiki_core::obsidian::ConfigError;
 use wiki_core::read::ReadEntryError;
+use wiki_core::root::RefuseInitError;
+use wiki_core::root::ResolveRootError;
 use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
@@ -94,6 +99,32 @@ pub(crate) enum CommandError {
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
+    /// The root `init` is given cannot be resolved.
+    #[error(transparent)]
+    ResolveRoot(ResolveRootError),
+    /// `init` is given a root inside a wiki, or the home directory.
+    #[error(transparent)]
+    RefuseInit(#[from] RefuseInitError),
+    /// `--settings` is no JSON a settings file may hold, which v1 refuses in
+    /// its parser's words.
+    #[error("Invalid value: --settings must be valid JSON ({reason}).")]
+    InvalidSettings {
+        /// Why the strict reader refuses it.
+        reason: String,
+    },
+    /// `--settings` is JSON that is no object, which v1 refuses in its
+    /// parser's words.
+    #[error("Invalid value: --settings must be a JSON object.")]
+    SettingsNotObject,
+    /// The wiki `init` makes cannot be made.
+    #[error(transparent)]
+    Init(InitError),
+    /// The Obsidian config cannot be installed.
+    #[error(transparent)]
+    Config(ConfigError),
+    /// git's merge driver cannot be wired.
+    #[error(transparent)]
+    MergeDriver(MergeDriverError),
     /// The entry `read` is given is not found, or cannot be read.
     #[error(transparent)]
     ReadEntry(ReadEntryError),
@@ -140,6 +171,46 @@ pub(crate) enum CommandError {
 impl From<Interrupted> for CommandError {
     fn from(_: Interrupted) -> Self {
         Self::Interrupted
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ResolveRootError> for CommandError {
+    fn from(error: ResolveRootError) -> Self {
+        match error {
+            ResolveRootError::Interrupted(_) => Self::Interrupted,
+            error => Self::ResolveRoot(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<InitError> for CommandError {
+    fn from(error: InitError) -> Self {
+        match error {
+            InitError::Interrupted(_) => Self::Interrupted,
+            error => Self::Init(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ConfigError> for CommandError {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Interrupted(_) => Self::Interrupted,
+            error => Self::Config(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<MergeDriverError> for CommandError {
+    fn from(error: MergeDriverError) -> Self {
+        match error {
+            MergeDriverError::Interrupted(_) => Self::Interrupted,
+            error => Self::MergeDriver(error),
+        }
     }
 }
 

@@ -21,6 +21,8 @@ use crate::interrupt::Interrupt;
 mod args;
 mod clock;
 mod condense;
+mod config;
+mod init;
 mod install;
 mod lint;
 mod map;

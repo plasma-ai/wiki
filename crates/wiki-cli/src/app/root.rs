@@ -171,6 +171,7 @@ mod tests {
             git: Git::new([]),
             threads: None,
             timings: None,
+            env: Vec::new(),
         }
     }
 }
