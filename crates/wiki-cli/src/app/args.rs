@@ -29,6 +29,7 @@ use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::probe;
 use crate::app::read;
+use crate::app::search;
 use crate::app::update;
 use crate::config::Config;
 use crate::interrupt::Interrupt;
@@ -73,6 +74,11 @@ impl Cli {
             (&mut cli.command, command.find_subcommand_mut("map"))
         {
             args.read_numbers(map)?;
+        }
+        if let (Command::Search(args), Some(search)) =
+            (&mut cli.command, command.find_subcommand_mut("search"))
+        {
+            args.read_numbers(search)?;
         }
         Ok(cli)
     }
@@ -172,6 +178,7 @@ fn cluster(command: &clap::Command, letters: &[u8]) -> Cluster {
 pub(crate) enum Command {
     Install(install::InstallArgs),
     Read(read::ReadArgs),
+    Search(search::SearchArgs),
     Match(matching::MatchArgs),
     Update(update::UpdateArgs),
     New(new::NewArgs),
@@ -188,6 +195,7 @@ impl Command {
         match self {
             Self::Install(_)
             | Self::Read(_)
+            | Self::Search(_)
             | Self::Match(_)
             | Self::Update(_)
             | Self::New(_)
@@ -208,6 +216,7 @@ impl Command {
         match self {
             Self::Install(args) => install::run(output, args, config),
             Self::Read(args) => read::run(output, args, config, context),
+            Self::Search(args) => search::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),
             Self::Update(args) => update::run(output, args, config, interrupt, context),
             Self::New(args) => new::run(output, args, config, interrupt, context),

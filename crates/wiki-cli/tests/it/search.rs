@@ -1,0 +1,155 @@
+//! Tests for the `search` command: its text and JSON forms of the pages
+//! found, with the scores, the snippets and the order v1 prints; the tag
+//! and the scope; no page found, in each form; and the refusals. Each
+//! expected output is v1's on the same wiki.
+
+use std::fs;
+use std::path::PathBuf;
+
+use insta::assert_snapshot;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// The pages of the wiki the tests search: two that hold the word, one
+/// with tags, and one that is not UTF-8.
+const PAGES: &[(&str, &[u8])] = &[
+    (
+        "keep.md",
+        b"---\nname: keep\ndesc: \"Walrus keeper\"\ntags: [alpha, beta]\n---\n\n\
+        # keep\n\nThe walrus sleeps.\n",
+    ),
+    (
+        "notes/other.md",
+        b"---\nname: other\ndesc: Other notes\n---\n\n# other\n\n\
+        A walrus, a walrus, and   a\tseal.\n",
+    ),
+    ("notes/bad.md", b"\xff walrus\n"),
+];
+
+/// Checks the text form: each page's score and path, and below them its
+/// snippet with each run of white space one space, best first; a page that
+/// is not UTF-8 is passed over with a notice the first time it is read.
+#[test]
+fn the_text_form_prints_score_path_and_snippet() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = wiki(&sandbox)?.display().to_string();
+    assert_snapshot!(sandbox.run(&["search", "walrus", "--path", &path])?, @"
+      0.000  keep.md
+             # keep The >>walrus<< sleeps.
+      0.000  notes/other.md
+             # other A >>walrus<<, a >>walrus<<, and a seal.
+    ------- stderr -------
+    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    ");
+    assert_snapshot!(sandbox.run(&["search", "walrus", "--tag", "beta", "--path", &path])?, @"
+      0.000  keep.md
+             # keep The >>walrus<< sleeps.
+    ");
+    assert_snapshot!(sandbox.run(&["search", "seal", "--limit", "1", "--path", &path])?, @"
+      0.000  notes/other.md
+             # other A walrus, a walrus, and a >>seal<<.
+    ");
+    Ok(())
+}
+
+/// Checks the JSON form, a score written as Python writes a float, and
+/// with a scope; and that no page found prints an empty list, with the
+/// notice on stderr and exit 1.
+#[test]
+fn the_json_form_lists_the_pages() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = wiki(&sandbox)?.display().to_string();
+    assert_snapshot!(sandbox.run(&["search", "walrus", "--json", "--path", &path])?, @r##"
+    [
+      {
+        "path": "keep.md",
+        "snippet": "# keep The >>walrus<< sleeps.",
+        "score": 1.9568733153638813e-06
+      },
+      {
+        "path": "notes/other.md",
+        "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
+        "score": 1.3407202216066483e-06
+      }
+    ]
+    ------- stderr -------
+    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    "##);
+    assert_snapshot!(sandbox.run(&["search", "walrus", "notes", "--json", "--path", &path])?, @r##"
+    [
+      {
+        "path": "notes/other.md",
+        "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
+        "score": 1.3407202216066483e-06
+      }
+    ]
+    "##);
+    assert_snapshot!(sandbox.run(&["search", "absent", "--json", "--path", &path])?, @"
+    []
+    ------- stderr -------
+    No matches found.
+    [exit status: 1]
+    ");
+    Ok(())
+}
+
+/// Checks the refusals, each with exit 2: options that exclude each other,
+/// a limit below 1, an empty query, which is refused before the index is
+/// read, and a raw query FTS5 cannot parse.
+#[test]
+fn refusals_exit_2() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = wiki(&sandbox)?.display().to_string();
+    let run = |args: &[&str]| {
+        let mut argv = vec!["search", "--path", &path];
+        argv.extend(args);
+        sandbox.run(&argv)
+    };
+    assert_snapshot!(run(&["walrus", "--prefix", "--raw"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --prefix and --raw are mutually exclusive.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["walrus", "--limit", "0"])?, @"
+    ------- stderr -------
+    Error: Invalid value: --limit must be >= 1.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["  "])?, @"
+    ------- stderr -------
+    Error: Please provide a non-empty query.
+    [exit status: 2]
+    ");
+    assert_snapshot!(run(&["walrus OR", "--raw"])?, @r#"
+    ------- stderr -------
+    Skipping notes/bad.md: unreadable, or not valid UTF-8
+    Error: Invalid FTS5 query 'walrus OR': fts5: syntax error near ""
+    [exit status: 2]
+    "#);
+    Ok(())
+}
+
+/// Writes the wiki of [`PAGES`] in the sandbox's working folder and returns
+/// its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+    )?;
+    for (name, bytes) in PAGES {
+        let path = root.join(name);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(path, bytes)?;
+    }
+    Ok(root)
+}

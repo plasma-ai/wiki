@@ -31,6 +31,7 @@ pub(crate) mod output;
 mod probe;
 mod read;
 mod root;
+mod search;
 mod threads;
 mod update;
 

@@ -11,6 +11,7 @@ mod matching;
 mod new;
 mod probe;
 mod read;
+mod search;
 mod skills;
 mod streams;
 mod support;

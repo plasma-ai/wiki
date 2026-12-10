@@ -877,11 +877,11 @@ full-text table, so a binary whose C code does not work leaves none.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
   and `CommandError`, and each command a module of its own (`install.rs`,
-  `lint.rs`, `map.rs`, `matching.rs`, `read.rs`, `update.rs`, `probe.rs`). The
-  parser takes what v1's takes wherever a script could notice: each option
-  overrides itself, `-h` and `--help` print one page, a run with no command
-  prints it on stderr with exit 2, a short option's value given after an `=` in
-  its own argument (`-l=1:2`) keeps the `=`, as click reads it, since the
+  `lint.rs`, `map.rs`, `matching.rs`, `read.rs`, `search.rs`, `update.rs`,
+  `probe.rs`). The parser takes what v1's takes wherever a script could notice:
+  each option overrides itself, `-h` and `--help` print one page, a run with no
+  command prints it on stderr with exit 2, a short option's value given after an
+  `=` in its own argument (`-l=1:2`) keeps the `=`, as click reads it, since the
   command line is split there before clap reads it, and `--version` prints the
   bare version; every help text is v1's, given as an attribute, since clap drops
   the period of a doc comment's summary, and an unknown argument gets clap's own
