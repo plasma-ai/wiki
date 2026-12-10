@@ -7,6 +7,8 @@ may include breaking changes, each listed under a Breaking heading.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-09
+
 ### Breaking
 
 - `timestamp.format` accepts only `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%z`, `%%`
@@ -1465,6 +1467,7 @@ Initial release.
 [1.0.0]: https://github.com/plasma-ai/wiki/compare/v0.1.0...v1.0.0
 [1.1.0]: https://github.com/plasma-ai/wiki/compare/v1.0.0...v1.1.0
 [1.10.0]: https://github.com/plasma-ai/wiki/compare/v1.9.0...v1.10.0
+[1.11.0]: https://github.com/plasma-ai/wiki/compare/v1.10.0...v1.11.0
 [1.2.0]: https://github.com/plasma-ai/wiki/compare/v1.1.0...v1.2.0
 [1.3.0]: https://github.com/plasma-ai/wiki/compare/v1.2.0...v1.3.0
 [1.3.1]: https://github.com/plasma-ai/wiki/compare/v1.3.0...v1.3.1
@@ -1474,4 +1477,4 @@ Initial release.
 [1.7.0]: https://github.com/plasma-ai/wiki/compare/v1.6.0...v1.7.0
 [1.8.0]: https://github.com/plasma-ai/wiki/compare/v1.7.0...v1.8.0
 [1.9.0]: https://github.com/plasma-ai/wiki/compare/v1.8.0...v1.9.0
-[unreleased]: https://github.com/plasma-ai/wiki/compare/v1.10.0...HEAD
+[unreleased]: https://github.com/plasma-ai/wiki/compare/v1.11.0...HEAD
