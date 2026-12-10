@@ -230,6 +230,8 @@ pub enum IssueKind {
     SymlinkLinkTarget,
     /// An index with no closed frontmatter.
     TruncatedIndex,
+    /// A key of the settings file that no setting has.
+    UnknownSettingsKey,
     /// A stamp the timestamp format does not read.
     UnparseableStamp,
     /// A line that opens with a list marker in the middle of a sentence.
@@ -238,7 +240,7 @@ pub enum IssueKind {
 
 impl IssueKind {
     /// Every kind, in the order of their names.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::AbsoluteLink,
         Self::BarePage,
         Self::BrokenLink,
@@ -269,6 +271,7 @@ impl IssueKind {
         Self::ShadowedPage,
         Self::SymlinkLinkTarget,
         Self::TruncatedIndex,
+        Self::UnknownSettingsKey,
         Self::UnparseableStamp,
         Self::WrappedMarker,
     ];
@@ -306,6 +309,7 @@ impl IssueKind {
             Self::ShadowedPage => "shadowed_page",
             Self::SymlinkLinkTarget => "symlink_link_target",
             Self::TruncatedIndex => "truncated_index",
+            Self::UnknownSettingsKey => "unknown_settings_key",
             Self::UnparseableStamp => "unparseable_stamp",
             Self::WrappedMarker => "wrapped_marker",
         }

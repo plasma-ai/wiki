@@ -493,13 +493,12 @@ other line of one is drift:
   `use` lines and module list, `#![deny(unsafe_code)]` with its comment (One
   crate holds `unsafe`, below), the doc and the body of `main`, `interrupted` in
   the place of `print_version`, and the test of the panic hook.
-- `crates/wiki-cli/src/config.rs`: the fields `user_home`, `config_dir`,
-  `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
-  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`,
-  `timings`, and `env`, the environment `init` and `config` read `OFFLINE_MODE`
-  from and run `curl` in, with the imports they need; the doc of `home`; and the
-  doc and the `#[expect]` reason of `from_env`, which also reads the working
-  folder.
+- `crates/wiki-cli/src/config.rs`: the fields `user_home`, `trace`, `tzpath`,
+  `temp`, `cwd`, `freeze_time`, whose judge is `src/app/clock.rs`, `git`,
+  `threads`, whose judge is `src/app/threads.rs`, `timings`, and `env`, the
+  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in,
+  with the imports they need; the doc of `home`; and the doc and the `#[expect]`
+  reason of `from_env`, which also reads the working folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
 - `crates/wiki-cli/tests/it/support.rs`: its `mod` lines, whose helpers of
@@ -878,12 +877,12 @@ full-text table, so a binary whose C code does not work leaves none.
   a hook (`.wiki/wiki.py`, registry entry D6) once its notices are out; the
   merge driver never resolves a wiki, and a guest wiki is judged without it, so
   neither refuses a hook. The home directory and the parent of the config home
-  (`WIKI_CONFIG_DIR`, or `.wiki` in the home directory) are never a root. The
-  user's own home is read as Python reads it, `HOME` or, where it is not set,
-  the user database through `std::env::home_dir`; no other user is looked up, so
-  a path that opens with another user's `~name` fails with the words of
-  `pathlib`'s own failure to find a home (registry entry D12). Each walk below a
-  folder checks the run's `Context` before it lists a folder.
+  (`.wiki` in the home directory, resolved) are never a root. The user's own
+  home is read as Python reads it, `HOME` or, where it is not set, the user
+  database through `std::env::home_dir`; no other user is looked up, so a path
+  that opens with another user's `~name` fails with the words of `pathlib`'s own
+  failure to find a home (registry entry D12). Each walk below a folder checks
+  the run's `Context` before it lists a folder.
 - **Every child process runs through `wiki_core::child`.** `child::run` is the
   one function that starts a process, and `clippy.toml` disallows
   `std::process::Command::new` everywhere else; a test helper that runs a
@@ -1536,60 +1535,61 @@ full-text table, so a binary whose C code does not work leaves none.
 - **`lint` reports issues as data.** `wiki_core::lint::Issue` is v1's `Issue`:
   the line v1 prints, the kind, the path, and the other fields in v1's order,
   with the row `lint --json` writes; `IssueKind` holds every issue kind of v1's,
-  which the v1 comparison holds it to, and a test holds the list in the order of
-  the kinds' names. The check of one file is a function of a `lint::CheckedFile`
-  and the settings that returns a `Run<Vec<Issue>, _>`: the issues and the
-  notices each in v1's order, the notices kept where the check fails. It runs in
-  the stage that holds the file's text, a page's in stage A and an index's in
-  stage B, where its rows and the fields of its files are at hand, and it reads
-  the `Frontmatter` the planner read, so `lint` reads no file twice and composes
-  no text again. The checks of a file's own text are v1's helpers of the same
-  names, less the underscore (`_diff` is `diff`): each reads what the plan hands
-  on, the six checks of a block run as one, `lint_block`, and the pass places
-  the checks between them that read more than the file. A check that asks the
-  file system about a link's target reads no other file's text, so it runs there
-  too: `LinkCheck` is v1's `_lint_stale_links`, which asks the file system v1's
-  questions as each link is read, so its verdicts follow the volume's rules of
-  case and normal form, and the probe's `lint_stale_links` holds it to v1's on
-  the fixture families and on files of each corpus, on each host. A fence, the
-  wiki's or a guest's, is drawn once a run, and v1 notices one git cannot draw
-  where a question first asks it, while workers ask in any order: a
-  `link::SharedFence` is drawn by the first question that needs it, under its
-  lock, and a check returns what it noticed as a `link::Noticed`, which keeps
-  every question that asked such a fence; `lint::pass` places each file's
-  `Findings`' `Noticed` in v1's order of files, with one set of placed fences
-  for the run, which puts `git_fence_unavailable` at the first, and
-  `CheckedLinks::place` places the check of one file. A fence is keyed by its
-  wiki as v1 holds one (`link::FenceOwner`): the host, or a guest by the folder
-  it was judged at, so two folders that lead to one root notice twice. A guest
-  whose settings fail is judged again by each question that needs it, since v1
-  keeps no failed verdict, so every file that needs it fails, and the pass ends
-  the run at the first failed file in v1's order.
+  which the v1 comparison holds it to, and 2.0's `unknown_settings_key`, and a
+  test holds the list in the order of the kinds' names. The check of one file is
+  a function of a `lint::CheckedFile` and the settings that returns a
+  `Run<Vec<Issue>, _>`: the issues and the notices each in v1's order, the
+  notices kept where the check fails. It runs in the stage that holds the file's
+  text, a page's in stage A and an index's in stage B, where its rows and the
+  fields of its files are at hand, and it reads the `Frontmatter` the planner
+  read, so `lint` reads no file twice and composes no text again. The checks of
+  a file's own text are v1's helpers of the same names, less the underscore
+  (`_diff` is `diff`): each reads what the plan hands on, the six checks of a
+  block run as one, `lint_block`, and the pass places the checks between them
+  that read more than the file. A check that asks the file system about a link's
+  target reads no other file's text, so it runs there too: `LinkCheck` is v1's
+  `_lint_stale_links`, which asks the file system v1's questions as each link is
+  read, so its verdicts follow the volume's rules of case and normal form, and
+  the probe's `lint_stale_links` holds it to v1's on the fixture families and on
+  files of each corpus, on each host. A fence, the wiki's or a guest's, is drawn
+  once a run, and v1 notices one git cannot draw where a question first asks it,
+  while workers ask in any order: a `link::SharedFence` is drawn by the first
+  question that needs it, under its lock, and a check returns what it noticed as
+  a `link::Noticed`, which keeps every question that asked such a fence;
+  `lint::pass` places each file's `Findings`' `Noticed` in v1's order of files,
+  with one set of placed fences for the run, which puts `git_fence_unavailable`
+  at the first, and `CheckedLinks::place` places the check of one file. A fence
+  is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or a
+  guest by the folder it was judged at, so two folders that lead to one root
+  notice twice. A guest whose settings fail is judged again by each question
+  that needs it, since v1 keeps no failed verdict, so every file that needs it
+  fails, and the pass ends the run at the first failed file in v1's order.
 - **`lint` runs v1's steps, and its checks in the stages of the plan.**
-  `wiki_core::lint::lint` checks the settings, says their warnings and refuses a
-  link folder an alias leads into the wiki; resolves the scope and makes the
-  three refusals of `update --check`; notes a merge driver half wired (an index
-  map with no driver, or no page map, asked of `git check-attr` for the root's
-  index and `page.md`); walks and runs the untrackable check inside a
-  repository; notes the missing link folders; reads the clock; and plans, the
-  walk outside a repository coming after the notes, where v1's plan walks. The
-  checks run in the stages: `plan::stage_checked_pages` and
-  `plan::stage_checked_index_rows` are the plan's stages with a check run in
-  each worker while the file's texts are in hand, `lint::Checks` is that check
-  (a page's own, and a folder's with its index's and its files' names), and its
-  answer is a `lint::Findings`: the issues, what was noticed, and the failure
-  that ended the check. `lint::check_pages` and `lint::check_folders` run the
-  two stages with the checks, the steps both `lint` and the race tests that
-  change the tree between them run. The plan's own notices are no notes of
-  `lint`, and a failure of the plan comes before any check's. `lint::pass` then
-  takes the findings folder by folder in the walk's order, the folder's own and
-  its index's, then each file's name and its page's, placing each fence's notice
-  where v1 first asks it and ending the run at the first failed finding. A page
-  stage A found gone is no file of its folder for the checks, as v1 lists the
-  folder again after the plan. The command prints the notes before the issues:
-  condensed by `lint`'s own table of kinds (`condense::condense_notes`), each
-  under `--full`, and none under `--count` or `--json`; the JSON document lists
-  the resolution's notices and the run's as its notes.
+  `wiki_core::lint::lint` checks the settings, says their warnings (an unknown
+  key becomes an issue once the run finishes) and refuses a link folder an alias
+  leads into the wiki; resolves the scope and makes the three refusals of
+  `update --check`; notes a merge driver half wired (an index map with no
+  driver, or no page map, asked of `git check-attr` for the root's index and
+  `page.md`); walks and runs the untrackable check inside a repository; notes
+  the missing link folders; reads the clock; and plans, the walk outside a
+  repository coming after the notes, where v1's plan walks. The checks run in
+  the stages: `plan::stage_checked_pages` and `plan::stage_checked_index_rows`
+  are the plan's stages with a check run in each worker while the file's texts
+  are in hand, `lint::Checks` is that check (a page's own, and a folder's with
+  its index's and its files' names), and its answer is a `lint::Findings`: the
+  issues, what was noticed, and the failure that ended the check.
+  `lint::check_pages` and `lint::check_folders` run the two stages with the
+  checks, the steps both `lint` and the race tests that change the tree between
+  them run. The plan's own notices are no notes of `lint`, and a failure of the
+  plan comes before any check's. `lint::pass` then takes the findings folder by
+  folder in the walk's order, the folder's own and its index's, then each file's
+  name and its page's, placing each fence's notice where v1 first asks it and
+  ending the run at the first failed finding. A page stage A found gone is no
+  file of its folder for the checks, as v1 lists the folder again after the
+  plan. The command prints the notes before the issues: condensed by `lint`'s
+  own table of kinds (`condense::condense_notes`), each under `--full`, and none
+  under `--count` or `--json`; the JSON document lists the resolution's notices
+  and the run's as its notes.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,
@@ -1648,16 +1648,18 @@ full-text table, so a binary whose C code does not work leaves none.
   boundary is ever used, and the crates' Unicode tables are left out. A feature
   that brings one in is a change to the gateway's proof.
 - **A timestamp is written and read as Python's `datetime` does.**
-  `wiki_pytext::time` holds a format of the eight directives v1 takes, writes a
-  datetime in it as `strftime` does, and reads one as `strptime` does: by the
-  pattern CPython's `_strptime` builds from the format, run through the regex
-  gateway, so the probe holds that pattern's text to CPython's as well. A format
-  of some hundred thousand characters is past the gateway's size limit, and
-  `strptime` refuses it. A named zone is the TZif file of its key on the folders
-  `PYTHONTZPATH` names, or on the interpreter's own folders where it is not set,
-  as `zoneinfo` finds it; the configuration module reads the variable, and a key
-  no folder holds a file of is a refusal under registry entry D3. v1 judges the
-  file before `zoneinfo` reads it, and `wiki_pytext::time::tzif` is that judge:
+  `wiki_pytext::time` holds a format of the eight directives v1 takes and `%:z`,
+  writes a datetime in it as `strftime` does, and reads one as `strptime` does:
+  by the pattern CPython's `_strptime` builds from the format, run through the
+  regex gateway, so the probe holds that pattern's text to CPython's as well. A
+  format of some hundred thousand characters is past the gateway's size limit,
+  and `strptime` refuses it. A named zone is the TZif file of its key in the
+  folder `TZDIR` names, or on the interpreter's own folders where it is not set,
+  as `zoneinfo` finds it on its search path; the configuration module reads the
+  variable, and a key no folder holds a file of is a refusal under registry
+  entry D3. `%:z`, which writes the offset with colons, is the one directive
+  `_strptime` does not take: it reads by the group of `%z`. v1 judges the file
+  before `zoneinfo` reads it, and `wiki_pytext::time::tzif` is that judge:
   `wiki.core._tzif` ported function for function, each under v1's name.
   `refusal` runs v1's checks in v1's order, so data with several faults is
   refused for the reason v1 names, and `UnusableError` holds v1's reasons as its

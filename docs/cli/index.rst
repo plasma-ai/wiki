@@ -365,7 +365,7 @@ unresolved wiki, or an index that cannot be used exits 2. The last prints
 ``cannot use the search index`` with SQLite's reason, such as a database
 another process holds locked for more than 30 seconds. The binary carries its
 own SQLite, built with FTS5. With ``--json``, no match still
-prints a document on stdout, the empty list ``[]``.
+prints a document on stdout, the object with an empty ``results`` list.
 
 .. list-table::
    :header-rows: 1
@@ -398,18 +398,25 @@ prints a document on stdout, the empty list ``[]``.
      - Interpret ``query`` as raw FTS5 syntax.
    * - ``--json``
      - off
-     - Emit structured results for agents and scripts.
+     - Emit one JSON object for agents and scripts: the ranked pages under
+       ``results``, each with ``path``, ``snippet`` and ``score``, and their
+       count under ``summary.results``.
 
 .. code-block:: console
 
    $ wiki search 'parser architecture' topics --json
-   [
-     {
-       "path": "topics/parser.md",
-       "snippet": "The >>parser<< follows the project >>architecture<<...",
-       "score": 2.4170236587524414
+   {
+     "results": [
+       {
+         "path": "topics/parser.md",
+         "snippet": "The >>parser<< follows the project >>architecture<<...",
+         "score": 2.4170236587524414
+       }
+     ],
+     "summary": {
+       "results": 1
      }
-   ]
+   }
 
 ``wiki match``
 --------------
@@ -732,8 +739,9 @@ wiki (the path spells one machine's layout; the issue names the prefix-free
 form, as the ``./``/``../`` issue does), prose wikilinks written with ``./``
 or ``../`` that land outside every ``links.external`` folder (whatever is on
 disk; the issue names the entry to add), dangling or nested region markers,
-missing titles when the ``titles.required`` setting is on, and stale
-``[[wikilinks]]`` in authored prose when the ``lint.strict`` setting is on.
+missing titles when the ``titles.required`` setting is on, stale
+``[[wikilinks]]`` in authored prose when the ``lint.strict`` setting is on,
+and a key of ``.wiki/settings.json`` that no setting has.
 
 **Notes** (soft, stderr) flag placeholder (``...``) descriptions, descriptions
 over 500 characters, empty index content sections, CRLF line endings, control
@@ -754,12 +762,14 @@ configured — the fresh-clone state where index and page merges silently fall
 back to a plain text merge until ``wiki config`` registers the driver —
 index files mapped to ``merge=wiki`` while the wiki's pages are not, so the
 pages merge as plain text until ``wiki config`` adds their mapping, and a
-setting ``.wiki/settings.json`` holds to no effect (an unknown key, an
-``exclude.patterns`` entry with a space at either end, or
-``naming.leading_digits`` false without ``identifier`` in
-``naming.validate``; printed before the other notes and after any resolver
-diagnostic, typed ``settings_warning`` in ``--json``; see
-:doc:`/configuration`). Resolver
+setting ``.wiki/settings.json`` holds to no effect (an ``exclude.patterns``
+entry with a space at either end, or ``naming.leading_digits`` false without
+``identifier`` in ``naming.validate``; printed before the other notes and
+after any resolver diagnostic, typed ``settings_warning`` in ``--json``; see
+:doc:`/configuration`). A key the settings file holds that no setting has is
+an issue, not a note: ``.wiki/settings.json: unknown key '<key>' (ignored)``,
+typed ``unknown_settings_key`` in ``--json``, listed ahead of the pages'
+issues. Resolver
 diagnostics (an upward resolution, a missing settings marker or root index,
 an outer index above the declared root) join the notes too — counted in the
 closing summary and typed as ``resolver_notice`` rows in ``--json`` — beside

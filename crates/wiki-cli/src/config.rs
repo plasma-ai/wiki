@@ -18,14 +18,11 @@ pub(crate) struct Config {
     /// the resolution of a wiki's root reads: `HOME`, even empty, or the
     /// user's entry in the user database where `HOME` is not set.
     pub(crate) user_home: Option<PathBuf>,
-    /// The user's config home, when `WIKI_CONFIG_DIR` names one in place of
-    /// `.wiki` in the home directory.
-    pub(crate) config_dir: Option<PathBuf>,
     /// The file the identity record is appended to, when `WIKI_TRACE` names
     /// one.
     pub(crate) trace: Option<PathBuf>,
-    /// The folders a named zone's file is looked for in, as v1's `zoneinfo`
-    /// reads them from `PYTHONTZPATH`.
+    /// The folders a named zone's file is looked for in: the one `TZDIR`
+    /// names, or the system's.
     pub(crate) tzpath: Vec<PathBuf>,
     /// The folder for temporary files, which `TMPDIR` names.
     pub(crate) temp: PathBuf,
@@ -71,13 +68,10 @@ impl Config {
             user_home: env::var_os("HOME")
                 .map(PathBuf::from)
                 .or_else(env::home_dir),
-            config_dir: env::var_os("WIKI_CONFIG_DIR")
-                .filter(|config_dir| !config_dir.is_empty())
-                .map(PathBuf::from),
             trace: env::var_os("WIKI_TRACE")
                 .filter(|trace| !trace.is_empty())
                 .map(PathBuf::from),
-            tzpath: time::tzpath(env::var_os("PYTHONTZPATH").as_deref()),
+            tzpath: time::tzpath(env::var_os("TZDIR").as_deref()),
             temp: env::temp_dir(),
             cwd: env::current_dir(),
             freeze_time: env::var_os("WIKI_FREEZE_TIME"),

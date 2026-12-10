@@ -69,7 +69,6 @@ impl Sandbox {
         Places {
             cwd: Ok(cwd),
             home: Some(&self.home),
-            config_dir: None,
         }
     }
 }
@@ -553,8 +552,8 @@ fn the_island_search_sorts_a_name_that_is_not_utf8_as_its_surrogate() -> TestRes
 }
 
 /// Checks that the home directory and the parent of the config home are no
-/// roots, though each holds a file named as a root's marker, wherever
-/// `WIKI_CONFIG_DIR` puts the config home.
+/// roots, though each holds a file named as a root's marker, wherever a
+/// symlink at `.wiki` in the home directory puts the config home.
 #[test]
 fn the_homes_are_never_roots() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -569,8 +568,11 @@ fn the_homes_are_never_roots() -> TestResult {
     declare(&config, false)?;
     let inside = config.join("a");
     fs::create_dir(&inside)?;
+    let home = sandbox.top.join("linked");
+    fs::create_dir(&home)?;
+    unix::fs::symlink(config.join(".wiki"), home.join(".wiki"))?;
     let places = Places {
-        config_dir: Some(&config.join(".wiki")),
+        home: Some(&home),
         ..sandbox.places(&inside)
     };
     assert!(matches!(

@@ -284,8 +284,8 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"INTEGER","operations":["fullmatch"],"pattern":"([+-]?)0*([0-9]+)","rust":"wiki_cli::app::read::INTEGER"}
     {"flags":"","name":"GLOB_STAR_RUN","operations":["finditer"],"pattern":"\\*{2,}","rust":"wiki_core::glob::STAR_RUN"}
     {"flags":"","name":"GLOB_SET_OPERATOR","operations":["finditer"],"pattern":"([&~|])","rust":"wiki_core::glob::SET_OPERATOR"}
-    {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%.?","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
-    {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
+    {"flags":"s","name":"TIMESTAMP_DIRECTIVE","operations":["finditer"],"pattern":"%(?::z|.?)","rust":"wiki_core::settings::TIMESTAMP_DIRECTIVE"}
+    {"flags":"s","name":"TIMESTAMP_TOKEN","operations":["finditer"],"pattern":"%:z|%.|[^%]","rust":"wiki_core::settings::TIMESTAMP_TOKEN"}
     {"flags":"","name":"WORD","operations":["finditer"],"pattern":"\\S+","rust":"wiki_core::read::WORD"}
     {"flags":"","name":"LINK_ROW_SHAPE","operations":["match"],"pattern":"^\\[\\[.+?\\|.+?\\]\\](?::\\s*.*)?$","rust":"wiki_core::marker::LINK_ROW_SHAPE"}
     {"flags":"","name":"CATEGORY_LABEL","operations":["match"],"pattern":"^\\[([^\\]]+)\\] (.+)$","rust":"wiki_core::map::CATEGORY_LABEL"}
@@ -1289,7 +1289,7 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
 
 /// Checks one answer of each timestamp function, each v1's under CPython
 /// 3.14.6 and the same search path: a zone read from the folder
-/// `PYTHONTZPATH` names, a refusal of a key no folder holds a file of, the
+/// `TZDIR` names, a refusal of a key no folder holds a file of, the
 /// failures of a key `zoneinfo` refuses and of an instant past the years
 /// Python holds, v1's error with its reason for a file that holds no TZif
 /// data, for one whose version byte is no digit and for one with no
@@ -1346,7 +1346,7 @@ fn a_timestamp_function_answers_as_python_does() -> TestResult {
     let path = sandbox.work().join("requests");
     fs::write(&path, requests.join("\n") + "\n")?;
     let mut command = sandbox.command(&["_probe"]);
-    command.env("PYTHONTZPATH", &zones).stdin(File::open(path)?);
+    command.env("TZDIR", &zones).stdin(File::open(path)?);
     assert_snapshot!(sandbox.observe(command)?, @r#"
     {"returned":"1970-01-01T05:45:00+0545"}
     {"returned":"9999-12-31 +0000 %"}
@@ -2278,7 +2278,7 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     assert_snapshot!(probe(&sandbox, &requests)?, @r##"
     {"returned":[[["naming.leading_digits", "naming.leading_digits is false without 'identifier' in naming.validate (it has no effect)"], ["x", "unknown key 'x' (ignored)"], ["exclude.patterns", "exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)"]], [["ascii"], [], ["#", "$", "*", "/", "[", "\\", "]", "|"], null, 1, null, false, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [-1, "  ", "..."], false, false, [" a"], []]}
     {"returned":[[], [[], [], ["#", "*", "/", "[", "\\", "]", "|"], "[a-z]+", 1, null, true, ["_index"]], ["%Y-%m-%dT%H:%M:%SZ", null], [3, "  ", "..."], false, true, [], [["../x", "[ROOT]/tmp/x"]]]}
-    {"raised":"ValueError","text":"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %%), got \"%Y %j\" in .wiki/settings.json."}
+    {"raised":"ValueError","text":"Unsupported timestamp.format directive '%j' (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got \"%Y %j\" in .wiki/settings.json."}
     {"raised":"ValueError","text":"map.indent must be a string, got [\"0123456789012345678901234567890123456789\", \"0123456789012345678901234567890123... in .wiki/settings.json."}
     {"refused":"naming.pattern of .wiki/settings.json is a regex this engine does not run: unsupported construct: named character"}
     {"refused":"Unknown timestamp.timezone 'No/Such_Zone' in .wiki/settings.json."}
@@ -2583,7 +2583,7 @@ fn a_stamp_reads_back_as_v1_does() -> TestResult {
     let path = sandbox.work().join("requests");
     fs::write(&path, requests.join("\n") + "\n")?;
     let mut command = sandbox.command(&["_probe"]);
-    command.env("PYTHONTZPATH", &zones).stdin(File::open(path)?);
+    command.env("TZDIR", &zones).stdin(File::open(path)?);
     assert_snapshot!(sandbox.observe(command)?, @r##"
     {"returned":null}
     {"returned":null}
