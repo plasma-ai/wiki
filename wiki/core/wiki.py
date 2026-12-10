@@ -4181,7 +4181,9 @@ class Wiki:
         spelling. Each component found exact-case in its parent skips
         the case-insensitive lookup, so a case-sensitive filesystem's
         scopes -- where an existing component is exact-case by
-        construction -- pass through unchanged.
+        construction -- pass through unchanged. The lookup compares
+        canonical caseless forms, since a filesystem that folds case
+        (APFS) also takes a composed and a decomposed accent as one name.
         """
         current = self._root
         for part in resolved.relative_to(self._root).parts:
@@ -4190,8 +4192,8 @@ class Wiki:
             # only a unique match substitutes
             entries = os.listdir(current)
             if part not in entries:
-                folded = part.casefold()
-                matches = [entry for entry in entries if entry.casefold() == folded]
+                folded = _caseless(part)
+                matches = [entry for entry in entries if _caseless(entry) == folded]
                 if len(matches) == 1:
                     part = matches[0]
             current = current / part
@@ -7660,6 +7662,16 @@ def _updated_stamp(text: Optional[str]) -> Optional[str]:
     if not block:
         return None
     return format.read_frontmatter_field(block, 'updated')
+
+
+def _caseless(name: str) -> str:
+    """Return ``name``'s canonical caseless form, ``NFD(casefold(NFD(name)))``.
+
+    Two names with equal forms differ only in case and in how their
+    accents are composed.
+    """
+    decomposed = unicodedata.normalize('NFD', name)
+    return unicodedata.normalize('NFD', decomposed.casefold())
 
 
 def _conflict_marker_lines(text: str) -> list[int]:

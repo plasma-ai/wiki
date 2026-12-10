@@ -423,13 +423,20 @@ may include breaking changes, each listed under a Breaking heading.
   refuses with `Index already exists: <path>` and exits 2, as it does for an
   index that was there from the start. Before, both runs printed `Created` and
   one index was lost. An `_index.md` that is a dangling symlink counts as an
-  index too and is refused; before, `wiki new` replaced it with a file.
+  index too and is refused; before, `wiki new` replaced it with a file. A later
+  `wiki update` still replaces such a link with a placeholder index, as it
+  always has.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
   it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
   index's path and `name` all use that spelling. Before,
   `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`, the new index
   was named `notes/x`, and the run checked the excluded folder as its scope.
+- On a file system that also takes a composed and a decomposed accent as one
+  name, such as APFS, a folder or scope typed in another case finds its folder
+  however the accents of either name are composed. Before, `wiki new café/x` or
+  `wiki update café` typed composed, for a folder `Café` stored decomposed,
+  rewrote the `name`, heading and links of the folder's pages as `café`.
 
 ## [1.10.0] - 2026-11-27
 

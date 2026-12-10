@@ -401,6 +401,34 @@ def test_new_judges_a_mis_cased_target_in_its_on_disk_casing(
     assert 'name: tools/x\n' in text
 
 
+def test_new_judges_a_target_typed_composed_in_its_on_disk_spelling(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A folder stored decomposed is reached as on disk from a composed, mis-cased name.
+
+    APFS takes ``café`` typed composed and in lower case as the folder
+    ``Café`` stored with a combining accent; the sweep must keep the
+    folder's spelling, never rewrite its pages under the one typed.
+    """
+    stored = 'Cafe\u0301'
+    # the match only diverges where the filesystem folds both case and
+    # normalization; probe the tmp_path filesystem rather than assume it
+    case_probe = tmp_path / stored
+    case_probe.mkdir()
+    insensitive = (tmp_path / 'caf\u00e9').exists()
+    case_probe.rmdir()
+    if not insensitive:
+        pytest.skip('requires a case- and normalization-insensitive filesystem')
+    _make_wiki(tmp_path, folders={stored: ['alpha']})
+    alpha = tmp_path / stored / 'alpha.md'
+    before = alpha.read_text(encoding='utf-8')
+    wiki = Wiki(tmp_path)
+    wiki.new('caf\u00e9/x', desc='A real desc.', content='Real content.')
+    assert alpha.read_text(encoding='utf-8') == before
+    text = (tmp_path / stored / 'x' / '_index.md').read_text(encoding='utf-8')
+    assert 'name: Caf\u00e9/x\n' in text
+
+
 # ------ helpers
 
 
