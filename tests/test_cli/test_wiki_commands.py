@@ -978,15 +978,19 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
             'symlink-to-a-page',
             'Cannot read core/_index.md (the same file as core/design.md).',
         ),
+        ('folder', 'Cannot read core/_index.md (not a regular file).'),
         ('root-fifo', 'Cannot read _index.md (not a regular file).'),
         ('root-symlink-to-nothing', 'Cannot read _index.md (a broken link).'),
+        ('root-folder', 'Cannot read _index.md (not a regular file).'),
     ],
     ids=[
         'fifo',
         'symlink-to-nothing',
         'symlink-to-a-page',
+        'folder',
         'root-fifo',
         'root-symlink-to-nothing',
+        'root-folder',
     ],
 )
 def test_init_refuses_an_index_the_walk_refuses_before_writing(
@@ -998,7 +1002,8 @@ def test_init_refuses_an_index_the_walk_refuses_before_writing(
 
     The sweep walks the tree, and the walk refuses an ``_index.md`` that is
     no file of its own, so ``init`` walks before it writes the settings
-    file and the root index: a refused run leaves the tree as it was.
+    file and the root index, and refuses an index that is a folder, which
+    the sweep cannot read: a refused run leaves the tree as it was.
     """
     root = tmp_path / 'wiki'
     _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
@@ -1008,8 +1013,12 @@ def test_init_refuses_an_index_the_walk_refuses_before_writing(
         (root / 'core' / '_index.md').symlink_to('gone.md')
     elif fault == 'symlink-to-a-page':
         (root / 'core' / '_index.md').symlink_to('design.md')
+    elif fault == 'folder':
+        (root / 'core' / '_index.md').mkdir()
     elif fault == 'root-fifo':
         os.mkfifo(root / '_index.md')
+    elif fault == 'root-folder':
+        (root / '_index.md').mkdir()
     else:
         (root / '_index.md').symlink_to('gone.md')
     before = _tree(root)

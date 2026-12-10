@@ -1589,6 +1589,15 @@ class Wiki:
                 walk = self._walk(self._root)
         finally:
             self._held_notices = None
+        # an index that is a folder passes the walk, but the sweep reads the
+        # index of every folder walked, so it is refused here rather than
+        # after the writes
+        for folder, _ in walk or []:
+            index = folder / WIKI_INDEX
+            if index.is_dir():
+                raise _unreadable_index_error(
+                    self._relpath(index), 'not a regular file'
+                )
         # alias current timestamp
         now = self._utc_now()
         # initialize wiki root

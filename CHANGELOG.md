@@ -417,9 +417,12 @@ may include breaking changes, each listed under a Breaking heading.
   it waited on a FIFO. `wiki init` and a write of one folder, `wiki update` of a
   subtree or `wiki new`, stop before they write for such an index anywhere in
   the wiki; before, `wiki init` wrote the settings file and the root index, and
-  a write of one folder wrote the folder, before the refusal. A symlink to a
-  file outside the wiki is read as before. `Wiki` raises the error as a
-  `ValueError`.
+  a write of one folder wrote the folder, before the refusal. `wiki init` also
+  refuses an index that is a folder, which its sweep cannot read, with
+  `Cannot read notes/_index.md (not a regular file).` before it writes; before,
+  it wrote those files and then stopped with `[Errno 21] Is a directory`. A
+  symlink to a file outside the wiki is read as before. `Wiki` raises the error
+  as a `ValueError`.
 
 ## [1.10.0] - 2026-11-27
 
