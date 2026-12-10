@@ -28,6 +28,7 @@ __all__ = [
     'test_update_config_installs_bundled_plugin',
     'test_update_config_bundled_plugin_survives_existing_staged_dir',
     'test_update_config_refuses_a_checksum_mismatch',
+    'test_update_config_interrupt_leaves_no_temp_file',
     'test_update_config_offline_warns',
     'test_update_config_keeps_notices_off_warnings',
     'test_update_config_preserves_existing',
@@ -232,12 +233,67 @@ def test_update_config_refuses_a_checksum_mismatch(
     plugin_id = 'obsidian-front-matter-title-plugin'
     plugin = tmp_path / '.obsidian' / 'plugins' / plugin_id
     assert not (plugin / 'main.js').exists()
-    assert not list(plugin.glob('*main.js'))
-    assert not list(plugin.glob('*manifest.json'))
+    assert not [path for path in plugin.iterdir() if path.name.startswith('.')]
     # settings and the enabled-plugins list still apply (soft failure)
     assert (plugin / 'data.json').is_file()
     cp_file = tmp_path / '.obsidian' / 'community-plugins.json'
     assert plugin_id in json.loads(cp_file.read_text(encoding='utf-8'))
+
+
+@pytest.mark.usefixtures('_stub_download')
+@pytest.mark.parametrize(argnames='step', argvalues=['create', 'download', 'swap'])
+def test_update_config_interrupt_leaves_no_temp_file(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    """An interrupt while plugin code is fetched or installed leaves no temp file.
+
+    A Ctrl-C can land as a temp file's create returns, during a fetch,
+    or between the swaps that put the fetched files in place; each temp
+    file is discarded, and no asset is left half installed.
+    """
+    wiki = Wiki(tmp_path)
+    wiki.init()
+    plugin = tmp_path / '.obsidian' / 'plugins' / 'obsidian-front-matter-title-plugin'
+    real_open = os.open
+    real_download = Wiki._download
+    armed = False
+
+    def create(*args: Any, **kwargs: Any) -> int:
+        """Create the file, then raise as a Ctrl-C landing just after, once armed."""
+        fd = real_open(*args, **kwargs)
+        if armed:
+            raise KeyboardInterrupt
+        return fd
+
+    def first(self: Wiki, url: str, target: pathlib.Path) -> None:
+        """Fetch the first asset, and arm the next create's interrupt."""
+        nonlocal armed
+        real_download(self, url, target)
+        armed = True
+
+    def download(self: Wiki, url: str, target: pathlib.Path) -> None:
+        """Fetch the first asset, then raise as a Ctrl-C would."""
+        real_download(self, url, target)
+        if target.name.startswith('.manifest.json.'):
+            raise KeyboardInterrupt
+
+    def swap(src: Any, dst: Any) -> None:
+        """Raise as a Ctrl-C would, before any fetched file is in place."""
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if step == 'create':
+            patch.setattr(Wiki, '_download', first)
+            patch.setattr(os, 'open', create)
+        elif step == 'download':
+            patch.setattr(Wiki, '_download', download)
+        else:
+            patch.setattr(os, 'replace', swap)
+        with pytest.raises(KeyboardInterrupt):
+            wiki.update_config()
+    assert sorted(path.name for path in plugin.iterdir()) == ['data.json']
 
 
 def test_update_config_offline_warns(

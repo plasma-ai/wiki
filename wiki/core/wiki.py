@@ -16,7 +16,6 @@ import os
 import pathlib
 import re
 import shutil
-import tempfile
 import unicodedata
 import urllib.request
 import zoneinfo
@@ -1675,14 +1674,18 @@ class Wiki:
                     # place only after every fetch succeeds, so a mid-fetch
                     # failure never leaves a skewed main.js/manifest.json pair
                     digests = _OBSIDIAN_PLUGIN_DIGESTS[source.name]
+                    # each temp file's name goes into made before the file is
+                    # created, so an interrupt at any step finds it to discard
+                    made: list[pathlib.Path] = []
                     staged = []
                     try:
                         for asset in digests:
                             url = release_url.format(asset=asset)
-                            fd, tmp = tempfile.mkstemp(dir=target, suffix=asset)
+                            dest = target / asset
+                            fd, mode = wiki.util.fs.create_temp(dest, made)
                             os.close(fd)
-                            tmp = pathlib.Path(tmp)
-                            staged.append((tmp, target / asset))
+                            tmp = made[-1]
+                            staged.append((tmp, dest, mode))
                             self._download(url, tmp)
                             # verify the pinned digest before anything installs:
                             # release assets are mutable upstream, so a swapped
@@ -1697,7 +1700,7 @@ class Wiki:
                     except _PluginChecksumError as e:
                         # discard everything: a failed digest is a refusal,
                         # not a retryable network hiccup
-                        for tmp, _ in staged:
+                        for tmp in made:
                             tmp.unlink(missing_ok=True)
                         warnings.append(
                             f'Refused {source.name}: {e}. The published asset'
@@ -1706,7 +1709,7 @@ class Wiki:
                         )
                     except (OSError, http.client.HTTPException) as e:
                         # discard the partial download, leaving existing files
-                        for tmp, _ in staged:
+                        for tmp in made:
                             tmp.unlink(missing_ok=True)
                         warnings.append(
                             f'Could not download {source.name} ({e}).'
@@ -1715,22 +1718,20 @@ class Wiki:
                     except BaseException:
                         # a Ctrl-C (or any other interrupt) mid-fetch must not
                         # strand random-named temps in the plugin directory
-                        for tmp, _ in staged:
+                        for tmp in made:
                             tmp.unlink(missing_ok=True)
                         raise
                     else:
-                        for tmp, dest in staged:
-                            # mkstemp creates the temp 0600 and os.replace
-                            # carries that mode onto the target: preserve the
-                            # existing mode, or honor the umask for a fresh
-                            # asset (mirrors write_atomic)
-                            try:
-                                os.chmod(tmp, dest.stat().st_mode & 0o777)
-                            except FileNotFoundError:
-                                umask = os.umask(0)
-                                os.umask(umask)
-                                os.chmod(tmp, 0o666 & ~umask)
-                            os.replace(tmp, dest)
+                        # each asset keeps its mode, or takes a new file's, as
+                        # write_atomic gives it; an interrupt between the
+                        # swaps discards the temps not yet in place
+                        try:
+                            for tmp, dest, mode in staged:
+                                wiki.util.fs.replace_temp(tmp, dest, mode, made)
+                        except BaseException:
+                            for tmp in made:
+                                tmp.unlink(missing_ok=True)
+                            raise
         # copy each bundled plugin from the package into the vault: shipped
         # beside the modules, so no staged tree, download, or network is needed
         for plugin_id in _BUNDLED_PLUGINS:
@@ -1985,7 +1986,12 @@ class Wiki:
                 continue
             content = overlay[path]
             block, _ = format.extract_frontmatter(content.split('\n'))
-            overlay[path] = format.restamp_updated(block, now) + content[len(block) :]
+            restamped = format.restamp_updated(block, now) + content[len(block) :]
+            # a stamp that reads as it did (a date stamp restamped on its own
+            # day) is no restamp to report
+            if restamped == content:
+                continue
+            overlay[path] = restamped
             notices.append(RestampEvent(path=str(path.relative_to(self._root))))
         # report every broken/new link (pruned or added during the run)
         # individually and statelessly; the CLI condenses by default

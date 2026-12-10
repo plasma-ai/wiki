@@ -25,16 +25,11 @@ def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
     The dot-prefixed temp name keeps a leftover from a crash out of the
     wiki walk. Bytes are written as given, for a file that is not UTF-8.
     """
-    # a file that is there keeps its own mode, so its temp file is made 0600
-    # and shows no other user the new text first; a new file's temp file is an
-    # ordinary create under 0666, which takes the mode the kernel gives a new
-    # file (the umask, or a folder's default ACL) and keeps it
-    mode = 0o600 if os.path.exists(path) else 0o666
     # every temp file is named before it is made, so an interrupt landing as
     # its create returns still finds it to discard
     staged: list[pathlib.Path] = []
     try:
-        fd = _create(path, mode, staged)
+        fd, mode = create_temp(path, staged)
         tmp = staged[-1]
         if isinstance(text, bytes):
             with os.fdopen(fd, 'wb') as handle:
@@ -44,23 +39,55 @@ def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
             # normalizes CRLF and never reintroduces it
             with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
                 handle.write(text)
-        # os.replace carries the temp file's mode onto the target: preserve
-        # the existing mode; a target gone since the first look takes the
-        # mode a create gives a new file, read off a probe made beside it
-        try:
-            os.chmod(tmp, path.stat().st_mode & 0o777)
-        except FileNotFoundError:
-            if mode != 0o666:
-                os.close(_create(path, 0o666, staged))
-                probe = staged[-1]
-                os.chmod(tmp, probe.stat().st_mode & 0o777)
-                probe.unlink()
-        os.replace(tmp, path)
+        replace_temp(tmp, path, mode, staged)
     except BaseException:
         # discard every temp file made, leaving the target untouched
         for name in staged:
             name.unlink(missing_ok=True)
         raise
+
+
+def create_temp(path: pathlib.Path, staged: list[pathlib.Path]) -> tuple[int, int]:
+    """Create the dot-named temp file of a write to ``path``.
+
+    A file that is there keeps its own mode, so its temp file is made
+    0600 and shows no other user the new text first; a new file's temp
+    file is an ordinary create under 0666, which takes the mode the
+    kernel gives a new file (the umask, or a folder's default ACL), and
+    keeps it. The temp file's name is appended to ``staged`` before its
+    create, so a caller that discards every name there on the way out
+    leaves none behind, whenever an interrupt lands.
+
+    Returns:
+        The temp file's descriptor and the mode it was made under.
+
+    """
+    mode = 0o600 if os.path.exists(path) else 0o666
+    return _create(path, mode, staged), mode
+
+
+def replace_temp(
+    tmp: pathlib.Path,
+    path: pathlib.Path,
+    mode: int,
+    staged: list[pathlib.Path],
+) -> None:
+    """Put ``tmp``, made by :func:`create_temp` under ``mode``, in ``path``'s place.
+
+    ``os.replace`` carries the temp file's mode onto the target, so the
+    temp file first takes the mode the target has. A target gone since
+    :func:`create_temp` looked takes the mode a create gives a new file,
+    read off a probe made beside it and named in ``staged`` too.
+    """
+    try:
+        os.chmod(tmp, path.stat().st_mode & 0o777)
+    except FileNotFoundError:
+        if mode != 0o666:
+            os.close(_create(path, 0o666, staged))
+            probe = staged[-1]
+            os.chmod(tmp, probe.stat().st_mode & 0o777)
+            probe.unlink()
+    os.replace(tmp, path)
 
 
 # ------ helper functions

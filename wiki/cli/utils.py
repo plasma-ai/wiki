@@ -200,17 +200,28 @@ def guard_stderr() -> None:
     sys.stderr = _Stderr(stream)
 
 
-def guard_sigterm() -> None:
+@contextlib.contextmanager
+def guard_sigterm() -> Iterator[None]:
     """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
 
-    The signal raises an exception the command does not catch, so a write
-    in progress removes its temp file on the way out; :func:`wiki.cli.cli`
-    then ends the process by the signal, as an unhandled SIGTERM ends it.
-    A second SIGTERM ends the process at once. A SIGTERM the process
-    inherited as ignored stays ignored.
+    Inside the block, SIGTERM raises an exception the command does not
+    catch, so a write in progress removes its temp file on the way out;
+    once the run has unwound, the process ends by the signal, as an
+    unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
+    and so does one after the block. A SIGTERM the process inherited as
+    ignored stays ignored.
     """
-    if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
-        signal.signal(signal.SIGTERM, _terminate)
+    if signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+        yield
+        return
+    signal.signal(signal.SIGTERM, _terminate)
+    try:
+        yield
+    except _Terminated:
+        # the handler restored the default action, so this ends the process
+        signal.raise_signal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def parse_int(value: str) -> int:
@@ -864,8 +875,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     The body's lines to such a stderr are dropped. A public command's
     run then exits 0 however the body ended, as after a closed stdout,
     save an interrupt, whose line meets the closed pipe and exits 1, as
-    typer exits on one. A private command keeps the body's outcome, the
-    exit code its caller reads.
+    typer exits on one, and a SIGTERM, which ends the process by the
+    signal (:func:`guard_sigterm`). A private command keeps the body's
+    outcome, the exit code its caller reads.
     """
     stderr = sys.stderr
     if not isinstance(stderr, _Stderr):

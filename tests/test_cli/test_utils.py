@@ -1025,6 +1025,7 @@ def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
         timeout=60,
     )
     assert result.returncode == -signal.SIGTERM, result.stderr
+    assert 'Adopted 1 bare page' in result.stderr
     assert 'Traceback' not in result.stderr
     assert 'Interrupted.' not in result.stderr
     assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'

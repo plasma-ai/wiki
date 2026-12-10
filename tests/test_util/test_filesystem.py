@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import pathlib
-import shutil
 import stat
 import subprocess
 import sys
@@ -90,10 +89,7 @@ def test_write_atomic_mode_of_a_new_file(
     assert list(tmp_path.iterdir()) == [target]
 
 
-@pytest.mark.skipif(
-    (sys.platform != 'linux') or (shutil.which('setfacl') is None),
-    reason='a default ACL needs Linux and setfacl',
-)
+@pytest.mark.skipif(sys.platform != 'linux', reason='a default ACL needs Linux')
 def test_write_atomic_new_file_takes_a_default_acl(tmp_path: pathlib.Path) -> None:
     """A new file in a folder with a default ACL takes the ACL's mode.
 
@@ -103,8 +99,7 @@ def test_write_atomic_new_file_takes_a_default_acl(tmp_path: pathlib.Path) -> No
     folder = tmp_path / 'notes'
     folder.mkdir()
     cmd = ['setfacl', '-d', '-m', 'u::rwx,g::rwx,o::---', str(folder)]
-    if subprocess.run(cmd, capture_output=True, check=False).returncode != 0:
-        pytest.skip('the file system takes no default ACL')
+    subprocess.run(cmd, capture_output=True, check=True)
     umask = os.umask(0o022)
     try:
         write_atomic(folder / '_index.md', 'text\n')
