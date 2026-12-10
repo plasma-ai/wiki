@@ -67,6 +67,7 @@ __all__ = [
     'test_interrupt_reports_and_exits_130',
     'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
     'test_guard_sigterm_restores_the_action_it_found',
+    'test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
@@ -1057,6 +1058,32 @@ def test_guard_sigterm_restores_the_action_it_found(inherited: Any) -> None:
         signal.signal(signal.SIGTERM, previous)
     assert (inside == inherited) == (inherited == signal.SIG_IGN)
     assert after == inherited
+
+
+def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGTERM in the block unwinds it, and the guard then raises SIGTERM again.
+
+    The rest of the block never runs, the signal is raised again once the
+    block has unwound (here recorded rather than delivered), and the
+    default action is in place for it.
+    """
+    raised: list[int] = []
+    reached = []
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(signal, 'raise_signal', raised.append)
+            with utils.guard_sigterm():
+                os.kill(os.getpid(), signal.SIGTERM)
+                reached.append(True)
+        action = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert raised == [signal.SIGTERM]
+    assert reached == []
+    assert action == signal.SIG_DFL
 
 
 # a wrapped command that may say a line on stderr and then ends one way,
