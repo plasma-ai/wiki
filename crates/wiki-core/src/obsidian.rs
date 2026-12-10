@@ -146,15 +146,11 @@ impl StagedConfig<'_> {
                 }
             }
             Self::Template => {
-                let Some(source) = asset::OBSIDIAN.get_dir("plugins") else {
-                    return Ok(());
-                };
-                for child in source.dirs() {
-                    let name = child
-                        .path()
-                        .file_name()
-                        .expect("a folder of an embedded folder should have a name");
-                    if !name.as_bytes().starts_with(b".") {
+                let source = asset::OBSIDIAN
+                    .get_dir("plugins")
+                    .expect("the template should hold its plugins");
+                for (name, entry) in visible(source.entries()) {
+                    if let DirEntry::Dir(child) = entry {
                         refuse_template_kinds(root, child, &plugins.join(name))?;
                     }
                 }
@@ -758,14 +754,7 @@ fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), Co
 /// passed over as [`write_template`] passes one over.
 fn refuse_template_kinds(root: &Path, dir: &Dir<'_>, target: &Path) -> Result<(), ConfigError> {
     refuse_not_folder(root, target)?;
-    for entry in dir.entries() {
-        let name = entry
-            .path()
-            .file_name()
-            .expect("an entry of an embedded folder should have a name");
-        if name.as_bytes().starts_with(b".") {
-            continue;
-        }
+    for (name, entry) in visible(dir.entries()) {
         let to = target.join(name);
         match entry {
             DirEntry::Dir(child) => refuse_template_kinds(root, child, &to)?,
@@ -773,6 +762,18 @@ fn refuse_template_kinds(root: &Path, dir: &Dir<'_>, target: &Path) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Returns each entry of `entries`, a folder of the template, with its
+/// name, but for a dot-named one, which [`write_template`] passes over.
+fn visible<'a>(entries: &'a [DirEntry<'a>]) -> impl Iterator<Item = (&'a OsStr, &'a DirEntry<'a>)> {
+    entries.iter().filter_map(|entry| {
+        let name = entry
+            .path()
+            .file_name()
+            .expect("an entry of an embedded folder should have a name");
+        (!name.as_bytes().starts_with(b".")).then_some((name, entry))
+    })
 }
 
 /// Refuses the path `path` below `root`, a folder the install makes, where
@@ -1054,6 +1055,71 @@ mod tests {
         }
         written.sort();
         assert_eq!(written, [staged.join("app.json"), staged.join("plugins")]);
+        Ok(())
+    }
+
+    /// Checks that each path the copy of a staged plugin writes is checked,
+    /// below its folders too, and a file beside the plugins or a dot-named
+    /// entry, which the copy passes over, is not.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the staged config and the vault it checks"
+    )]
+    fn a_staged_plugin_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let root = top.path();
+        let staged = root.join(STAGED).join("plugins");
+        fs::create_dir_all(staged.join("p/sub"))?;
+        fs::create_dir_all(staged.join(".hidden"))?;
+        fs::write(staged.join("p/data.json"), "{}")?;
+        fs::write(staged.join("p/sub/x.json"), "{}")?;
+        fs::write(staged.join("p/.x.json"), "{}")?;
+        fs::write(staged.join("note.txt"), "")?;
+        let vault = root.join(VAULT).join("plugins");
+        for path in ["note.txt", ".hidden", "p/.x.json/y"] {
+            fs::create_dir_all(vault.join(path))?;
+        }
+        check_vault(root)?;
+        fs::create_dir_all(vault.join("p/sub/x.json"))?;
+        let refused = check_vault(root).map_err(|error| error.to_string());
+        let shown =
+            "Cannot install the Obsidian config: .obsidian/plugins/p/sub/x.json is a folder.";
+        assert_eq!(refused, Err(shown.to_owned()));
+        fs::remove_dir_all(vault.join("p/sub"))?;
+        fs::write(vault.join("p/sub"), "")?;
+        let refused = check_vault(root).map_err(|error| error.to_string());
+        let shown = "Cannot install the Obsidian config: .obsidian/plugins/p/sub is not a folder.";
+        assert_eq!(refused, Err(shown.to_owned()));
+        Ok(())
+    }
+
+    /// Checks that each path the copy of a plugin of the template writes is
+    /// checked, below its folders too, but for a dot-named entry, which
+    /// [`write_template`] passes over.
+    #[test]
+    fn a_plugin_of_the_template_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let root = top.path();
+        static PLUGIN: Dir<'_> = Dir::new(
+            "plugins/p",
+            &[
+                DirEntry::File(File::new("plugins/p/.DS_Store", b"\x00")),
+                DirEntry::Dir(Dir::new(
+                    "plugins/p/sub",
+                    &[DirEntry::File(File::new("plugins/p/sub/x.json", b"{}"))],
+                )),
+            ],
+        );
+        let target = root.join("p");
+        fs::create_dir_all(target.join(".DS_Store"))?;
+        refuse_template_kinds(root, &PLUGIN, &target)?;
+        fs::create_dir_all(target.join("sub/x.json"))?;
+        let refused = refuse_template_kinds(root, &PLUGIN, &target);
+        assert!(
+            matches!(&refused, Err(ConfigError::IsFolder { path }) if path == Path::new("p/sub/x.json")),
+            "{refused:?}"
+        );
         Ok(())
     }
 

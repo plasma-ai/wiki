@@ -538,11 +538,10 @@ mod tests {
             ([(false, INDEX), (true, SETTINGS)], Some(SETTINGS)),
             ([(false, INDEX), (false, SETTINGS)], None),
         ] {
-            let refused = match refuse_made_during_run(root, files) {
-                Err(InitError::MadeDuringRun { name }) => Some(name),
-                Err(error) => anyhow::bail!("{error}"),
-                Ok(()) => None,
-            };
+            let refused = refuse_made_during_run(root, files).map_err(|error| error.to_string());
+            let made = made.map_or(Ok(()), |name| {
+                Err(format!("Cannot initialize: {name} was made during init."))
+            });
             assert_eq!(refused, made, "{files:?}");
         }
         fs::remove_file(root.join(INDEX))?;
