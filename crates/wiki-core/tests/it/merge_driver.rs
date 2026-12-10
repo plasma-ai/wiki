@@ -127,28 +127,21 @@ fn a_wiki_outside_a_repository_is_left_as_it_is() -> TestResult {
 fn repository() -> TestResult<(TempDir, PathBuf, Git)> {
     let (guard, top) = temp_root()?;
     let home = top.join(".home");
-    let mut vars = support::vars(&home, support::path());
-    vars.extend(
-        [
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-            ("GIT_AUTHOR_NAME", "Test"),
-            ("GIT_AUTHOR_EMAIL", "test@example.com"),
-            ("GIT_COMMITTER_NAME", "Test"),
-            ("GIT_COMMITTER_EMAIL", "test@example.com"),
-        ]
-        .map(|(name, value)| (name.into(), value.into())),
-    );
-    let git = Git::new(vars);
+    let git = Git::new(support::vars(&home, support::path()));
     let top = top.join("repo");
     fs::create_dir(&top)?;
     read(&git, &top, &["init", "-q"])?;
     Ok((guard, top, git))
 }
 
-/// Commits everything in the repository at `top`.
+/// Commits everything in the repository at `top`, under an identity given
+/// on the command line, since a run's git takes no `GIT_` identity from its
+/// environment.
 fn commit(git: &Git, top: &Path) -> TestResult {
     read(git, top, &["add", "-A"])?;
-    read(git, top, &["commit", "-q", "--allow-empty", "-m", "c"])?;
+    let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    let args = [&identity[..], &["commit", "-q", "--allow-empty", "-m", "c"]].concat();
+    read(git, top, &args)?;
     Ok(())
 }
 
