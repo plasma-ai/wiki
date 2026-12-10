@@ -37,7 +37,7 @@ __all__ = [
     'test_update_config_seeds_missing_config_dir',
     'test_init_and_update_config_write_at_a_new_files_mode',
     'test_update_config_passes_over_dot_named_entries',
-    'test_update_config_refuses_a_staged_file_that_is_not_regular',
+    'test_update_config_refuses_a_file_that_is_not_regular',
     'test_update_config_rejects_type_mismatch',
     'test_update_config_reports_malformed_target_json',
     'test_update_config_reports_malformed_enabled_list',
@@ -575,25 +575,37 @@ def test_update_config_passes_over_dot_named_entries(
     ) == ['data.json']
 
 
-def test_update_config_refuses_a_staged_file_that_is_not_regular(
+@pytest.mark.parametrize(
+    argnames='fifo',
+    argvalues=[
+        pytest.param('.wiki/obsidian/plugins/notes/data.json', id='staged-plugin'),
+        pytest.param('.wiki/obsidian/app.json', id='staged-json'),
+        pytest.param('.obsidian/app.json', id='vault-app'),
+        pytest.param('.obsidian/community-plugins.json', id='vault-plugins'),
+    ],
+)
+def test_update_config_refuses_a_file_that_is_not_regular(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    fifo: str,
 ) -> None:
-    """A staged plugin file that is a FIFO is refused, never read.
+    """A file of the staged config or the vault that is a FIFO is refused, never read.
 
-    A read of a FIFO waits for a writer, so the copy judges each file on
-    its open descriptor and stops the install, naming it.
+    A read of a FIFO waits for a writer, so each file the install reads is
+    judged on its open descriptor, and the install stops, naming it.
     """
     wiki = Wiki(tmp_path)
     wiki.init()
     monkeypatch.setenv(OFFLINE_MODE, 'true')
     staged = tmp_path / '.wiki' / 'obsidian' / 'plugins' / 'notes' / 'data.json'
     staged.parent.mkdir()
-    os.mkfifo(staged)
+    staged.write_text('{}\n', encoding='utf-8')
+    wiki.update_config()
+    (tmp_path / fifo).unlink(missing_ok=True)
+    os.mkfifo(tmp_path / fifo)
 
-    with pytest.raises(OSError, match=f'Not a regular file: {staged}'):
+    with pytest.raises(OSError, match=f'Not a regular file: {tmp_path / fifo}'):
         wiki.update_config()
-    assert not (tmp_path / '.obsidian' / 'plugins' / 'notes' / 'data.json').exists()
 
 
 # ------ config validation

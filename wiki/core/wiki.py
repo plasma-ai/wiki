@@ -1763,9 +1763,13 @@ class Wiki:
             if source.name.startswith('.'):
                 continue
             target = obsidian_dir / source.name
-            # a staged file that is not UTF-8 is named, as a vault file is
+            # a staged file that is not UTF-8 is named, as a vault file is;
+            # one that is not regular, such as a FIFO, is refused before the
+            # read, which would wait for a writer
             try:
-                text = source.read_text(encoding='utf-8')
+                fd = wiki.util.fs.open_regular(source)
+                with os.fdopen(fd, encoding='utf-8') as handle:
+                    text = handle.read()
             except UnicodeDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
@@ -1817,6 +1821,26 @@ class Wiki:
             result = json.dumps(merged, indent=2)
             wiki.util.fs.write_atomic(target, result + '\n')
         return warnings
+
+    def _refuse_irregular_attributes(
+        self: Wiki,
+        folder: pathlib.Path,
+        walk: list[_WalkStep],
+    ) -> None:
+        """Refuse an attributes file ``git status`` reads for ``folder``'s scope.
+
+        git reads the ``.gitattributes`` from the repository's top level
+        down to the folder of each file it looks into, and its read of a
+        file that is not regular, such as a FIFO, waits for a writer, so
+        the read of the edits would hang: the files from the top down to
+        ``folder`` and that of each folder of its walk are judged
+        (:func:`wiki.util.git.refuse_irregular_attributes`). A folder the
+        walk takes out is not.
+        """
+        above = folder.relative_to(self._root).parents
+        folders = [self._root / part for part in reversed(above[:-1])]
+        folders.extend(walked for walked, _ in walk)
+        wiki.util.git.refuse_irregular_attributes(self._root, folders)
 
     def _refuse_enclosing_wiki(self: Wiki, folder: pathlib.Path) -> None:
         """Refuse a scope strictly inside a nested declared wiki.
@@ -1929,6 +1953,9 @@ class Wiki:
             ValueError: If ``.wiki/settings.json`` is missing while git
                 still holds it -- the sweep would run on defaults, so
                 the write and the dry run refuse alike.
+            ValueError: If a ``.gitattributes`` that ``git status`` reads
+                for the scope is not a regular file, such as a FIFO
+                (:meth:`_refuse_irregular_attributes`).
 
         Note:
             A scoped update (``name`` set) does not refresh the parent
@@ -1972,6 +1999,10 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
+        # an attributes file git status reads for the scope that is not
+        # regular, such as a FIFO, would hold the read of the edits until a
+        # writer came
+        self._refuse_irregular_attributes(folder, walk)
         # a dry run reports without mutating, so the marker guarantee
         # applies only to a writing run
         if not check:
@@ -2084,9 +2115,11 @@ class Wiki:
                 root down to its parent is not a regular file.
             ValueError: If the wiring sweep would refuse -- merge
                 conflict markers in the authored input or the parent
-                scope, a nested declared wiki within it, or a missing
-                ``.wiki/settings.json`` git still holds -- each checked
-                before the write, with nothing created.
+                scope, a nested declared wiki within it, a missing
+                ``.wiki/settings.json`` git still holds, or a
+                ``.gitattributes`` its ``git status`` reads that is not a
+                regular file -- each checked before the write, with
+                nothing created.
 
         """
         # check every settings block before anything else, then say what
@@ -2233,6 +2266,7 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
+        self._refuse_irregular_attributes(parent, walk)
         _, baseline, _ = self._plan(parent, now=now, walk=walk)
         self._refuse_conflicted(baseline)
         # free the pre-flight's walk and baseline before the sweep below walks and
@@ -7913,9 +7947,15 @@ def _as_json(value: Any) -> str:
 
 
 def _read_vault_json(target: pathlib.Path) -> Any:
-    """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON."""
+    """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON.
+
+    A file that is not regular, such as a FIFO, is refused before the read,
+    which would wait for a writer.
+    """
+    fd = wiki.util.fs.open_regular(target)
     try:
-        text = target.read_text(encoding='utf-8')
+        with os.fdopen(fd, encoding='utf-8') as handle:
+            text = handle.read()
         return json.loads(text)
     # undecodable bytes are corruption too, and escape json's own error
     except (UnicodeDecodeError, json.JSONDecodeError) as e:

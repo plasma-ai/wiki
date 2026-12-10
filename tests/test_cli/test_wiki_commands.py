@@ -154,6 +154,7 @@ __all__ = [
     'test_init_and_config_append_to_gitattributes_that_is_not_utf8',
     'test_init_and_config_name_a_gitattributes_they_skip',
     'test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo',
+    'test_update_and_new_refuse_a_gitattributes_that_is_a_fifo',
     'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
     'test_lint_notes_pages_unmapped_to_the_merge_driver',
     'test_merge_driver_merges_authored_frontmatter',
@@ -4586,6 +4587,61 @@ def test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo(
     before = _tree(tmp_path)
 
     result = _wiki(tmp_path, command, '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Error: Cannot read {shown} (not a regular file).'
+    assert result.stderr.splitlines()[-1] == error
+    assert _tree(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames='args',
+    argvalues=[
+        pytest.param(('update', 'notes'), id='update'),
+        pytest.param(
+            ('new', 'notes/new', '--desc', 'New.', '--content', 'Body.'), id='new'
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    argnames=('fifo', 'shown'),
+    argvalues=[
+        pytest.param('.gitattributes', '../.gitattributes', id='repository'),
+        pytest.param('wiki/.gitattributes', '.gitattributes', id='wiki'),
+        pytest.param('wiki/notes/.gitattributes', 'notes/.gitattributes', id='scope'),
+        pytest.param(
+            'wiki/notes/deep/.gitattributes', 'notes/deep/.gitattributes', id='below'
+        ),
+    ],
+)
+def test_update_and_new_refuse_a_gitattributes_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+    args: tuple[str, ...],
+    fifo: str,
+    shown: str,
+) -> None:
+    """A ``.gitattributes`` that ``git status`` reads as a FIFO stops ``update`` and ``new``.
+
+    git reads the attributes file of the repository's top level, of each
+    folder down to the scope and of each folder below it for a file it
+    looks into, and a read of a FIFO waits for a writer; ``update`` of a
+    folder and ``new`` below it refuse it with exit 2, naming it relative
+    to the wiki root, before they write anything.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    for name in ('notes', 'notes/deep'):
+        result = _wiki(root, 'new', name, '--desc', 'D.', '--content', 'C.')
+        assert result.returncode == 0, result.stderr
+    _write(root / 'notes' / 'page.md', _page('notes/page', 'P.', 'Text.'))
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-q', '-m', 'wiki')
+    (tmp_path / fifo).unlink(missing_ok=True)
+    os.mkfifo(tmp_path / fifo)
+    before = _tree(tmp_path)
+
+    result = _wiki(root, *args)
     assert result.returncode == 2, result.stdout + result.stderr
     error = f'Error: Cannot read {shown} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error

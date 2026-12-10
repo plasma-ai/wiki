@@ -412,9 +412,11 @@ may include breaking changes, each listed under a Breaking heading.
   set it to `0666` less the umask, 0644. A file that already exists keeps its
   mode, as before. The same holds for the Obsidian template that `init` and
   `config` copy into `.wiki/obsidian/`, and for the staged plugin settings
-  `config` copies into `.obsidian/plugins/`, folders included. Before, the
-  template kept the modes it has in the package, and each copied file took the
-  mode and modification time of the file it was copied from.
+  `config` copies into `.obsidian/plugins/`, folders included. A copied file
+  that stands in the vault as a symbolic link is replaced by a regular file, and
+  the link's target is left as it was. Before, the template kept the modes it
+  has in the package, each copied file took the mode and modification time of
+  the file it was copied from, and `config` wrote through a link.
 - A SIGINT or SIGTERM that arrives while a file is written leaves no
   `.<name>.XXXXXXXX` temporary file beside it. A SIGTERM now unwinds the run as
   a SIGINT does, so `update`, `new` and `lint` print their notes, and then ends
@@ -456,8 +458,11 @@ may include breaking changes, each listed under a Breaking heading.
   exFAT or SMB volume, and `.DS_Store`: none is read or copied into
   `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
   malformed JSON error, and a dot-named file in a staged plugin's folder was
-  copied into the vault. A staged plugin file that is not a regular file, such
-  as a FIFO, is refused with `Not a regular file: <path>` and exit 2.
+  copied into the vault. A staged plugin file, or a JSON file `config` reads in
+  `.wiki/obsidian/` or `.obsidian/`, that is not a regular file, such as a FIFO
+  or a folder, is refused with `Not a regular file: <path>` and exit 2. Before,
+  `config` waited for a writer to open such a JSON file that is a FIFO, and
+  failed with `[Errno 21] Is a directory` for a folder.
 - `wiki new` refuses an `_index.md` from the wiki root down to the new folder's
   parent that is not a regular file, such as a FIFO, with
   `Cannot read <path> (not a regular file).` and exit 2, before it writes
@@ -467,8 +472,11 @@ may include breaking changes, each listed under a Breaking heading.
   not a regular file, such as a FIFO, in the repository's top folder, the wiki
   root or any folder between, with `Cannot read <path> (not a regular file).`,
   the path relative to the wiki root, and exit 2, before they write anything.
-  Before, `config` waited for a writer to open the FIFO, and `lint` waited
-  inside `git check-attr`.
+  `wiki update` and `wiki new` refuse one there too, and in each folder from the
+  wiki root down to the folder they sweep and each folder below it that the walk
+  lists. Before, `config` waited for a writer to open the FIFO, `lint` waited
+  inside `git check-attr`, and `update` and `new` waited inside `git status`,
+  `new` with its new index written.
 
 ## [1.10.0] - 2026-11-27
 

@@ -6,6 +6,7 @@ import os
 import pathlib
 import subprocess
 import typing
+from collections.abc import Iterable
 from typing import Literal, Optional, Union
 
 __all__ = []
@@ -119,16 +120,21 @@ def _git(
     return output
 
 
-def refuse_irregular_attributes(path: pathlib.Path) -> None:
+def refuse_irregular_attributes(
+    path: pathlib.Path,
+    folders: Iterable[pathlib.Path] = (),
+) -> None:
     """Refuse an attributes file git reads for ``path`` that is not regular.
 
     git reads the ``.gitattributes`` of the repository's top level and of
     each folder down to ``path`` for a file there, and its read of a FIFO
     waits for a writer, so ``git check-attr`` would hang, as would the
-    merge driver's wiring, which reads the files itself. ``path`` may not
-    exist yet, as at ``wiki init``: the folders that do are judged, from
-    the nearest one up. Outside a repository nothing is judged, and a
-    file that cannot be looked at is left to git.
+    merge driver's wiring, which reads the files itself. The attributes
+    file of each of ``folders``, below ``path``, is judged after them:
+    ``git status`` reads those of the folders of each file it looks into.
+    ``path`` may not exist yet, as at ``wiki init``: the folders that do
+    are judged, from the nearest one up. Outside a repository nothing is
+    judged, and a file that cannot be looked at is left to git.
 
     Raises:
         ValueError: If one of those files is not a regular file, such as
@@ -150,3 +156,11 @@ def refuse_irregular_attributes(path: pathlib.Path) -> None:
         attributes = start / name
         if os.path.exists(attributes) and not os.path.isfile(attributes):
             raise ValueError(f'Cannot read {lead}{name} (not a regular file).')
+    # the root's own file is judged above
+    for folder in folders:
+        if folder == path:
+            continue
+        attributes = folder / '.gitattributes'
+        if os.path.exists(attributes) and not os.path.isfile(attributes):
+            relpath = attributes.relative_to(path)
+            raise ValueError(f'Cannot read {relpath} (not a regular file).')
