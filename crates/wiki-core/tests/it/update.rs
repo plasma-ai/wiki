@@ -844,6 +844,31 @@ fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) 
     Ok(())
 }
 
+/// Checks that a write of one folder refuses, before it writes, an index
+/// beside the scope that is a link reaching no file, which the refresh of
+/// the counts would meet after the writes.
+#[test]
+fn a_broken_link_index_beside_the_scope_is_refused_first() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("other", &["gamma"])])?;
+    sandbox.commit()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a page of the tree it builds"
+    )]
+    fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
+    let index = fs::read(sandbox.path("notes/_index.md"))?;
+    fs::remove_file(sandbox.path("other/_index.md"))?;
+    unix::fs::symlink("gone.md", sandbox.path("other/_index.md"))?;
+    let result = sandbox.write("notes").result;
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("Cannot read other/_index.md (a broken link).".to_owned())
+    );
+    assert_eq!(fs::read(sandbox.path("notes/_index.md"))?, index);
+    assert!(!sandbox.path(counts::CACHE).exists());
+    Ok(())
+}
+
 /// Checks that a file the user's own excludes file ignores is noted where a
 /// check walks it, and that a tracked file the same pattern ignores is not,
 /// as git would commit it.

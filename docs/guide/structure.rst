@@ -71,10 +71,12 @@ then ``wiki map`` renders the folder as ``name/ (unindexed)`` with no
 children, and ``wiki lint`` reports the missing index.
 
 An ``_index.md`` must be a file of its own. One that is not a regular file,
-such as a FIFO, and one that is the same file as another file of the walk,
-through a symlink or a name that differs only in case on a volume that folds
-case, stop every command that walks the wiki with an error that names it:
-``Cannot read notes/_index.md (not a regular file).`` or
+such as a FIFO, one that is a broken link (a symlink that reaches no file), and
+one that is the same file as another file of the walk, through a symlink or a
+name that differs only in case on a volume that folds case, stop every command
+that walks the wiki with an error that names it:
+``Cannot read notes/_index.md (not a regular file).``,
+``Cannot read notes/_index.md (a broken link).`` or
 ``Cannot read notes/_index.md (the same file as notes/page.md).``
 
 Navigation is index-driven, not filesystem-driven: ``wiki map`` walks the link

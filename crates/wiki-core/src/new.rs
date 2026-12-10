@@ -69,6 +69,7 @@ use crate::sweep::SweepError;
 use crate::timing::Stage;
 use crate::update;
 use crate::update::UpdateError;
+use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::WalkError;
@@ -160,11 +161,18 @@ pub enum NewError {
         /// The parent, relative to the root.
         parent: String,
     },
-    /// An index from the root down to the target's parent is not a regular
-    /// file, such as a FIFO, whose read would wait for a writer, in the
-    /// words the settings file is refused in.
+    /// An index from the root down to the target's parent is neither a file
+    /// nor a folder, such as a FIFO, whose read would wait for a writer, in
+    /// the words the settings file is refused in.
     #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
     IndexNotFile {
+        /// The index, relative to the root.
+        path: PathBuf,
+    },
+    /// An index from the root down to the target is a link that reaches no
+    /// file, which the sweep would refuse.
+    #[error("Cannot read {} (a broken link).", path::py_display(.path))]
+    IndexBrokenLink {
         /// The index, relative to the root.
         path: PathBuf,
     },
@@ -572,17 +580,25 @@ fn prepared(
             parent: shown(&scope),
         });
     }
-    // An index from the root down to the parent that is not a regular file,
-    // such as a FIFO, stops any run that reads it: it is refused here,
-    // before the write, and not in the sweep with the index written.
-    for end in 0..parts.len() {
-        let index = Path::new(&parent[..end].join("/")).join(INDEX);
-        if fs::metadata(root.join(&index)).is_ok_and(|metadata| !metadata.is_file()) {
-            return Err(NewError::IndexNotFile { path: index });
+    // An index from the root down to the parent that is neither a file nor
+    // a folder, such as a FIFO, or one down to the target that is a link
+    // reaching no file, stops any run that reads it, as it stops the walk:
+    // it is refused here, before the write, and not in the sweep with the
+    // index written.
+    for end in 0..=parts.len() {
+        let index = Path::new(&parts[..end].join("/")).join(INDEX);
+        let absolute = root.join(&index);
+        match fs::metadata(&absolute) {
+            Ok(metadata) if end < parts.len() && !(metadata.is_file() || metadata.is_dir()) => {
+                return Err(NewError::IndexNotFile { path: index });
+            }
+            Err(error) if walk::is_broken_link(&absolute, &error) => {
+                return Err(NewError::IndexBrokenLink { path: index });
+            }
+            _ => {}
         }
     }
-    // Any entry at the index's name counts as one, a link that leads
-    // nowhere too.
+    // Any other entry at the index's name counts as one, a FIFO too.
     let index = RelativePath::new(format!("{folder}/{INDEX}"))
         .expect("the index of a folder below a root should be a path below it");
     if fs::symlink_metadata(root.join(index.as_str())).is_ok() {

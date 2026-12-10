@@ -331,7 +331,7 @@ fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
 #[test_case("ignored file", "ignored", "D.", "C.", "Folder is gitignored, or its _index.md is; gitignored paths are not indexed." ; "the fence before a file")]
 #[test_case("plain", "notes/raw/sub", "D.", MARKED, "Parent folder is not indexed: 'notes/raw'; run `wiki new` on it first (each level carries its own authored index)." ; "an unindexed parent before the input's marker")]
 #[test_case("plain", "notes", "D.", MARKED, "Index already exists: notes/_index.md (edit it; the generator never overwrites)." ; "an index before the input's marker")]
-#[test_case("dangling index", "notes/raw", "D.", MARKED, "Index already exists: notes/raw/_index.md (edit it; the generator never overwrites)." ; "a link that leads nowhere as an index")]
+#[test_case("dangling index", "notes/raw", "D.", MARKED, "Cannot read notes/raw/_index.md (a broken link)." ; "a link that leads nowhere as an index before the input's marker")]
 #[test_case("conflict", "notes/new", "D.", MARKED, "Merge conflict markers in the authored input; resolve them and rerun." ; "the input's marker before a file's")]
 #[test_case("legacy, inner wiki and conflict", "notes/new", "D.", "C.", "Legacy wiki layout. Please perform the following migration:\n  (1) move `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  (2) run `wiki config`\n  (3) run `wiki update`" ; "the legacy layout before a wiki below")]
 #[test_case("inner wiki and conflict", "notes/new", "D.", "C.", "Path encloses the wiki at: [ROOT]/notes/inner; run the command from that declared root." ; "a wiki below before a file's marker")]
@@ -359,24 +359,35 @@ fn the_first_refusal_in_v1s_order_is_named(
     Ok(())
 }
 
-/// Checks that an index from the root down to the target's parent that is
-/// a FIFO is refused before anything is written, naming it, as v1 refuses
-/// it: the sweep would read it once the index is written, and a read of a
-/// FIFO waits for a writer.
-#[test_case("_index.md", "notes/new" ; "the root's")]
-#[test_case("notes/_index.md", "notes/deep/new" ; "one above the parent")]
-fn an_index_above_the_target_that_is_no_file_is_refused_first(
-    fifo: &str,
+/// Checks that an index from the root down to the target that is no file
+/// of its own is refused before anything is written, naming it, as v1
+/// refuses it: the sweep would read it once the index is written. A FIFO
+/// above the target would hold the read until a writer came, and a link
+/// that reaches no file, there or at the target, would be swept into a
+/// placeholder index.
+#[test_case("_index.md", None, "notes/new", "not a regular file" ; "a fifo at the root")]
+#[test_case("notes/_index.md", None, "notes/deep/new", "not a regular file" ; "a fifo above the parent")]
+#[test_case("_index.md", Some("gone.md"), "notes/new", "a broken link" ; "a broken link at the root")]
+#[test_case("notes/_index.md", Some("gone.md"), "notes/deep/new", "a broken link" ; "a broken link above the parent")]
+#[test_case("notes/deep/_index.md", Some("gone.md"), "notes/deep", "a broken link" ; "a broken link at the target")]
+#[test_case("notes/deep/_index.md", Some("_index.md"), "notes/deep", "a broken link" ; "a link to itself at the target")]
+fn an_index_down_to_the_target_that_is_no_file_is_refused_first(
+    index: &str,
+    link: Option<&str>,
     name: &str,
+    reason: &str,
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     lay_out(&sandbox, "deep index")?;
-    fs::remove_file(sandbox.path(fifo))?;
-    support::fifo(&sandbox.path(fifo))?;
+    fs::remove_file(sandbox.path(index))?;
+    match link {
+        Some(target) => unix::fs::symlink(target, sandbox.path(index))?,
+        None => support::fifo(&sandbox.path(index))?,
+    }
     let files = || -> TestResult<Vec<(PathBuf, Vec<u8>)>> {
         let mut files = Vec::new();
         for path in ["notes/_index.md", "notes/deep/_index.md", "notes/alpha.md"] {
-            if path != fifo {
+            if path != index {
                 files.push((sandbox.path(path), fs::read(sandbox.path(path))?));
             }
         }
@@ -386,10 +397,26 @@ fn an_index_above_the_target_that_is_no_file_is_refused_first(
     let Run { result, .. } = sandbox.create(name, "D.", "C.");
     assert_eq!(
         result.err().map(|error| error.to_string()),
-        Some(format!("Cannot read {fifo} (not a regular file)."))
+        Some(format!("Cannot read {index} ({reason})."))
     );
-    assert!(!sandbox.path(name).exists());
+    assert!(!sandbox.path("notes/new").exists());
+    assert!(!sandbox.path("notes/deep/new").exists());
     assert_eq!(files()?, before);
+    Ok(())
+}
+
+/// Checks that an index above the parent that is a folder is taken as the
+/// walk takes it: only one that is neither a file nor a folder stops the
+/// run.
+#[test]
+fn an_index_above_the_parent_that_is_a_folder_is_taken_as_the_walk_takes_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, "deep index")?;
+    fs::remove_file(sandbox.path("notes/_index.md"))?;
+    fs::create_dir(sandbox.path("notes/_index.md"))?;
+    let Run { result, .. } = sandbox.create("notes/deep/new", "D.", "C.");
+    result?;
+    assert!(sandbox.path("notes/deep/new/_index.md").is_file());
     Ok(())
 }
 

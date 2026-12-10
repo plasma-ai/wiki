@@ -27,10 +27,7 @@ releases.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
   refuses with `Index already exists: <path>` and exits 2, as it does for an
-  index that was there from the start. An `_index.md` that is a dangling symlink
-  counts as an index too and is refused; 1.x replaced it with a file. A later
-  `wiki update` still replaces such a link with a placeholder index. 1.x now
-  refuses both the same way.
+  index that was there from the start.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
   it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
@@ -77,8 +74,15 @@ releases.
   `_index.md` anywhere in the wiki that is not a regular file, or is the same
   file as another file of the walk, before they write anything, with exit 2.
   Before, each wrote the new index or the folder's files first, and then stopped
-  with exit 2. 1.x now refuses one from the wiki root down to the new folder's
-  parent the same way.
+  with exit 2. 1.x now does the same.
+- An `_index.md` that is a broken link, a symlink that reaches no file because
+  its target is missing, it loops or its path runs through a file, stops every
+  command that walks the wiki with `Cannot read <index> (a broken link).` and
+  exit 2, before any write, where an index that is not a regular file stops it.
+  `wiki init` refuses a root `_index.md` that is a broken link the same way,
+  before it writes anything. Before, `wiki update` swept such an index into a
+  fresh one, `wiki init` replaced a root one with a fresh index, and `wiki new`
+  refused one as an index to edit. 1.x now does the same.
 - `wiki init`, `wiki config` and `wiki lint` refuse a `.gitattributes` that is
   not a regular file, such as a FIFO, in the repository's top folder, the wiki
   root or any folder between, with `Cannot read <path> (not a regular file).`,

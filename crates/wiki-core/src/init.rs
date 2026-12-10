@@ -60,6 +60,7 @@ use crate::sweep;
 use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
+use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
@@ -297,6 +298,16 @@ fn initialized(
             violation,
         });
     }
+    // A root index that is a link reaching no file is refused as the sweep
+    // refuses it, not replaced by a fresh one.
+    let index = root.join(INDEX);
+    if let Err(error) = fs::metadata(&index)
+        && walk::is_broken_link(&index, &error)
+    {
+        return Err(InitError::Walk(WalkError::IndexBrokenLink {
+            path: PathBuf::from(INDEX),
+        }));
+    }
     let policy = settings.timestamp().map_err(InitError::Settings)?;
     let now = clock::utc_now(policy, options.pinned);
     // Write the root and the settings file, the root's marker; the warnings
@@ -319,7 +330,6 @@ fn initialized(
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
     obsidian::seed_template(root, context)?;
-    let index = root.join(INDEX);
     if fs::metadata(&index).is_err() {
         let frontmatter =
             wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
