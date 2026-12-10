@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import warnings
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 import typer
@@ -66,6 +66,7 @@ __all__ = [
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
     'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
+    'test_guard_sigterm_restores_the_action_it_found',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
@@ -1033,6 +1034,29 @@ def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
         path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
     ]
     assert staged == []
+
+
+@pytest.mark.parametrize(
+    argnames='inherited',
+    argvalues=[signal.SIG_DFL, signal.SIG_IGN],
+    ids=['default', 'ignored'],
+)
+def test_guard_sigterm_restores_the_action_it_found(inherited: Any) -> None:
+    """The guard handles SIGTERM inside its block only, and an ignored one never.
+
+    Over the default action, the block runs under the guard's handler and
+    the default action is back after it; a SIGTERM inherited as ignored
+    stays ignored throughout.
+    """
+    previous = signal.signal(signal.SIGTERM, inherited)
+    try:
+        with utils.guard_sigterm():
+            inside = signal.getsignal(signal.SIGTERM)
+        after = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert (inside == inherited) == (inherited == signal.SIG_IGN)
+    assert after == inherited
 
 
 # a wrapped command that may say a line on stderr and then ends one way,

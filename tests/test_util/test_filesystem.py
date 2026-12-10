@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from wiki.util import filesystem
 from wiki.util.filesystem import write_atomic
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     'test_write_atomic_failure_discards_temp',
     'test_write_atomic_unencodable_discards_temp',
     'test_write_atomic_interrupt_discards_temp',
+    'test_write_atomic_redraws_a_taken_temp_name',
 ]
 
 
@@ -192,3 +194,35 @@ def test_write_atomic_interrupt_discards_temp(
         assert list(tmp_path.iterdir()) == [target]
     else:
         assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    argnames='free', argvalues=[True, False], ids=['free', 'none-free']
+)
+def test_write_atomic_redraws_a_taken_temp_name(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    free: bool,
+) -> None:
+    """A temp name another file holds is redrawn, and never discarded.
+
+    The other file is left as it was. A write that finds every name it
+    draws taken fails, and leaves the target untouched.
+    """
+    target = tmp_path / 'page.md'
+    taken = tmp_path / '.page.md.taken'
+    taken.write_text('another file\n', encoding='utf-8')
+    draws = iter(['taken', 'fresh'] if free else ['taken'] * 3)
+    monkeypatch.setattr(filesystem.secrets, 'token_hex', lambda size: next(draws))
+    monkeypatch.setattr(filesystem.tempfile, 'TMP_MAX', 3)
+    if free:
+        write_atomic(target, 'text\n')
+        assert target.read_text(encoding='utf-8') == 'text\n'
+    else:
+        with pytest.raises(FileExistsError):
+            write_atomic(target, 'text\n')
+        assert not target.exists()
+    assert taken.read_text(encoding='utf-8') == 'another file\n'
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        ['.page.md.taken', *(['page.md'] if free else [])]
+    )

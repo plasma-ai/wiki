@@ -1986,12 +1986,7 @@ class Wiki:
                 continue
             content = overlay[path]
             block, _ = format.extract_frontmatter(content.split('\n'))
-            restamped = format.restamp_updated(block, now) + content[len(block) :]
-            # a stamp that reads as it did (a date stamp restamped on its own
-            # day) is no restamp to report
-            if restamped == content:
-                continue
-            overlay[path] = restamped
+            overlay[path] = format.restamp_updated(block, now) + content[len(block) :]
             notices.append(RestampEvent(path=str(path.relative_to(self._root))))
         # report every broken/new link (pruned or added during the run)
         # individually and statelessly; the CLI condenses by default
