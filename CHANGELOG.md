@@ -43,6 +43,17 @@ releases.
   `wiki update café` typed composed, for a folder `Café` stored decomposed,
   rewrote the `name`, heading and links of the folder's pages as `café`. 1.x now
   matches the name the same way.
+- Every read of a page or an index refuses a file that is not a regular file,
+  such as a FIFO or a folder, with `Cannot read <path> (not a regular file).`
+  and exit 2, before it reads a byte. A page swapped for a FIFO just before a
+  command reads it, such as between the plan and the write of `wiki update` or
+  after the walk of `wiki match`, stops the command that way, and `wiki update`
+  writes nothing from the page on; `wiki search` skips the page with its note on
+  a page it cannot read. A root `_index.md` that is a FIFO stops
+  `wiki map --no-words`, which reads it for the wiki's name. Before, each of
+  these waited for a writer to open the FIFO, past the first SIGINT, and a page
+  swapped for a folder failed with `[Errno 21] Is a directory`. 1.x now refuses
+  the same way.
 
 ## [2.0.0rc1] - 2026-12-10
 

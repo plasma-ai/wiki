@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use insta::assert_snapshot;
 
@@ -225,6 +226,32 @@ fn a_scope_index_that_fails_to_read_asks_git_nothing() -> TestResult {
             "{options:?}"
         );
     }
+    Ok(())
+}
+
+/// Checks that a root index that is a FIFO, whose read would wait for a
+/// writer, fails `map --no-words` at once with v1's words and exit 2: the
+/// map reads the root index for the wiki's name, though it counts no words.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs `mkfifo` from its own `PATH` in the tree it builds"
+)]
+fn a_root_index_that_is_a_fifo_fails_the_map() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox, "", &[("page.md", "text\n")])?;
+    fs::remove_file(root.join("_index.md"))?;
+    let made = Command::new("mkfifo")
+        .arg(root.join("_index.md"))
+        .status()?;
+    anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+    let path = root.display().to_string();
+    assert_snapshot!(sandbox.run(&["map", "--path", &path, "--no-words"])?, @"
+    ------- stderr -------
+    warning: [ROOT]/work/e: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it
+    error: Cannot read _index.md (not a regular file).
+    [exit status: 2]
+    ");
     Ok(())
 }
 

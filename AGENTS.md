@@ -1367,7 +1367,10 @@ full-text table, so a binary whose C code does not work leaves none.
   time.** `wiki_core::apply::apply` is v1's `_apply_plan` over
   `Plan::changes()`, in v1's order, and `apply::write_file` is one turn of it. A
   file is read again once, its text and its bytes together
-  (`read::read_source`). The checks keep v1's order: a file that holds the
+  (`read::read_source`), through the opener every read of a page or an index
+  takes, `read::read_regular`: it opens `O_NONBLOCK` and refuses a file that is
+  not regular on the open handle, so a FIFO swapped in since the plan ends the
+  run rather than holding it. The checks keep v1's order: a file that holds the
   planned text, with no carriage return, is left silently; then a file whose
   text is not the text the plan read is left with `Notice::WriteSkip`; so an
   edit that lands on the planned text draws no notice. A write is stamped only

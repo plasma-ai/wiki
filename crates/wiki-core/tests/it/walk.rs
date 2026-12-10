@@ -528,7 +528,8 @@ fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
 /// v1's line for bytes that are not UTF-8, which names the file and the
 /// byte; that a carriage return shows in the bytes alone; and that a file
 /// that is gone reads as gone, where a plan's staged text wins over the
-/// file.
+/// file; and that a folder or a FIFO, no regular file, is refused before
+/// its read, as a FIFO's would wait for a writer.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -569,17 +570,28 @@ fn a_read_gives_text_as_v1_reads_it() -> TestResult {
         read::current_text(root, &relative("a/crlf.md"), Some(&overlay))?,
         Some("one\ntwo\nthree\n".to_owned())
     );
-    assert!(matches!(
-        read::has_crlf(root, &relative("a")),
-        Err(ReadError::Os { .. })
-    ));
-    assert_eq!(
-        read::read_text(root, &relative("a")).map_err(|error| error.to_string()),
-        Err(format!(
-            "[Errno 21] Is a directory: '{}'",
-            root.join("a").display()
-        ))
-    );
+    support::fifo(&root.join("a/pipe.md"))?;
+    for (file, refusal) in [
+        ("a", "Cannot read a (not a regular file)."),
+        ("a/pipe.md", "Cannot read a/pipe.md (not a regular file)."),
+    ] {
+        let refused = |result: Result<_, ReadError>| {
+            matches!(&result, Err(ReadError::NotFile { .. }))
+                && result.err().map(|error| error.to_string()) == Some(refusal.to_owned())
+        };
+        assert!(
+            refused(read::read_text(root, &relative(file)).map(drop)),
+            "{file}"
+        );
+        assert!(
+            refused(read::has_crlf(root, &relative(file)).map(drop)),
+            "{file}"
+        );
+        assert!(
+            refused(read::current_text(root, &relative(file), None).map(drop)),
+            "{file}"
+        );
+    }
     Ok(())
 }
 
