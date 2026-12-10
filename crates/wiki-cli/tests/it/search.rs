@@ -54,44 +54,60 @@ fn the_text_form_prints_score_path_and_snippet() -> TestResult {
     Ok(())
 }
 
-/// Checks the JSON form, a score written as Python writes a float, and
-/// with a scope; and that no page found prints an empty list, with the
-/// notice on stderr and exit 1.
+/// Checks the JSON form, one object that holds the results and their
+/// count, a score written as Python writes a float, and with a scope; and
+/// that no page found prints an empty list, with the notice on stderr and
+/// exit 1.
 #[test]
 fn the_json_form_lists_the_pages() -> TestResult {
     let sandbox = Sandbox::new()?;
     let path = wiki(&sandbox)?.display().to_string();
     assert_snapshot!(cut_scores(sandbox.run(&["search", "walrus", "--json", "--path", &path])?), @r##"
-    [
-      {
-        "path": "keep.md",
-        "snippet": "# keep The >>walrus<< sleeps.",
-        "score": 1.956873315363…e-06
-      },
-      {
-        "path": "notes/other.md",
-        "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
-        "score": 1.340720221606…e-06
+    {
+      "results": [
+        {
+          "path": "keep.md",
+          "snippet": "# keep The >>walrus<< sleeps.",
+          "score": 1.956873315363…e-06
+        },
+        {
+          "path": "notes/other.md",
+          "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
+          "score": 1.340720221606…e-06
+        }
+      ],
+      "summary": {
+        "results": 2
       }
-    ]
+    }
     ------- stderr -------
     warning: Skipping notes/bad.md: unreadable, or not valid UTF-8
     "##);
     assert_snapshot!(cut_scores(sandbox.run(&["search", "walrus", "notes", "--json", "--path", &path])?), @r##"
-    [
-      {
-        "path": "notes/other.md",
-        "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
-        "score": 1.340720221606…e-06
+    {
+      "results": [
+        {
+          "path": "notes/other.md",
+          "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
+          "score": 1.340720221606…e-06
+        }
+      ],
+      "summary": {
+        "results": 1
       }
-    ]
+    }
     "##);
-    assert_snapshot!(sandbox.run(&["search", "absent", "--json", "--path", &path])?, @"
-    []
+    assert_snapshot!(sandbox.run(&["search", "absent", "--json", "--path", &path])?, @r#"
+    {
+      "results": [],
+      "summary": {
+        "results": 0
+      }
+    }
     ------- stderr -------
     No matches found.
     [exit status: 1]
-    ");
+    "#);
     Ok(())
 }
 

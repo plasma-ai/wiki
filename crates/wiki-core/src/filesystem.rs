@@ -1,7 +1,8 @@
-//! The one way the engine writes a file of a wiki: whole or not at all, as
-//! v1's `wiki.util.filesystem.write_atomic` writes one; and the folders such
-//! a file needs, made as Python's `Path.mkdir` makes them with `exist_ok`
-//! set, with or without `parents`.
+//! The ways the engine writes a file of a wiki, whole or not at all, as v1's
+//! `wiki.util.filesystem` writes one: over the file at its name
+//! (`write_atomic`), or only where no entry holds the name (`write_new`); and
+//! the folders such a file needs, made as Python's `Path.mkdir` makes them
+//! with `exist_ok` set, with or without `parents`.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -31,12 +32,12 @@ use crate::context::Interrupted;
 const NEW_FILE_MODE: u32 = 0o666;
 
 /// The mode the temporary file of a file that is there is made with, less
-/// the process's umask, as Python's `mkstemp` makes one: no other user
-/// reads the file's new text before it takes the mode the file keeps.
+/// the process's umask, as v1 makes one: no other user reads the file's
+/// new text before it takes the mode the file keeps.
 const STAGED_MODE: u32 = 0o600;
 
-/// The random characters of a temporary file's name, as many as Python's
-/// `mkstemp` gives it.
+/// The random characters of a temporary file's name, as many as v1 gives
+/// it.
 const RANDOM_CHARACTERS: usize = 8;
 
 /// The failure of [`write_atomic`], each step's as Python's `OSError` of
@@ -97,18 +98,17 @@ pub struct MakeFoldersError {
 /// temporary file in the same folder, which then takes the file's place, so
 /// a reader sees the old file or the new one and never a part of either.
 ///
-/// The temporary file's name opens with a dot and the file's name, so a
-/// walk of the wiki passes it by. Where the file is there, the temporary
-/// file is made under mode 0600, less the umask, as Python's `mkstemp`
-/// makes one, so no other user reads the new text before it takes the
-/// file's mode. Where the file is not there, it is made under the mode a
-/// new file is made with, the mode it keeps, so it shows no other user
-/// more than the new file does. It is closed before it takes its last mode
-/// and the file's place, as v1 closes it, so a failure the system reports
-/// only at the close, as a network file system may, leaves the file as it
-/// was. Whatever step fails, and where `context` asks the run to stop
-/// before the file is replaced, the temporary file is removed and the file
-/// is left as it was.
+/// The temporary file's name opens with a dot and the file's name, so a walk
+/// of the wiki passes it by. Where the file is there, the temporary file is
+/// made under mode 0600, less the umask, as v1 makes one, so no other user
+/// reads the new text before it takes the file's mode. Where the file is not
+/// there, it is made under the mode a new file is made with, the mode it
+/// keeps, so it shows no other user more than the new file does. It is
+/// closed before it takes its last mode and the file's place, as v1 closes
+/// it, so a failure the system reports only at the close, as a network file
+/// system may, leaves the file as it was. Whatever step fails, and where
+/// `context` asks the run to stop before the file is replaced, the temporary
+/// file is removed and the file is left as it was.
 ///
 /// Nothing is synced to the disk, as v1 syncs nothing: a process that dies
 /// at any step leaves the old file or the new one, but a system that stops
@@ -128,6 +128,70 @@ pub fn write_atomic(
     context: Context<'_>,
 ) -> Result<(), WriteAtomicError> {
     write_staged(path, bytes)?.replace(context)
+}
+
+/// Writes `bytes` to the new file `path`, a name no entry may hold yet, and
+/// returns whether it was written: `false` where an entry holds the name,
+/// which is left as it was.
+///
+/// The bytes are staged as [`write_atomic`] stages a new file, under the
+/// mode a new file is made with, then hard-linked to `path`: the link fails
+/// where any entry holds the name, a link that leads nowhere among them, so
+/// a file another writer puts there after the caller looked is never
+/// replaced. Where the file system makes no hard link, the name is looked
+/// at again just before the rename, which narrows that window but cannot
+/// close it. The temporary file is removed whatever happens.
+///
+/// # Errors
+///
+/// Returns the failure of the step that fails, each described at
+/// [`WriteAtomicError`], and [`WriteAtomicError::Interrupted`] where the run
+/// is asked to stop before the file takes its place.
+pub fn write_new(
+    path: &Path,
+    bytes: &[u8],
+    context: Context<'_>,
+) -> Result<bool, WriteAtomicError> {
+    write_new_by(path, bytes, context, |staged, path| {
+        fs::hard_link(staged, path)
+    })
+}
+
+/// Does the work of [`write_new`] with `link` as the step that links the
+/// temporary file to `path`, so a test can stand in for a file system that
+/// makes no hard link.
+fn write_new_by(
+    path: &Path,
+    bytes: &[u8],
+    context: Context<'_>,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, WriteAtomicError> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let prefix = prefix_of(path);
+    // The guard removes the temporary file when it is dropped, on every
+    // path out, the link's among them.
+    let (file, staged) = make(folder, &prefix, NEW_FILE_MODE)?.into_parts();
+    let written = (&file).write_all(bytes).and(close(file));
+    written.map_err(|error| WriteAtomicError::Write { error })?;
+    context.check_interrupt()?;
+    match link(&staged, path) {
+        Ok(()) => return Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        // No hard link on this file system, or a failure the rename reports
+        // too: the name is looked at again just before the rename.
+        Err(_) => {}
+    }
+    if fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    staged
+        .persist(path)
+        .map_err(|failed| WriteAtomicError::Replace {
+            from: failed.path.to_path_buf(),
+            to: path.to_path_buf(),
+            error: failed.error,
+        })?;
+    Ok(true)
 }
 
 /// The new bytes of a file, written to its temporary file by
@@ -155,9 +219,7 @@ pub(crate) struct Staged {
 /// [`WriteAtomicError`]; the temporary file is then removed.
 pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
-    let mut prefix = OsString::from(".");
-    prefix.push(path.file_name().unwrap_or_default());
-    prefix.push(".");
+    let prefix = prefix_of(path);
     // The guard removes the temporary file when it is dropped, on every
     // path that leaves before the rename.
     let (staged, created) = stage(path, folder, &prefix)?;
@@ -275,6 +337,15 @@ pub(crate) fn make_folder(folder: &Path) -> Result<(), MakeFoldersError> {
     }
 }
 
+/// Returns the name the temporary file of a write to the file `path` opens
+/// with: a dot, the file's name and a dot, as v1 names one.
+fn prefix_of(path: &Path) -> OsString {
+    let mut prefix = OsString::from(".");
+    prefix.push(path.file_name().unwrap_or_default());
+    prefix.push(".");
+    prefix
+}
+
 /// Makes the temporary file of a write to the file `path` in its folder
 /// `folder`, its name opening with `prefix`, and returns it with the mode a
 /// new file is made with where it was made under that mode.
@@ -321,8 +392,8 @@ fn kept_mode(
 }
 
 /// Makes a file in `folder` whose name is `prefix` and random characters,
-/// as Python's `mkstemp` names one, under `mode` less the umask, which is
-/// removed when it is dropped.
+/// as v1 names one, under `mode` less the umask, which is removed when it is
+/// dropped.
 ///
 /// The file is opened here, so a failure keeps the number of its error and
 /// the name it asked for.
@@ -381,14 +452,85 @@ fn naming(path: &Path) -> impl FnOnce(io::Error) -> WriteAtomicError {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::AtomicBool;
+
     use tempfile::TempDir;
 
     use super::*;
 
+    /// Checks that where the file system makes no hard link, a free name is
+    /// written under a new file's mode, and a file or a link that leads
+    /// nowhere holding the name is left as it was, with no temporary file
+    /// left behind; and that a rename that fails then reads as one.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds, which nothing reads yet"
+    )]
+    fn a_new_file_without_hard_links_never_replaces_a_name() -> anyhow::Result<()> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let unlinkable = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+        let top = TempDir::new()?;
+        let made = File::create(top.path().join("new"))?.metadata()?;
+        let new = made.permissions().mode();
+        // The name is free.
+        let free = top.path().join("free.md");
+        assert!(write_new_by(
+            &free,
+            b"text\n",
+            Context::new(&RUNNING),
+            unlinkable
+        )?);
+        assert_eq!(fs::read(&free)?, b"text\n");
+        assert_eq!(fs::metadata(&free)?.permissions().mode(), new);
+        // A file holds the name.
+        let file = top.path().join("file.md");
+        fs::write(&file, "kept\n")?;
+        assert!(!write_new_by(
+            &file,
+            b"text\n",
+            Context::new(&RUNNING),
+            unlinkable
+        )?);
+        assert_eq!(fs::read(&file)?, b"kept\n");
+        // A link that leads nowhere holds the name.
+        let dangling = top.path().join("dangling.md");
+        symlink(top.path().join("missing"), &dangling)?;
+        assert!(!write_new_by(
+            &dangling,
+            b"text\n",
+            Context::new(&RUNNING),
+            unlinkable
+        )?);
+        assert_eq!(fs::read_link(&dangling)?, top.path().join("missing"));
+        let mut names = Vec::new();
+        for entry in fs::read_dir(top.path())? {
+            names.push(entry?.file_name());
+        }
+        names.sort();
+        assert_eq!(names, ["dangling.md", "file.md", "free.md", "new"]);
+        // The rename fails, in a folder locked once the bytes are staged.
+        let locked = top.path().join("locked");
+        fs::create_dir(&locked)?;
+        let target = locked.join("x.md");
+        let locking = |_: &Path, _: &Path| {
+            fs::set_permissions(&locked, Permissions::from_mode(0o555))?;
+            Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        };
+        let written = write_new_by(&target, b"text\n", Context::new(&RUNNING), locking);
+        fs::set_permissions(&locked, Permissions::from_mode(0o755))?;
+        let failed = written.expect_err("a rename in a locked folder should fail");
+        assert!(
+            matches!(failed, WriteAtomicError::Replace { ref to, .. } if *to == target),
+            "{failed:?}"
+        );
+        Ok(())
+    }
+
     /// Checks that the temporary file of a file that is there is made under
-    /// mode 0600, before a byte of the new text is written, as Python's
-    /// `mkstemp` makes it, and that of a new file under a new file's mode,
-    /// which it returns.
+    /// mode 0600, before a byte of the new text is written, as v1 makes it,
+    /// and that of a new file under a new file's mode, which it returns.
     #[test]
     fn a_staged_file_shows_no_other_user_more_than_the_file_does() -> anyhow::Result<()> {
         let top = TempDir::new()?;

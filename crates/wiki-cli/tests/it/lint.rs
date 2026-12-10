@@ -220,6 +220,78 @@ fn a_wiki_with_no_issue_exits_0() -> TestResult {
     Ok(())
 }
 
+/// Checks that each key of the settings file that no setting has is an
+/// issue, in the scope of a folder too, and the file's other settings of no
+/// effect stay notes.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn an_unknown_settings_key_is_an_issue() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    for file in ["notes/alpha.md", "notes/beta.md", "notes/gamma.md"] {
+        fs::remove_file(root.join(file))?;
+    }
+    fs::write(
+        root.join("notes/_index.md"),
+        format!(
+            "---\nname: notes\ndesc: The notes.\n{STAMPS}\n---\n\n# notes\n\n[[_index|..]]\n\n***\n\nNotes overview.\n"
+        ),
+    )?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        "{\"exclude\": {\"pattern\": [\"x\"], \"patterns\": [\" a\"]}, \"bogus\": 1}\n",
+    )?;
+    assert_snapshot!(sandbox.run(&["lint", "--path", &path, "notes"])?, @"
+    .wiki/settings.json: unknown key 'exclude.pattern' (ignored)
+    .wiki/settings.json: unknown key 'bogus' (ignored)
+
+    2 issues, 1 note.
+    ------- stderr -------
+    warning: .wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)
+    [exit status: 1]
+    ");
+    assert_snapshot!(sandbox.run(&["lint", "--path", &path, "--json"])?, @r#"
+    {
+      "issues": [
+        {
+          "severity": "issue",
+          "kind": "unknown_settings_key",
+          "path": ".wiki/settings.json",
+          "key": "exclude.pattern",
+          "text": ".wiki/settings.json: unknown key 'exclude.pattern' (ignored)"
+        },
+        {
+          "severity": "issue",
+          "kind": "unknown_settings_key",
+          "path": ".wiki/settings.json",
+          "key": "bogus",
+          "text": ".wiki/settings.json: unknown key 'bogus' (ignored)"
+        }
+      ],
+      "notes": [
+        {
+          "severity": "note",
+          "kind": "settings_warning",
+          "path": ".wiki/settings.json",
+          "key": "exclude.patterns",
+          "reason": "exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)",
+          "text": ".wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)"
+        }
+      ],
+      "summary": {
+        "issues": 2,
+        "notes": 1
+      }
+    }
+    [exit status: 1]
+    "#);
+    Ok(())
+}
+
 /// Checks that a `--json` report with issues exits 1 when its reader closes
 /// stdout after the first byte, as v1's does: v1 writes the document and its
 /// newline in one write, so a document too long for the buffer, which a
@@ -312,12 +384,13 @@ fn the_notes_print_before_the_error() -> TestResult {
     let path = root.display().to_string();
     fs::write(
         root.join(".wiki/settings.json"),
-        "{\"bogus\": 1, \"links\": {\"external\": [\"../absent\", \"../gone\"]}}\n",
+        "{\"bogus\": 1, \"exclude\": {\"patterns\": [\" a\"]}, \"links\": {\"external\": [\"../absent\", \"../gone\"]}}\n",
     )?;
     fs::write(root.join("notes/delta.md"), b"\xff\n")?;
     assert_snapshot!(sandbox.run(&["lint", "--path", &path])?, @"
     ------- stderr -------
     warning: .wiki/settings.json: unknown key 'bogus' (ignored)
+    warning: .wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)
     warning: 2 links.external entries name no folder on this machine; links into them are not checked
     hint: Run with --full to list each note.
     error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
@@ -326,6 +399,7 @@ fn the_notes_print_before_the_error() -> TestResult {
     assert_snapshot!(sandbox.run(&["lint", "--path", &path, "--full"])?, @"
     ------- stderr -------
     warning: .wiki/settings.json: unknown key 'bogus' (ignored)
+    warning: .wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)
     warning: links.external entry '../absent' names no folder on this machine; links into it are not checked
     warning: links.external entry '../gone' names no folder on this machine; links into it are not checked
     error: notes/delta.md: not valid UTF-8 at byte 0; re-save the file as UTF-8
@@ -340,10 +414,9 @@ fn the_notes_print_before_the_error() -> TestResult {
 }
 
 /// Checks that a signal while git is still running stops the run long
-/// before git would end, with nothing on stdout, as v1 is stopped: after
-/// SIGINT the run prints the notes it holds, as v1 does, and ends by the
-/// signal, and SIGTERM, which ends v1 before it prints what it holds, ends
-/// the run by the signal with nothing on stderr.
+/// before git would end, with nothing on stdout, as v1 is stopped: either
+/// signal prints the notes the run holds, as v1 does, and ends the run by
+/// the signal.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -358,7 +431,12 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
             Some(signal::SIGINT),
             "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\nwarning: .wiki/settings.json: unknown key 'other' (ignored)\n",
         ),
-        ("TERM", None, Some(signal::SIGTERM), ""),
+        (
+            "TERM",
+            None,
+            Some(signal::SIGTERM),
+            "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\nwarning: .wiki/settings.json: unknown key 'other' (ignored)\n",
+        ),
     ] {
         let sandbox = Sandbox::new()?;
         let root = wiki(&sandbox)?;

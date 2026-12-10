@@ -55,7 +55,6 @@ pub(crate) fn resolve(
     let places = Places {
         cwd: config.cwd.as_deref(),
         home: config.user_home.as_deref(),
-        config_dir: config.config_dir.as_deref(),
     };
     let Run { result, notices } = root::resolve_wiki(path, &[], inside, &places, context);
     for notice in &notices {
@@ -162,7 +161,6 @@ mod tests {
         Config {
             home: Some(top.to_path_buf()),
             user_home: Some(top.to_path_buf()),
-            config_dir: None,
             trace: None,
             tzpath: Vec::new(),
             temp: top.to_path_buf(),

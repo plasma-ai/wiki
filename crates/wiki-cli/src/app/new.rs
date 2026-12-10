@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
-use signal_hook::consts::SIGTERM;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::new;
@@ -138,21 +137,15 @@ pub(crate) fn run(
 ///
 /// The notices are condensed as a write's, closed by the line that names
 /// the check that lists each notice, which a count of the files edited
-/// during the run alone does not draw; after SIGTERM none prints. A command
-/// ends once a signal has arrived ([`Interrupt::ends`]).
+/// during the run alone does not draw. A command ends once a signal has
+/// arrived ([`Interrupt::ends`]).
 fn said(notices: &[Notice], signal: Option<c_int>) -> Said {
-    // NOTE: v1 holds the notices until the command ends, which SIGTERM, with
-    // no handler in v1, never lets it reach.
-    let lines = if signal == Some(SIGTERM) {
-        Vec::new()
-    } else {
-        condense::condense(
-            notices,
-            condense::CHECK_POINTER,
-            |notice| matches!(notice, Notice::WriteSkip { .. }),
-            false,
-        )
-    };
+    let lines = condense::condense(
+        notices,
+        condense::CHECK_POINTER,
+        |notice| matches!(notice, Notice::WriteSkip { .. }),
+        false,
+    );
     Said {
         lines,
         ended: Interrupt::ends(signal),
@@ -171,6 +164,7 @@ fn utf8<'v>(option: &'static str, value: &'v OsString) -> Result<&'v str, Comman
 #[cfg(test)]
 mod tests {
     use signal_hook::consts::SIGINT;
+    use signal_hook::consts::SIGTERM;
     use test_case::test_case;
 
     use super::*;
@@ -217,12 +211,12 @@ mod tests {
         assert_eq!(said(notices, None).texts(), lines);
     }
 
-    /// Checks that a signal ends the command once its notices are said:
-    /// after SIGTERM none prints, and after SIGINT they print condensed, as
-    /// v1 prints what it holds.
+    /// Checks that a signal ends the command once its notices are said,
+    /// after either signal condensed, as v1 prints what it holds once the
+    /// run has unwound.
     #[test_case(None, &["Skipping a.md: changed during update; re-run `wiki update`"], false ; "no signal")]
     #[test_case(Some(SIGINT), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigint")]
-    #[test_case(Some(SIGTERM), &[], true ; "sigterm")]
+    #[test_case(Some(SIGTERM), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigterm")]
     fn a_signal_ends_the_command_after_its_notices(
         signal: Option<c_int>,
         lines: &[&str],

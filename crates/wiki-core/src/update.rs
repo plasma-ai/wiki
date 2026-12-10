@@ -44,6 +44,7 @@
 //! restore of the settings file comes after git's answer, where v1's comes
 //! before it; the file is one git does not hold, and no file of the plan.
 
+use std::collections::HashSet;
 use std::fs;
 use std::panic;
 use std::sync::atomic::AtomicBool;
@@ -550,6 +551,20 @@ fn planned(
         || Stage::Rules,
         || edited::edited_since_stamp(git, &root, &plan, &status, policy, context),
     )?;
+    // A block the plan reports as malformed is left as the plan left it:
+    // a stamp written into it can leave a block the next run repairs.
+    let malformed: HashSet<&str> = plan
+        .notices()
+        .iter()
+        .filter_map(|notice| match notice {
+            Notice::FrontmatterMalformed { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let edited: Vec<_> = edited
+        .into_iter()
+        .filter(|(_, path)| !malformed.contains(path.as_str()))
+        .collect();
     let now = plan.now().to_owned();
     for (position, path) in edited {
         let kept = plan

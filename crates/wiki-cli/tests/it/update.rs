@@ -260,8 +260,7 @@ fn a_closed_stream_leaves_the_files_written_and_the_exit_code_as_it_is(
 /// Checks that a signal while the files are written stops the run between
 /// two files, every file whole, either as it was or as the run writes it,
 /// with no temporary file left, and ends the run by the signal with no
-/// count: after SIGINT the run prints the notices it holds, and after
-/// SIGTERM nothing but the clock's notice is on stderr. Nothing reaches
+/// count: either signal prints the notices the run holds. Nothing reaches
 /// stdout.
 #[test_case("INT", signal::SIGINT ; "sigint")]
 #[test_case("TERM", signal::SIGTERM ; "sigterm")]
@@ -318,9 +317,7 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
     assert_eq!(String::from_utf8(output.stdout)?, "");
     let stderr = String::from_utf8(output.stderr)?;
     assert!(!stderr.contains("Updated "), "{stderr}");
-    if killed == signal::SIGTERM {
-        assert!(stderr.ends_with("the clock.\n"), "{stderr}");
-    }
+    assert!(stderr.contains("\nAdopted 1200 bare pages"), "{stderr}");
     let mut written = 0;
     let mut kept = 0;
     for folder in 0..FOLDERS {
@@ -369,6 +366,51 @@ fn a_write_writes_names_as_utf8_under_any_locale() -> TestResult {
     );
     assert!(
         fs::read_to_string(root.join("notes/_index.md"))?.contains("[[notes/caf\u{e9}|caf\u{e9}]]")
+    );
+    Ok(())
+}
+
+/// Checks that a wiki in a named zone finds the zone's file in the folder
+/// `TZDIR` names, not in one `PYTHONTZPATH` names, and stamps a page with
+/// the offset written as RFC 3339 writes it.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads those the run wrote"
+)]
+fn a_zoned_wiki_stamps_with_the_zone_tzdir_holds() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    fs::write(
+        root.join(".wiki/settings.json"),
+        "{\"timestamp\": {\"timezone\": \"Test/Zone\"}}\n",
+    )?;
+    // A zone of TZif data with no transition and one type, five hours and
+    // three quarters east of UTC.
+    let zones = sandbox.work().join("zones");
+    fs::create_dir_all(zones.join("Test"))?;
+    let mut zone = b"TZif".to_vec();
+    zone.extend([0; 16]);
+    for count in [0_u32, 0, 0, 0, 1, 4] {
+        zone.extend(count.to_be_bytes());
+    }
+    zone.extend(20_700_i32.to_be_bytes());
+    zone.extend(b"\x00\x00ABC\x00");
+    fs::write(zones.join("Test/Zone"), &zone)?;
+    let mut command = sandbox.command(&["update", "--path", &path]);
+    command.env("PYTHONTZPATH", &zones);
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    error: Unknown timestamp.timezone 'Test/Zone' in .wiki/settings.json.
+    [exit status: 2]
+    ");
+    let mut command = sandbox.command(&["update", "--path", &path]);
+    command.env("TZDIR", &zones).env("WIKI_FREEZE_TIME", FROZEN);
+    assert_eq!(sandbox.observe(command)?.status.code(), Some(0));
+    assert!(
+        fs::read_to_string(root.join("notes/beta.md"))?
+            .contains("\ncreated: 2026-03-04T10:51:07+05:45\nupdated: 2026-03-04T10:51:07+05:45\n")
     );
     Ok(())
 }
@@ -464,16 +506,20 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
 
 /// Checks that a signal while `git status` is still running stops the run
 /// long before git would end, with nothing on stdout, as v1 is stopped, and
-/// ends the run by the signal: after SIGINT the run prints the notice it
-/// holds, and SIGTERM, which ends v1 before it prints what it holds, leaves
-/// nothing on stderr.
+/// ends the run by the signal: either signal prints the notice the run
+/// holds.
 #[test_case(
     "INT",
     signal::SIGINT,
     "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n" ;
     "sigint"
 )]
-#[test_case("TERM", signal::SIGTERM, "" ; "sigterm")]
+#[test_case(
+    "TERM",
+    signal::SIGTERM,
+    "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n" ;
+    "sigterm"
+)]
 fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1(
     name: &str,
     killed: i32,

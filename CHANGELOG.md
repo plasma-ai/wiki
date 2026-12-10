@@ -3,20 +3,58 @@
 All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions
 follow a `major.minor.patch` scheme: while the project is young, minor releases
-may include breaking changes, each listed under a Breaking heading.
+may include breaking changes, each listed under a Breaking heading. 2.x minor
+releases aim not to break anything, but that is not a promise; a project that
+wants no breaking change pins `plasma-wiki~=2.0.0`, which takes only patch
+releases.
 
 ## [Unreleased]
+
+### Fixed
+
+- `wiki update` stamps a tracked file saved with CRLF line ends that differs
+  from the last commit as edited, however soon after its `updated:` stamp it was
+  saved, and writes it once. Before, an edit saved within a minute of the stamp
+  was rewritten for its line ends alone, and the next run stamped it and wrote
+  it again.
+- `wiki update` leaves a frontmatter block it reports as malformed as written,
+  even in a file edited since its stamp. Before, it stamped the block, put it in
+  order and stripped its blank lines, which could leave a block the next run
+  repaired and wrote again.
+- After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
+  hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
+  the same way.
+- `wiki new` never replaces an `_index.md` that appears while it checks the
+  parent folder, such as one another `wiki new` run or an editor writes. It
+  refuses with `Index already exists: <path>` and exits 2, as it does for an
+  index that was there from the start. An `_index.md` that is a dangling symlink
+  counts as an index too and is refused; 1.x replaced it with a file. A later
+  `wiki update` still replaces such a link with a placeholder index. 1.x now
+  refuses both the same way.
+- On a case-insensitive file system, `wiki new` reads a target typed in another
+  case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
+  it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
+  index's path and `name` all use that spelling. Before,
+  `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`. 1.x now reads
+  the target the same way.
+- On a file system that also takes a composed and a decomposed accent as one
+  name, such as APFS, a folder or scope typed in another case finds its folder
+  however the accents of either name are composed. Before, `wiki new café/x` or
+  `wiki update café` typed composed, for a folder `Café` stored decomposed,
+  rewrote the `name`, heading and links of the folder's pages as `café`. 1.x now
+  matches the name the same way.
 
 ## [2.0.0rc1] - 2026-12-10
 
 The first release candidate of wiki 2.0. The `wiki` command is a native binary,
 written in Rust, in place of the Python package. It reads and writes the same
 files as 1.11 and merges with the same git merge driver, so a wiki needs no
-change to move. Its output changes in ways a script can notice: progress lines
-go to stderr, errors start with `error:`, and Ctrl-C ends the process by the
-signal (Breaking, below). It is much faster: on large wikis `wiki update` runs
-about 7 times faster than 1.10, `wiki lint` about 12 times, and `wiki map` and
-`wiki match` 3 to 6 times. The differences from 1.x are listed below.
+change to move unless a breaking change below names it. Its output changes in
+ways a script can notice: progress lines go to stderr, errors start with
+`error:`, and Ctrl-C ends the process by the signal (Breaking, below). It is
+much faster: on large wikis `wiki update` runs about 7 times faster than 1.10,
+`wiki lint` about 12 times, and `wiki map` and `wiki match` 3 to 6 times. The
+differences from 1.x are listed below.
 
 Install it as a tool, with uv or pipx:
 
@@ -28,8 +66,9 @@ pipx install --force plasma-wiki==2.0.0rc1
 pip and uv skip a pre-release unless the requirement names one, so a plain
 install or upgrade stays on 1.x until 2.0.0 is out. A project that pins wiki
 moves by its pin: `plasma-wiki<2` keeps 1.x, `plasma-wiki==2.0.0rc1` tries the
-candidate, and `plasma-wiki>=2,<3` takes 2.0 once it is released. Run
-`wiki install` again after the upgrade to refresh a copied skill.
+candidate, and `plasma-wiki~=2.0.0` takes 2.0 once it is released, with its
+patch releases and no minor release, which may break. Run `wiki install` again
+after the upgrade to refresh a copied skill.
 
 The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
 and ARM64, with glibc or musl. On any other platform the install builds the
@@ -58,6 +97,34 @@ it needs:
   a command, and 2.0 writes nothing to `~/.wiki/settings.json`.
 - `--install-completion` and `--show-completion` are unknown options, exit 2.
   `wiki completion <shell>` prints the completion script instead (below).
+- A key of `.wiki/settings.json` that no setting has, such as a misspelled
+  `exclude.pattern`, is a `wiki lint` issue, so lint exits 1:
+  `.wiki/settings.json: unknown key 'exclude.pattern' (ignored)`, typed
+  `unknown_settings_key` in `--json`, with `path` and `key`. 1.x reports it as a
+  note and passes. `wiki update` and `wiki new` still warn of it and go on, and
+  the other two settings warnings, a pattern with a space at either end and
+  `naming.leading_digits` with no effect, stay lint notes.
+- `wiki search --json` prints one object, as `wiki lint --json` does: the
+  results under `results`, each with `path`, `snippet` and `score` as before,
+  and their count under `summary.results`. 1.x prints the bare list of results.
+- In a wiki that sets `timestamp.timezone` and no `timestamp.format`, stamps end
+  with an RFC 3339 offset, `+01:00`, where 1.x writes `+0100`. The default
+  format is `%Y-%m-%dT%H:%M:%S%:z`, and `timestamp.format` takes the new
+  directive `%:z`, which writes the offset with colons and reads it with or
+  without them. So stamps that 1.x wrote still read, and a wiki that wants the
+  1.x form sets `timestamp.format` to `%Y-%m-%dT%H:%M:%S%z`. The settings error
+  for an unknown directive lists `%:z` among the ones it takes.
+- A named time zone's file is looked for in the one folder `TZDIR` names, or in
+  the system's zone folders where `TZDIR` is not set or is empty. 1.x reads the
+  folders `PYTHONTZPATH` lists, which 2.0 ignores.
+- `WIKI_CONFIG_DIR` is ignored. The folders never taken for a wiki's root are
+  the home directory and, where `~/.wiki` is a link, the folder that holds the
+  link's target. 1.x exempts the folder that holds the one `WIKI_CONFIG_DIR`
+  names in place of the second, so where that folder is a `.wiki` that holds
+  1.x's `settings.json`, 2.0 reads the folder above it as a wiki root, which
+  `wiki update` run below it would fill with indexes and frontmatter. Delete
+  that `settings.json`, which 2.0 does not read, or make `~/.wiki` a link to the
+  folder.
 - The command line is read one argument at a time. A help option or `--version`
   before an argument 1.x refuses (an unknown option, a flag given a value, a
   missing option value at the end) prints the page or the version where 1.x
@@ -161,8 +228,9 @@ commands match 1.11 apart from them and the output changes under Breaking.
   escape.
 - A path that opens with another user's home, `~name`, is refused with
   `Could not determine home directory.` Your own `~` works as in 1.x.
-- A named time zone on a host with no system zone files is refused. 1.x can load
-  it from Python's `tzdata` package.
+- A named time zone on a host with no system zone files is refused, unless
+  `TZDIR` names a folder that holds the zone's file. 1.x can load it from
+  Python's `tzdata` package.
 
 #### Messages and help
 
@@ -199,8 +267,6 @@ commands match 1.11 apart from them and the output changes under Breaking.
   NFC) follow Unicode 16.0, as Python 3.14 has it, and frontmatter reads as
   libyaml 0.2.5 reads it. 1.x follows whatever Python and PyYAML build it runs
   under.
-- A relative folder in `PYTHONTZPATH` is left out of the zone search silently,
-  where 1.x's Python prints a warning on every run.
 
 #### The merge driver
 

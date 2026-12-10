@@ -48,9 +48,6 @@ pub struct Places<'a> {
     /// The home directory, as Python's `expanduser` reads `~`: `HOME`, or
     /// the user's entry in the user database where `HOME` is not set.
     pub home: Option<&'a Path>,
-    /// The user's config home, which `WIKI_CONFIG_DIR` names in place of
-    /// `.wiki` in the home directory.
-    pub config_dir: Option<&'a Path>,
 }
 
 /// What the resolution does with a path inside a wiki, below its root.
@@ -528,20 +525,15 @@ impl Places<'_> {
 
     /// Returns the two folders that are never a wiki's root, resolved: the
     /// home directory, as `pathlib`'s `Path.home()` gives it, and the
-    /// config home, the folder `WIKI_CONFIG_DIR` names or `.wiki` in the
-    /// home directory.
+    /// config home, `.wiki` in the home directory.
     pub(crate) fn exempt(&self) -> Result<Exempt, ResolveRootError> {
         let home = self.home()?;
         if home.as_os_str() == "~" {
             return Err(ResolveRootError::NoHome);
         }
-        let config_home = match self.config_dir {
-            Some(config_dir) => self.expanduser(config_dir)?,
-            None => home.join(WIKI_DIR),
-        };
         Ok(Exempt {
             home: self.realpath(&home)?,
-            config_home: self.realpath(&config_home)?,
+            config_home: self.realpath(&home.join(WIKI_DIR))?,
         })
     }
 

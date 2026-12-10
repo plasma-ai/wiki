@@ -562,6 +562,15 @@ its meaning:
    Only under ``lint.strict`` (see :doc:`/configuration`): the stale-link
    note below, reported as an issue with the same line and fix.
 
+``.wiki/settings.json: unknown key '<key>' (ignored)``
+   The settings file holds a key the wiki does not know, so it sets nothing:
+   a misspelled key leaves its policy off. The key is a dotted path inside a
+   block (``exclude.pattern``). Fix or remove the key. Listed ahead of the
+   pages' issues, in file order, whatever the scope. Typed
+   ``unknown_settings_key`` in ``--json``, with ``path`` (the settings file)
+   and ``key`` fields. ``wiki update`` and ``wiki new`` print the same line
+   as a warning and go on (see :doc:`/configuration`).
+
 Soft notes
 ~~~~~~~~~~
 
@@ -653,18 +662,13 @@ notes is clean — lint exits 0.
      - A ``.git`` directory encloses the wiki root but ``git check-ignore``
        could not run (git missing or broken), so the walk proceeds without
        the gitignore fence and adopts paths the repository ignores.
-   * - ``.wiki/settings.json: unknown key '<key>' (ignored)``
-     - The settings file holds a key the wiki does not know, so it sets
-       nothing: a misspelled key leaves its policy off. The key is a dotted
-       path inside a block (``exclude.pattern``). Printed before the other
-       notes, after any resolver diagnostic, in file order. Typed
-       ``settings_warning`` in ``--json``, with ``path`` (the settings file),
-       ``key`` and ``reason`` fields (see :doc:`/configuration`).
    * - ``.wiki/settings.json: exclude.patterns entry '<pattern>' starts or ends with a space (the space is part of the pattern)``
      - The pattern is matched as written, so it excludes only a name that
        carries the space: remove the space to exclude the name beside it.
-       A ``settings_warning`` like the unknown key, with the ``key``
-       ``exclude.patterns``.
+       Printed before the other notes, after any resolver diagnostic, in
+       file order. Typed ``settings_warning`` in ``--json``, with ``path``
+       (the settings file), ``key`` (``exclude.patterns``) and ``reason``
+       fields (see :doc:`/configuration`).
    * - ``.wiki/settings.json: naming.leading_digits is false without 'identifier' in naming.validate (it has no effect)``
      - The flag only narrows the ``identifier`` rule, so without that rule a
        name that opens on a digit still passes: add ``identifier`` to
@@ -859,7 +863,10 @@ Both commands are safe to run at any time, as often as you like:
   date-only format — and a file last modified within its stamp's period, or
   within a minute after the stamp, counts as stamped: a write in that period
   leaves the same stamp, and a run takes its stamp as it starts, its writes
-  landing moments later. A
+  landing moments later. A file whose bytes hold a carriage return is an edit
+  whenever it was modified, since update never writes one, and the run that
+  rewrites its line ends stamps it. A file whose frontmatter update reports as
+  malformed is never re-stamped: update leaves its block as written. A
   stamp that already moved stands, so the first run after an edit sets it
   and later runs leave it until the next commit. Untracked files and files
   the wiki does not index are never judged, and a file with no ``updated:``

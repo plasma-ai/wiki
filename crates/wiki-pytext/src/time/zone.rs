@@ -185,16 +185,15 @@ impl ZoneInfoError {
     }
 }
 
-/// Returns the folders `zoneinfo` looks for the file of a zone in, in order:
-/// the absolute paths of `variable`, the value of `PYTHONTZPATH`, split at
-/// each `:`, or those of the interpreter's build where it is not set. A
-/// relative path is left out without the warning `zoneinfo` writes for it
-/// (D18).
+/// Returns the folders the file of a zone is looked for in: the folder
+/// `variable`, the value of `TZDIR`, names, or the interpreter's search path
+/// where it is not set or is empty. A relative folder is read from the
+/// working folder.
 pub fn tzpath(variable: Option<&OsStr>) -> Vec<PathBuf> {
-    let value = variable.unwrap_or_else(|| OsStr::new(DEFAULT_TZPATH));
-    env::split_paths(value)
-        .filter(|folder| folder.is_absolute())
-        .collect()
+    match variable {
+        Some(folder) if !folder.is_empty() => vec![PathBuf::from(folder)],
+        _ => env::split_paths(DEFAULT_TZPATH).collect(),
+    }
 }
 
 /// Returns whether `zoneinfo` takes `key` as the key of a zone.

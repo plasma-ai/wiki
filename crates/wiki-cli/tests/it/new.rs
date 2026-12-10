@@ -159,16 +159,20 @@ fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
 
 /// Checks that a signal once the index is written stops the sweep, the
 /// index left whole and no temporary file left, and ends the run by the
-/// signal with no `Created` line: after SIGINT the run prints the notices
-/// it holds, and after SIGTERM nothing but the clock's notice is on stderr.
-/// Nothing reaches stdout. The signal is sent while the sweep's `git status`
-/// runs, which starts only once the index is written.
+/// signal with no `Created` line: either signal prints the notices the run
+/// holds. Nothing reaches stdout. The signal is sent while the sweep's
+/// `git status` runs, which starts only once the index is written.
 #[test_case("INT", signal::SIGINT ; "sigint")]
 #[test_case("TERM", signal::SIGTERM ; "sigterm")]
 fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> TestResult {
     let real = git::real_git()?;
     let sandbox = Sandbox::new()?;
     let root = many_pages(&sandbox)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the settings of the tree it builds"
+    )]
+    fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
     sandbox.git(&root, &["init", "-q"])?;
     let bin = sandbox.work().join("bin");
     let started = sandbox.work().join("started");
@@ -206,9 +210,10 @@ fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> Te
     assert_eq!(String::from_utf8(output.stdout)?, "");
     let stderr = String::from_utf8(output.stderr)?;
     assert!(!stderr.contains("Created "), "{stderr}");
-    if killed == signal::SIGTERM {
-        assert!(stderr.ends_with("the clock.\n"), "{stderr}");
-    }
+    assert!(
+        stderr.ends_with("warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n"),
+        "{stderr}"
+    );
     assert!(fs::read(&index)?.ends_with(b"***\n\nIts content.\n"));
     let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
         .filter_map(Result::ok)

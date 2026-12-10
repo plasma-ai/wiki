@@ -47,8 +47,6 @@ struct Sandbox {
     top: PathBuf,
     /// The home directory: a folder of the sandbox.
     home: PathBuf,
-    /// The config home, where the test names one.
-    config_dir: Option<PathBuf>,
 }
 
 impl Sandbox {
@@ -72,7 +70,6 @@ impl Sandbox {
             _guard: guard,
             top,
             home,
-            config_dir: None,
         })
     }
 
@@ -107,7 +104,6 @@ impl Sandbox {
         let places = Places {
             cwd: Ok(&self.top),
             home: Some(&self.home),
-            config_dir: self.config_dir.as_deref(),
         };
         let links = Links::new(&root, folders, places, &[], &git);
         let context = support::running();
@@ -221,7 +217,6 @@ fn a_guest_whose_settings_fail_fails_naming_it(fault: &str, error: &str) -> Test
     let places = Places {
         cwd: Ok(&sandbox.top),
         home: Some(&sandbox.home),
-        config_dir: None,
     };
     let links = Links::new(&root, settings.links()?, places, &[], &git);
     let joined = link::joined(&root, "../manual/guides");
@@ -261,9 +256,10 @@ fn a_guest_is_judged_by_its_exclude_patterns_alone(file: &str, text: &str) -> Te
     Ok(())
 }
 
-/// Checks that the home directory and the parent of the config home never
-/// make a wiki, readable or not, so a folder beside the wiki below them is
-/// a plain folder whose bare form is the spelling, as v1's
+/// Checks that the home directory and the parent of the config home, where
+/// a symlink at `.wiki` in another home directory puts it, never make a
+/// wiki, readable or not, so a folder beside the wiki below them is a plain
+/// folder whose bare form is the spelling, as v1's
 /// `test_links_home_marker_is_not_a_wiki` holds.
 #[test_case(false, true; "home")]
 #[test_case(false, false; "home unreadable")]
@@ -280,8 +276,10 @@ fn a_home_marker_is_not_a_wiki(config_home: bool, readable: bool) -> TestResult 
         ("home/.wiki/settings.json", "{}"),
     ])?;
     if config_home {
-        sandbox.config_dir = Some(sandbox.home.join(".wiki"));
-        sandbox.home = sandbox.top.join("elsewhere");
+        let elsewhere = sandbox.top.join("elsewhere");
+        fs::create_dir(&elsewhere)?;
+        unix::fs::symlink(sandbox.home.join(".wiki"), elsewhere.join(".wiki"))?;
+        sandbox.home = elsewhere;
     }
     let marker = sandbox.top.join("home/.wiki");
     if !readable {
@@ -409,7 +407,6 @@ fn a_question_that_needs_a_guest_fails_where_the_run_cannot_go_on(fault: &str) -
     let places = Places {
         cwd: Ok(&sandbox.top),
         home: (fault != "home").then_some(sandbox.home.as_path()),
-        config_dir: None,
     };
     let links = Links::new(&root, settings.links()?, places, &[], &git);
     let context = if fault == "interrupt" {

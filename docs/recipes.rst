@@ -525,13 +525,18 @@ refresh changed, added, and removed Markdown pages before querying it:
 .. code-block:: console
 
    $ wiki search 'parser architecture' topics --json
-   [
-     {
-       "path": "topics/parser.md",
-       "snippet": "The >>parser<< follows the project >>architecture<<...",
-       "score": 2.4170236587524414
+   {
+     "results": [
+       {
+         "path": "topics/parser.md",
+         "snippet": "The >>parser<< follows the project >>architecture<<...",
+         "score": 2.4170236587524414
+       }
+     ],
+     "summary": {
+       "results": 1
      }
-   ]
+   }
 
 Safe queries combine whitespace-separated terms with AND. Add ``--prefix``
 for partial final terms, ``--tag <tag>`` for a frontmatter-tag filter, or

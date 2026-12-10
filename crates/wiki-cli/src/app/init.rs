@@ -105,7 +105,6 @@ pub(crate) fn run(
     let places = Places {
         cwd: config.cwd.as_deref(),
         home: config.user_home.as_deref(),
-        config_dir: config.config_dir.as_deref(),
     };
     let given = args.name.as_deref().filter(|name| !name.is_empty());
     let (path, name) = match &args.path {

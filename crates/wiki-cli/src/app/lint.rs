@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
-use signal_hook::consts::SIGTERM;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::lint;
@@ -126,7 +125,6 @@ pub(crate) fn run(
     let places = Places {
         cwd: config.cwd.as_deref(),
         home: config.user_home.as_deref(),
-        config_dir: config.config_dir.as_deref(),
     };
     let Run { result, notices } = lint::lint(
         &mut listing,
@@ -187,16 +185,13 @@ pub(crate) fn run(
 /// arrived, if one has.
 ///
 /// Under `--full` each note prints as its description says it; under
-/// `--count` or `--json`, or after SIGTERM, none prints; and otherwise they
-/// are condensed, as v1 condenses them. A command ends once a signal has
-/// arrived ([`Interrupt::ends`]).
+/// `--count` or `--json` none prints; and otherwise they are condensed, as
+/// v1 condenses them. A command ends once a signal has arrived
+/// ([`Interrupt::ends`]).
 fn said(notices: &[Notice], args: &LintArgs, signal: Option<c_int>) -> Said {
-    // NOTE: v1 streams each note under `--full`, and otherwise holds them
-    // until the command ends, which SIGTERM, with no handler in v1, never
-    // lets it reach.
     let lines = if args.full {
         notices.iter().map(Line::notice).collect()
-    } else if args.count || args.json || (signal == Some(SIGTERM)) {
+    } else if args.count || args.json {
         Vec::new()
     } else {
         condense::condense_notes(notices)
@@ -243,18 +238,19 @@ fn outcome(issues: &[Issue]) -> CommandOutcome {
 #[cfg(test)]
 mod tests {
     use signal_hook::consts::SIGINT;
+    use signal_hook::consts::SIGTERM;
     use test_case::test_case;
 
     use super::*;
 
-    /// Checks that a signal ends the command once its notes are said: after
-    /// SIGTERM none prints but under `--full`, which v1 streams, and after
-    /// SIGINT they print condensed, as v1 prints what it holds.
-    #[test_case(None, false, false ; "no signal")]
-    #[test_case(Some(SIGINT), false, false ; "sigint")]
-    #[test_case(Some(SIGTERM), false, true ; "sigterm")]
-    #[test_case(Some(SIGTERM), true, false ; "sigterm under full")]
-    fn a_signal_ends_the_command_after_its_notes(signal: Option<c_int>, full: bool, silent: bool) {
+    /// Checks that a signal ends the command once its notes are said, after
+    /// either signal condensed, as v1 prints what it holds once the run has
+    /// unwound, or each line under `--full`, which v1 streams.
+    #[test_case(None, false ; "no signal")]
+    #[test_case(Some(SIGINT), false ; "sigint")]
+    #[test_case(Some(SIGTERM), false ; "sigterm")]
+    #[test_case(Some(SIGTERM), true ; "sigterm under full")]
+    fn a_signal_ends_the_command_after_its_notes(signal: Option<c_int>, full: bool) {
         let args = LintArgs {
             name: None,
             path: None,
@@ -266,13 +262,7 @@ mod tests {
             path: "a.md".to_owned(),
         }];
         let said = said(&notes, &args, signal);
-        let description = notes[0].description();
-        let lines = if silent {
-            Vec::new()
-        } else {
-            vec![description.as_str()]
-        };
-        assert_eq!(said.texts(), lines);
+        assert_eq!(said.texts(), [notes[0].description().as_str()]);
         assert_eq!(said.ended, signal.is_some());
     }
 }
