@@ -274,7 +274,7 @@ pub fn update_config(
 /// config, into `target`, the value of the vault's file `name`, as v1's
 /// `merge_settings` does: an array takes each item of the staged one it
 /// lacks, as Python's `in` compares them, and an object is merged key by key
-/// ([`merge_objects`]).
+/// (`merge_objects`).
 ///
 /// # Errors
 ///
@@ -415,14 +415,17 @@ fn updated(
 }
 
 /// Downloads the assets of the plugin `pinned` from its release into its
-/// vault folder `target`, each checked against its digest, as v1 does: every asset is fetched before any is written, so a
-/// failure leaves the files that stood as they were. Returns the warning of
-/// a fetch that fails or of an asset whose digest is not the pinned one.
+/// vault folder `target`, each checked against its digest, as v1 does: every
+/// asset is fetched before any is written, so a failure leaves the files
+/// that stood as they were. Returns the warning of a fetch that fails, of an
+/// asset whose digest is not the pinned one, or of an asset that cannot be
+/// written ([`install_assets`]).
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::Write`] where a checked asset cannot be written,
-/// and [`ConfigError::Interrupted`] where `context` asks the run to stop.
+/// Returns [`ConfigError::Write`] where a written asset cannot take its
+/// file's place, and [`ConfigError::Interrupted`] where `context` asks the
+/// run to stop.
 fn download(
     pinned: &Pinned,
     target: &Path,
@@ -451,8 +454,39 @@ fn download(
         }
         fetched.push((target.join(name), bytes));
     }
+    install_assets(id, &fetched, context)
+}
+
+/// Writes each fetched asset of the plugin `id` beside the file it
+/// replaces, and only then puts each in its file's place, as v1 stages them,
+/// so the assets stand as a pair from one release. Returns the warning of
+/// an asset that cannot be written, as v1 words a failed download; the
+/// files that stood are then left as they were.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Write`] where a written asset cannot take its
+/// file's place, and [`ConfigError::Interrupted`] where `context` asks the
+/// run to stop.
+fn install_assets(
+    id: &str,
+    fetched: &[(PathBuf, Vec<u8>)],
+    context: Context<'_>,
+) -> Result<Option<String>, ConfigError> {
+    let mut staged = Vec::new();
     for (path, bytes) in fetched {
-        filesystem::write_atomic(&path, &bytes, context)?;
+        // An asset not yet placed is removed as it is dropped here.
+        match filesystem::write_staged(path, bytes) {
+            Ok(file) => staged.push(file),
+            Err(error) => {
+                return Ok(Some(format!(
+                    "Could not download {id} ({error}). Re-run `wiki config` to finish setup."
+                )));
+            }
+        }
+    }
+    for file in staged {
+        file.replace(context)?;
     }
     Ok(None)
 }
@@ -469,7 +503,10 @@ fn fetch(
     env: &[(OsString, OsString)],
     context: Context<'_>,
 ) -> Result<Result<Vec<u8>, String>, Interrupted> {
+    // `--disable` first keeps curl from reading a config file of the user's,
+    // whose options could write the asset elsewhere or change its bytes.
     let args = [
+        "--disable",
         "--fail",
         "--silent",
         "--show-error",
@@ -726,5 +763,83 @@ fn naming(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     |error| ConfigError::Io {
         path: path.to_path_buf(),
         error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Checks that a fetch reads no config file of the user's: a `.curlrc`
+    /// in `HOME` that sets `remote-name` writes the asset into a folder of
+    /// its own and leaves curl's output empty where curl reads it.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the asset it serves and the user's curl config"
+    )]
+    fn a_fetch_reads_no_curl_config_of_the_users() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let asset = top.path().join("main.js");
+        fs::write(&asset, "the release\n")?;
+        let home = top.path().join("home");
+        let written = top.path().join("written");
+        fs::create_dir(&home)?;
+        fs::create_dir(&written)?;
+        let config = format!("remote-name\noutput-dir = \"{}\"\n", written.display());
+        fs::write(home.join(".curlrc"), config)?;
+        let env = [
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("HOME"), home.into_os_string()),
+        ];
+        let url = format!("file://{}", asset.display());
+        let interrupted = AtomicBool::new(false);
+        let fetched = fetch(&url, &env, Context::new(&interrupted))?;
+        assert_eq!(fetched.as_deref(), Ok(&b"the release\n"[..]));
+        assert_eq!(fs::read_dir(&written)?.count(), 0);
+        Ok(())
+    }
+
+    /// Checks that an asset that cannot be written is the warning of a
+    /// failed download, and that the assets that stood are left as they
+    /// were, with no temporary file beside them.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the assets that stand before the install"
+    )]
+    fn an_asset_that_cannot_be_written_leaves_the_pair_that_stood() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let plugin = top.path().join("plugin");
+        fs::create_dir(&plugin)?;
+        fs::write(plugin.join("main.js"), "old code\n")?;
+        fs::write(plugin.join("manifest.json"), "{}\n")?;
+        let fetched = [
+            (plugin.join("main.js"), b"new code\n".to_vec()),
+            (plugin.join("manifest.json"), b"{\"v\": 2}\n".to_vec()),
+        ];
+        fs::set_permissions(&plugin, Permissions::from_mode(0o555))?;
+        let interrupted = AtomicBool::new(false);
+        let installed = install_assets("plugin", &fetched, Context::new(&interrupted));
+        fs::set_permissions(&plugin, Permissions::from_mode(0o755))?;
+        let warning = installed?.expect("an unwritable folder should be warned of");
+        assert!(
+            warning.starts_with("Could not download plugin ([Errno 13] Permission denied: "),
+            "{warning}"
+        );
+        assert_eq!(fs::read(plugin.join("main.js"))?, b"old code\n");
+        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}\n");
+        assert_eq!(fs::read_dir(&plugin)?.count(), 2);
+        // Where both can be written, both are placed.
+        let installed = install_assets("plugin", &fetched, Context::new(&interrupted));
+        assert_eq!(installed?, None);
+        assert_eq!(fs::read(plugin.join("main.js"))?, b"new code\n");
+        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{\"v\": 2}\n");
+        assert_eq!(fs::read_dir(&plugin)?.count(), 2);
+        Ok(())
     }
 }
