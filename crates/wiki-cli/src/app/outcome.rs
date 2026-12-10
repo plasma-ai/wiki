@@ -395,9 +395,39 @@ impl From<LintError> for CommandError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use wiki_core::PathError;
     use wiki_core::sweep::SweepError;
 
     use super::*;
+
+    /// Checks that the failures of `install` whose remedy the command line
+    /// knows name it, and that a failure in v1's words names none.
+    #[test]
+    fn a_failure_names_the_remedy_the_command_line_knows() {
+        let unread = || PathError {
+            path: PathBuf::from("skills"),
+            source: io::Error::other("gone"),
+        };
+        let cases = [
+            (CommandError::NoHomeDirectory, "--project"),
+            (
+                CommandError::LinkSkills(LinkSkillsError::ReadSource(unread())),
+                "without it",
+            ),
+        ];
+        for (error, remedy) in cases {
+            let hints = error.hints();
+            assert!(hints.len() == 1 && hints[0].contains(remedy), "{error:?}");
+        }
+        assert!(CommandError::EmptyPath.hints().is_empty());
+        assert!(
+            CommandError::LinkSkills(LinkSkillsError::PrepareDirectory(unread()))
+                .hints()
+                .is_empty()
+        );
+    }
 
     /// Checks that an interrupt from the engine's steps of `init` and
     /// `config` becomes the run's own, which ends by the signal, and that

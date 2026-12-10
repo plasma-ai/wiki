@@ -149,7 +149,8 @@ fn a_field_is_searched_by_its_value() -> TestResult {
 }
 
 /// Checks that the hint lines print on stderr before the matches, and
-/// before the error of a pattern Python rejects, each once, in v1's order.
+/// before the error of a pattern Python rejects, each once, in v1's order,
+/// and that `--quiet` silences them and nothing else.
 #[test]
 fn the_hint_lines_print_before_the_matches_and_the_error() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -169,6 +170,12 @@ fn the_hint_lines_print_before_the_matches_and_the_error() -> TestResult {
     hint: An unescaped '[[' opens a character class; match a wikilink with '\[\['.
     hint: A doubled '--', '&&', '~~' or '||' inside a character class is not a set operation; escape each character to match it as written.
     ");
+    assert_snapshot!(sandbox.run(&["match", "[[][a&&b](", "-q", "--path", &path])?, @r"
+    ------- stderr -------
+    error: Invalid regex '[[][a&&b](': missing ), unterminated subpattern at position 9
+    [exit status: 2]
+    ");
+    assert_snapshot!(sandbox.run(&["--quiet", "match", "[[][a&&b]", "--path", &path])?, @"page.md");
     Ok(())
 }
 

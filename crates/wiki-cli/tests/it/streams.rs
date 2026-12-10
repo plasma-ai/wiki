@@ -200,6 +200,47 @@ fn a_stdout_open_for_reading_fails_the_run() -> TestResult {
     Ok(())
 }
 
+/// Checks that the labels of a failure take a color where `--color` asks
+/// for one, or, under `auto`, where the environment does, and no other byte
+/// of the line does.
+#[test]
+fn a_label_takes_a_color_where_it_is_asked_for() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let colored = "\x1b[1m\x1b[31merror:\x1b[0m No wiki at: [ROOT]/work/nowhere (missing .wiki/settings.json and _index.md).\n";
+    let plain =
+        "error: No wiki at: [ROOT]/work/nowhere (missing .wiki/settings.json and _index.md).\n";
+    for (color, variables, expected) in [
+        ("always", &[][..], colored),
+        ("auto", &[("CLICOLOR_FORCE", "1")], colored),
+        ("auto", &[], plain),
+        ("never", &[("CLICOLOR_FORCE", "1")], plain),
+    ] {
+        let mut command = sandbox.command(&["read", "x", "--path", "nowhere", "--color", color]);
+        command.envs(variables.iter().copied());
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(2), "{color} {variables:?}");
+        assert_eq!(output.stderr, expected, "{color} {variables:?}");
+    }
+    Ok(())
+}
+
+/// Checks that a failure only the binary has, which v1 never reports, prints
+/// each of its causes on a `caused by:` line of its own: the probe's read of
+/// a stdin that is a folder.
+#[test]
+fn a_failure_of_the_binarys_own_prints_each_cause_on_its_own_line() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["_probe"]);
+    command.stdin(fs::File::open(sandbox.work())?);
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.stderr,
+        "error: cannot read from stdin\ncaused by: Is a directory (os error 21)\n"
+    );
+    Ok(())
+}
+
 /// Checks that the bytes a command prints reach a pipe as they are, escape
 /// sequences and control characters included, whatever the environment and
 /// `--color` say of color and of the terminal: the narration of `install`
