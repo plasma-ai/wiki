@@ -5,6 +5,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
+use wiki_core::child::RunChildError;
 use wiki_core::lint::LintError;
 use wiki_core::map::MapError;
 use wiki_core::matching::MatchError;
@@ -30,6 +31,8 @@ pub(crate) enum CommandOutcome {
     Success,
     /// The command's answer is no.
     Negative,
+    /// The command passes on the exit code of a process it ran.
+    Exit(u8),
 }
 
 /// Every failure the binary reports, one variant per kind.
@@ -123,6 +126,9 @@ pub(crate) enum CommandError {
     /// The environment names no home directory.
     #[error("cannot find the home directory, because `HOME` is not set")]
     NoHomeDirectory,
+    /// The merge the merge driver runs cannot be started or run.
+    #[error(transparent)]
+    Merge(RunChildError),
     /// `WIKI_FREEZE_TIME` holds no instant v1 takes.
     #[error(transparent)]
     PinnedClock(#[from] PinnedClockError),
@@ -199,6 +205,16 @@ impl From<NewError> for CommandError {
         match error {
             NewError::Interrupted(_) => Self::Interrupted,
             error => Self::New(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<RunChildError> for CommandError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(_) => Self::Interrupted,
+            error => Self::Merge(error),
         }
     }
 }

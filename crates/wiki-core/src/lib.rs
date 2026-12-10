@@ -24,6 +24,7 @@ pub mod lint;
 pub mod map;
 pub mod marker;
 pub mod matching;
+pub mod merge;
 pub mod name;
 pub mod new;
 pub mod notice;
