@@ -64,7 +64,6 @@ pub(crate) struct ReadArgs {
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
         long,
-        allow_hyphen_values = true,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
@@ -211,7 +210,7 @@ fn parse_slice(unit: Unit, value: &OsStr) -> Result<Slice, CommandError> {
 /// Reads `value` as v1's `parse_int` reads a number: an optional sign and
 /// ASCII digits, which must fit a signed 64-bit integer. `None` for any
 /// other value.
-pub(crate) fn parse_int(value: &[u8]) -> Option<i64> {
+fn parse_int(value: &[u8]) -> Option<i64> {
     // A byte that is not UTF-8 is no character of the form.
     let text = str::from_utf8(value).ok()?;
     let matched = INTEGER.fullmatch(text)?;

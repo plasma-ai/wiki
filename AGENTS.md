@@ -797,37 +797,41 @@ full-text table, so a binary whose C code does not work leaves none.
   that name covers. The parser takes what v1's takes wherever a script could
   notice: each option overrides itself, `-h` and `--help` print one page, the
   long one, where clap's `-h` prints a summary, a run with no command prints it
-  on stderr with exit 2, a short option's value given after an `=` in its own
-  argument (`-l=1:2`) keeps the `=`, as click reads it, since the command line
-  is split there before clap reads it, and `--version` prints the bare version.
-  Beside v1's options it takes the template's: the global `--color <WHEN>` and
+  on stderr with exit 2, and `--version` prints the bare version. An option's
+  value is clap's: a short option's value after an `=` (`-l=1:2`) is the text
+  after it, and a number option is typed `i64`, so clap reads the number. Beside
+  v1's options it takes the template's: the global `--color <WHEN>` and
   `-q/--quiet`, which stands in for `init --quiet`, `-V`, the `help` command and
   `completion`, whose script leaves out the hidden commands, as the seed's does.
   Every help text is v1's sentence less the period that ends its summary, as
   clap writes a doc comment's summary, given as an attribute, where the template
   writes it as the doc comment: the doc comment of an `Args` type stays the doc
   of the Rust item. An unknown argument gets clap's own message (D2). A valued
-  option a command adds takes `allow_hyphen_values`, as click reads a value that
-  opens with a dash, and an option whose empty value the command refuses in v1's
-  words takes it as an `OsString` (`--path ""`). A parameter error that v1's
-  command raises is a `CommandError` whose message opens with `Invalid value: `,
-  printed with no usage lines (D2 excuses them). stdout carries a command's
-  product alone, through the writer's `data` (and `data_text`, which adds no
-  newline): a page, a map, the lines `search`, `match` and `lint` find, the
-  `Would update:` lines of a check, `--json`, help, the version and a completion
-  script. Every other line goes to stderr, each kind through a method of its
-  own: `status` for narration, which `--quiet` silences (the lines of `install`,
-  `init`, `config` and `new`, the count of `update` and the count line of
-  `update --check`, each in v1's words); `event` for a notice of the engine,
-  after `warning:` where v1 logs its kind as a warning
-  (`wiki_core::notice::Level`) and with no label where it is narration;
-  `warning` and `hint` for those a command words itself, a hint silenced by
-  `--quiet`; and `notice` for the other text v1 prints there, such as a search's
-  `No matches found.`. The condensed notices of `update`, `new` and `lint` are
-  `output::Line`s that carry their kinds' labels, and the line that closes them,
-  saying how to list each, is a hint. Only the labels take a color, as `--color`
-  says, or under `auto` as `anstream` reads the environment and stderr's
-  terminal; clap writes its help and usage errors with no color
+  option takes no value that opens with a dash from the next argument, so a
+  missing value never swallows the option after it; only an option whose value
+  may mean something with a dash takes one: the slices of `read` and the text of
+  `new --desc` and `--content` take `allow_hyphen_values`, and each number
+  option takes `allow_negative_numbers`, so a negative number reaches the
+  command's range check (`--desc-limit -1` is valid). An option whose empty
+  value the command refuses in v1's words takes it as an `OsString`
+  (`--path ""`). A parameter error that v1's command raises is a `CommandError`
+  whose message opens with `Invalid value: `, printed with no usage lines (D2
+  excuses them). stdout carries a command's product alone, through the writer's
+  `data` (and `data_text`, which adds no newline): a page, a map, the lines
+  `search`, `match` and `lint` find, the `Would update:` lines of a check,
+  `--json`, help, the version and a completion script. Every other line goes to
+  stderr, each kind through a method of its own: `status` for narration, which
+  `--quiet` silences (the lines of `install`, `init`, `config` and `new`, the
+  count of `update` and the count line of `update --check`, each in v1's words);
+  `event` for a notice of the engine, after `warning:` where v1 logs its kind as
+  a warning (`wiki_core::notice::Level`) and with no label where it is
+  narration; `warning` and `hint` for those a command words itself, a hint
+  silenced by `--quiet`; and `notice` for the other text v1 prints there, such
+  as a search's `No matches found.`. The condensed notices of `update`, `new`
+  and `lint` are `output::Line`s that carry their kinds' labels, and the line
+  that closes them, saying how to list each, is a hint. Only the labels take a
+  color, as `--color` says, or under `auto` as `anstream` reads the environment
+  and stderr's terminal; clap writes its help and usage errors with no color
   (`color = Never`), where the template leaves clap's coloring on, as v1's are
   plain and help is stdout's product. No byte of a line is stripped from either
   stream, since v1 writes with color on, so stderr does not go through

@@ -76,6 +76,30 @@ fn the_arguments_are_checked_in_v1s_order() -> TestResult {
     Ok(())
 }
 
+/// Checks that `--desc` and `--content` each take text that opens with a
+/// dash from the next argument, as a description or content may.
+#[test]
+fn the_text_options_take_a_value_that_opens_with_a_dash() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    let output = sandbox.run(&[
+        "new",
+        "fresh",
+        "--desc",
+        "-d",
+        "--content",
+        "--c",
+        "--path",
+        &path,
+    ])?;
+    assert!(output.status.success(), "{output}");
+    let index = String::from_utf8(fs::read(root.join("fresh/_index.md"))?)?;
+    assert!(index.contains("\ndesc: -d\n"), "{index}");
+    assert!(index.ends_with("\n***\n\n--c\n"), "{index}");
+    Ok(())
+}
+
 /// Checks that a run prints its sweep's notices condensed as a write's on
 /// stderr, then the index it made on stdout; and that a refusal prints the
 /// notices said before it, the settings warnings, then the error.
