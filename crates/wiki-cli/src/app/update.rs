@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
-use signal_hook::consts::SIGTERM;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Notice;
@@ -150,18 +149,12 @@ pub(crate) fn run(
 ///
 /// Under `--full` each notice prints as its description says it, worded as
 /// pending in a check, and otherwise they are condensed, as v1 condenses
-/// them; after SIGTERM none prints but under `--full`. A command ends once a
-/// signal has arrived ([`Interrupt::ends`]).
+/// them. A command ends once a signal has arrived ([`Interrupt::ends`]).
 fn said(notices: &[Notice], full: bool, check: bool, signal: Option<c_int>) -> Said {
-    // NOTE: v1 streams each notice under `--full`, and otherwise holds them
-    // until the command ends, which SIGTERM, with no handler in v1, never
-    // lets it reach.
     let lines = if full && check {
         notices.iter().map(condense::check_line).collect()
     } else if full {
         notices.iter().map(Notice::description).collect()
-    } else if signal == Some(SIGTERM) {
-        Vec::new()
     } else {
         condense::condense(notices, condense::POINTER, |_| false, check)
     };
@@ -174,6 +167,7 @@ fn said(notices: &[Notice], full: bool, check: bool, signal: Option<c_int>) -> S
 #[cfg(test)]
 mod tests {
     use signal_hook::consts::SIGINT;
+    use signal_hook::consts::SIGTERM;
     use test_case::test_case;
 
     use super::*;
@@ -199,12 +193,12 @@ mod tests {
         assert_eq!(said(&notices, false, false, None).lines, lines);
     }
 
-    /// Checks that a signal ends the command once its notices are said: after
-    /// SIGTERM none prints but under `--full`, which v1 streams, and after
-    /// SIGINT they print condensed, as v1 prints what it holds.
+    /// Checks that a signal ends the command once its notices are said,
+    /// after either signal condensed, as v1 prints what it holds once the
+    /// run has unwound, or each line under `--full`, which v1 streams.
     #[test_case(None, false, &["Skipping a.md: changed during update; re-run `wiki update`"], false ; "no signal")]
     #[test_case(Some(SIGINT), false, &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigint")]
-    #[test_case(Some(SIGTERM), false, &[], true ; "sigterm")]
+    #[test_case(Some(SIGTERM), false, &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigterm")]
     #[test_case(Some(SIGTERM), true, &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigterm under full")]
     fn a_signal_ends_the_command_after_its_notices(
         signal: Option<c_int>,

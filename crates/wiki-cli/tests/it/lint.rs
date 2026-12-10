@@ -340,10 +340,9 @@ fn the_notes_print_before_the_error() -> TestResult {
 }
 
 /// Checks that a signal while git is still running stops the run long
-/// before git would end, with nothing on stdout, as v1 is stopped: after
-/// SIGINT the run prints the notes it holds and `Interrupted.` and exits
-/// 130, and SIGTERM, which ends v1 before it prints what it holds, ends the
-/// run by the signal with nothing on stderr.
+/// before git would end, with nothing on stdout, as v1 is stopped: either
+/// signal prints the notes the run holds, and then SIGINT prints
+/// `Interrupted.` and exits 130, and SIGTERM ends the run by the signal.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -358,7 +357,12 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
             None,
             ".wiki/settings.json: unknown key 'bogus' (ignored)\n.wiki/settings.json: unknown key 'other' (ignored)\nInterrupted.\n",
         ),
-        ("TERM", None, Some(signal::SIGTERM), ""),
+        (
+            "TERM",
+            None,
+            Some(signal::SIGTERM),
+            ".wiki/settings.json: unknown key 'bogus' (ignored)\n.wiki/settings.json: unknown key 'other' (ignored)\n",
+        ),
     ] {
         let sandbox = Sandbox::new()?;
         let root = wiki(&sandbox)?;

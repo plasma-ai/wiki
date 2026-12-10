@@ -1265,12 +1265,12 @@ full-text table, so a binary whose C code does not work leaves none.
   notice's description, or words each change as pending in a check
   (`condense::check_line`); and the notices print before the count or the files
   and before an error, so a run that fails after a write still says what it
-  wrote. After SIGTERM the condensed notices do not print: v1 holds them until
-  the command ends, and SIGTERM, which v1 does not handle, ends it first. Once
-  any signal has arrived, a command whose run returned ends after its notices
-  with no answer on stdout (`Interrupt::ends`), since v1 meets a signal between
-  any two steps; each command's choice of lines and that end are one function,
-  `said`, which its unit tests hold. `lint` makes the same checks of a sweep, so
+  wrote. After either signal the condensed notices print, as v1 prints what it
+  holds once the run has unwound. Once any signal has arrived, a command whose
+  run returned ends after its notices with no answer on stdout
+  (`Interrupt::ends`), since v1 meets a signal between any two steps; each
+  command's choice of lines and that end are one function, `said`, which its
+  unit tests hold. `lint` makes the same checks of a sweep, so
   `wiki_core::sweep` is shared.
 - **`new` makes v1's refusals in v1's order, then writes and sweeps.**
   `wiki_core::new::new` runs three steps a test may run apart. `new::prepare`

@@ -40,8 +40,8 @@ impl Interrupt {
     /// A second signal kills each live child of the run and ends the process
     /// at once, as v1 kills its child on the way out. A signal the process
     /// inherited as ignored stays ignored, as v1 leaves it: Python installs
-    /// its SIGINT handler only over the default action and never touches
-    /// SIGTERM, and a shell starts a background job with SIGINT ignored. It
+    /// its SIGINT handler, and v1 its SIGTERM handler, only over the default
+    /// action, and a shell starts a background job with SIGINT ignored. It
     /// is called once a run: registered twice, the actions would end the
     /// process on the first signal.
     pub(crate) fn watch(&self) -> io::Result<()> {
