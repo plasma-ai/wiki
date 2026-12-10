@@ -218,7 +218,9 @@ Seeding a stricter policy at scaffold time:
 Controls which page and folder names the wiki accepts. The default policy is
 lenient: spaces, dashes, mixed case, and unicode are all valid. Stricter
 rules are opt-in. An entry whose name breaks the policy is skipped by
-``wiki update`` (with a warning) and flagged by ``wiki lint``.
+``wiki update`` (with a warning) and flagged by ``wiki lint``. ``wiki new``
+also refuses a folder name that is blank or that opens or ends with white
+space, whatever the policy (see :doc:`/guide/structure`).
 
 ``naming.validate``
    List of strings, default ``[]``. Predicate names applied to a candidate
@@ -288,13 +290,14 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    (UTC). An unknown zone name is rejected when the policy loads, and so is a
    zone whose file cannot write stamps: one that cannot be read, one with no
    TZif data, one cut short or otherwise malformed, one with an offset of a
-   day or more from UTC, and one Python's ``zoneinfo`` reads otherwise than
-   RFC 8536 specifies. The error names the reason. No zone of the current
-   IANA data is refused, as the ``tzdata`` package holds it or as ``zic``
-   builds it in full. Two that ``zic`` builds otherwise are, since
-   ``zoneinfo`` writes some stamps from them with the wrong time: a zone
-   whose rules end in daylight time all year, and ``America/Ojinaga`` as
-   ``zic`` 2022g builds it slim.
+   day or more from UTC, one in which a local time is both skipped and
+   repeated, such as a clock set forward an hour and back a second later,
+   and one Python's ``zoneinfo`` reads otherwise than RFC 8536 specifies.
+   The error names the reason. No zone of the current IANA data is refused,
+   as the ``tzdata`` package holds it or as ``zic`` builds it in full. Two
+   that ``zic`` builds otherwise are, since ``zoneinfo`` writes some stamps
+   from them with the wrong time: a zone whose rules end in daylight time
+   all year, and ``America/Ojinaga`` as ``zic`` 2022g builds it slim.
 
 ``timestamp.format``
    strftime string, default ``%Y-%m-%dT%H:%M:%SZ``. When a ``timezone`` is
@@ -302,8 +305,15 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    ``%Y-%m-%dT%H:%M:%S%z`` — the stock default's literal ``Z`` asserts UTC,
    so the swap keeps the rendered offset honest. An authored format always
    passes through untouched (a literal ``Z`` alongside a non-UTC zone is the
-   author's own claim). Four rules are checked when the policy loads:
+   author's own claim). Five rules are checked when the policy loads, in
+   this order:
 
+   - The format is 1,024 characters long or shorter, counted in characters
+     whatever bytes each takes: far longer than any real format, and well
+     within what every reader of the stamps takes. A longer one is rejected
+     before any other rule is checked: ``timestamp.format must be 1024
+     characters or fewer, got "%Y-%m-%d xxxxxxxx..." in
+     .wiki/settings.json.`` (the value shortened here).
    - The format renders a single non-empty line: empty or whitespace-only
      values and literal line breaks are rejected. A NUL character is
      rejected too: a stamp that holds one never reads back.

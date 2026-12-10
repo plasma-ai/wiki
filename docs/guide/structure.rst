@@ -94,7 +94,12 @@ at once, with no placeholder left to fill in:
    $ wiki new topics/guides --desc "How-to guides." --content "Start here."
 
 The parent folder (``topics/`` here) must already exist and be indexed — each
-level carries its own authored index.
+level carries its own authored index. Each folder name on the path must keep
+to the naming policy (see :doc:`/configuration`), and a name that is blank, or
+that opens or ends with white space, is refused before the naming policy is
+applied to it (``Invalid folder name 'guides ': opens or ends with white
+space``), since white space at an end is lost wherever the name is typed. The
+first name on the path that breaks either rule is the one named.
 
 To convert a page into a folder — say ``topics/example.md`` into
 ``topics/example/`` — create the directory, move the page's content into it

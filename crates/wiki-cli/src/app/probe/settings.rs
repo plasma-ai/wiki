@@ -165,7 +165,6 @@ fn in_wiki(
 pub(in crate::app::probe) fn failed(error: &CheckSettingsError) -> ProbeOutcome {
     match error {
         CheckSettingsError::UnsupportedPattern(_)
-        | CheckSettingsError::UnreadFormat { .. }
         | CheckSettingsError::UnknownZone { missing: true, .. } => {
             ProbeOutcome::Refused(probe::chain(error))
         }

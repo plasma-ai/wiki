@@ -6,7 +6,6 @@
 //! order the cells are read in, the input the engine refuses where v1 runs
 //! it, and the link folders of a root at a known depth.
 
-use std::error::Error;
 use std::fs;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
@@ -529,6 +528,47 @@ fn each_check_fails_with_v1s_message() -> TestResult {
     Ok(())
 }
 
+/// Checks that a `timestamp.format` of more than 1,024 characters is
+/// refused before every other rule of the format, counted in characters and
+/// not bytes, and that one of 1,024 passes, in one-byte and in four-byte
+/// characters.
+#[test]
+fn a_format_past_its_length_limit_is_refused_first() -> TestResult {
+    const LIMIT: usize = 1_024;
+    const STAMP: &str = "%Y-%m-%dT%H:%M:%SZ";
+    let sandbox = Sandbox::new()?;
+    let padded = |pad: char, length: usize| {
+        let pads = length - STAMP.chars().count();
+        format!("{STAMP}{}", pad.to_string().repeat(pads))
+    };
+    let rows = [
+        (padded('x', LIMIT), true),
+        (padded('x', LIMIT + 1), false),
+        (padded('\u{1D11E}', LIMIT), true),
+        (padded('\u{1D11E}', LIMIT + 1), false),
+        ("a\n".repeat(LIMIT), false),
+    ];
+    for (format, taken) in rows {
+        let quoted = format.replace('\n', "\\n");
+        let file = format!(r#"{{"timestamp": {{"format": "{quoted}"}}}}"#);
+        let error = sandbox
+            .settings(&file)?
+            .validate()
+            .err()
+            .map(|error| error.to_string());
+        if taken {
+            assert_eq!(error, None, "{format}");
+        } else {
+            let error = error.unwrap_or_default();
+            assert!(
+                error.starts_with("timestamp.format must be 1024 characters or fewer, got \""),
+                "{error}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Checks that a name is judged by each rule in v1's order, each broken
 /// rule in v1's words, against v1's own answers: the lengths, a hidden or
 /// unprintable name, a reserved one, a denied character, each rule of
@@ -575,10 +615,8 @@ fn each_rule_a_name_breaks_is_named_as_v1_names_it() -> TestResult {
 }
 
 /// Checks the input the engine refuses where v1 runs it, each in a message
-/// that names its key: a naming pattern outside the regex gateway's set, a
-/// format whose stamps the gateway cannot read back, with the gateway's
-/// reason as its cause, and a zone whose file no folder of the search path
-/// holds. A pattern whose repeat count holds
+/// that names its key: a naming pattern outside the regex gateway's set,
+/// and a zone whose file no folder of the search path holds. A pattern whose repeat count holds
 /// more digits than Python's `int` reads fails with Python's own message.
 #[test]
 #[expect(
@@ -604,25 +642,6 @@ fn the_engine_refuses_what_it_does_not_run_and_names_the_key() -> TestResult {
     assert_eq!(
         digits.validate().map_err(|error| error.to_string()),
         Err("Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit".to_owned())
-    );
-    let long = sandbox.settings(&format!(
-        r#"{{"timestamp": {{"format": "{}"}}}}"#,
-        "'".repeat(640_000)
-    ))?;
-    let refused = long.validate();
-    assert!(
-        matches!(refused, Err(CheckSettingsError::UnreadFormat { .. })),
-        "{refused:?}"
-    );
-    let cause = refused.err().and_then(|error| {
-        error
-            .source()
-            .and_then(Error::source)
-            .map(ToString::to_string)
-    });
-    assert_eq!(
-        cause.as_deref(),
-        Some("Compiled regex exceeds size limit of 104857600 bytes.")
     );
     let empty = TempDir::new()?;
     fs::create_dir_all(sandbox.root.join(".wiki"))?;

@@ -162,6 +162,10 @@ pub enum UnusableError {
     /// first repeats reach the smaller wall-clock time of the second.
     #[error("two transitions in a row set the clock back over the same local times")]
     SetBacks,
+    /// One transition skips a local time and the one next to it repeats it,
+    /// which RFC 8536 gives no one offset and `zoneinfo`'s tables give one.
+    #[error("a local time is both skipped and repeated")]
+    SkippedAndRepeated,
     /// `zoneinfo` gives a daylight time type an offset of a day or more from
     /// standard time, and fails at each instant of it.
     #[error("a daylight time type is a day or more from standard time")]
@@ -1144,11 +1148,16 @@ fn span(change: Change) -> Option<(i128, i128)> {
 /// back past the one before puts a table out of order; and where two in a
 /// row set it back, a local time the first repeats is looked up in the
 /// table of the second fold if it reaches the second's smaller wall-clock
-/// time, which finds the type of the second.
+/// time, which finds the type of the second. A local time that one
+/// transition skips and another repeats is refused too: RFC 8536's instants
+/// give it no one offset, and the tables give it one. With the tables in
+/// order, two such transitions are next to each other, so each transition is
+/// checked against the one before it.
 fn check_walls(block: &Block<'_>) -> Result<(), UnusableError> {
     let mut last: Option<(i128, i128)> = None;
     let mut previous = 0;
     let mut set_back = false;
+    let mut set_forward = false;
     for (&time, &index) in block.times.iter().zip(block.indices) {
         let index = usize::from(index);
         let (one, other) = (block.offsets[previous], block.offsets[index]);
@@ -1163,9 +1172,15 @@ fn check_walls(block: &Block<'_>) -> Result<(), UnusableError> {
         if set_back && sets_back && last.is_some_and(|last| last.0 > walls.1) {
             return Err(UnusableError::SetBacks);
         }
+        let sets_forward = one < other;
+        let turns = (set_forward && sets_back) || (set_back && sets_forward);
+        if turns && last.is_some_and(|last| walls.1 < last.0) {
+            return Err(UnusableError::SkippedAndRepeated);
+        }
         last = Some(walls);
         previous = index;
         set_back = sets_back;
+        set_forward = sets_forward;
     }
     Ok(())
 }

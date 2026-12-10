@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
@@ -259,6 +260,69 @@ fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> T
     assert!(!root.join("notes/fresh").exists());
     assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, parent);
     Ok(())
+}
+
+/// Checks that a folder name on the path that is blank, or that opens or
+/// ends with white space, is refused before the naming policy, from the
+/// root down, so the first name that breaks either is the one named, and
+/// nothing is written; white space inside a name is the policy's to judge.
+#[test_case(" ", Some("Invalid folder name ' ': a blank name") ; "blank")]
+#[test_case("notes/  ", Some("Invalid folder name '  ': a blank name") ; "blank below a folder")]
+#[test_case("\t", Some("Invalid folder name '\\t': a blank name") ; "blank and non-printable")]
+#[test_case("notes/backup ", Some("Invalid folder name 'backup ': opens or ends with white space") ; "trailing")]
+#[test_case(" notes/backup", Some("Invalid folder name ' notes': opens or ends with white space") ; "leading in a parent")]
+#[test_case("notes /backup", Some("Invalid folder name 'notes ': opens or ends with white space") ; "trailing in a parent")]
+#[test_case("notes /bad#name", Some("Invalid folder name 'notes ': opens or ends with white space") ; "white space before a later denied character")]
+#[test_case("bad#name/backup ", Some("Invalid folder name 'bad#name': contains a denied character") ; "denied character before a later white space")]
+#[test_case("notes/a b", None ; "inner space taken")]
+fn a_folder_name_with_white_space_at_an_end_is_refused(
+    name: &str,
+    refused: Option<&str>,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let path = root.display().to_string();
+    let args = [
+        "new",
+        name,
+        "--desc",
+        "D.",
+        "--content",
+        "C.",
+        "--path",
+        &path,
+    ];
+    let before = tree(&root)?;
+    let output = sandbox.command(&args).output()?;
+    let Some(refused) = refused else {
+        assert_eq!(output.status.code(), Some(0));
+        return Ok(());
+    };
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        format!("Error: {refused}\n")
+    );
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    assert_eq!(tree(&root)?, before);
+    Ok(())
+}
+
+/// Returns each path below `root`, sorted.
+fn tree(root: &Path) -> TestResult<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Makes a declared wiki at `w` in the sandbox's working folder, whose
