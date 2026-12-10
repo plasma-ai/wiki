@@ -587,13 +587,15 @@ fn a_write_past_the_file_size_limit_fails_and_leaves_no_temporary_file() -> Test
     let big = format!("# big\n\n{}\n", "w".repeat(200 * 1_024));
     fs::write(root.join("big.md"), &big)?;
     // Each block of the limit is 512 bytes or more, so 64 blocks are far
-    // below the page.
+    // below the page. A build for coverage writes its profile at exit,
+    // which the limit cuts short, so the profile goes to the working
+    // folder, where no merge of the coverage reads it.
     let output = sandbox
         .shell("ulimit -f 64 && exec \"$0\" update --path w")
+        .env_remove("LLVM_PROFILE_FILE")
         .output()?;
     assert_eq!(output.status.code(), Some(2));
-    // A build for coverage writes its profile at exit, which the limit
-    // fails too, so the error is the run's line and not its last.
+    // The profile's own failure may follow the run's error.
     let stderr = String::from_utf8(output.stderr)?;
     assert!(
         stderr.contains("Added 1 new link\nError: [Errno 27] File too large\n"),
