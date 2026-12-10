@@ -12,12 +12,20 @@ use wiki_pytext::unicode::CharSet;
 use crate::support::TestResult;
 
 /// What the oracle's interpreter makes of every code point, by table. The
-/// harness writes the file and holds it to the interpreter
-/// (`python -m parity tables`).
+/// comparison with v1, outside the repository, writes the file and holds it
+/// to the interpreter.
 const ORACLE: &str = include_str!("../fixtures/unicode.txt");
 
 /// The code points, surrogates included: Python's `str` holds any of them.
 const CODE_POINTS: RangeInclusive<u32> = 0..=0x10_FFFF;
+
+/// Checks that the tables of the normalization crate are of the Unicode
+/// version of the character tables.
+#[test]
+fn normalization_tables_are_of_the_version_of_the_character_tables() {
+    let (major, minor, patch) = unicode_normalization::UNICODE_VERSION;
+    assert_eq!(format!("{major}.{minor}.{patch}"), unicode::VERSION);
+}
 
 /// Checks that a set holds each of the 1,114,112 code points exactly when the
 /// oracle's interpreter does, and lists the ranges the interpreter's answers
