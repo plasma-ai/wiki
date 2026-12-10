@@ -8,8 +8,9 @@
 //! file where one stands, and else the seed the run is about to write,
 //! checked before anything is written, with the link folders an alias leads
 //! back into the root; and the name is held to the naming policy. The tree
-//! is walked next, before anything is written, so an index the walk refuses
-//! leaves the tree as it was; a root not made yet is walked once it is made.
+//! is walked next, before anything is written, so an index the walk refuses,
+//! or one that is a folder, which the sweep cannot read, leaves the tree as
+//! it was; a root not made yet is walked once it is made.
 //! Only then are the root and the settings file written and the settings
 //! warnings said, and the walk's notices after them. The staged config is
 //! seeded, the root index written where there is none, and the whole tree
@@ -312,7 +313,17 @@ fn initialized(
             || Stage::Walk,
             || listing.walk(&RelativePath::root(), context),
         );
-        Some((result?, walked))
+        let tree = result?;
+        // An index that is a folder passes the walk, but the sweep reads the
+        // index of every folder walked, so it is refused here, in the
+        // sweep's words, rather than after the writes.
+        for folder in tree.folders.iter().filter(|folder| !folder.index) {
+            let index = PathBuf::from(folder.path.as_str()).join(INDEX);
+            if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
+                return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
+            }
+        }
+        Some((tree, walked))
     } else {
         None
     };

@@ -338,9 +338,10 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
 }
 
 /// Checks that `init` refuses an index its sweep would refuse, one that is
-/// a FIFO, a link reaching no file or a page of the walk, below the root or
-/// at it, in v1's words and with exit 2, before it writes anything: the
-/// walk runs before the first write, so the tree stays as it was.
+/// a FIFO, a link reaching no file, a page of the walk or a folder, below
+/// the root or at it, in v1's words and with exit 2, before it writes
+/// anything: the walk runs before the first write, so the tree stays as it
+/// was.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -355,8 +356,10 @@ fn init_refuses_an_index_the_walk_refuses_before_writing() -> TestResult {
             "design.md",
             "the same file as core/design.md",
         ),
+        ("core/_index.md", "folder", "not a regular file"),
         ("_index.md", "fifo", "not a regular file"),
         ("_index.md", "gone.md", "a broken link"),
+        ("_index.md", "folder", "not a regular file"),
     ] {
         let sandbox = Sandbox::new()?;
         let wiki = sandbox.work().join("wiki");
@@ -365,6 +368,8 @@ fn init_refuses_an_index_the_walk_refuses_before_writing() -> TestResult {
         if fault == "fifo" {
             let made = Command::new("mkfifo").arg(wiki.join(index)).status()?;
             anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+        } else if fault == "folder" {
+            fs::create_dir(wiki.join(index))?;
         } else {
             unix::fs::symlink(fault, wiki.join(index))?;
         }

@@ -71,12 +71,13 @@ releases.
   `config` waited for a writer to open such a JSON file that is a FIFO, and
   failed with `[Errno 21] Is a directory` for a folder. 1.x now does the same.
 - `wiki init`, `wiki new`, and `wiki update` of a folder below the root, refuse
-  an `_index.md` anywhere in the wiki that is not a regular file, is a broken
-  link or is the same file as another file of the walk, before they write
-  anything, with exit 2. Before, `wiki init` wrote the settings file, the
-  Obsidian template and the root index first, `wiki new` the new index and
-  `wiki update` the folder's files, and each then stopped with exit 2. 1.x now
-  does the same.
+  an `_index.md` anywhere in the wiki that is neither a regular file nor a
+  folder, such as a FIFO, is a broken link or is the same file as another file
+  of the walk, before they write anything, with exit 2. `wiki init` refuses one
+  that is a folder the same way, as its sweep cannot read it. Before,
+  `wiki init` wrote the settings file, the Obsidian template and the root index
+  first, `wiki new` the new index and `wiki update` the folder's files, and each
+  then stopped with exit 2. 1.x now does the same.
 - An `_index.md` that is a broken link, a symlink that reaches no file because
   its target is missing, it loops or its path runs through a file, stops every
   command that walks the wiki with `Cannot read <index> (a broken link).` and
