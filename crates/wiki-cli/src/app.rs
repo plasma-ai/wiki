@@ -25,6 +25,7 @@ mod install;
 mod lint;
 mod map;
 mod matching;
+mod merge;
 mod new;
 pub(crate) mod outcome;
 pub(crate) mod output;

@@ -73,6 +73,7 @@ pub fn main() -> ExitCode {
     match result {
         Ok(CommandOutcome::Success) => ExitCode::SUCCESS,
         Ok(CommandOutcome::Negative) => ExitCode::from(1),
+        Ok(CommandOutcome::Exit(code)) => ExitCode::from(code),
         Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
         Err(error) => match output.error(&error) {
             Ok(()) => ExitCode::from(2),
