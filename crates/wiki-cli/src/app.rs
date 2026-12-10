@@ -56,8 +56,9 @@ const PINNED_CLOCK_NOTICE: &str =
 /// an invalid one is the command's error. A private command's exit code is
 /// its caller's protocol, so it never reads the variable, and the merge
 /// driver, which runs no parallel stage, never reads `WIKI_THREADS` either.
-/// Where `timings` is given, the engine records the wall time of each stage
-/// in it.
+/// A public command runs to its end past a stderr whose reader has gone,
+/// whose lines it drops, as v1 runs one. Where `timings` is given, the
+/// engine records the wall time of each stage in it.
 pub(crate) fn run(
     output: &mut Output,
     config: &Config,
@@ -72,14 +73,23 @@ pub(crate) fn run(
     if !matches!(cli.command, Command::Merge(_)) {
         threads::build_pool(config)?;
     }
-    if cli.command.is_public() && clock::pinned_now(config)?.is_some() {
-        output.notice(PINNED_CLOCK_NOTICE)?;
-    }
-    let context = match timings {
-        Some(timings) => interrupt.context().with_timings(timings),
-        None => interrupt.context(),
+    let public = cli.command.is_public();
+    // A private command's exit code is its caller's protocol, so only a
+    // public one runs on past a stderr whose reader has gone.
+    output.carry_on(public);
+    let mut run = || -> Result<CommandOutcome, CommandError> {
+        if public && clock::pinned_now(config)?.is_some() {
+            output.notice(PINNED_CLOCK_NOTICE)?;
+        }
+        let context = match timings {
+            Some(timings) => interrupt.context().with_timings(timings),
+            None => interrupt.context(),
+        };
+        cli.command.run(output, config, interrupt, context)
     };
-    cli.command.run(output, config, interrupt, context)
+    let result = run();
+    output.carry_on(false);
+    result
 }
 
 /// Prints what the parser answers for a command line that runs no command:

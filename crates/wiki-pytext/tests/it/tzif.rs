@@ -534,6 +534,42 @@ fn a_zone_file_v1_refuses_is_refused_for_v1s_reason() {
             UnusableError::SetBacks,
         ),
         Refused::new(
+            "skipped and repeated",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6 + 1, 2)])
+                .types(&[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            UnusableError::SkippedAndRepeated,
+        ),
+        Refused::new(
+            "skipped and repeated at one instant",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6, 2)])
+                .types(&[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            UnusableError::SkippedAndRepeated,
+        ),
+        Refused::new(
+            "skipped and repeated for a second",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6 + 3_599, 2)])
+                .types(&[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            UnusableError::SkippedAndRepeated,
+        ),
+        Refused::new(
+            "repeated and skipped",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6 + 1, 2)])
+                .types(&[(3_600, 0, 0), (0, 0, 4), (3_600, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            UnusableError::SkippedAndRepeated,
+        ),
+        Refused::new(
             "daylight day",
             Tzif::new()
                 .transitions(&[
@@ -1001,6 +1037,16 @@ fn a_zone_file_v1_reads_writes_v1s_stamp() -> TestResult {
             Tzif::new()
                 .transitions(&[(MARCH_6, 1), (MARCH_6 + 7_200, 2)])
                 .types(&[(7_200, 0, 0), (3_600, 0, 4), (0, 0, 8)])
+                .chars(b"AAA\0BBB\0CCC\0")
+                .data(),
+            1_583_454_600,
+            "2020-03-06 01:30+0100",
+        ),
+        Stamped::new(
+            "skip and repeat that only meet",
+            Tzif::new()
+                .transitions(&[(MARCH_6, 1), (MARCH_6 + 3_600, 2)])
+                .types(&[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)])
                 .chars(b"AAA\0BBB\0CCC\0")
                 .data(),
             1_583_454_600,

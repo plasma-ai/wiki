@@ -84,6 +84,10 @@ const STAMP_DIGITS: [&str; 16] = [
     "%Y", "%m", "%d", "%H", "%M", "%S", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
 ];
 
+/// The most characters a `timestamp.format` holds, as `rule` of the error
+/// that refuses a longer one words it.
+const STAMP_FORMAT_MAX: usize = 1_024;
+
 /// The instants an authored `timestamp.format` must read back, in seconds
 /// since the epoch: 2023-11-25T22:14:56Z and 2023-12-13T10:12:34Z. A misread
 /// regroups digits, which `%m` and `%d` allow only on nonzero ones, so the
@@ -628,6 +632,12 @@ pub enum Violation {
     Rule(Predicate),
     /// The name does not match `naming.pattern` whole.
     Unmatched,
+    /// The name is empty or white space alone, which `new` refuses before
+    /// the policy.
+    Blank,
+    /// The name opens or ends with white space, which `new` refuses before
+    /// the policy: it is lost wherever the name is typed.
+    Padded,
 }
 
 impl fmt::Display for Violation {
@@ -640,6 +650,8 @@ impl fmt::Display for Violation {
             Self::Denied => formatter.write_str("contains a denied character"),
             Self::Rule(predicate) => write!(formatter, "fails the '{}' rule", predicate.name()),
             Self::Unmatched => formatter.write_str("does not match the required pattern"),
+            Self::Blank => formatter.write_str("a blank name"),
+            Self::Padded => formatter.write_str("opens or ends with white space"),
         }
     }
 }
@@ -751,17 +763,6 @@ pub enum CheckSettingsError {
         stamp: String,
         /// The format, as `as_json` prints it.
         format: String,
-    },
-    /// The pattern a stamp of `timestamp.format` is read by is past the
-    /// regex gateway's size limit, where Python reads it. No registry entry
-    /// covers the refusal: no drawn format and no corpus reaches it.
-    #[error("timestamp.format {format} of {SETTINGS} is too long for this engine to read back")]
-    UnreadFormat {
-        /// The format, as `as_json` prints it.
-        format: String,
-        /// Why the gateway does not compile the pattern.
-        #[source]
-        source: Arc<CompileError>,
     },
     /// No zone file is found for `timestamp.timezone`.
     #[error("Unknown timestamp.timezone {} in {SETTINGS}.", repr::py_repr(.key))]
@@ -1101,6 +1102,16 @@ fn timestamp_policy(
         Some(value) => return Err(wrong("timestamp.format", "be a string", value)),
     };
     let quoted = || as_json(&Value::Str(format.to_owned()));
+    // A length far above any real format, and far below the size at which a
+    // regex engine with a smaller limit than Python's refuses the pattern a
+    // stamp is read back by, so every reader of the wiki takes it.
+    if format.chars().count() > STAMP_FORMAT_MAX {
+        return Err(CheckSettingsError::Value {
+            key: "timestamp.format",
+            rule: "be 1024 characters or fewer",
+            value: quoted(),
+        });
+    }
     // A blank or broken line would break the block it is written in.
     if text::strip(format).is_empty() || format.contains(['\n', '\r']) {
         return Err(CheckSettingsError::Value {
@@ -1161,11 +1172,8 @@ fn timestamp_policy(
                 .expect("a probe instant should write in a zone the judge takes");
             let reread = match DateTime::strptime(&stamp, &parsed) {
                 Ok(moment) => moment.strftime(&parsed).ok(),
-                Err(StrptimeError::Uncompiled(source)) => {
-                    return Err(CheckSettingsError::UnreadFormat {
-                        format: quoted(),
-                        source,
-                    });
+                Err(StrptimeError::Uncompiled(error)) => {
+                    panic!("a format within the length limit should compile: {error}")
                 }
                 Err(_) => None,
             };

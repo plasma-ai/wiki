@@ -463,9 +463,19 @@ fn prepared(
     let parts: Vec<&str> = folder.split('/').collect();
     refuse_enclosing_wiki(&root, &parts)?;
     // Refuse a name the policy rejects, and a path no walk reaches: an
-    // index written there would be one no later run sees or repairs.
+    // index written there would be one no later run sees or repairs. White
+    // space at an end of a name is lost wherever the name is typed, so it
+    // is refused before any policy.
     for part in &parts {
-        if let Some(violation) = settings.name_violation(part)? {
+        let stripped = text::strip(part);
+        let violation = if stripped.is_empty() {
+            Some(Violation::Blank)
+        } else if stripped != *part {
+            Some(Violation::Padded)
+        } else {
+            settings.name_violation(part)?
+        };
+        if let Some(violation) = violation {
             return Err(NewError::InvalidName {
                 part: (*part).to_owned(),
                 violation,

@@ -205,16 +205,12 @@ fn a_zone_file_reads_as_zoneinfo_reads_it(
 
 /// Checks that a local time takes the offset `zoneinfo` gives it with a
 /// `fold` of 0: the offset before the change, at a time a clock set forward
-/// skips or a clock set back repeats; and the offset before the first
-/// transition by `zoneinfo`'s table of the transitions' wall-clock times, at
-/// a time a clock set forward and a second later back both skips and
-/// repeats, and at one that two transitions at one instant pass through;
-/// and past the last transition, the offset before the change at a time the
-/// zone's rule skips.
+/// skips or a clock set back repeats; and past the last transition, the
+/// offset before the change at a time the zone's rule skips. A zone file in
+/// which one local time is both skipped and repeated is refused
+/// (`tzif::UnusableError::SkippedAndRepeated`).
 #[test_case(&[(TRANSITION, 1)], &[(0, false), (3_600, false)], "", "2001-09-09T02:16:40", "+0000"; "a time a clock set forward skips")]
 #[test_case(&[(TRANSITION, 1)], &[(3_600, false), (0, false)], "", "2001-09-09T02:16:40", "+0100"; "a time a clock set back repeats")]
-#[test_case(&[(TRANSITION, 1), (TRANSITION + 1, 0)], &[(0, false), (86_399, true)], "", "2001-09-09T13:46:40", "+0000"; "a time a clock set forward and back skips and repeats")]
-#[test_case(&[(TRANSITION, 2), (TRANSITION, 0)], &[(86_399, false), (-43_199, true), (43_199, true)], "", "2001-09-09T15:40:00", "+235959"; "a time two transitions at one instant pass through")]
 #[test_case(&[(TRANSITION, 1)], &[(-18_000, false), (-14_400, true)], USUAL_RULE, "2033-03-13T02:30:00", "-0500"; "a time a rule skips after the last transition")]
 fn a_local_time_takes_the_offset_zoneinfo_gives_it(
     transitions: &[(i64, u8)],

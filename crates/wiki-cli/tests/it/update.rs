@@ -9,6 +9,9 @@
 
 use std::fs;
 use std::io;
+use std::io::BufRead as _;
+use std::io::BufReader;
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
@@ -211,15 +214,14 @@ fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
     Ok(())
 }
 
-/// Checks that a stream closed by the time the files are written ends the
-/// run with exit 0 once the files are written: a closed stdout after the
-/// notices, and a closed stderr before the count, which then never prints.
-/// Under `--full` too the files are written before the closed stderr is met,
-/// where v1 meets it at the first notice it streams and writes none (D21).
+/// Checks that a closed stream leaves the files written and ends the run
+/// with exit 0: a closed stdout after the notices, and a closed stderr, whose
+/// lines are dropped, after the count, which stdout still takes, under
+/// `--full` too, as v1 1.11 runs on past a closed stderr.
 #[test_case(Closed::Stdout, false, CONDENSED ; "stdout")]
-#[test_case(Closed::Stderr, false, "" ; "stderr")]
-#[test_case(Closed::Stderr, true, "" ; "stderr under full")]
-fn a_stream_closed_after_the_writes_ends_the_run_silently(
+#[test_case(Closed::Stderr, false, "Updated 4 files.\n" ; "stderr")]
+#[test_case(Closed::Stderr, true, "Updated 4 files.\n" ; "stderr under full")]
+fn a_closed_stream_leaves_the_files_written_and_ends_the_run_silently(
     closed: Closed,
     full: bool,
     shown: &str,
@@ -534,6 +536,73 @@ fn a_second_signal_leaves_no_git_running() -> TestResult {
         anyhow::ensure!(begun.elapsed() < signal::DEADLINE, "git should be killed");
         thread::sleep(signal::POLL);
     }
+    Ok(())
+}
+
+/// Checks that SIGINT while the notices of `--full` print stops them at the
+/// next line and keeps the count from printing, as v1 meets the signal at
+/// its next line: the run exits 130 with `Interrupted.` last and nothing on
+/// stdout. The notices are far more than a pipe holds, so the run is still
+/// printing them when the signal arrives.
+#[test]
+fn a_signal_while_the_notices_print_stops_them_and_the_count() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = many_pages(&sandbox, "w")?;
+    let path = root.display().to_string();
+    let mut command = sandbox.command(&["update", "--full", "--path", &path]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut run = Spawned::new(command)?;
+    let mut stderr = BufReader::new(
+        run.child()
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("stderr should be piped"))?,
+    );
+    let mut first = String::new();
+    stderr.read_line(&mut first)?;
+    signal::send(run.child(), "INT")?;
+    let mut rest = Vec::new();
+    stderr.read_to_end(&mut rest)?;
+    let rest = String::from_utf8(rest)?;
+    let output = run.finish()?;
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    assert!(rest.ends_with("\nInterrupted.\n"), "{rest}");
+    Ok(())
+}
+
+/// Checks that a write past the process's file-size limit fails as v1's
+/// does, which ignores SIGXFSZ: the run says its notices, prints the error
+/// of the write and exits 2, and leaves no temporary file.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads the page the run leaves"
+)]
+fn a_write_past_the_file_size_limit_fails_and_leaves_no_temporary_file() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    let big = format!("# big\n\n{}\n", "w".repeat(200 * 1_024));
+    fs::write(root.join("big.md"), &big)?;
+    // Each block of the limit is 512 bytes or more, so 64 blocks are far
+    // below the page. A build for coverage writes its profile at exit,
+    // which the limit cuts short, so the profile goes to the working
+    // folder, where no merge of the coverage reads it.
+    let output = sandbox
+        .shell("ulimit -f 64 && exec \"$0\" update --path w")
+        .env_remove("LLVM_PROFILE_FILE")
+        .output()?;
+    assert_eq!(output.status.code(), Some(2));
+    // The profile's own failure may follow the run's error.
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("Added 1 new link\nError: [Errno 27] File too large\n"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(root.join("big.md"))?, big);
+    assert_eq!(temporary_files(&root)?, Vec::<PathBuf>::new());
     Ok(())
 }
 

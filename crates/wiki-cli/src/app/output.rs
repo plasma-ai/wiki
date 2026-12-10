@@ -54,6 +54,13 @@ pub(crate) struct Output {
     /// Whether stderr is a terminal, where a command adds guidance meant for
     /// a person alone.
     stderr_terminal: bool,
+    /// Whether a write to stderr whose reader has gone is dropped, as it is
+    /// in a public command's body ([`Self::carry_on`]).
+    carry_on: bool,
+    /// Whether a write to stderr met a pipe whose reader had gone.
+    closed_stderr: bool,
+    /// Whether such a write was dropped.
+    dropped_stderr: bool,
 }
 
 impl Output {
@@ -80,7 +87,23 @@ impl Output {
             stderr_terminal: io::stderr().is_terminal(),
             stdout: BufWriter::new(Stream::new(stdout, Arc::clone(&stop))),
             stderr: Stream::new(Box::new(io::stderr()), stop),
+            carry_on: false,
+            closed_stderr: false,
+            dropped_stderr: false,
         }
+    }
+
+    /// Sets whether a write to stderr whose reader has gone is dropped, so
+    /// the command runs on to its end, as v1 runs a public command's body.
+    /// Out of it, such a write fails, as does every later one.
+    pub(crate) fn carry_on(&mut self, carry_on: bool) {
+        self.carry_on = carry_on;
+    }
+
+    /// Returns whether a write to stderr was dropped since its reader had
+    /// gone, which ends the run with 0, as a closed stdout does.
+    pub(crate) fn dropped_stderr(&self) -> bool {
+        self.dropped_stderr
     }
 
     /// Returns whether stderr is a terminal.
@@ -179,8 +202,25 @@ impl Output {
     }
 
     /// Writes `text` to stderr in one call.
+    ///
+    /// A pipe stays closed once its reader has gone, so each write after the
+    /// first that meets it fails as the first did, or, while the command
+    /// carries on, is dropped. std's handle already drops a write to a
+    /// descriptor that is closed or not open for writing.
     fn write_stderr(&mut self, text: &str) -> Result<(), WriteError> {
-        self.stderr.write_all(text.as_bytes()).map_err(WriteError)
+        if !self.closed_stderr {
+            match self.stderr.write_all(text.as_bytes()) {
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                    self.closed_stderr = true;
+                }
+                written => return written.map_err(WriteError),
+            }
+        }
+        if self.carry_on {
+            self.dropped_stderr = true;
+            return Ok(());
+        }
+        Err(WriteError(io::ErrorKind::BrokenPipe.into()))
     }
 }
 

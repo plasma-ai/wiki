@@ -126,12 +126,7 @@ pub(crate) fn run(
         context,
     );
     let said = said(&notices, interrupt.signal());
-    for line in &said.lines {
-        output.notice(line)?;
-    }
-    if said.ended {
-        return Err(CommandError::Interrupted);
-    }
+    said.print(output, interrupt)?;
     let created = result?;
     output.status(&format!("Created {created}."))?;
     Ok(CommandOutcome::Success)

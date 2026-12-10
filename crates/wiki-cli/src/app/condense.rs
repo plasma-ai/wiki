@@ -12,6 +12,10 @@
 
 use wiki_core::notice::Notice;
 
+use crate::app::outcome::CommandError;
+use crate::app::output::Output;
+use crate::interrupt::Interrupt;
+
 /// The line that closes a condensed run where a kind that changes no file
 /// is counted, which says how to list what the count stands for.
 pub(crate) const POINTER: &str = "Run with --full to list each line.";
@@ -33,6 +37,31 @@ pub(crate) struct Said {
     /// stdout, since a signal has arrived
     /// ([`Interrupt::ends`](crate::interrupt::Interrupt::ends)).
     pub(crate) ended: bool,
+}
+
+impl Said {
+    /// Prints the lines on stderr, and fails with
+    /// [`CommandError::Interrupted`] where the command ends there.
+    ///
+    /// v1 meets a signal at its next step, so one that arrives while the
+    /// lines print stops them at the next line and ends the command too,
+    /// before its answer.
+    pub(crate) fn print(
+        &self,
+        output: &mut Output,
+        interrupt: &Interrupt,
+    ) -> Result<(), CommandError> {
+        for line in &self.lines {
+            if !self.ended && interrupt.signal().is_some() {
+                break;
+            }
+            output.notice(line)?;
+        }
+        if self.ended || Interrupt::ends(interrupt.signal()) {
+            return Err(CommandError::Interrupted);
+        }
+        Ok(())
+    }
 }
 
 /// How the notices of a kind with a row read once they are counted.

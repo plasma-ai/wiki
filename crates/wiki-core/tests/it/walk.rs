@@ -382,26 +382,91 @@ fn a_folder_that_cannot_be_searched_walks_as_empty() -> TestResult {
     Ok(())
 }
 
-/// Checks that a folder whose index is spelled in another case holds its
-/// index where the volume folds case, as v1's `is_file` of the index finds
-/// it there, and that the walk keeps that file as a page either way, as
-/// v1's test of the name keeps it.
+/// Checks that a folder whose index is spelled in another case keeps that
+/// file as a page where the volume does not fold case, and that where it
+/// does, the walk refuses the index, which is the same file as the page: a
+/// run would read and write the one file both as the index and as a page.
 #[test]
-fn an_index_in_another_case_counts_where_the_volume_folds_case() -> TestResult {
+fn an_index_in_another_case_is_refused_where_the_volume_folds_case() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.files(&[("w/area/_Index.md", ""), ("w/area/page.md", "")])?;
     let root = sandbox.top.join("w");
     let folds = root.join("area/_index.md").exists();
     let (walked, notices) = walk(&root, &[], "", &support::git());
-    assert_eq!(
-        walked?.folders,
-        [
-            folder("", false, &["area"], &[]),
-            folder("area", folds, &[], &["area/_Index.md", "area/page.md"]),
-        ]
-    );
+    if folds {
+        assert_eq!(
+            walked.err().map(|error| error.to_string()).as_deref(),
+            Some("Cannot read area/_index.md (the same file as area/_Index.md).")
+        );
+    } else {
+        assert_eq!(
+            walked?.folders,
+            [
+                folder("", false, &["area"], &[]),
+                folder("area", false, &[], &["area/_Index.md", "area/page.md"]),
+            ]
+        );
+    }
     assert!(notices.is_empty(), "{notices:?}");
     Ok(())
+}
+
+/// Checks that a FIFO whose name differs from the index's in case alone is
+/// refused as the index where the volume folds case, and passed by where it
+/// does not, as any FIFO is.
+#[test]
+fn a_fifo_index_in_another_case_is_refused_where_the_volume_folds_case() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/area/page.md", "")])?;
+    let root = sandbox.top.join("w");
+    support::fifo(&root.join("area/_INDEX.md"))?;
+    let folds = root.join("area/_index.md").exists();
+    let (walked, _) = walk(&root, &[], "", &support::git());
+    let refused = walked.err().map(|error| error.to_string());
+    let expected = folds.then_some("Cannot read area/_index.md (not a regular file).");
+    assert_eq!(refused.as_deref(), expected);
+    Ok(())
+}
+
+/// Checks that an index that is no file of its own is refused, naming it:
+/// one that is no regular file, such as a FIFO, whose read would wait for a
+/// writer, there or behind a link; and a link to a file the walk keeps, in
+/// its folder or another. A link to a file the walk does not keep, and one
+/// that leads nowhere, are taken as v1 takes them.
+#[test_case(&[("w/a/_index.md", Made::Fifo)], Some("Cannot read a/_index.md (not a regular file).") ; "a fifo")]
+#[test_case(&[("w/a/fifo", Made::Fifo), ("w/a/_index.md", Made::Link("fifo"))], Some("Cannot read a/_index.md (not a regular file).") ; "a link to a fifo")]
+#[test_case(&[("w/a/_index.md", Made::Link("p.md"))], Some("Cannot read a/_index.md (the same file as a/p.md).") ; "a link to a page of its folder")]
+#[test_case(&[("w/b/_index.md", Made::Link("../a/p.md"))], Some("Cannot read b/_index.md (the same file as a/p.md).") ; "a link to a page of another folder")]
+#[test_case(&[("w/a/_index.md", Made::Link("../../outside.md"))], None ; "a link out of the wiki")]
+#[test_case(&[("w/a/_index.md", Made::Link("gone.md"))], None ; "a link that leads nowhere")]
+fn an_index_that_is_no_file_of_its_own_is_refused(
+    made: &[(&str, Made)],
+    refused: Option<&str>,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[("w/a/p.md", ""), ("w/b/q.md", ""), ("outside.md", "")])?;
+    for (relative, made) in made {
+        let path = sandbox.top.join(relative);
+        match made {
+            Made::Fifo => support::fifo(&path)?,
+            Made::Link(target) => unix::fs::symlink(target, &path)?,
+        }
+    }
+    let (walked, _) = walk(&sandbox.top.join("w"), &[], "", &support::git());
+    assert_eq!(
+        walked.err().map(|error| error.to_string()).as_deref(),
+        refused
+    );
+    Ok(())
+}
+
+/// What a test makes at a path of its tree.
+#[derive(Debug)]
+enum Made {
+    /// A FIFO.
+    Fifo,
+    /// A link to this target.
+    Link(&'static str),
 }
 
 /// Checks that an entry that is neither a folder nor a file, such as a

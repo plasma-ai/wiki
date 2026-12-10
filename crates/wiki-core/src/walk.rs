@@ -27,6 +27,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
@@ -168,6 +169,29 @@ pub enum WalkError {
     /// where v1 first reads the patterns.
     #[error(transparent)]
     Settings(CheckSettingsError),
+    /// A folder's index is no regular file, such as a FIFO, whose read
+    /// would wait for a writer, in the words the settings file is refused
+    /// in.
+    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    IndexNotFile {
+        /// The index, relative to the wiki's root.
+        path: PathBuf,
+    },
+    /// A folder's index is the same file as a file the walk keeps, through
+    /// a link or a name that the volume folds to the index's, so a run
+    /// reads and writes the one file both as the index and as the file, and
+    /// no run converges.
+    #[error(
+        "Cannot read {} (the same file as {}).",
+        path::py_display(.index),
+        path::py_display(.file)
+    )]
+    IndexNotOwn {
+        /// The index, relative to the wiki's root.
+        index: PathBuf,
+        /// The file, relative to the wiki's root.
+        file: PathBuf,
+    },
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -227,6 +251,18 @@ enum Listed {
     Absent,
     /// The error of the listing.
     Failed(io::Error),
+}
+
+/// An index found through a link or under another spelling of its name,
+/// which may be a file the walk keeps too, by the file it is.
+#[derive(Debug)]
+struct Aliased {
+    /// The index, relative to the root, as its bytes.
+    path: Vec<u8>,
+    /// The device of the file it is.
+    device: u64,
+    /// The inode of the file it is.
+    inode: u64,
 }
 
 /// One entry of a folder, as the listing found it.
@@ -427,7 +463,13 @@ impl<'a> Listing<'a> {
         context: Context<'_>,
     ) -> Run<Option<Folder>, WalkError> {
         let mut notices = Vec::new();
-        let result = self.entries(folder.clone(), context, &mut notices, &mut Vec::new());
+        let result = self.entries(
+            folder.clone(),
+            context,
+            &mut notices,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
         Run { result, notices }
     }
 
@@ -443,26 +485,65 @@ impl<'a> Listing<'a> {
             folders: Vec::new(),
             excluded: Vec::new(),
         };
+        let mut aliased = Vec::new();
         let mut stack = vec![scope.clone()];
         while let Some(folder) = stack.pop() {
-            let Some(kept) = self.entries(folder, context, notices, &mut tree.excluded)? else {
+            let Some(kept) =
+                self.entries(folder, context, notices, &mut tree.excluded, &mut aliased)?
+            else {
                 continue;
             };
             stack.extend(kept.folders.iter().rev().cloned());
             tree.folders.push(kept);
         }
+        if !aliased.is_empty() {
+            self.refuse_shared_index(&tree, &aliased)?;
+        }
         Ok(tree)
     }
 
+    /// Refuses an index of `aliased` that is the same file as a file the
+    /// walk of `tree` keeps. Only an index found through a link or under
+    /// another spelling can be, so a walk that finds none asks nothing more
+    /// of the file system.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalkError::IndexNotOwn`] for the first such index, at the
+    /// first file in the walk's order that it is.
+    fn refuse_shared_index(&self, tree: &Tree, aliased: &[Aliased]) -> Result<(), WalkError> {
+        for file in tree.folders.iter().flat_map(|folder| &folder.files) {
+            // A file gone since the walk listed it is no file the index is.
+            let shared = fs::metadata(self.root.join(file.as_str()))
+                .ok()
+                .and_then(|metadata| {
+                    aliased.iter().find(|index| {
+                        (index.device, index.inode) == (metadata.dev(), metadata.ino())
+                    })
+                });
+            if let Some(index) = shared {
+                return Err(WalkError::IndexNotOwn {
+                    index: PathBuf::from(OsStr::from_bytes(&index.path)),
+                    file: PathBuf::from(file.as_str()),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Lists the folder `folder` as [`Listing::find_entries`] does, pushes
-    /// each notice onto `notices` as it is emitted, and each entry the walk
-    /// takes out onto `excluded`, in the order it meets them.
+    /// each notice onto `notices` as it is emitted, each entry the walk
+    /// takes out onto `excluded`, in the order it meets them, and the index
+    /// onto `aliased` where it is found through a link or under another
+    /// spelling. An index that is there and is neither a file nor a folder
+    /// is refused before anything reads it.
     fn entries(
         &mut self,
         folder: RelativePath,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
         excluded: &mut Vec<Excluded>,
+        aliased: &mut Vec<Aliased>,
     ) -> Result<Option<Folder>, WalkError> {
         context.check_interrupt()?;
         let listed = match self.list(folder.as_str().as_bytes()) {
@@ -485,9 +566,12 @@ impl<'a> Listing<'a> {
                 entries.clear();
             }
         }
-        let spelled = entries
-            .iter()
-            .any(|entry| entry.name.as_bytes() == INDEX.as_bytes());
+        // A plain file or a folder spelled as the index needs no more
+        // questions; a link, anything else, and no such name at all do.
+        let plain = entries.iter().any(|entry| {
+            (entry.name.as_bytes() == INDEX.as_bytes())
+                && matches!(entry.kind, Kind::File | Kind::Folder)
+        });
         let mut kept = Folder {
             path: folder,
             index: false,
@@ -528,12 +612,24 @@ impl<'a> Listing<'a> {
             }
         }
         // NOTE: v1 asks the file system whether the index is a file, which
-        // may find it under another spelling of the name.
-        if !spelled {
-            kept.index = fs::metadata(
-                self.absolute(&joined(kept.path.as_str().as_bytes(), INDEX.as_bytes())),
-            )
-            .is_ok_and(|metadata| metadata.is_file());
+        // may find it through a link or under another spelling of the name.
+        if !plain {
+            let relative = joined(kept.path.as_str().as_bytes(), INDEX.as_bytes());
+            if let Ok(metadata) = fs::metadata(self.absolute(&relative)) {
+                if !(metadata.is_file() || metadata.is_dir()) {
+                    return Err(WalkError::IndexNotFile {
+                        path: PathBuf::from(OsString::from_vec(relative)),
+                    });
+                }
+                if metadata.is_file() {
+                    kept.index = true;
+                    aliased.push(Aliased {
+                        path: relative,
+                        device: metadata.dev(),
+                        inode: metadata.ino(),
+                    });
+                }
+            }
         }
         Ok(Some(kept))
     }

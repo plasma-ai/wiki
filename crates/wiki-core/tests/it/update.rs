@@ -1267,31 +1267,28 @@ fn a_scoped_write_meets_a_folder_it_cannot_list_at_the_refresh() -> TestResult {
     Ok(())
 }
 
-/// Checks that an index that is a link to a page of its folder, which the
-/// run's own write of the page changes, draws no skip where its own plan
-/// changes nothing: the engine reads again only a file with a pending
-/// change, where v1 reads every planned file again and skips the index
-/// with a notice (D22). Files and the files written match v1's.
+/// Checks that an index that is a link to a page of its folder is refused
+/// before anything is written, naming the index and the page: a run would
+/// read and write the one file both as the index and as the page, and no run
+/// would converge.
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
+    reason = "the test writes the files of the tree it builds and reads the page"
 )]
-fn an_index_linked_to_a_page_the_run_writes_draws_no_skip() -> TestResult {
+fn an_index_linked_to_a_page_is_refused_before_any_write() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     fs::create_dir(sandbox.path("b"))?;
     fs::write(sandbox.path("b/p.md"), "# Bare\n\nbody\n")?;
     unix::fs::symlink("p.md", sandbox.path("b/_index.md"))?;
-    let Run { result, notices } = sandbox.write("");
-    assert_eq!(texts(&result?), ["b/p.md", "_index.md"]);
+    let Run { result, .. } = sandbox.write("");
     assert_eq!(
-        lines(&notices),
-        [
-            "Adopted bare page: b/p.md (frontmatter added; title: seeded from its H1)",
-            "Empty or truncated index (no frontmatter) in b/_index.md; restore it from git or delete it to rebuild",
-            "New link: [[b/_index|b/]] in _index.md",
-            "Recreated .wiki/cache/ (derived counts cache)",
-        ]
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("Cannot read b/_index.md (the same file as b/p.md).")
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path("b/p.md"))?,
+        "# Bare\n\nbody\n"
     );
     Ok(())
 }

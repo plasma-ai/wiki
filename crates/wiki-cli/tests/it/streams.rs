@@ -10,9 +10,12 @@ use std::io::Read as _;
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
+
+use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
@@ -67,10 +70,11 @@ fn a_closed_stdout_ends_the_run_silently() -> TestResult {
     Ok(())
 }
 
-/// Checks that a reader that has closed stderr ends the run with exit 0 at
-/// the first line written there, before the command does anything else.
+/// Checks that a reader that has closed stderr leaves a command to run to
+/// its end, as v1 1.11 runs one: the lines for stderr are dropped, from the
+/// first, stdout takes its lines, and the run exits 0.
 #[test]
-fn a_closed_stderr_ends_the_run_silently() -> TestResult {
+fn a_closed_stderr_leaves_the_command_to_run_to_its_end() -> TestResult {
     let sandbox = Sandbox::new()?;
     let (reader, writer) = io::pipe()?;
     drop(reader);
@@ -80,8 +84,47 @@ fn a_closed_stderr_ends_the_run_silently() -> TestResult {
         .stderr(writer);
     let output = command.output()?;
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8(output.stdout)?, "");
-    assert!(!sandbox.work().join(".claude").exists());
+    let skills = |agent: &str| sandbox.work().join(agent).join("skills/wiki");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!(
+            "Installed wiki -> {}.\nInstalled wiki -> {}.\n",
+            skills(".claude").display(),
+            skills(".agents").display()
+        )
+    );
+    assert!(skills(".agents").join("SKILL.md").is_file());
+    Ok(())
+}
+
+/// Checks that a command that fails or answers no after a reader has closed
+/// stderr exits 0, as after a closed stdout, and that a failure whose line
+/// is the first write to meet the closed pipe exits 1: `read` of a name
+/// that is not there, with the clock's line said first or not, and a check
+/// with changes pending, whose notices are dropped and whose list stdout
+/// still takes.
+#[test_case(&["read", "nosuch"], true, 0, "" ; "a failure after a dropped line")]
+#[test_case(&["read", "nosuch"], false, 1, "" ; "a failure whose line meets the pipe")]
+#[test_case(&["update", "--check"], false, 0, "Would update: b.md\nWould update: _index.md\n\n2 files would change (run without --check to apply).\n" ; "an answer of no")]
+fn a_closed_stderr_sets_the_exit_code_by_how_the_run_ends(
+    args: &[&str],
+    frozen: bool,
+    code: i32,
+    shown: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = bare_page_wiki(&sandbox)?;
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let path = root.display().to_string();
+    let mut command = sandbox.command(args);
+    command.args(["--path", &path]).stderr(writer);
+    if frozen {
+        command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
+    }
+    let output = command.output()?;
+    assert_eq!(output.status.code(), Some(code), "{args:?}");
+    assert_eq!(String::from_utf8(output.stdout)?, shown);
     Ok(())
 }
 
@@ -304,6 +347,24 @@ fn lines_wiki(sandbox: &Sandbox) -> TestResult<String> {
         format!("---\nname: lines\ndesc: Lines.\n---\n\n# lines\n\n{lines}"),
     )?;
     Ok(root.display().to_string())
+}
+
+/// Makes a declared wiki at `w` in the sandbox's working folder, whose
+/// index lists none of its one bare page, and returns its root.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn bare_page_wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+    )?;
+    fs::write(root.join("b.md"), "Text.\n")?;
+    Ok(root)
 }
 
 /// Checks that no whole line of `shown` appears in it twice.
