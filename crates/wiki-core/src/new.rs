@@ -161,9 +161,9 @@ pub enum NewError {
         /// The parent, relative to the root.
         parent: String,
     },
-    /// An index from the root down to the target's parent is not a regular
-    /// file, such as a FIFO, whose read would wait for a writer, in the
-    /// words the settings file is refused in.
+    /// An index from the root down to the target's parent is neither a file
+    /// nor a folder, such as a FIFO, whose read would wait for a writer, in
+    /// the words the settings file is refused in.
     #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
     IndexNotFile {
         /// The index, relative to the root.
