@@ -502,9 +502,11 @@ other line of one is drift:
   the place of `print_version`, and the test of the panic hook.
 - `crates/wiki-cli/src/config.rs`: the fields `user_home`, `config_dir`,
   `trace`, `tzpath`, `temp`, `cwd`, `freeze_time`, whose judge is
-  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`, and
-  `timings`, with the imports they need; the doc of `home`; and the doc and the
-  `#[expect]` reason of `from_env`, which also reads the working folder.
+  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`,
+  `timings`, and `env`, the environment `init` and `config` read `OFFLINE_MODE`
+  from and run `curl` in, with the imports they need; the doc of `home`; and the
+  doc and the `#[expect]` reason of `from_env`, which also reads the working
+  folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
 - `crates/wiki-cli/tests/it/support.rs`: its `mod` lines, whose helpers of
@@ -512,7 +514,8 @@ other line of one is drift:
   of `normalize`.
 - `crates/wiki-core/Cargo.toml`: `license.workspace = true` (The manifests carry
   the license); the `[dependencies]`, which take `libc`, `rayon`, `rusqlite`
-  with its `bundled` feature, `tempfile`, a dev-dependency in the seed,
+  with its `bundled` feature, `sha2`, which checks a downloaded Obsidian plugin
+  against its pinned digest, `tempfile`, a dev-dependency in the seed,
   `wiki-format` and `wiki-pytext`; and the `[dev-dependencies]`, which take
   `proptest` and `test-case`.
 - `crates/wiki-core/build.rs`: `#![forbid(unsafe_code)]` (One crate holds
@@ -524,7 +527,9 @@ other line of one is drift:
 - `crates/wiki-core/src/skill.rs`: `install` and `link` hand each skill to a
   callback as soon as it is placed, one skill after another into each agent's
   directory in turn, where the seed returns them all once every agent's
-  directory is made, so the command narrates each as v1 does (below); and the
+  directory is made, so the command narrates each as v1 does (below); each file
+  and directory of a skill takes the mode a package installs it with, 0644 and
+  0755, whatever the umask, as v1 copies its package's modes; and the
   `#[expect]` of the three functions that make a disallowed call.
   `crates/wiki-core/tests/it/skill.rs` follows: its imports, the `#[expect]` of
   its tests and of `temp_root`, the helpers `install` and `link`, which collect
@@ -793,52 +798,53 @@ full-text table, so a binary whose C code does not work leaves none.
   `completion.rs` and `install.rs`. `cargo shear` is told they are left out.
   Wiki's own command line is `src/app.rs` and `src/app/`: `args.rs` holds the
   parser and the dispatch, `output.rs` the writer, `outcome.rs` `CommandOutcome`
-  and `CommandError`, and each command a module of its own (`install.rs`,
-  `lint.rs`, `map.rs`, `matching.rs`, `read.rs`, `update.rs`, `probe.rs`). The
-  parser takes what v1's takes wherever a script could notice: each option
-  overrides itself, `-h` and `--help` print one page, a run with no command
-  prints it on stderr with exit 2, a short option's value given after an `=` in
-  its own argument (`-l=1:2`) keeps the `=`, as click reads it, since the
-  command line is split there before clap reads it, and `--version` prints the
-  bare version; every help text is v1's, given as an attribute, since clap drops
-  the period of a doc comment's summary, and an unknown argument gets clap's own
-  message (D2). A valued option a command adds takes `allow_hyphen_values`, as
-  click reads a value that opens with a dash, and an option whose empty value
-  the command refuses in v1's words takes it as an `OsString` (`--path ""`). A
-  parameter error that v1's command raises is a `CommandError` whose message
-  opens with `Invalid value: `, printed with no usage lines (D2 excuses them).
-  The writer has three paths: `data` (and `data_text`, which adds no newline)
-  for a command's product and `status` for its narration, both on stdout, where
-  v1 prints them, and `notice` for what v1 prints on stderr. stdout is written
-  through a copy of its descriptor, since std's own handle reports a write to a
-  descriptor opened for reading as done. It is buffered, and flushed after each
-  line of narration, before each notice and once after the command: the streams
-  keep v1's order, and a failing stdout stops a command before its next step, as
-  v1 flushes each line. The line that reports how the run ended is written
-  without a second flush, since a failed write keeps its bytes in the buffer. A
-  line and its newline go in one write, as v1 writes them. Each stream is
-  written by a thread of its own, one write at a time: a write to a full pipe
-  restarts after a signal's handler, so the run waits for each write's outcome
-  and checks the signal's flag as it waits, and once the flag is set it leaves a
-  write that has not ended within a grace of 250 ms (`app/output.rs`). A signal
-  thus ends a run whose reader has stalled, as it ends v1's, and the last flush
-  after a signal still writes what a pipe with room takes. Each write returns
-  the count of bytes the thread's writer took, so the buffer sends no byte
-  twice, and a write the run has left refuses every later write to its stream,
-  since how much of it went out is not known. A write that would block fails in
-  the words of Python's buffered writer. Nothing is stripped from either stream:
-  v1 writes with color on. Test data may hold raw escape bytes where the test is
-  about them, as the stream tests' `SEQUENCES` and `wiki-format`'s fuzz alphabet
-  do: the org's rule against escape sequences in source is about what the binary
-  writes. A command that narrates each thing it does as it does it hands the
-  engine a callback that writes the line (`skill::install`). A failure prints
-  `Error: <message>`, with v1's message and the message of each cause after it,
-  and exits 2; a closed stdout in a command ends the run with exit 0, and help,
-  the version or the line of a failure that meets a failed write exits 1, as in
-  v1. A public command runs on past a stderr whose reader has gone, dropping its
-  lines, and then exits 0 however it ended, as v1 1.11 does; std's handle drops
-  a write to a stderr closed at startup or open only for reading. These outcomes
-  on a stream that takes no write are this repository's exception to the org's
+  and `CommandError`, and each command a module of its own (`config.rs`,
+  `init.rs`, `install.rs`, `lint.rs`, `map.rs`, `matching.rs`, `merge.rs`,
+  `new.rs`, `read.rs`, `update.rs`, `probe.rs`). The parser takes what v1's
+  takes wherever a script could notice: each option overrides itself, `-h` and
+  `--help` print one page, a run with no command prints it on stderr with exit
+  2, a short option's value given after an `=` in its own argument (`-l=1:2`)
+  keeps the `=`, as click reads it, since the command line is split there before
+  clap reads it, and `--version` prints the bare version; every help text is
+  v1's, given as an attribute, since clap drops the period of a doc comment's
+  summary, and an unknown argument gets clap's own message (D2). A valued option
+  a command adds takes `allow_hyphen_values`, as click reads a value that opens
+  with a dash, and an option whose empty value the command refuses in v1's words
+  takes it as an `OsString` (`--path ""`). A parameter error that v1's command
+  raises is a `CommandError` whose message opens with `Invalid value: `, printed
+  with no usage lines (D2 excuses them). The writer has three paths: `data` (and
+  `data_text`, which adds no newline) for a command's product and `status` for
+  its narration, both on stdout, where v1 prints them, and `notice` for what v1
+  prints on stderr. stdout is written through a copy of its descriptor, since
+  std's own handle reports a write to a descriptor opened for reading as done.
+  It is buffered, and flushed after each line of narration, before each notice
+  and once after the command: the streams keep v1's order, and a failing stdout
+  stops a command before its next step, as v1 flushes each line. The line that
+  reports how the run ended is written without a second flush, since a failed
+  write keeps its bytes in the buffer. A line and its newline go in one write,
+  as v1 writes them. Each stream is written by a thread of its own, one write at
+  a time: a write to a full pipe restarts after a signal's handler, so the run
+  waits for each write's outcome and checks the signal's flag as it waits, and
+  once the flag is set it leaves a write that has not ended within a grace of
+  250 ms (`app/output.rs`). A signal thus ends a run whose reader has stalled,
+  as it ends v1's, and the last flush after a signal still writes what a pipe
+  with room takes. Each write returns the count of bytes the thread's writer
+  took, so the buffer sends no byte twice, and a write the run has left refuses
+  every later write to its stream, since how much of it went out is not known. A
+  write that would block fails in the words of Python's buffered writer. Nothing
+  is stripped from either stream: v1 writes with color on. Test data may hold
+  raw escape bytes where the test is about them, as the stream tests'
+  `SEQUENCES` and `wiki-format`'s fuzz alphabet do: the org's rule against
+  escape sequences in source is about what the binary writes. A command that
+  narrates each thing it does as it does it hands the engine a callback that
+  writes the line (`skill::install`). A failure prints `Error: <message>`, with
+  v1's message and the message of each cause after it, and exits 2; a closed
+  stdout in a command ends the run with exit 0, and help, the version or the
+  line of a failure that meets a failed write exits 1, as in v1. A public
+  command runs on past a stderr whose reader has gone, dropping its lines, and
+  then exits 0 however it ended, as v1 1.11 does; std's handle drops a write to
+  a stderr closed at startup or open only for reading. These outcomes on a
+  stream that takes no write are this repository's exception to the org's
   exit-code convention. The binary catches SIGXFSZ from its start, as Python
   ignores it, so a write past the file-size limit fails with `EFBIG` and
   unwinds. Once a signal has arrived, a command that prints its run's notices

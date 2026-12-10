@@ -1,0 +1,102 @@
+//! The `config` command: the Obsidian config of a wiki installed or brought
+//! up to date, and git's merge driver wired again.
+
+use std::path::PathBuf;
+
+use clap::Args;
+use clap::builder::OsStringValueParser;
+use clap::builder::TypedValueParser as _;
+use wiki_core::Context;
+use wiki_core::Run;
+use wiki_core::merge_driver;
+use wiki_core::obsidian;
+use wiki_core::root::Inside;
+
+use crate::app::init;
+use crate::app::outcome::CommandError;
+use crate::app::outcome::CommandOutcome;
+use crate::app::output::Output;
+use crate::app::root;
+use crate::config::Config;
+
+/// The arguments of `config`.
+#[derive(Debug, Args)]
+#[command(
+    about = "Install or refresh the Obsidian integration config.",
+    long_about = "Install or refresh the Obsidian integration config.\n\n\
+        Copies .wiki/obsidian/ into .obsidian/ (downloading pinned plugin code), copies \
+        the bundled Wiki Root Links plugin from the package and enables it, seeds \
+        Obsidian's new-link format (newLinkFormat: absolute in .obsidian/app.json) when \
+        the vault has none (a value you have chosen stands), restores a missing \
+        .wiki/settings.json ({}), registers the git merge driver in the repo's local \
+        config, and maps it in .gitattributes -- **/_index.md at the repo root, *.md in \
+        the wiki root -- skipping a file with pending edits (you commit both yourself). \
+        Run once per clone. Exits 0 even when a plugin download fails -- download \
+        failures are stderr warnings (re-run online to finish setup), never the exit \
+        code. A missing .wiki/settings.json that git still holds is not restored: the \
+        command stops and says to restore it from git."
+)]
+pub(crate) struct ConfigArgs {
+    // An empty value is taken, so the command refuses it in v1's words.
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        value_parser = OsStringValueParser::new().map(PathBuf::from),
+        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
+            ancestor declaring .wiki/settings.json, else the outermost _index.md \
+            chain), else {cwd}/wiki/."
+    )]
+    path: Option<PathBuf>,
+}
+
+/// Runs the `config` command: installs the wiki's Obsidian config and wires
+/// git's merge driver, as v1 does.
+///
+/// The notices print on stderr as the run makes them. The warnings of a
+/// setup left unfinished, such as a plugin not downloaded, print on stderr
+/// and leave the exit status 0; without any, the run says on stdout that it
+/// updated the config, and, on a terminal, names the one manual step. Each
+/// attributes file left as it stood for its uncommitted changes is named on
+/// stderr last.
+pub(crate) fn run(
+    output: &mut Output,
+    args: &ConfigArgs,
+    config: &Config,
+    context: Context<'_>,
+) -> Result<CommandOutcome, CommandError> {
+    root::refuse_empty_path(args.path.as_deref())?;
+    let resolved = root::resolve(
+        output,
+        config,
+        args.path.as_deref(),
+        Inside::Resolve,
+        context,
+    )?;
+    let Run { result, notices } = obsidian::update_config(
+        &config.git,
+        &resolved.root,
+        init::offline_mode(config),
+        &config.env,
+        context,
+    );
+    for notice in &notices {
+        output.notice(&notice.description())?;
+    }
+    let warnings = result?;
+    if warnings.is_empty() {
+        output.status("Updated Obsidian config.")?;
+        if output.stderr_terminal() {
+            output.notice("")?;
+            output.notice(init::OBSIDIAN_SETUP_HINT)?;
+        }
+    } else {
+        for warning in &warnings {
+            output.notice(warning)?;
+        }
+    }
+    let skipped = merge_driver::configure(&config.git, &resolved.root, context)?;
+    for line in &skipped {
+        output.notice(line)?;
+    }
+    Ok(CommandOutcome::Success)
+}

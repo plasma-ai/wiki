@@ -51,6 +51,9 @@ pub(crate) struct Output {
     stderr: Stream,
     /// Whether stdout is a terminal, where each write is flushed as written.
     interactive: bool,
+    /// Whether stderr is a terminal, where a command adds guidance meant for
+    /// a person alone.
+    stderr_terminal: bool,
     /// Whether a write to stderr whose reader has gone is dropped, as it is
     /// in a public command's body ([`Self::carry_on`]).
     carry_on: bool,
@@ -81,6 +84,7 @@ impl Output {
         };
         Self {
             interactive,
+            stderr_terminal: io::stderr().is_terminal(),
             stdout: BufWriter::new(Stream::new(stdout, Arc::clone(&stop))),
             stderr: Stream::new(Box::new(io::stderr()), stop),
             carry_on: false,
@@ -100,6 +104,11 @@ impl Output {
     /// gone, which ends the run with 0, as a closed stdout does.
     pub(crate) fn dropped_stderr(&self) -> bool {
         self.dropped_stderr
+    }
+
+    /// Returns whether stderr is a terminal.
+    pub(crate) fn stderr_terminal(&self) -> bool {
+        self.stderr_terminal
     }
 
     /// Writes one line of the command's product to stdout.

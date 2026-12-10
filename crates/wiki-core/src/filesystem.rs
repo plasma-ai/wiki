@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use tempfile::Builder;
 use tempfile::NamedTempFile;
+use tempfile::TempPath;
 use wiki_pytext::codec;
 use wiki_pytext::path;
 
@@ -126,6 +127,33 @@ pub fn write_atomic(
     bytes: &[u8],
     context: Context<'_>,
 ) -> Result<(), WriteAtomicError> {
+    write_staged(path, bytes)?.replace(context)
+}
+
+/// The new bytes of a file, written to its temporary file by
+/// [`write_staged`], which takes the file's place at [`Staged::replace`] and
+/// is removed where it is dropped before.
+pub(crate) struct Staged {
+    /// The file whose place the temporary file takes.
+    path: PathBuf,
+    /// The name the temporary file opens with.
+    prefix: OsString,
+    /// The temporary file, removed when it is dropped.
+    staged: TempPath,
+    /// The mode the temporary file was made under, where that is a new
+    /// file's.
+    created: Option<u32>,
+}
+
+/// Writes `bytes` to the temporary file of a write to the file `path`, the
+/// first half of [`write_atomic`], so that several files can be written
+/// before any takes its file's place.
+///
+/// # Errors
+///
+/// Returns the failure of the step that fails, each described at
+/// [`WriteAtomicError`]; the temporary file is then removed.
+pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
     let mut prefix = OsString::from(".");
     prefix.push(path.file_name().unwrap_or_default());
@@ -138,18 +166,45 @@ pub fn write_atomic(
     // failure is the one reported.
     let written = (&file).write_all(bytes).and(close(file));
     written.map_err(|error| WriteAtomicError::Write { error })?;
-    // The file's own mode is kept, and a new file takes a new file's.
-    let mode = kept_mode(path, folder, &prefix, created)?;
-    fs::set_permissions(&staged, Permissions::from_mode(mode & 0o777)).map_err(naming(&staged))?;
-    context.check_interrupt()?;
-    staged
-        .persist(path)
-        .map_err(|failed| WriteAtomicError::Replace {
-            from: failed.path.to_path_buf(),
-            to: path.to_path_buf(),
-            error: failed.error,
-        })?;
-    Ok(())
+    Ok(Staged {
+        path: path.to_path_buf(),
+        prefix,
+        staged,
+        created,
+    })
+}
+
+impl Staged {
+    /// Gives the temporary file the mode the file keeps, and puts it in
+    /// the file's place, the second half of [`write_atomic`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of the step that fails, each described at
+    /// [`WriteAtomicError`], and [`WriteAtomicError::Interrupted`] where the
+    /// run is asked to stop; the temporary file is then removed.
+    pub(crate) fn replace(self, context: Context<'_>) -> Result<(), WriteAtomicError> {
+        let Self {
+            path,
+            prefix,
+            staged,
+            created,
+        } = self;
+        let folder = path.parent().unwrap_or(Path::new(""));
+        // The file's own mode is kept, and a new file takes a new file's.
+        let mode = kept_mode(&path, folder, &prefix, created)?;
+        fs::set_permissions(&staged, Permissions::from_mode(mode & 0o777))
+            .map_err(naming(&staged))?;
+        context.check_interrupt()?;
+        staged
+            .persist(&path)
+            .map_err(|failed| WriteAtomicError::Replace {
+                from: failed.path.to_path_buf(),
+                to: path.clone(),
+                error: failed.error,
+            })?;
+        Ok(())
+    }
 }
 
 /// Makes the folder `folder` and every folder above it that is missing, as
