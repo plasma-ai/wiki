@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import signal
 import sys
 from typing import Any
 
 import typer
 
 from . import cmd
-from .utils import _point_at_null_device, guard_stderr
+from .utils import _point_at_null_device, _Terminated, guard_sigterm, guard_stderr
 
 __all__ = ['cli']
 
@@ -45,8 +46,13 @@ def cli(**kwargs: Any) -> None:
     # run app
     stdout = sys.stdout
     guard_stderr()
+    guard_sigterm()
     try:
         app()
+    except _Terminated:
+        # the run has unwound, its temp files removed: end by the signal, as
+        # SIGTERM with no handler ends the process
+        signal.raise_signal(signal.SIGTERM)
     except SystemExit:
         # typer's own closed-pipe path wraps stdout to quiet the exit flush,
         # and the wrapper of a stdout closed at startup (None) fails that flush

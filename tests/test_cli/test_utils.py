@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -64,6 +65,7 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
+    'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
@@ -977,6 +979,59 @@ def test_interrupt_reports_and_exits_130() -> None:
     )
     assert result.returncode == 130, result.stderr
     assert result.stderr == 'Interrupted.\n'
+
+
+# the CLI's update, with a SIGTERM landing as its first write is about to
+# take its file's place
+_TERMINATED = """
+import os
+import signal
+import sys
+
+from wiki.cli import cli
+
+real = os.replace
+
+
+def replace(src, dst):
+    os.kill(os.getpid(), signal.SIGTERM)
+    real(src, dst)
+
+
+os.replace = replace
+sys.argv = ['wiki', 'update', '--path', sys.argv[1]]
+cli()
+"""
+
+
+def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A SIGTERM mid-write removes the temp file and ends the run by the signal.
+
+    The run unwinds as an interrupt does, so the write in progress
+    discards its temp file and leaves its target as it was, and the
+    command's narration prints, and then the process ends by SIGTERM,
+    with no ``Interrupted.`` line, as one with no handler ends.
+    """
+    Wiki(tmp_path).init()
+    page = tmp_path / 'page.md'
+    page.write_text('# page\n\nBody.\n', encoding='utf-8')
+    result = subprocess.run(
+        [sys.executable, '-c', _TERMINATED, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=_env(),
+        timeout=60,
+    )
+    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert 'Traceback' not in result.stderr
+    assert 'Interrupted.' not in result.stderr
+    assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'
+    staged = [
+        path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
+    ]
+    assert staged == []
 
 
 # a wrapped command that may say a line on stderr and then ends one way,

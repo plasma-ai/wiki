@@ -12,11 +12,13 @@ import json
 import os
 import pathlib
 import re
+import signal
 import stat
 import sys
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from types import FrameType
 from typing import Any, Literal, Optional, TextIO
 
 import typer
@@ -38,6 +40,7 @@ from wiki.core.wiki import Wiki
 __all__ = [
     'command',
     'guard_stderr',
+    'guard_sigterm',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -195,6 +198,19 @@ def guard_stderr() -> None:
         # held open for the whole run, as stderr is
         stream = open(os.devnull, 'w', encoding='utf-8')  # noqa: SIM115
     sys.stderr = _Stderr(stream)
+
+
+def guard_sigterm() -> None:
+    """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
+
+    The signal raises an exception the command does not catch, so a write
+    in progress removes its temp file on the way out; :func:`wiki.cli.cli`
+    then ends the process by the signal, as an unhandled SIGTERM ends it.
+    A second SIGTERM ends the process at once. A SIGTERM the process
+    inherited as ignored stays ignored.
+    """
+    if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, _terminate)
 
 
 def parse_int(value: str) -> int:
@@ -783,6 +799,10 @@ class ResolverNoticeEvent(Event):
 # ------ helper classes
 
 
+class _Terminated(BaseException):
+    """Raised by SIGTERM, which unwinds the run (see :func:`guard_sigterm`)."""
+
+
 class _Stderr:
     """The run's stderr, which drops a write its descriptor cannot take.
 
@@ -854,7 +874,7 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     stderr.carry_on = True
     try:
         yield
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, _Terminated):
         raise
     except BaseException:
         if private or (not stderr.closed_pipe):
@@ -872,6 +892,12 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
             except OSError:
                 _point_at_null_device(sys.stdout)
         raise SystemExit(0)
+
+
+def _terminate(signum: int, frame: Optional[FrameType]) -> None:
+    """Unwind the run on the first SIGTERM, and leave the next to end it."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    raise _Terminated
 
 
 def _point_at_null_device(stream: TextIO) -> None:

@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+from typing import Any
 
 import pytest
 
@@ -13,8 +18,11 @@ __all__ = [
     'test_write_atomic_writes_lf_bytes',
     'test_write_atomic_writes_bytes_as_given',
     'test_write_atomic_preserves_mode',
+    'test_write_atomic_mode_of_a_new_file',
+    'test_write_atomic_new_file_takes_a_default_acl',
     'test_write_atomic_failure_discards_temp',
     'test_write_atomic_unencodable_discards_temp',
+    'test_write_atomic_interrupt_discards_temp',
 ]
 
 
@@ -41,6 +49,68 @@ def test_write_atomic_preserves_mode(tmp_path: pathlib.Path) -> None:
     write_atomic(target, 'second\n')
     assert target.read_text(encoding='utf-8') == 'second\n'
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    argnames=('case', 'mode'),
+    argvalues=[('new', 0o640), ('kept', 0o600), ('gone-after-the-first-look', 0o640)],
+    ids=['new', 'kept', 'gone-after-the-first-look'],
+)
+def test_write_atomic_mode_of_a_new_file(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    mode: int,
+) -> None:
+    """A new file takes the mode a create gives it; a file there keeps its own.
+
+    A file deleted between the first look and the swap takes a new
+    file's mode too, not the 0600 its temp file was made under.
+    """
+    target = tmp_path / 'page.md'
+    if case != 'new':
+        target.write_text('first\n', encoding='utf-8')
+        os.chmod(target, 0o600)
+    if case == 'gone-after-the-first-look':
+        real = os.fdopen
+
+        def fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+            """Delete the target as its new text is written."""
+            target.unlink(missing_ok=True)
+            return real(fd, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'fdopen', fdopen)
+    umask = os.umask(0o027)
+    try:
+        write_atomic(target, 'second\n')
+    finally:
+        os.umask(umask)
+    assert target.read_text(encoding='utf-8') == 'second\n'
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.skipif(
+    (sys.platform != 'linux') or (shutil.which('setfacl') is None),
+    reason='a default ACL needs Linux and setfacl',
+)
+def test_write_atomic_new_file_takes_a_default_acl(tmp_path: pathlib.Path) -> None:
+    """A new file in a folder with a default ACL takes the ACL's mode.
+
+    The kernel sets a new file's mode from the folder's default ACL in
+    place of the umask, and the write keeps that mode.
+    """
+    folder = tmp_path / 'notes'
+    folder.mkdir()
+    cmd = ['setfacl', '-d', '-m', 'u::rwx,g::rwx,o::---', str(folder)]
+    if subprocess.run(cmd, capture_output=True, check=False).returncode != 0:
+        pytest.skip('the file system takes no default ACL')
+    umask = os.umask(0o022)
+    try:
+        write_atomic(folder / '_index.md', 'text\n')
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE((folder / '_index.md').stat().st_mode) == 0o660
 
 
 def test_write_atomic_failure_discards_temp(
@@ -82,3 +152,48 @@ def test_write_atomic_unencodable_discards_temp(tmp_path: pathlib.Path) -> None:
     with pytest.raises(UnicodeEncodeError):
         write_atomic(target, 'lone surrogate \ud800\n')
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    argnames=('step', 'existing'),
+    argvalues=[
+        ('create', False),
+        ('create', True),
+        ('replace', False),
+        ('replace', True),
+    ],
+    ids=['create-new', 'create-existing', 'replace-new', 'replace-existing'],
+)
+def test_write_atomic_interrupt_discards_temp(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    existing: bool,
+) -> None:
+    """An interrupt at any step of a write leaves no temp file behind.
+
+    A signal can land as the temp file's create returns, before the
+    write holds its descriptor, or just before the temp file takes the
+    target's place; either way the temp file is discarded and the target
+    keeps its old contents.
+    """
+    target = tmp_path / 'page.md'
+    if existing:
+        write_atomic(target, 'original\n')
+    real = os.open
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        """Raise as a Ctrl-C would, after the create or before the swap."""
+        if step == 'create':
+            real(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'open' if step == 'create' else 'replace', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            write_atomic(target, 'updated\n')
+    if existing:
+        assert target.read_text(encoding='utf-8') == 'original\n'
+        assert list(tmp_path.iterdir()) == [target]
+    else:
+        assert list(tmp_path.iterdir()) == []
