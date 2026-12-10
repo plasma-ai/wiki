@@ -177,6 +177,14 @@ pub enum WalkError {
         /// The index, relative to the wiki's root.
         path: PathBuf,
     },
+    /// A folder's index is a link that reaches no file (see
+    /// [`is_broken_link`]), which a run would sweep into a placeholder
+    /// index.
+    #[error("Cannot read {} (a broken link).", path::py_display(.path))]
+    IndexBrokenLink {
+        /// The index, relative to the wiki's root.
+        path: PathBuf,
+    },
     /// A folder's index is the same file as a file the walk keeps, through
     /// a link or a name that the volume folds to the index's, so a run
     /// reads and writes the one file both as the index and as the file, and
@@ -387,26 +395,27 @@ impl<'a> Listing<'a> {
     /// holds, for a write whose own walk covers one folder, since the
     /// refresh of the counts makes that walk only after the writes: a name
     /// that is not UTF-8 anywhere below the root (D4), and an index that is
-    /// no regular file or not a file of its own. The walk is made on this
-    /// listing, which reads only the folders it has not listed yet. Its
-    /// other failures and its notices are dropped, so the run meets them
-    /// where v1 does; a caller draws the fence first, where its notice must
-    /// be said.
+    /// no regular file, a link reaching no file or not a file of its own.
+    /// The walk is made on this listing, which reads only the folders it has
+    /// not listed yet. Its other failures and its notices are dropped, so
+    /// the run meets them where v1 does; a caller draws the fence first,
+    /// where its notice must be said.
     ///
     /// A name made after a folder is listed is met only by the next walk of
     /// the whole wiki, which may come after the run has written.
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::NotUtf8`], [`WalkError::IndexNotFile`] or
-    /// [`WalkError::IndexNotOwn`] for the first such name or index in the
-    /// walk's order, and [`WalkError::Interrupted`] where `context` asks the
-    /// run to stop.
+    /// Returns [`WalkError::NotUtf8`], [`WalkError::IndexNotFile`],
+    /// [`WalkError::IndexBrokenLink`] or [`WalkError::IndexNotOwn`] for the
+    /// first such name or index in the walk's order, and
+    /// [`WalkError::Interrupted`] where `context` asks the run to stop.
     pub(crate) fn refuse_unwalkable(&mut self, context: Context<'_>) -> Result<(), WalkError> {
         match self.walk(&RelativePath::root(), context).result {
             Err(
                 error @ (WalkError::NotUtf8 { .. }
                 | WalkError::IndexNotFile { .. }
+                | WalkError::IndexBrokenLink { .. }
                 | WalkError::IndexNotOwn { .. }
                 | WalkError::Interrupted(_)),
             ) => Err(error),
@@ -544,8 +553,9 @@ impl<'a> Listing<'a> {
     /// each notice onto `notices` as it is emitted, each entry the walk
     /// takes out onto `excluded`, in the order it meets them, and the index
     /// onto `aliased` where it is found through a link or under another
-    /// spelling. An index that is there and is neither a file nor a folder
-    /// is refused before anything reads it.
+    /// spelling. An index that is there and is neither a file nor a folder,
+    /// or that is a link reaching no file, is refused before anything reads
+    /// it.
     fn entries(
         &mut self,
         folder: RelativePath,
@@ -624,20 +634,30 @@ impl<'a> Listing<'a> {
         // may find it through a link or under another spelling of the name.
         if !plain {
             let relative = joined(kept.path.as_str().as_bytes(), INDEX.as_bytes());
-            if let Ok(metadata) = fs::metadata(self.absolute(&relative)) {
-                if !(metadata.is_file() || metadata.is_dir()) {
-                    return Err(WalkError::IndexNotFile {
+            let absolute = self.absolute(&relative);
+            match fs::metadata(&absolute) {
+                Ok(metadata) => {
+                    if !(metadata.is_file() || metadata.is_dir()) {
+                        return Err(WalkError::IndexNotFile {
+                            path: PathBuf::from(OsString::from_vec(relative)),
+                        });
+                    }
+                    if metadata.is_file() {
+                        kept.index = true;
+                        aliased.push(Aliased {
+                            path: relative,
+                            device: metadata.dev(),
+                            inode: metadata.ino(),
+                        });
+                    }
+                }
+                Err(error) if is_broken_link(&absolute, &error) => {
+                    return Err(WalkError::IndexBrokenLink {
                         path: PathBuf::from(OsString::from_vec(relative)),
                     });
                 }
-                if metadata.is_file() {
-                    kept.index = true;
-                    aliased.push(Aliased {
-                        path: relative,
-                        device: metadata.dev(),
-                        inode: metadata.ino(),
-                    });
-                }
+                // Any other failure to reach the index is left to the reads.
+                Err(_) => {}
             }
         }
         Ok(Some(kept))
@@ -945,6 +965,16 @@ fn read(path: &Path) -> io::Result<Vec<Entry>> {
             .cmp(codec::decode_surrogateescape(right.name.as_bytes()))
     });
     Ok(entries)
+}
+
+/// Returns whether `path`, whose `fs::metadata` failed with `error`, is a
+/// link that reaches no file: its target is missing, it loops, or its path
+/// runs through a file. A link the run may not follow is not one.
+pub(crate) fn is_broken_link(path: &Path, error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+    ) && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
 /// Returns the path of `name` in the folder `folder`, both relative to the

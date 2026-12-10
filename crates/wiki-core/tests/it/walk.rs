@@ -430,15 +430,19 @@ fn a_fifo_index_in_another_case_is_refused_where_the_volume_folds_case() -> Test
 
 /// Checks that an index that is no file of its own is refused, naming it:
 /// one that is no regular file, such as a FIFO, whose read would wait for a
-/// writer, there or behind a link; and a link to a file the walk keeps, in
-/// its folder or another. A link to a file the walk does not keep, and one
-/// that leads nowhere, are taken as v1 takes them.
+/// writer, there or behind a link; a link that reaches no file, which a run
+/// would sweep into a placeholder index, whether its target is missing, it
+/// loops or its path runs through a file; and a link to a file the walk
+/// keeps, in its folder or another. A link to a file the walk does not keep
+/// is taken as v1 takes it.
 #[test_case(&[("w/a/_index.md", Made::Fifo)], Some("Cannot read a/_index.md (not a regular file).") ; "a fifo")]
 #[test_case(&[("w/a/fifo", Made::Fifo), ("w/a/_index.md", Made::Link("fifo"))], Some("Cannot read a/_index.md (not a regular file).") ; "a link to a fifo")]
 #[test_case(&[("w/a/_index.md", Made::Link("p.md"))], Some("Cannot read a/_index.md (the same file as a/p.md).") ; "a link to a page of its folder")]
 #[test_case(&[("w/b/_index.md", Made::Link("../a/p.md"))], Some("Cannot read b/_index.md (the same file as a/p.md).") ; "a link to a page of another folder")]
 #[test_case(&[("w/a/_index.md", Made::Link("../../outside.md"))], None ; "a link out of the wiki")]
-#[test_case(&[("w/a/_index.md", Made::Link("gone.md"))], None ; "a link that leads nowhere")]
+#[test_case(&[("w/a/_index.md", Made::Link("gone.md"))], Some("Cannot read a/_index.md (a broken link).") ; "a link that leads nowhere")]
+#[test_case(&[("w/a/_index.md", Made::Link("_index.md"))], Some("Cannot read a/_index.md (a broken link).") ; "a link to itself")]
+#[test_case(&[("w/a/_index.md", Made::Link("p.md/x"))], Some("Cannot read a/_index.md (a broken link).") ; "a link through a file")]
 fn an_index_that_is_no_file_of_its_own_is_refused(
     made: &[(&str, Made)],
     refused: Option<&str>,
