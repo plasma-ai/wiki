@@ -828,61 +828,63 @@ full-text table, so a binary whose C code does not work leaves none.
   `output::Line`s that carry their kinds' labels, and the line that closes them,
   saying how to list each, is a hint. Only the labels take a color, as `--color`
   says, or under `auto` as `anstream` reads the environment and stderr's
-  terminal. No byte of a line is stripped from either stream, since v1 writes
-  with color on, so stderr does not go through `anstream`'s filter as the
-  template's does: it drops control bytes that v1 prints. Test data may hold raw
-  escape bytes where the test is about them, as the stream tests' `SEQUENCES`
-  and `wiki-format`'s fuzz alphabet do: the org's rule against escape sequences
-  in source is about what the binary writes. stdout is written through a copy of
-  its descriptor, where the template writes through std's locked handle, since
-  std's handle reports a write to a descriptor opened for reading as done. It is
-  buffered, and flushed before each line on stderr and once after the command,
-  so the streams keep the order of the writes. The line that reports how the run
-  ended is written without a second flush, since a failed write keeps its bytes
-  in the buffer. A line and its newline go in one write, as v1 writes them. Each
-  stream is written by a thread of its own, one write at a time: a write to a
-  full pipe restarts after a signal's handler, so the run waits for each write's
-  outcome and checks the signal's flag as it waits, and once the flag is set it
-  leaves a write that has not ended within a grace of 250 ms (`app/output.rs`).
-  A signal thus ends a run whose reader has stalled, as it ends v1's, and the
-  last flush after a signal still writes what a pipe with room takes. Each write
-  returns the count of bytes the thread's writer took, so the buffer sends no
-  byte twice, and a write the run has left refuses every later write to its
-  stream, since how much of it went out is not known. A write that would block
-  fails in the words of Python's buffered writer. A command that narrates each
-  thing it does as it does it hands the engine a callback that writes the line
-  (`skill::install`). A failure prints with the template's renderer: a usage
-  error in clap's words, and any other as `error:` and its message, then a
-  `hint:` line for each remedy `CommandError::hints` names, and exits 2. A
-  failure v1 reports too keeps v1's message whole on its one line, the message
-  of each cause after it, so a script that searches for it finds it
-  (`CommandError::reported_by_v1`), where the template prints each cause on a
-  `caused by:` line of its own; a failure only the binary has, such as a
-  `WIKI_THREADS` the pool cannot start, takes those lines. A closed stdout ends
-  the run with exit 0, help and the version included, and a failed write to
-  stderr is dropped and changes no exit code, as in the template. The merge
-  driver alone exits with the merge's code where its reader closed stdout, since
-  git reads that code as the merge's outcome (`app/merge.rs`). The binary
-  catches SIGXFSZ from its start, as Python ignores it, so a write past the
-  file-size limit fails with `EFBIG` and unwinds. Once a signal has arrived, a
-  command that prints its run's notices stops them at the next line and prints
-  no answer or count (`condense::Said::print`). A command watches for SIGINT and
-  SIGTERM from its start (`src/interrupt.rs`), each but one the process
-  inherited as ignored, which stays ignored as in v1: the first sets a flag that
-  `wiki_core::Context` carries into the engine, which returns `Interrupted` at
-  its next check, and a second ends the process at once. The error of an
-  operation that checks the context has an `Interrupted(#[from] Interrupted)`
-  variant of its own; where it wraps a lower error that has one, its conversion
-  from that error is written by hand and lifts the interrupt to its own variant,
-  and `CommandError`'s conversion from it, written by hand too, sends the
-  variant to `CommandError::Interrupted` (`ResolveWikiError` is the first).
-  `main` reads the flag before it maps any result, and once a signal has arrived
-  the run ends by it: `interrupt::terminate` restores the default action and
-  raises the signal again, after the command has unwound and every temporary
-  file is gone, so a shell reports 130 for Ctrl-C and stops a script there. A
-  public command then judges `WIKI_FREEZE_TIME` and opens stderr with v1's line,
-  as a warning, while it is set; what the parser answers itself and the probe
-  read no clock.
+  terminal; clap writes its help and usage errors with no color
+  (`color = Never`), where the template leaves clap's coloring on, as v1's are
+  plain and help is stdout's product. No byte of a line is stripped from either
+  stream, since v1 writes with color on, so stderr does not go through
+  `anstream`'s filter as the template's does: it drops control bytes that v1
+  prints. Test data may hold raw escape bytes where the test is about them, as
+  the stream tests' `SEQUENCES` and `wiki-format`'s fuzz alphabet do: the org's
+  rule against escape sequences in source is about what the binary writes.
+  stdout is written through a copy of its descriptor, where the template writes
+  through std's locked handle, since std's handle reports a write to a
+  descriptor opened for reading as done. It is buffered, and flushed before each
+  line on stderr and once after the command, so the streams keep the order of
+  the writes. The line that reports how the run ended is written without a
+  second flush, since a failed write keeps its bytes in the buffer. A line and
+  its newline go in one write, as v1 writes them. Each stream is written by a
+  thread of its own, one write at a time: a write to a full pipe restarts after
+  a signal's handler, so the run waits for each write's outcome and checks the
+  signal's flag as it waits, and once the flag is set it leaves a write that has
+  not ended within a grace of 250 ms (`app/output.rs`). A signal thus ends a run
+  whose reader has stalled, as it ends v1's, and the last flush after a signal
+  still writes what a pipe with room takes. Each write returns the count of
+  bytes the thread's writer took, so the buffer sends no byte twice, and a write
+  the run has left refuses every later write to its stream, since how much of it
+  went out is not known. A write that would block fails in the words of Python's
+  buffered writer. A command that narrates each thing it does as it does it
+  hands the engine a callback that writes the line (`skill::install`). A failure
+  prints with the template's renderer: a usage error in clap's words, and any
+  other as `error:` and its message, then a `hint:` line for each remedy
+  `CommandError::hints` names, and exits 2. A failure v1 reports too keeps v1's
+  message whole on its one line, the message of each cause after it, so a script
+  that searches for it finds it (`CommandError::reported_by_v1`), where the
+  template prints each cause on a `caused by:` line of its own; a failure only
+  the binary has, such as a `WIKI_THREADS` the pool cannot start, takes those
+  lines. A closed stdout ends the run with exit 0, help and the version
+  included, and a failed write to stderr is dropped and changes no exit code, as
+  in the template. The merge driver alone exits with the merge's code where its
+  reader closed stdout, since git reads that code as the merge's outcome
+  (`app/merge.rs`). The binary catches SIGXFSZ from its start, as Python ignores
+  it, so a write past the file-size limit fails with `EFBIG` and unwinds. Once a
+  signal has arrived, a command that prints its run's notices stops them at the
+  next line and prints no answer or count (`condense::Said::print`). A command
+  watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but
+  one the process inherited as ignored, which stays ignored as in v1: the first
+  sets a flag that `wiki_core::Context` carries into the engine, which returns
+  `Interrupted` at its next check, and a second ends the process at once. The
+  error of an operation that checks the context has an
+  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
+  error that has one, its conversion from that error is written by hand and
+  lifts the interrupt to its own variant, and `CommandError`'s conversion from
+  it, written by hand too, sends the variant to `CommandError::Interrupted`
+  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
+  result, and once a signal has arrived the run ends by it:
+  `interrupt::terminate` restores the default action and raises the signal
+  again, after the command has unwound and every temporary file is gone, so a
+  shell reports 130 for Ctrl-C and stops a script there. A public command then
+  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line, as a warning, while
+  it is set; what the parser answers itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
