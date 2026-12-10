@@ -287,6 +287,13 @@ fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
             fs::write(sandbox.path("_config/settings.json"), "{}\n")?;
         }
         "conflict" => fs::write(sandbox.path("notes/alpha.md"), CONFLICTED)?,
+        "deep index" => {
+            fs::create_dir(sandbox.path("notes/deep"))?;
+            fs::write(
+                sandbox.path("notes/deep/_index.md"),
+                "---\nname: notes/deep\ndesc: Deep.\n---\n\n# deep\n\n[[notes/_index|..]]\n\n***\n",
+            )?;
+        }
         "another writer" => fs::write(sandbox.path("notes/raw/_index.md"), "another writer\n")?,
         "dangling index" => {
             unix::fs::symlink(
@@ -349,6 +356,68 @@ fn the_first_refusal_in_v1s_order_is_named(
     );
     assert!(!sandbox.path("notes/new").exists());
     assert!(!sandbox.path("notes/raw/_index.md").exists());
+    Ok(())
+}
+
+/// Checks that an index from the root down to the target's parent that is
+/// a FIFO is refused before anything is written, naming it, as v1 refuses
+/// it: the sweep would read it once the index is written, and a read of a
+/// FIFO waits for a writer.
+#[test_case("_index.md", "notes/new" ; "the root's")]
+#[test_case("notes/_index.md", "notes/deep/new" ; "one above the parent")]
+fn an_index_above_the_target_that_is_no_file_is_refused_first(
+    fifo: &str,
+    name: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, "deep index")?;
+    fs::remove_file(sandbox.path(fifo))?;
+    support::fifo(&sandbox.path(fifo))?;
+    let files = || -> TestResult<Vec<(PathBuf, Vec<u8>)>> {
+        let mut files = Vec::new();
+        for path in ["notes/_index.md", "notes/deep/_index.md", "notes/alpha.md"] {
+            if path != fifo {
+                files.push((sandbox.path(path), fs::read(sandbox.path(path))?));
+            }
+        }
+        Ok(files)
+    };
+    let before = files()?;
+    let Run { result, .. } = sandbox.create(name, "D.", "C.");
+    assert_eq!(
+        result.err().map(|error| error.to_string()),
+        Some(format!("Cannot read {fifo} (not a regular file)."))
+    );
+    assert!(!sandbox.path(name).exists());
+    assert_eq!(files()?, before);
+    Ok(())
+}
+
+/// Checks that `new` refuses, before it writes, a FIFO its sweep would read
+/// and wait on: an index beside the parent's scope, which the refresh of
+/// the counts would meet after the write, and an attributes file
+/// `git status` reads for the parent's scope, from the repository's top
+/// folder down to a folder below the scope.
+#[test_case("wiki/other/_index.md", "other/_index.md" ; "an index beside the scope")]
+#[test_case("wiki/other/deep/_index.md", "other/deep/_index.md" ; "an index below one beside the scope")]
+#[test_case(".gitattributes", "../.gitattributes" ; "the top's attributes")]
+#[test_case("wiki/.gitattributes", ".gitattributes" ; "the root's attributes")]
+#[test_case("wiki/notes/raw/.gitattributes", "notes/raw/.gitattributes" ; "attributes below the scope")]
+fn a_fifo_the_sweep_reads_is_refused_first(fifo: &str, shown: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::create_dir_all(sandbox.path("other/deep"))?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["add", "-A"])?;
+    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
+    let index = fs::read(sandbox.path("notes/_index.md"))?;
+    support::fifo(&sandbox.top.join(fifo))?;
+    let Run { result, .. } = sandbox.create("notes/new", "D.", "C.");
+    assert_eq!(
+        result.err().map(|error| error.to_string()),
+        Some(format!("Cannot read {shown} (not a regular file)."))
+    );
+    assert!(!sandbox.path("notes/new").exists());
+    assert_eq!(fs::read(sandbox.path("notes/_index.md"))?, index);
     Ok(())
 }
 

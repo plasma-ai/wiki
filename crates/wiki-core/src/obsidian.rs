@@ -10,11 +10,11 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
-use std::fs::FileTimes;
-use std::fs::Permissions;
+use std::fs::OpenOptions;
 use std::io;
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -94,12 +94,6 @@ const BUNDLED_ASSETS: [&str; 2] = ["main.js", "manifest.json"];
 /// reads.
 const APP_DEFAULTS: [(&str, &str); 1] = [("newLinkFormat", "absolute")];
 
-/// The mode of a file of the bundled template, as a package installs it.
-const TEMPLATE_FILE_MODE: u32 = 0o644;
-
-/// The mode of a folder of the bundled template, as a package installs it.
-const TEMPLATE_FOLDER_MODE: u32 = 0o755;
-
 /// The seconds a download waits to connect, and for a byte once connected,
 /// v1's socket timeout.
 const TIMEOUT_SECONDS: &str = "10";
@@ -126,13 +120,20 @@ pub enum ConfigError {
     /// A folder cannot be made.
     #[error(transparent)]
     Folder(#[from] MakeFoldersError),
-    /// A file or folder cannot be read, copied or given its mode.
+    /// A file or folder cannot be read or listed.
     #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     Io {
         /// The file or folder the failed call names.
         path: PathBuf,
         /// The error of the call.
         error: io::Error,
+    },
+    /// A file of a staged plugin is not a regular file, such as a FIFO,
+    /// whose read would wait for a writer, in v1's words.
+    #[error("Not a regular file: {}", path::py_display(.path))]
+    NotFile {
+        /// The file.
+        path: PathBuf,
     },
     /// A file cannot be written.
     #[error(transparent)]
@@ -217,24 +218,20 @@ pub fn is_offline(value: Option<&OsStr>) -> Result<bool, OfflineModeError> {
 /// seeds a new wiki, and [`update_config`] a tree whose `.wiki/` was lost
 /// or never held one. A staged config that stands is left as it is.
 ///
-/// The files take the modes a package installs them with, as v1 copies
-/// them from its package with their modes.
+/// Each file and folder takes the mode an ordinary create gives it, as v1
+/// copies the template, never the package's.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::Folder`] where `.wiki/` cannot be made, and
-/// [`ConfigError::Io`] where a file or folder of the template cannot be
-/// written or given its mode.
-pub fn seed_template(root: &Path) -> Result<(), ConfigError> {
+/// Returns [`ConfigError::Folder`] where a folder cannot be made,
+/// [`ConfigError::Write`] where a file cannot be written, and
+/// [`ConfigError::Interrupted`] where `context` asks the run to stop.
+pub fn seed_template(root: &Path, context: Context<'_>) -> Result<(), ConfigError> {
     let staged = root.join(STAGED);
     if fs::metadata(&staged).is_ok() {
         return Ok(());
     }
-    let parent = staged
-        .parent()
-        .expect("the staged config should lie in a folder");
-    filesystem::make_folders(parent)?;
-    write_template(&asset::OBSIDIAN, &staged)
+    write_template(&asset::OBSIDIAN, &staged, context)
 }
 
 /// Installs the staged config of the wiki at `root` into its vault, as v1's
@@ -251,7 +248,9 @@ pub fn seed_template(root: &Path) -> Result<(), ConfigError> {
 /// the vault where it holds none, and merged into the vault's own where it
 /// does ([`merge_settings`]); the bundled plugins are enabled; and each key
 /// of `app.json` the vault holds no value for is seeded. Other plugins, and
-/// a value the vault already holds, are left as they are.
+/// a value the vault already holds, are left as they are. A dot-named entry
+/// of the staged config, such as an AppleDouble file, is passed over, and a
+/// file or folder the run makes takes the mode an ordinary create gives it.
 ///
 /// # Errors
 ///
@@ -317,7 +316,7 @@ fn updated(
     // Restore the root's marker before anything else: the notice says so,
     // and the warnings mean a setup left unfinished.
     notices.extend(sweep::ensure_settings(git, root, Asked::NotYet, context)?);
-    seed_template(root)?;
+    seed_template(root, context)?;
     let staged = root.join(STAGED);
     let vault = root.join(VAULT);
     filesystem::make_folder(&vault)?;
@@ -330,7 +329,7 @@ fn updated(
                 continue;
             }
             let target = vault.join("plugins").join(&name);
-            copy_tree(&source, &target)?;
+            copy_tree(&source, &target, context)?;
             let pinned = DOWNLOADED
                 .iter()
                 .find(|pinned| OsStr::new(pinned.id) == name.as_os_str());
@@ -366,7 +365,7 @@ fn updated(
         }
         let source = staged.join(&name);
         let shown = name.to_string_lossy();
-        let bytes = fs::read(&source).map_err(naming(&source))?;
+        let bytes = read_regular(&source)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: format!("{STAGED}/{shown}"),
             reason: invalid_utf8(error.start()),
@@ -531,87 +530,93 @@ fn fetch(
     }
 }
 
-/// Writes the embedded folder `dir` at `path`, as Python's `copytree` copies
-/// a package folder: the folder is made, each file written under its
-/// package mode, each folder below made the same way, and the folder given
-/// its package mode last.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "v1 copies the template with `shutil`, which writes each file in place"
-)]
-fn write_template(dir: &Dir<'_>, path: &Path) -> Result<(), ConfigError> {
-    fs::create_dir(path).map_err(naming(path))?;
+/// Writes the embedded folder `dir` at `path`, as v1's `copy_folder` copies
+/// the package's template: `path` and each folder below it are made where
+/// missing, and each file is written by [`filesystem::write_atomic`], so
+/// each takes the mode an ordinary create gives it in its folder (the
+/// umask, or the folder's default ACL). A dot-named entry is passed over.
+fn write_template(dir: &Dir<'_>, path: &Path, context: Context<'_>) -> Result<(), ConfigError> {
+    filesystem::make_folders(path)?;
     for entry in dir.entries() {
         let name = entry
             .path()
             .file_name()
             .expect("an entry of an embedded folder should have a name");
+        if name.as_bytes().starts_with(b".") {
+            continue;
+        }
         let target = path.join(name);
         match entry {
-            DirEntry::Dir(child) => write_template(child, &target)?,
-            DirEntry::File(file) => {
-                fs::write(&target, file.contents()).map_err(naming(&target))?;
-                set_mode(&target, TEMPLATE_FILE_MODE)?;
-            }
+            DirEntry::Dir(child) => write_template(child, &target, context)?,
+            DirEntry::File(file) => filesystem::write_atomic(&target, file.contents(), context)?,
         }
     }
-    set_mode(path, TEMPLATE_FOLDER_MODE)
+    Ok(())
 }
 
-/// Copies the folder `source` into `target`, as Python's `copytree` with
-/// `dirs_exist_ok` set copies it: `target` and each folder below it are made
-/// where missing, each file is copied over what stands at its name, a link
-/// is followed, and each file and folder takes the mode and times of its
-/// source, a folder once its contents are copied.
+/// Copies the folder `source` into `target`, as v1's `copy_folder` does:
+/// `target` and each folder below it are made where missing, and each file
+/// is written by [`filesystem::write_atomic`], so a new file or folder
+/// takes the mode an ordinary create gives it and a file that stands keeps
+/// its own. A dot-named entry is passed over ([`sorted_names`]), and a file
+/// that is not regular is refused before it is read ([`read_regular`]).
 ///
 /// # Errors
 ///
-/// Returns the failure of the first call that fails, where v1 copies on and
-/// raises the list of every failure at the end.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "v1 copies the staged plugins with `shutil`, which writes each file in place"
-)]
-fn copy_tree(source: &Path, target: &Path) -> Result<(), ConfigError> {
+/// Returns the failure of the first step that fails, and
+/// [`ConfigError::Interrupted`] where `context` asks the run to stop.
+fn copy_tree(source: &Path, target: &Path, context: Context<'_>) -> Result<(), ConfigError> {
     filesystem::make_folders(target)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
         let to = target.join(&name);
-        let metadata = fs::metadata(&from).map_err(naming(&from))?;
-        if metadata.is_dir() {
-            copy_tree(&from, &to)?;
+        if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+            copy_tree(&from, &to, context)?;
         } else {
-            fs::write(&to, fs::read(&from).map_err(naming(&from))?).map_err(naming(&to))?;
-            copy_stat(&from, &to)?;
+            filesystem::write_atomic(&to, &read_regular(&from)?, context)?;
         }
     }
-    copy_stat(source, target)
+    Ok(())
 }
 
-/// Gives `target` the mode and the access and modification times of
-/// `source`, as Python's `copystat` does.
-fn copy_stat(source: &Path, target: &Path) -> Result<(), ConfigError> {
-    let metadata = fs::metadata(source).map_err(naming(source))?;
-    let times = FileTimes::new()
-        .set_accessed(metadata.accessed().map_err(naming(source))?)
-        .set_modified(metadata.modified().map_err(naming(source))?);
-    fs::File::open(target)
-        .and_then(|file| file.set_times(times))
-        .map_err(naming(target))?;
-    set_mode(target, metadata.permissions().mode() & 0o7777)
+/// Reads the file `path` of the staged config or the vault, as v1 reads
+/// one through its `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
+/// FIFO waits for a writer, and the file is judged on the open handle, which
+/// no later swap of its name changes. `O_NONBLOCK` changes no read of a
+/// regular file, so the flag stays.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::NotFile`] for a file that is not regular, and
+/// [`ConfigError::Io`] where the file cannot be opened or read.
+fn read_regular(path: &Path) -> Result<Vec<u8>, ConfigError> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(naming(path))?;
+    let metadata = file.metadata().map_err(naming(path))?;
+    if !metadata.file_type().is_file() {
+        return Err(ConfigError::NotFile {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(naming(path))?;
+    Ok(bytes)
 }
 
-/// Gives the file or folder `path` the mode `mode`.
-fn set_mode(path: &Path, mode: u32) -> Result<(), ConfigError> {
-    fs::set_permissions(path, Permissions::from_mode(mode)).map_err(naming(path))
-}
-
-/// Returns the names in the folder `folder`, in the order of their code
-/// points, as Python sorts a folder's paths.
+/// Returns the names in the folder `folder` of the staged config, in the
+/// order of their code points, as Python sorts a folder's paths, but for a
+/// dot-named one: macOS keeps a `._<name>` AppleDouble file beside each
+/// file on an exFAT or SMB volume, and it is no part of the config.
 fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     let mut names = Vec::new();
     for entry in fs::read_dir(folder).map_err(naming(folder))? {
-        names.push(entry.map_err(naming(folder))?.file_name());
+        let name = entry.map_err(naming(folder))?.file_name();
+        if !name.as_bytes().starts_with(b".") {
+            names.push(name);
+        }
     }
     names.sort_by(|first, second| {
         codec::decode_surrogateescape(first.as_bytes())
@@ -624,7 +629,8 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::Io`] where it cannot be read, and
+/// Returns [`ConfigError::NotFile`] for a file that is not regular,
+/// [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
 fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
@@ -632,7 +638,7 @@ fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
         "{VAULT}/{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
-    let bytes = fs::read(path).map_err(naming(path))?;
+    let bytes = read_regular(path)?;
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),
         reason: invalid_utf8(error.start()),
@@ -768,11 +774,44 @@ fn naming(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::atomic::AtomicBool;
 
+    use include_dir::File;
     use tempfile::TempDir;
 
     use super::*;
+
+    /// Checks that the template is written whole but for a dot-named entry,
+    /// such as the `.DS_Store` a build machine's folder can hold, as v1
+    /// passes one over in the package's folder.
+    #[test]
+    fn a_dot_named_entry_of_the_template_is_passed_over() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let staged = top.path().join("obsidian");
+        static TEMPLATE: Dir<'_> = Dir::new(
+            "obsidian",
+            &[
+                DirEntry::File(File::new("obsidian/.DS_Store", b"\x00")),
+                DirEntry::File(File::new("obsidian/app.json", b"{}")),
+                DirEntry::Dir(Dir::new(
+                    "obsidian/plugins",
+                    &[DirEntry::File(File::new("obsidian/plugins/._x", b"\x00"))],
+                )),
+            ],
+        );
+        write_template(&TEMPLATE, &staged, Context::new(&AtomicBool::new(false)))?;
+        let mut written: Vec<PathBuf> = Vec::new();
+        for folder in [&staged, &staged.join("plugins")] {
+            for entry in fs::read_dir(folder)? {
+                written.push(entry?.path());
+            }
+        }
+        written.sort();
+        assert_eq!(written, [staged.join("app.json"), staged.join("plugins")]);
+        Ok(())
+    }
 
     /// Checks that an interrupt from the settings restore or from a write
     /// becomes the run's own, and that any other failure keeps its own

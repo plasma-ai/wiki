@@ -383,24 +383,33 @@ impl<'a> Listing<'a> {
         Run { result, notices }
     }
 
-    /// Refuses a wiki that manages a name that is not UTF-8 anywhere below
-    /// its root (D4), for a write whose own walk covers one folder: a walk
-    /// of the whole tree on this listing, which reads only the folders it
-    /// has not listed yet. Its other failures and its notices are dropped,
-    /// so the run meets them where v1 does; a caller draws the fence first,
-    /// where its notice must be said.
+    /// Refuses a wiki that the walk of the whole tree refuses for what it
+    /// holds, for a write whose own walk covers one folder, since the
+    /// refresh of the counts makes that walk only after the writes: a name
+    /// that is not UTF-8 anywhere below the root (D4), and an index that is
+    /// no regular file or not a file of its own. The walk is made on this
+    /// listing, which reads only the folders it has not listed yet. Its
+    /// other failures and its notices are dropped, so the run meets them
+    /// where v1 does; a caller draws the fence first, where its notice must
+    /// be said.
     ///
     /// A name made after a folder is listed is met only by the next walk of
     /// the whole wiki, which may come after the run has written.
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::NotUtf8`] for the first such name in the walk's
-    /// order, and [`WalkError::Interrupted`] where `context` asks the run to
-    /// stop.
-    pub(crate) fn refuse_not_utf8(&mut self, context: Context<'_>) -> Result<(), WalkError> {
+    /// Returns [`WalkError::NotUtf8`], [`WalkError::IndexNotFile`] or
+    /// [`WalkError::IndexNotOwn`] for the first such name or index in the
+    /// walk's order, and [`WalkError::Interrupted`] where `context` asks the
+    /// run to stop.
+    pub(crate) fn refuse_unwalkable(&mut self, context: Context<'_>) -> Result<(), WalkError> {
         match self.walk(&RelativePath::root(), context).result {
-            Err(error @ (WalkError::NotUtf8 { .. } | WalkError::Interrupted(_))) => Err(error),
+            Err(
+                error @ (WalkError::NotUtf8 { .. }
+                | WalkError::IndexNotFile { .. }
+                | WalkError::IndexNotOwn { .. }
+                | WalkError::Interrupted(_)),
+            ) => Err(error),
             Ok(_) | Err(_) => Ok(()),
         }
     }

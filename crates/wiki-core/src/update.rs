@@ -7,10 +7,12 @@
 //! scope resolves; the run refuses a scope inside a wiki of its
 //! own, a wiki of the legacy layout and a settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
-//! a walk that reaches a wiki of its own is refused; the clock is read. A
-//! writing run of one folder then refuses a name that is not UTF-8 anywhere
-//! in the wiki, which the refresh would meet only after the writes (D4),
-//! unless the run is the sweep of `new`, whose pre-flight has refused it. A
+//! a walk that reaches a wiki of its own is refused, and so is an
+//! attributes file `git status` reads for the scope that is not a regular
+//! file; the clock is read. A writing run of one folder then refuses a name
+//! that is not UTF-8 (D4) or an index that is no file of its own anywhere
+//! in the wiki, which the refresh would meet only after the writes, unless
+//! the run is the sweep of `new`, whose pre-flight has refused it. A
 //! writing run then restores a missing settings file, and walks the scope
 //! again where the first walk found no folder, since the restore may have
 //! made the root. git is asked whether it holds a missing settings file
@@ -47,6 +49,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::panic;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -65,6 +68,9 @@ use crate::edited;
 use crate::edited::EditedError;
 use crate::edited::Status;
 use crate::git;
+use crate::git::Git;
+use crate::merge_driver;
+use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
@@ -105,6 +111,10 @@ pub enum UpdateError {
     /// The walk of the scope fails.
     #[error(transparent)]
     Walk(WalkError),
+    /// An attributes file git reads for the scope is not a regular file, or
+    /// git cannot be run to find them.
+    #[error(transparent)]
+    Attributes(MergeDriverError),
     /// The plan fails.
     #[error(transparent)]
     Plan(PlanError),
@@ -158,6 +168,17 @@ impl From<WalkError> for UpdateError {
         match error {
             WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
             error => Self::Walk(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<MergeDriverError> for UpdateError {
+    fn from(error: MergeDriverError) -> Self {
+        match error {
+            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Attributes(error),
         }
     }
 }
@@ -498,14 +519,14 @@ fn planned(
         (walked, now, status)
     });
     let mut tree = walked?;
-    // Refuse a name that is not UTF-8 anywhere in the wiki before a write of
-    // one folder writes, since the refresh of the counts walks the whole
-    // wiki only after the writes (D4). The resolution of the scope has drawn
-    // the fence on this listing, which listed every folder for it, so the
-    // walk reads no folder again and says nothing. The pre-flight of `new`
-    // has made this refusal for its sweep.
+    // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
+    // own anywhere in the wiki before a write of one folder writes, since the
+    // refresh of the counts walks the whole wiki only after the writes. The
+    // resolution of the scope has drawn the fence on this listing, which
+    // listed every folder for it, so the walk reads no folder again and says
+    // nothing. The pre-flight of `new` has made this refusal for its sweep.
     if (mode == Mode::Write) && !scope.is_root() && (before == Before::Nothing) {
-        context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
+        context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
@@ -587,7 +608,9 @@ fn planned(
 
 /// Walks the scope as `update` does, and pushes each notice onto `notices`
 /// as it is emitted: the walk, the untrackable check inside a repository,
-/// and the refusal of a walk that reaches a wiki of its own.
+/// the refusal of a walk that reaches a wiki of its own, and that of an
+/// attributes file `git status` would read for the scope that is not a
+/// regular file ([`refuse_irregular_attributes`]).
 fn walk(
     listing: &mut Listing<'_>,
     scope: &RelativePath,
@@ -606,5 +629,33 @@ fn walk(
         sweep::untrackable_rows(git, root, &tree, context, notices)?;
     }
     name::refuse_enclosed_wiki(root, &tree)?;
+    refuse_irregular_attributes(git, root, scope, &tree, context)?;
     Ok(tree)
+}
+
+/// Refuses an attributes file that is not a regular file, such as a FIFO,
+/// that `git status` reads for a file of the scope `scope`, whose walk is
+/// `tree`: the files from the repository's top folder down to the scope,
+/// and that of each folder the walk lists. git's read of a FIFO waits for a
+/// writer, so the read of the files that differ from HEAD would hang. A
+/// folder the walk takes out is not judged.
+///
+/// # Errors
+///
+/// Returns the errors of [`merge_driver::refuse_irregular_attributes`].
+pub(crate) fn refuse_irregular_attributes(
+    git: &Git,
+    root: &Path,
+    scope: &RelativePath,
+    tree: &Tree,
+    context: Context<'_>,
+) -> Result<(), MergeDriverError> {
+    let parts: Vec<&str> = scope.as_str().split('/').collect();
+    let above: Vec<String> = (1..parts.len()).map(|end| parts[..end].join("/")).collect();
+    let below: Vec<&str> = above
+        .iter()
+        .map(String::as_str)
+        .chain(tree.folders.iter().map(|folder| folder.path.as_str()))
+        .collect();
+    merge_driver::refuse_irregular_attributes(git, root, &below, context)
 }
