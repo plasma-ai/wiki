@@ -21,7 +21,6 @@ use wiki_core::floor;
 use wiki_core::floor::Floor;
 use wiki_core::floor::FloorError;
 use wiki_core::read;
-use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Cause;
 use wiki_core::walk::Listing;
@@ -194,10 +193,7 @@ fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
             Ok((text, crlf)) => return Ok(ProbeOutcome::Returned(json!([text, crlf]))),
             Err(error) => error,
         };
-        let exception = match &error {
-            ReadError::Decode { .. } => PythonException::PageDecodeError,
-            ReadError::Os { error, .. } => PythonException::of_os_error(error),
-        };
+        let exception = PythonException::of_read_error(&error);
         Ok(ProbeOutcome::Raised {
             exception,
             text: error.to_string(),

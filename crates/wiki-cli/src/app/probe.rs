@@ -9,6 +9,7 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 use wiki_core::Context;
+use wiki_core::read::ReadError;
 use wiki_core::root::Places;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Match;
@@ -185,6 +186,18 @@ impl PythonException {
             io::ErrorKind::NotADirectory => Self::NotADirectoryError,
             io::ErrorKind::IsADirectory => Self::IsADirectoryError,
             _ => Self::OSError,
+        }
+    }
+
+    /// Returns the class of the exception v1 raises for `error`, the
+    /// failure of a read of a wiki's file: its `PageDecodeError`, the
+    /// `OSError` of the read, or the `ValueError` that refuses a file that
+    /// is not regular.
+    fn of_read_error(error: &ReadError) -> Self {
+        match error {
+            ReadError::Decode { .. } => Self::PageDecodeError,
+            ReadError::Os { error, .. } => Self::of_os_error(error),
+            ReadError::NotFile { .. } => Self::ValueError,
         }
     }
 }

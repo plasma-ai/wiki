@@ -28,7 +28,6 @@ use wiki_core::plan::PagePlan;
 use wiki_core::plan::Plan;
 use wiki_core::plan::PlanError;
 use wiki_core::plan::PlanPageError;
-use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
@@ -253,10 +252,7 @@ fn described(notices: &[Notice]) -> Vec<Value> {
 fn failed(error: &PlanError) -> ProbeOutcome {
     match error {
         PlanError::Read(read) => ProbeOutcome::Raised {
-            exception: match read {
-                ReadError::Decode { .. } => PythonException::PageDecodeError,
-                ReadError::Os { error, .. } => PythonException::of_os_error(error),
-            },
+            exception: PythonException::of_read_error(read),
             text: error.to_string(),
         },
         PlanError::Page(PlanPageError::NoKeyLine { .. })

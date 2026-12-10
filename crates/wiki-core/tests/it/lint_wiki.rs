@@ -1085,7 +1085,7 @@ enum Raced {
 #[test_case(Change::FolderToOuterLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link outside")]
 #[test_case(Change::FolderRenamed, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder renamed (the engine)")]
 #[test_case(Change::IndexToLink, Raced::Issues(&["_index.md: Requires update", "notes/_index.md: Requires update", "notes/_index.md: Broken link [[other/gamma|gamma]]"]) ; "an index that becomes a link")]
-#[test_case(Change::IndexToFolder, Raced::Failure("[Errno 21] Is a directory: '<top>/wiki/notes/_index.md'") ; "an index that becomes a folder")]
+#[test_case(Change::IndexToFolder, Raced::Failure("Cannot read notes/_index.md (not a regular file).") ; "an index that becomes a folder")]
 #[test_case(Change::IndexUndelimited, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Index missing *** delimiter"]) ; "an index with no delimiter")]
 #[test_case(Change::Added, Raced::Issues(&[]) ; "a page and a folder added (the engine)")]
 #[test_case(Change::SettingsDeleted, Raced::Issues(&[]) ; "the settings deleted")]

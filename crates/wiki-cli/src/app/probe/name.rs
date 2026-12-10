@@ -20,7 +20,6 @@ use wiki_core::name;
 use wiki_core::name::ReadRootNameError;
 use wiki_core::name::ResolveNameError;
 use wiki_core::notice::Notice;
-use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
@@ -117,10 +116,7 @@ fn path_to_name(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     let named = match name::path_to_name(&root, &entry) {
         Ok(named) => named,
         Err(ReadRootNameError::Read(error)) => {
-            let exception = match &error {
-                ReadError::Decode { .. } => PythonException::PageDecodeError,
-                ReadError::Os { error, .. } => PythonException::of_os_error(error),
-            };
+            let exception = PythonException::of_read_error(&error);
             return Ok(ProbeOutcome::Raised {
                 exception,
                 text: error.to_string(),

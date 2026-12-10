@@ -7,12 +7,18 @@
 //! A file is named by its path below the wiki's root, as v1's walk spells
 //! it. A message names the file so, and a plan's staged text is found under
 //! that spelling.
+//!
+//! Every read of a file goes through one opener, `read_regular`, which
+//! refuses a file that is not regular, such as a FIFO standing as an index
+//! or raced into a page's place, whose read would wait for a writer.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::OpenOptions;
 use std::io;
+use std::io::Read as _;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
@@ -125,6 +131,14 @@ pub enum ReadError {
         /// The error of the read.
         error: io::Error,
     },
+    /// The file is not a regular file, such as a FIFO, whose read would wait
+    /// for a writer, or a folder, in the words the settings file is refused
+    /// in.
+    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    NotFile {
+        /// The file, below the wiki's root.
+        path: PathBuf,
+    },
 }
 
 /// Reads the file `relative` below the wiki's root `root` as v1's
@@ -134,11 +148,11 @@ pub enum ReadError {
 /// # Errors
 ///
 /// Returns [`ReadError::Decode`], which names the file, for bytes that are
-/// not UTF-8, and [`ReadError::Os`] where the file cannot be read, a file
-/// that is gone among them.
+/// not UTF-8, [`ReadError::NotFile`] for a file that is not regular, and
+/// [`ReadError::Os`] where the file cannot be read, a file that is gone
+/// among them.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
-    let path = root.join(relative.as_str());
-    let bytes = fs::read(&path).map_err(|error| ReadError::Os { path, error })?;
+    let bytes = read_regular(root, Path::new(relative.as_str()))?;
     codec::read_text(&bytes)
         .map(|text| text.into_owned())
         .map_err(|error| ReadError::Decode {
@@ -154,13 +168,13 @@ pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadErr
 ///
 /// # Errors
 ///
-/// Returns [`ReadError::Os`] where the file is there and cannot be read.
+/// Returns [`ReadError::NotFile`] for a file that is not regular, and
+/// [`ReadError::Os`] where the file is there and cannot be read.
 pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
-    let path = root.join(relative.as_str());
-    match fs::read(&path) {
+    match read_regular(root, Path::new(relative.as_str())) {
         Ok(bytes) => Ok(bytes.contains(&b'\r')),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(ReadError::Os { path, error }),
+        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -197,19 +211,19 @@ pub fn current_text(
 ///
 /// # Errors
 ///
-/// Returns [`ReadError::Decode`] for bytes that are not UTF-8 and
+/// Returns [`ReadError::Decode`] for bytes that are not UTF-8,
+/// [`ReadError::NotFile`] for a file that is not regular and
 /// [`ReadError::Os`] for a file there that cannot be read.
 pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source, ReadError> {
-    let path = root.join(relative.as_str());
-    let bytes = match fs::read(&path) {
+    let bytes = match read_regular(root, Path::new(relative.as_str())) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Source {
                 text: None,
                 crlf: false,
             });
         }
-        Err(error) => return Err(ReadError::Os { path, error }),
+        Err(error) => return Err(error),
     };
     let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
         path: relative.clone(),
@@ -289,16 +303,52 @@ fn read_entry(
 /// # Errors
 ///
 /// Returns [`ReadEntryError::UndecodedName`] for bytes that are not UTF-8,
-/// and [`ReadError::Os`] where the file cannot be read.
+/// [`ReadError::NotFile`] for a file that is not regular, and
+/// [`ReadError::Os`] where the file cannot be read.
 fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntryError> {
-    let path = root.join(relative);
-    let bytes = fs::read(&path).map_err(|error| ReadError::Os { path, error })?;
+    let bytes = read_regular(root, relative)?;
     codec::read_text(&bytes)
         .map(|text| text.into_owned())
         .map_err(|error| ReadEntryError::UndecodedName {
             path: relative.to_path_buf(),
             start: error.start(),
         })
+}
+
+/// Reads the bytes of the file `relative` below the wiki's root `root`, the
+/// one opener of every read of a page or an index, as v1's `_open_file`
+/// opens one: the open does not wait (`O_NONBLOCK`), as an open of a FIFO
+/// waits for a writer, and the file is judged on the open handle, which no
+/// later swap of its name changes. A regular file is read on that handle:
+/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+///
+/// # Errors
+///
+/// Returns [`ReadError::NotFile`] for a file that is not regular, and
+/// [`ReadError::Os`] where the file cannot be opened or read, a file that
+/// is gone among them.
+fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
+    let path = root.join(relative);
+    let read = || -> io::Result<Option<Vec<u8>>> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_file() {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or_default());
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    };
+    match read() {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(ReadError::NotFile {
+            path: relative.to_path_buf(),
+        }),
+        Err(error) => Err(ReadError::Os { path, error }),
+    }
 }
 
 /// Returns the part of `content`, the text of the file `path`, that `slice`
