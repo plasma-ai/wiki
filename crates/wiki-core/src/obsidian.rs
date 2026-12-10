@@ -894,11 +894,9 @@ mod tests {
         assert_eq!(warnings, Vec::<String>::new());
         let plugin = root.join(VAULT).join("plugins").join(id);
         // A file's mode is the one a new file takes, which the umask decides.
-        let new = fs::File::create(top.path().join("new"))?
-            .metadata()?
-            .permissions()
-            .mode()
-            & 0o777;
+        let made = top.path().join("new");
+        fs::File::create(&made)?;
+        let new = fs::metadata(&made)?.permissions().mode() & 0o777;
         for name in ["main.js", "manifest.json"] {
             assert_eq!(fs::read(plugin.join(name))?, b"CODE");
             assert_eq!(
