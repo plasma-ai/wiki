@@ -120,6 +120,7 @@ fn path_to_name(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
             let exception = match &error {
                 ReadError::Decode { .. } => PythonException::PageDecodeError,
                 ReadError::Os { error, .. } => PythonException::of_os_error(error),
+                ReadError::NotFile { .. } => PythonException::ValueError,
             };
             return Ok(ProbeOutcome::Raised {
                 exception,

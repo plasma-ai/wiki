@@ -2014,7 +2014,7 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/locked/shut'"}
     {"raised":"PageDecodeError","text":"_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/_index.md'"}
-    {"raised":"IsADirectoryError","text":"[Errno 21] Is a directory: '[ROOT]/work/dirindex/_index.md'"}
+    {"raised":"ValueError","text":"Cannot read _index.md (not a regular file)."}
     {"raised":"IndexError","text":"list index out of range"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/shut/a'"}
     {"invalid":"the argument for `path` is not a path below a wiki's root"}

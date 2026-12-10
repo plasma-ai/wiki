@@ -188,10 +188,10 @@ enum Change {
 /// Checks that a page changed between the walk that lists it and its
 /// read, on one and on four threads, gives v1's outcome (D8): the hits as
 /// the read finds the page, or the failure in v1's `OSError` words, with
-/// the wiki's root written `<root>`. A FIFO in the page's place holds the
-/// read until a writer comes, as it holds v1's: the test opens one at
-/// once, whose open waits for the read's, and closes it.
-#[test_case(Change::PageToFolder, Err("[Errno 21] Is a directory: '<root>/core/changed.md'") ; "a page that becomes a folder of its name")]
+/// the wiki's root written `<root>`. A FIFO or a folder in the page's place
+/// is no regular file, and is refused before its read, as a FIFO's would
+/// wait for a writer.
+#[test_case(Change::PageToFolder, Err("Cannot read core/changed.md (not a regular file).") ; "a page that becomes a folder of its name")]
 #[test_case(Change::PageToInnerLink, Ok(&[("core/changed.md", "Content for keep."), KEPT]) ; "a page that becomes a link inside")]
 #[test_case(Change::PageToOuterLink, Ok(&[("core/changed.md", "Content for outside."), KEPT]) ; "a page that becomes a link outside")]
 #[test_case(Change::PageToDanglingLink, Ok(&[KEPT]) ; "a page that becomes a dangling link")]
@@ -199,7 +199,7 @@ enum Change {
 #[test_case(Change::PageEmptied, Ok(&[KEPT]) ; "a page cut to no bytes")]
 #[test_case(Change::PageNotUtf8, Ok(&[KEPT]) ; "a page given bytes that are no UTF-8")]
 #[test_case(Change::PageCrlf, Ok(&[("core/changed.md", "Content for crlf."), KEPT]) ; "a page given CR LF line ends")]
-#[test_case(Change::PageToFifo, Ok(&[KEPT]) ; "a page that becomes a FIFO")]
+#[test_case(Change::PageToFifo, Err("Cannot read core/changed.md (not a regular file).") ; "a page that becomes a FIFO")]
 fn match_survives_a_page_changed_after_the_walk(
     change: Change,
     expected: Result<&[(&str, &str)], &str>,
@@ -224,16 +224,8 @@ fn match_survives_a_page_changed_after_the_walk(
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()?;
-        let found = thread::scope(|scope| {
-            if change == Change::PageToFifo {
-                // the open waits for the read's, and the read then ends at
-                // the close
-                scope.spawn(|| drop(fs::OpenOptions::new().write(true).open(&page)));
-            }
-            pool.install(|| {
-                matching::find_lines(&sandbox.root, &files, &search, None, context).result
-            })
-        });
+        let found = pool
+            .install(|| matching::find_lines(&sandbox.root, &files, &search, None, context).result);
         let root = sandbox.root.display().to_string();
         let found: Result<Vec<(String, String)>, String> = found
             .map(|hits| {

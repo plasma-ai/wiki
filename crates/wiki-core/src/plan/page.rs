@@ -332,8 +332,9 @@ fn stage_page<T>(
 ///
 /// # Errors
 ///
-/// Returns [`ReadError::Decode`] for bytes that are not UTF-8 and
-/// [`ReadError::Os`] for a file there that cannot be read.
+/// Returns [`ReadError::Decode`] for bytes that are not UTF-8,
+/// [`ReadError::NotFile`] for a file that is no longer regular when it is
+/// opened, and [`ReadError::Os`] for a file there that cannot be read.
 fn read_page(root: &Path, path: &RelativePath) -> Result<Option<(String, bool)>, ReadError> {
     let file = root.join(path.as_str());
     let is_link = fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink());

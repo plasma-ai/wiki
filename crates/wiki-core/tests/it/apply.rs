@@ -515,12 +515,14 @@ fn a_file_deleted_after_the_plan_is_not_made_again() -> TestResult {
 
 /// Checks that a file the writer cannot read again ends the run before any
 /// write, with v1's words for the read and the file named: one swapped for
-/// a folder, one no user may read, and one whose folder is swapped for a
-/// file, which v1 meets at the read and never drops as a write whose
+/// a FIFO, whose read would wait for a writer, or for a folder, neither a
+/// regular file; one no user may read; and one whose folder is swapped for
+/// a file, which v1 meets at the read and never drops as a write whose
 /// folder is gone.
-#[test_case(Swap::Folder, "[Errno 21] Is a directory"; "a file swapped for a folder")]
-#[test_case(Swap::Unreadable, "[Errno 13] Permission denied"; "a file no user may read")]
-#[test_case(Swap::FolderFile, "[Errno 20] Not a directory"; "a folder swapped for a file")]
+#[test_case(Swap::Fifo, "Cannot read notes/alpha.md (not a regular file)."; "a file swapped for a FIFO")]
+#[test_case(Swap::Folder, "Cannot read notes/alpha.md (not a regular file)."; "a file swapped for a folder")]
+#[test_case(Swap::Unreadable, "[Errno 13] Permission denied: '{page}'"; "a file no user may read")]
+#[test_case(Swap::FolderFile, "[Errno 20] Not a directory: '{page}'"; "a folder swapped for a file")]
 fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     sandbox.unsettle("notes/alpha.md", "A changed")?;
@@ -528,6 +530,10 @@ fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestRe
     let page = sandbox.path("notes/alpha.md");
     let index = sandbox.text("notes/_index.md")?;
     match swap {
+        Swap::Fifo => {
+            fs::remove_file(&page)?;
+            support::fifo(&page)?;
+        }
         Swap::Folder => {
             fs::remove_file(&page)?;
             fs::create_dir(&page)?;
@@ -543,13 +549,10 @@ fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestRe
     if let Swap::Unreadable = swap {
         set_mode(&page, 0o644)?;
     }
-    assert!(
-        matches!(result, Err(ApplyError::Read(ReadError::Os { .. }))),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(ApplyError::Read(_))), "{result:?}");
     assert_eq!(
         result.expect_err("the read should fail").to_string(),
-        format!("{error}: '{}'", page.display())
+        error.replace("{page}", &page.display().to_string())
     );
     assert!(notices.is_empty(), "{:?}", lines(&notices));
     // The plan writes the folder's index after the page, so it is as it
@@ -684,6 +687,8 @@ fn a_write_keeps_the_mode_of_the_file(mode: u32) -> TestResult {
 /// How a test swaps a planned file for something the writer cannot read.
 #[derive(Debug, Clone, Copy)]
 enum Swap {
+    /// The file is a FIFO.
+    Fifo,
     /// The file is a folder.
     Folder,
     /// The file is there, and no user may read it.

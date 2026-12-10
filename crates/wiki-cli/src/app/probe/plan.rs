@@ -256,6 +256,7 @@ fn failed(error: &PlanError) -> ProbeOutcome {
             exception: match read {
                 ReadError::Decode { .. } => PythonException::PageDecodeError,
                 ReadError::Os { error, .. } => PythonException::of_os_error(error),
+                ReadError::NotFile { .. } => PythonException::ValueError,
             },
             text: error.to_string(),
         },

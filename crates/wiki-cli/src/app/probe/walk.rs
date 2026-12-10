@@ -197,6 +197,7 @@ fn page_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
         let exception = match &error {
             ReadError::Decode { .. } => PythonException::PageDecodeError,
             ReadError::Os { error, .. } => PythonException::of_os_error(error),
+            ReadError::NotFile { .. } => PythonException::ValueError,
         };
         Ok(ProbeOutcome::Raised {
             exception,
