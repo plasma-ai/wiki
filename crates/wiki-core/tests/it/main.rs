@@ -15,6 +15,7 @@ mod lint_links;
 mod lint_wiki;
 mod map;
 mod matching;
+mod merge;
 mod name;
 mod new;
 mod notice;
