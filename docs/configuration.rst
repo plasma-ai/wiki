@@ -724,12 +724,12 @@ it holds:
    (containing ``*``), so it never needs host-repo ignore configuration.
    Safe to delete at any time; it is rebuilt on demand.
 
-``.wiki/cache/search.db``
+``.wiki/cache/search.v2.db``
    The SQLite FTS5 index behind ``wiki search``, built on the first query
    and refreshed before each one by comparing every page's path, mtime, and
    size. It shares the cache directory's ``.gitignore``. SQLite may leave
-   transient ``search.db-wal``/``search.db-shm`` journal files beside it
-   while a query holds the database open. Safe to delete at any time; a
+   transient ``search.v2.db-wal``/``search.v2.db-shm`` journal files beside
+   it while a query holds the database open. Safe to delete at any time; a
    missing, corrupt, or read-only database, or one whose journal file the
    process cannot write, is discarded and rebuilt on the next search.
 

@@ -388,7 +388,7 @@ is refused as an invalid slice, as any other malformed one is.
                [--prefix] [--raw] [--json]
 
 Returns relevant Markdown pages from a local SQLite FTS5 index. The index lives
-at ``.wiki/cache/search.db``, where the cache's own ``.gitignore`` keeps all
+at ``.wiki/cache/search.v2.db``, where the cache's own ``.gitignore`` keeps all
 derived state out of commits. Every query first compares path, mtime, and size,
 then updates only added, changed, or removed pages. No explicit build command
 is required.

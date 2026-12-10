@@ -240,7 +240,8 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - `wiki map` follows rows that lead back to a folder above them for 1,000 levels
   before it fails with `maximum recursion depth exceeded`. 1.x fails where
   Python's recursion limit leaves room, at about 976 levels.
-- 2.0 and 1.x share the `wiki search` index file, `.wiki/cache/search.db`.
+- 2.0 keeps its own `wiki search` index, `.wiki/cache/search.v2.db`, beside
+  1.x's `search.db`. Neither version reads or changes the other's index.
 
 ## [1.11.0] - 2026-12-10
 

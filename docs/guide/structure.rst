@@ -244,7 +244,7 @@ never needs host-repo ignore configuration, and it can be deleted at any
 time — the worst case is a full recompute on the next run.
 
 ``wiki search`` keeps a second derived store beside the counts,
-``.wiki/cache/search.db``, on the same contract: each search refreshes the
+``.wiki/cache/search.v2.db``, on the same contract: each search refreshes the
 index for added, changed, and removed pages (by mtime and size) before
 ranking, a corrupt or read-only database, or one whose journal file the
 process cannot write, is deleted and rebuilt, and a schema change drops

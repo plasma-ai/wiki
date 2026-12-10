@@ -1382,6 +1382,10 @@ full-text table, so a binary whose C code does not work leaves none.
   and `store` (a write where an entry changed, a failure passed over). A cached
   count below 0 or past its file's size is stale (D15), which keeps the sums of
   the counts within 64 bits.
+- **The search index is 2.0's own file.** `wiki_core::search` keeps its index in
+  `.wiki/cache/search.v2.db`, beside v1's `search.db`, and never opens, migrates
+  or removes v1's file or the files of its write-ahead log. A new cache file is
+  named for 2.0 too, so neither version reads or overwrites the other's caches.
 - **`map` reads each folder its rows reach once.** `wiki_core::map::Indexes`
   gathers the folders a level of the tree at a time, each level's indexes read
   in parallel, and keeps a folder's failure with it; the category pass and
