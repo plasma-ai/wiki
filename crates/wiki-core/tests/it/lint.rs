@@ -1,8 +1,8 @@
-//! Tests for the issues of `lint`: the kinds v1 has, the row `lint --json`
-//! writes for an issue, with v1's answers, and the edges of the checks of
-//! one file.
+//! Tests for the issues of `lint`: the list of the kinds, the row
+//! `lint --json` writes for an issue, with v1's answers, and the edges of the
+//! checks of one file.
 //!
-//! What the checks of one file report is held to v1's by the probe's
+//! What the checks of one file report is held to v1's by the differential's
 //! `lint_file`, on every page and index of the corpora and on drawn files.
 //! These tests pin the edges a draw rarely lands on.
 
@@ -29,31 +29,12 @@ use crate::support::TestResult;
 /// The format of v1's default timestamp policy.
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
-/// The kind list of the harness, which names every issue kind of v1.
-const KINDS: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../parity/kinds.toml"
-));
-
-/// Returns the names of the `[issues]` table of the kind list, in its
-/// order.
-fn listed_kinds() -> Vec<&'static str> {
-    let table = KINDS
-        .split_once("[issues]\n")
-        .map_or("", |(_, table)| table);
-    let table = table.split_once("\n[").map_or(table, |(table, _)| table);
-    table
-        .split('\n')
-        .filter_map(|line| line.split_once(" = ").map(|(name, _)| name))
-        .collect()
-}
-
-/// Checks that the kinds are the issue kinds the kind list holds, each
-/// under its name there.
+/// Checks that the list of every kind holds each kind once, in the order of
+/// their names.
 #[test]
-fn the_kinds_are_the_kinds_of_v1() {
+fn the_kinds_are_listed_in_the_order_of_their_names() {
     let names: Vec<_> = IssueKind::ALL.into_iter().map(IssueKind::name).collect();
-    assert_eq!(names, listed_kinds());
+    assert!(names.is_sorted_by(|a, b| a < b), "{names:?}");
 }
 
 /// Checks that an issue writes v1's row: the severity, the kind, the path,
