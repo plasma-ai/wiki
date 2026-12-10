@@ -606,7 +606,9 @@ makes to a seed file is listed here or in the bullet named beside it, so a
 - `crates/wiki-core/src/skill.rs`: `install` and `link` hand each skill to a
   callback as soon as it is placed, one skill after another into each agent's
   directory in turn, where the seed returns them all once every agent's
-  directory is made, so the command narrates each as v1 does (below); and the
+  directory is made, so the command narrates each as v1 does (below); each file
+  and directory of a skill takes the mode a package installs it with, 0644 and
+  0755, whatever the umask, as v1 copies its package's modes; and the
   `#[expect]` of the three functions that make a disallowed call.
   `crates/wiki-core/tests/it/skill.rs` follows: its imports, the `#[expect]` of
   its tests and of `temp_root`, the helpers `install` and `link`, which collect

@@ -1,8 +1,10 @@
 //! The agent skills bundled with the binary, and their installation.
 
 use std::fs;
+use std::fs::Permissions;
 use std::io;
 use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -21,6 +23,12 @@ static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../wiki/skills");
 /// The folder exists only on the machine that built the crate, and only while
 /// the clone does. It is the source [`link`] is given in a development build.
 pub const SOURCE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wiki/skills");
+
+/// The mode of a file of a skill, as a package installs it.
+const FILE_MODE: u32 = 0o644;
+
+/// The mode of a directory of a skill, as a package installs it.
+const DIR_MODE: u32 = 0o755;
 
 /// The skills directory of each agent, relative to the installation root.
 const AGENT_DIRS: [&str; 2] = [".claude/skills", ".agents/skills"];
@@ -203,7 +211,10 @@ fn remove(path: &Path) -> Result<(), PathError> {
     }
 }
 
-/// Writes the embedded directory `dir`, with everything in it, under `root`.
+/// Writes the embedded directory `dir`, with everything in it, under `root`,
+/// each file and directory under the mode a package installs it with, as v1
+/// copies its package's skill with the modes it has there, whatever the
+/// umask.
 #[expect(
     clippy::disallowed_methods,
     reason = "the installer writes each file of a skill into a folder it has just made, as v1 copies the tree"
@@ -217,8 +228,9 @@ fn write_tree(dir: &Dir<'_>, root: &Path) -> Result<(), PathError> {
             DirEntry::File(file) => {
                 let path = root.join(file.path());
                 fs::write(&path, file.contents()).with_path(&path)?;
+                fs::set_permissions(&path, Permissions::from_mode(FILE_MODE)).with_path(&path)?;
             }
         }
     }
-    Ok(())
+    fs::set_permissions(&path, Permissions::from_mode(DIR_MODE)).with_path(&path)
 }
