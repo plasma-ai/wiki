@@ -755,9 +755,9 @@ it holds:
    process cannot write, is discarded and rebuilt on the next search.
 
 ``.wiki/cache/word_counts.json`` and ``.wiki/cache/search.db``
-   The word-count cache and ``wiki search`` index of wiki 1.x. wiki 2.0 never
-   reads, changes or removes them, so 1.x and 2.0 can run on one wiki, each
-   with caches of its own.
+   The word-count cache and ``wiki search`` index of wiki 1.x, present only
+   where 1.x has run. wiki 2.0 never reads, changes or removes them. Safe to
+   delete at any time; 1.x rebuilds them on demand.
 
 ``.wiki/obsidian/``
    The staged Obsidian configuration template that ``wiki init`` and

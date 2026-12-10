@@ -382,10 +382,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - `wiki map` follows rows that lead back to a folder above them for 1,000 levels
   before it fails with `maximum recursion depth exceeded`. 1.x fails where
   Python's recursion limit leaves room, at about 976 levels.
-- 2.0 keeps its own word-count cache, `.wiki/cache/word_counts.v2.json`, and its
-  own `wiki search` index, `.wiki/cache/search.v2.db`, beside 1.x's
-  `word_counts.json` and `search.db`. Neither version reads or changes the
-  other's files.
+- 2.0 keeps its caches in files of its own, beside 1.x's `word_counts.json` and
+  `search.db`: the word counts in `.wiki/cache/word_counts.v2.json` and the
+  `wiki search` index in `.wiki/cache/search.v2.db`. Neither version reads or
+  changes the other's files.
 
 ## [1.11.0] - 2026-12-10
 
