@@ -275,9 +275,14 @@ commands match 1.11 apart from them and the output changes under Breaking.
   path still takes the index merge.
 - A wiki root whose name starts with `~`, at the top of a repository, is not
   read as a home directory.
-- A merge that writes to stderr while stderr is a closed pipe exits with the
-  merge's own code, such as 255 for a binary page git refuses. 1.x exits 243.
-  Both are failures, so git records the same conflict.
+- A merge whose git writes to stderr while stderr is a closed pipe exits with
+  git's own code. 1.x exits 243, which git takes as a failed merge, not a
+  conflict: where git's code is 0 or 1, 2.0 settles the merge or records the
+  conflict, and 1.x stops the merge with
+  `error: failed to execute internal merge`. A binary page git refuses fails the
+  merge in both, with 255 in 2.0.
+- A merge interrupted while git runs prints nothing git wrote to stderr, where
+  1.x prints it before `Interrupted.`.
 - When `bash` or `git` cannot be started, the error line starts `error:` where
   1.x prints `FileNotFoundError:`, both with exit 2. The merge's own output is
   passed on once it ends, with the same bytes. Bash calls the embedded script

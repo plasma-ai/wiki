@@ -142,6 +142,27 @@ fn a_failed_write_to_stdout_after_a_closed_stderr_exits_2(frozen: bool) -> TestR
     Ok(())
 }
 
+/// Checks that a stdout closed when the run starts takes no line and fails
+/// no command, which ends with its own exit code and its own lines on
+/// stderr: `read` of a name that is not there fails with 2, and a check with
+/// changes pending answers no with 1, its list dropped.
+#[test_case("read nosuch", 2, "error: Wiki entry not found: 'nosuch'\n" ; "a failure")]
+#[test_case("update --check", 1, "Would adopt 1 bare page\nWould add 1 new link\n\n2 files would change (run without --check to apply).\n" ; "an answer of no")]
+fn a_stdout_closed_at_the_start_leaves_the_exit_code_as_it_is(
+    args: &str,
+    code: i32,
+    shown: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    bare_page_wiki(&sandbox)?;
+    let script = format!("exec \"$0\" {args} --path w >&-");
+    let output = sandbox.observe(sandbox.shell(&script))?;
+    assert_eq!(output.status.code(), Some(code));
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.stderr, shown);
+    Ok(())
+}
+
 /// Checks that what the parser answers itself on a closed stdout ends the
 /// run with exit 0, as a reader that stops early is no failure, and that a
 /// failure whose line meets a closed stderr, a usage error among them, still

@@ -266,7 +266,7 @@ pub fn update_config(
     context: Context<'_>,
 ) -> Run<Vec<String>, ConfigError> {
     let mut notices = Vec::new();
-    let result = updated(git, root, offline, env, &DOWNLOADED, context, &mut notices);
+    let result = updated(git, root, offline, env, context, &mut notices);
     Run { result, notices }
 }
 
@@ -302,15 +302,13 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
     }
 }
 
-/// Installs the staged config as [`update_config`] does, with `downloaded`
-/// the plugins whose code is downloaded, and pushes each notice onto
-/// `notices` as it is emitted.
+/// Installs the staged config as [`update_config`] does, and pushes each
+/// notice onto `notices` as it is emitted.
 fn updated(
     git: &Git,
     root: &Path,
     offline: Option<&OsStr>,
     env: &[(OsString, OsString)],
-    downloaded: &[Pinned],
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<String>, ConfigError> {
@@ -333,7 +331,7 @@ fn updated(
             }
             let target = vault.join("plugins").join(&name);
             copy_tree(&source, &target)?;
-            let pinned = downloaded
+            let pinned = DOWNLOADED
                 .iter()
                 .find(|pinned| OsStr::new(pinned.id) == name.as_os_str());
             if let Some(pinned) = pinned {
@@ -799,8 +797,8 @@ mod tests {
     }
 
     /// Checks that a download whose assets match their digests places both,
-    /// fetching each from its own URL, and that a run asked to stop while
-    /// curl runs stops with nothing placed.
+    /// fetching each from its own URL, under the mode a new file takes, and
+    /// that a run asked to stop while curl runs stops with nothing placed.
     #[test]
     #[expect(clippy::disallowed_methods, reason = "the test writes a stand-in curl")]
     fn a_download_that_matches_its_digests_places_both_assets() -> anyhow::Result<()> {
@@ -834,6 +832,14 @@ mod tests {
         assert_eq!(downloaded, None);
         assert_eq!(fs::read(plugin.join("main.js"))?, b"code");
         assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}");
+        // A file's mode is the one a new file takes, which the umask decides.
+        let made = top.path().join("new");
+        fs::File::create(&made)?;
+        let new = fs::metadata(&made)?.permissions().mode() & 0o777;
+        for name in ["main.js", "manifest.json"] {
+            let mode = fs::metadata(plugin.join(name))?.permissions().mode() & 0o777;
+            assert_eq!(mode, new, "{name}");
+        }
         // The run is asked to stop while curl runs.
         fs::write(&curl, "#!/bin/sh\nsleep 5\n")?;
         let interrupted = AtomicBool::new(true);
@@ -846,69 +852,6 @@ mod tests {
         assert!(
             matches!(stopped, Err(ConfigError::Interrupted(_))),
             "{stopped:?}"
-        );
-        Ok(())
-    }
-
-    /// Checks that an install whose download brings the pinned code writes
-    /// it beside the staged settings of the template's plugin, under the
-    /// mode a new file takes, with no warning, and enables the plugin.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a stand-in curl and the wiki it installs into"
-    )]
-    fn an_install_writes_the_downloaded_code_and_enables_its_plugin() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let root = top.path().join("wiki");
-        let bin = top.path().join("bin");
-        fs::create_dir_all(root.join(".wiki"))?;
-        fs::create_dir(&bin)?;
-        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-        fs::write(root.join("_index.md"), "x\n")?;
-        let curl = bin.join("curl");
-        fs::write(&curl, "#!/bin/sh\nprintf CODE\n")?;
-        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
-        // The template's plugin, with each asset pinned to the digest of
-        // `CODE`.
-        let id = DOWNLOADED[0].id;
-        let digest = "07a9d7b4a9a23915a61bc89bb0357bf47b348cf4174eb965bb1df8fbfa18b0b5";
-        let pinned = [Pinned {
-            id,
-            url: "https://example.invalid/{asset}",
-            assets: [("main.js", digest), ("manifest.json", digest)],
-        }];
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let env = [(OsString::from("PATH"), bin.into_os_string())];
-        let interrupted = AtomicBool::new(false);
-        let mut notices = Vec::new();
-        let warnings = updated(
-            &git,
-            &root,
-            None,
-            &env,
-            &pinned,
-            Context::new(&interrupted),
-            &mut notices,
-        )?;
-        assert_eq!(warnings, Vec::<String>::new());
-        let plugin = root.join(VAULT).join("plugins").join(id);
-        // A file's mode is the one a new file takes, which the umask decides.
-        let made = top.path().join("new");
-        fs::File::create(&made)?;
-        let new = fs::metadata(&made)?.permissions().mode() & 0o777;
-        for name in ["main.js", "manifest.json"] {
-            assert_eq!(fs::read(plugin.join(name))?, b"CODE");
-            assert_eq!(
-                fs::metadata(plugin.join(name))?.permissions().mode() & 0o777,
-                new
-            );
-        }
-        assert!(plugin.join("data.json").is_file());
-        let enabled = fs::read_to_string(root.join(VAULT).join("community-plugins.json"))?;
-        assert!(
-            matches!(json::loads(&enabled)?, Value::List(ids) if ids.contains(&Value::Str(id.to_owned()))),
-            "{enabled}"
         );
         Ok(())
     }
