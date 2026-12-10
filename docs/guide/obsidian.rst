@@ -122,8 +122,12 @@ raw filename instead; ``wiki lint`` reports such a block as an
 The plugin's settings are copied from the staged configuration, but its code
 is downloaded from the pinned upstream GitHub release at setup time — the
 plugin is GPL-3.0 licensed, so ``wiki`` never redistributes it. The
-download runs ``curl``, which macOS and most Linux systems ship; without it,
-the download fails with a warning, as it does offline. Every
+download runs ``curl`` from ``PATH``, which macOS and most Linux systems
+ship, and reads no ``.curlrc`` of yours; without ``curl``, the download fails
+with a warning, as it does offline. ``curl`` takes a proxy from an environment
+variable such as ``https_proxy``, not from the system's network settings, so
+behind a proxy that only those settings name the download fails with a
+warning too. Every
 downloaded asset is verified against a sha256 digest pinned in the package
 before anything is installed; a changed upstream asset is refused with a
 warning rather than installed.

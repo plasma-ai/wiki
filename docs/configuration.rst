@@ -6,8 +6,8 @@ Configuration
 - the per-wiki settings file, ``.wiki/settings.json``, at the wiki root —
   naming policy, timestamp rendering, map presentation, title requirements,
   indexing exclusions, and external link folders for that wiki;
-- the user-global file ``~/.wiki/settings.json`` — the machine-local trust
-  store, not wiki policy;
+- the user's config home, ``~/.wiki`` — never a wiki, and 2.0 keeps nothing
+  there (see `The config home: ~/.wiki`_);
 - the environment variables ``OFFLINE_MODE`` and ``WIKI_CONFIG_DIR``, plus
   the test switch ``WIKI_FREEZE_TIME``.
 
@@ -134,9 +134,7 @@ and lists it in the document, with the kind ``settings_warning`` and the fields
 ``path`` (the settings file), ``key`` and ``reason``; ``lint.strict`` leaves it
 a note. ``wiki read``, ``wiki search``, ``wiki match``, ``wiki map``,
 ``wiki config`` and the merge driver print none, and a wiki that another
-wiki's ``links.external`` admits keeps its warnings for its own runs. A
-``.wiki/wiki.py`` hook that reads a key of its own lists it in its class's
-``settings_keys`` table, which maps each block to the keys read inside it.
+wiki's ``links.external`` admits keeps its warnings for its own runs.
 
 A file that cannot be read fails the same commands with
 ``Cannot read .wiki/settings.json (<reason>).`` The reason is the system's own
@@ -298,6 +296,11 @@ are rendered (see :doc:`/guide/generation` for when they are written).
    that ``zic`` builds otherwise are, since ``zoneinfo`` writes some stamps
    from them with the wrong time: a zone whose rules end in daylight time
    all year, and ``America/Ojinaga`` as ``zic`` 2022g builds it slim.
+   A named zone is read from the system's zone files, in the folders
+   ``PYTHONTZPATH`` lists, by default ``/usr/share/zoneinfo``,
+   ``/usr/lib/zoneinfo``, ``/usr/share/lib/zoneinfo`` and ``/etc/zoneinfo``,
+   so a host with none of them refuses every named zone. wiki 1.x could read a
+   zone from the ``tzdata`` Python package instead.
 
 ``timestamp.format``
    strftime string, default ``%Y-%m-%dT%H:%M:%SZ``. When a ``timezone`` is
@@ -594,7 +597,7 @@ folder holding ``.wiki/settings.json`` on the path from the filesystem root
 down to the target, above the entry or below it, so an entry inside another
 wiki still hands its files to that wiki's rules. Your home directory and
 the config home (``~/.wiki``, or ``WIKI_CONFIG_DIR``) are never taken for a
-wiki: the trust store lives there, and a home that counted would enclose
+wiki: a home that counted would enclose
 every wiki beneath it. Such a target is judged by that wiki's own page
 rules, read from its settings: a page links by stem
 (``[[../manual/glossary]]``); a folder that wiki indexes — one its
@@ -605,9 +608,9 @@ holding an ``_index.md`` — is the same hard directory-link issue as at home
 The read is a JSON parse of that wiki's settings plus, on the first folder
 link into it per run, its indexed-folder walk and one ``git check-ignore``
 (a note that walk raises, such as its gitignore fence being unavailable, is
-that wiki's, worded as during its own update); none of that wiki's code runs
-— a ``.wiki/wiki.py`` hook loads only through the CLI's trust check on the
-wiki being linted. A settings file there that is not valid JSON, not a JSON
+that wiki's, worded as during its own update); no code of that wiki runs, and
+its ``.wiki/wiki.py``, if it has one, is not read. A settings file there that
+is not valid JSON, not a JSON
 object, whose ``exclude`` block is invalid, or that cannot be read — the
 marker folder itself included — fails this lint with exit 2, naming it
 (``links.external wiki '../manual': ...``), as soon as a link's verdict needs
@@ -659,44 +662,17 @@ target rather than failing it. On a nested page every root-relative
 that climbs one folder too far under the root reading — so upgrade every
 clone of a shared wiki together.
 
-The trust store: ``~/.wiki/settings.json``
-------------------------------------------
+The config home: ``~/.wiki``
+----------------------------
 
-The user-global config home is ``~/.wiki`` (override with the
-``WIKI_CONFIG_DIR`` environment variable). Its ``settings.json`` shares a
-basename with the per-wiki file but has an unrelated schema and a single
-purpose: recording which wiki roots you trust.
-
-.. code-block:: json
-
-   {
-     "trusted": {
-       "/home/user/myproject/wiki": "2026-01-01T00:00:00Z"
-     }
-   }
-
-Trust gates the ``.wiki/wiki.py`` hook — an optional per-wiki file declaring
-a custom `wiki.core.wiki.Wiki` subclass. Because the hook runs arbitrary
-code with your privileges, every command that resolves a wiki carrying one
-refuses to run until you record trust with ``wiki trust``; the hook is never
-silently ignored. A wiki without a hook needs no trust. Before trusting a
-wiki you cloned, read its ``.wiki/wiki.py``.
-
-The file is managed by ``wiki trust`` (written with ``0600`` permissions
-under a ``0700`` directory); a missing, empty, or corrupt file reads as an
-empty store, and anything the store's custody cannot vouch for is refused —
-on reads as firmly as on writes, since a trust decision must never be read
-through what a trust write would refuse. That covers a ``settings.json``
-that is a symlink, a hard link to a file outside the config home, a
-non-regular file, or one any other local user may write, and a config home
-that is itself a symlink: the store must be an inode only the ``0700`` home
-names. Rewriting a *corrupt* store is refused outright rather than folding
-it into an empty one and dropping every trusted root — repair or remove it
-first. Both the config home and your home directory are exempt from root
+The user's config home is ``~/.wiki``, or the folder the ``WIKI_CONFIG_DIR``
+environment variable names. wiki 2.0 reads and writes nothing there; wiki 1.x
+keeps its trust store for ``.wiki/wiki.py`` hooks in its ``settings.json``.
+Both the config home and your home directory are exempt from root
 resolution, so a ``settings.json`` in either never declares a wiki root —
-the home exemption holds even when ``WIKI_CONFIG_DIR`` points the store
-elsewhere and leaves ``~/.wiki`` behind. ``wiki init`` refuses to scaffold
-a wiki at the home directory for the same reason.
+the home exemption holds even when ``WIKI_CONFIG_DIR`` names another folder
+and leaves ``~/.wiki`` behind. ``wiki init`` refuses to scaffold a wiki at the
+home directory for the same reason.
 
 Environment variables
 ---------------------
@@ -711,14 +687,15 @@ Environment variables
    :doc:`/guide/obsidian`.
 
 ``WIKI_CONFIG_DIR``
-   Path. Overrides the ``~/.wiki`` config home, relocating the trust store.
+   Path. Overrides the ``~/.wiki`` config home, the folder root resolution
+   never takes for a wiki.
 
 ``WIKI_FREEZE_TIME``
    A test switch, not a setting: an RFC 3339 instant, such as
    ``2026-01-02T03:04:05Z``, that every clock read returns in place of the
    current time. Stamps render it through the wiki's own ``timestamp`` policy,
-   so two runs given one value write the same bytes whenever they run;
-   ``wiki trust`` records it too. The value takes one form — a capital ``T``,
+   so two runs given one value write the same bytes whenever they run. The
+   value takes one form — a capital ``T``,
    an offset of ``Z``, ``+HH:MM`` or ``-HH:MM``, no leap second, at most six
    fraction digits, a UTC year from 1001 to 9998 — with surrounding whitespace
    ignored, and an empty value counts as unset. A command reads the variable as
@@ -729,8 +706,7 @@ Environment variables
    its fixed instant, not the clock.`` — if that line appears outside a test,
    unset the variable. Help, ``--version`` and a command line that does not
    parse never read the variable. Neither does the git merge driver: its exit
-   code is the merge's outcome, and it reads no clock. A ``.wiki/wiki.py`` hook
-   that overrides ``_utc_now`` keeps its own time source. File modification
+   code is the merge's outcome, and it reads no clock. File modification
    times stay real as well: ``wiki update`` tells a hand edit by a file's
    modification time, so while the stamp is frozen it can report ``Restamped``
    for the same edited file on every run and leave the file's bytes unchanged.
@@ -762,8 +738,12 @@ it holds:
    ``wiki config`` install into ``.obsidian/``. See :doc:`/guide/obsidian`.
 
 ``.wiki/wiki.py``
-   The optional trust-gated hook described above. Its ``__all__`` must name
-   exactly one `wiki.core.wiki.Wiki` subclass.
+   A hook of wiki 1.x, which ran its Python class in place of the engine once
+   you trusted the wiki. wiki 2.0 runs no hook: every command refuses a wiki
+   that holds one, with exit 2, naming it (``the wiki has a hook, "<path>",
+   and this version of wiki runs no hook``). Only the git merge driver merges
+   such a wiki, without the hook (see :doc:`/guide/merge-driver`). Remove the
+   file, or stay on 1.x for a wiki that needs it.
 
 The settings marker also drives the git merge driver: ``wiki _merge``
 dispatches an ``_index.md`` to the index-aware merge, and settles a page's

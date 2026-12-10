@@ -22,19 +22,19 @@ gives the agent:
 - **The wiki shape** — a folder tree of markdown pages indexed at every level
   by ``_index.md`` files, with authored content below the ``***`` delimiter
   and generated surfaces above it.
-- **A command map** — ``init``/``config``/``trust`` for setup,
+- **A command map** — ``init``/``config`` for setup,
   ``lint``/``update``/``new`` for maintenance, and
   ``map``/``search``/``match``/``read`` for consumption, with the instruction
   to consult ``--help`` for full option surfaces.
 - **A bootstrap path** — if the ``wiki`` CLI is not on the agent's ``PATH``,
   the skill instructs it to install the package from PyPI
-  (``pipx install plasma-wiki``; ``pip install`` and ``uv tool install`` work
-  too).
+  (``uv tool install plasma-wiki``; ``pipx install plasma-wiki`` works too).
 - **Scaling guidance** — fan wiki work out to sub-agents rather than authoring
   page by page (see `The workflow it drives`_).
 - **The conventions** — precise rules for frontmatter, naming, timestamps,
-  descriptions, wikilinks, markdown formatters, merges, and the trust boundary
-  around ``.wiki/wiki.py`` hooks (see `Conventions the skill teaches`_).
+  descriptions, wikilinks, markdown formatters, merges, and what to do with a
+  wiki that holds a ``.wiki/wiki.py`` hook (see `Conventions the skill
+  teaches`_).
 
 The skill does not add new capabilities to the agent — everything it describes
 is the same CLI you run yourself. Its value is that the agent follows the
@@ -86,13 +86,14 @@ into both agents' skill directories — ``.claude/skills/`` (Claude Code) and
        the skill applies to one project only.
    * - ``--link``
      - off
-     - Symlink the bundled skill instead of copying it, so source edits apply
-       without re-installing. Requires the package files on disk (e.g. an
-       editable install); a zipped install raises an error.
+     - Symlink the skill folder of the source checkout the binary was built
+       from instead of copying it, so source edits apply without
+       re-installing. A binary installed from a wheel has no such folder, so
+       the command fails before it writes anything.
 
 Each run replaces any prior install at the destinations, so re-running
 ``wiki install`` after upgrading the package refreshes the copied skill.
-A ``--link`` install tracks the package automatically and needs no refresh.
+A ``--link`` install tracks the checkout and needs no refresh.
 
 ``wiki install`` touches only the skill directories — it never reads or
 modifies a wiki.
@@ -108,7 +109,7 @@ implicitly when a task merely looks wiki-shaped. You invoke it explicitly —
 conventions.
 
 This is a deliberate design: the skill's instructions are prescriptive enough
-(never hand-edit generated surfaces, never run ``wiki trust`` autonomously)
+(never hand-edit generated surfaces, never work around a refused wiki)
 that they should apply when you decide they apply, not whenever the model
 guesses they might.
 
@@ -143,14 +144,12 @@ folder lands lint-complete in one pass. ``wiki lint`` verifies the result
 and names anything the agent must fix by hand (missing descriptions, broken
 links, naming violations). The generated surfaces are never edited directly.
 
-Setup: init, config, trust
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+Setup: init, config
+~~~~~~~~~~~~~~~~~~~
 
-The skill also covers standing up a wiki: ``wiki init`` to scaffold one,
+The skill also covers standing up a wiki: ``wiki init`` to scaffold one, and
 ``wiki config`` to install the Obsidian integration and register the git merge
-driver (once per clone), and ``wiki trust`` to authorize a wiki's
-``.wiki/wiki.py`` hook — though the skill forbids the agent from running
-``wiki trust`` itself (see `The trust boundary`_).
+driver (once per clone).
 
 Working at scale
 ~~~~~~~~~~~~~~~~
@@ -215,16 +214,12 @@ document each area in full:
   (sample conflict markers, stale-link examples) is wrapped in a ``no-lint``
   region rather than left failing.
 
-The trust boundary
-------------------
+Wikis with a hook
+-----------------
 
-A wiki may ship a ``.wiki/wiki.py`` hook — a custom `wiki.core.wiki.Wiki`
-subclass that runs with the user's privileges. The CLI refuses to load an
-untrusted hook, and the skill makes that refusal a hard stop for the agent:
-it must surface the error and let *you* run ``wiki trust`` for a wiki you
-have vetted, never run the command itself or work around the refusal. This
-keeps the decision to execute a cloned wiki's code with a human. A hookless
-wiki needs no trust and never hits this gate.
-
-See :doc:`/configuration` for the trust store's location and the
-``trust`` command reference under :doc:`/cli/index`.
+wiki 1.x could run a wiki's own Python hook, ``.wiki/wiki.py``. wiki 2.0 runs
+none: every command but the merge driver refuses a wiki that holds one, with
+exit 2. The skill makes that refusal a hard stop for the agent: it must
+surface the error and leave the choice to *you* — remove the hook, or keep
+that wiki on wiki 1.x — and never delete, rename or work around the hook
+itself. See :doc:`/configuration` for the hook file.

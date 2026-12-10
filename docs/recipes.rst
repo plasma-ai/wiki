@@ -2,7 +2,7 @@ Recipes
 =======
 
 Task-oriented walkthroughs for common wiki workflows. Each recipe is
-self-contained and assumes the ``wiki`` CLI is installed (``pip install
+self-contained and assumes the ``wiki`` CLI is installed (``uv tool install
 plasma-wiki``). Run from anywhere inside the wiki — commands resolve the
 enclosing wiki root automatically — or from the project directory when the
 wiki sits at its default ``{cwd}/wiki/`` location; from anywhere else
@@ -187,7 +187,7 @@ After a merge, run ``wiki update --check``, and ``wiki update`` when it
 reports changes. The driver sets a clean merge's H1 from the merged
 ``title:`` and puts its rows in update's order, but some merges still leave
 rows to regenerate, such as a row one side changed and the other deleted,
-both sides changing one row, a change to the hook's ``category_order``, and a
+both sides changing one row, and a
 conflict resolved by hand. The update regenerates them from the merged
 filesystem.
 
@@ -494,7 +494,8 @@ in (update pending) does not appear, and an unindexed folder shows
 Search content and frontmatter
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``wiki match`` runs a Python regex over page bodies (frontmatter excluded; the
+``wiki match`` runs a regex in Python's ``re`` syntax over page bodies
+(frontmatter excluded; the
 H1 and an index's link block count as body). Default output is matching file
 paths; ``--lines`` shows ``path:lineno: line`` and ``--lineno`` just
 ``path:lineno``:
