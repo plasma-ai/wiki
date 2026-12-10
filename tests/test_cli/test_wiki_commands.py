@@ -154,6 +154,7 @@ __all__ = [
     'test_init_and_config_append_to_gitattributes_that_is_not_utf8',
     'test_init_and_config_name_a_gitattributes_they_skip',
     'test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo',
+    'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
     'test_lint_notes_pages_unmapped_to_the_merge_driver',
     'test_merge_driver_merges_authored_frontmatter',
     'test_merge_driver_moves_regenerated_keys_with_their_bodies',
@@ -4589,6 +4590,23 @@ def test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo(
     error = f'Error: Cannot read {shown} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error
     assert _tree(tmp_path) == before
+
+
+@_needs_git
+def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The wiring's own read refuses a ``.gitattributes`` that is a FIFO.
+
+    A file swapped for a FIFO after a command's check would hold the read
+    until a writer came, so the read judges the open file and names it.
+    """
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    os.mkfifo(attributes)
+    with pytest.raises(ValueError) as caught:
+        configure_git_merge_driver(tmp_path)
+    assert str(caught.value) == f'Cannot read {attributes} (not a regular file).'
 
 
 @_needs_git
