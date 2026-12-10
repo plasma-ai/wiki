@@ -1264,12 +1264,12 @@ full-text table, so a binary whose C code does not work leaves none.
   notice's description, or words each change as pending in a check
   (`condense::check_line`); and the notices print before the count or the files
   and before an error, so a run that fails after a write still says what it
-  wrote. After SIGTERM the condensed notices do not print: v1 holds them until
-  the command ends, and SIGTERM, which v1 does not handle, ends it first. Once
-  any signal has arrived, a command whose run returned ends after its notices
-  with no answer on stdout (`Interrupt::ends`), since v1 meets a signal between
-  any two steps; each command's choice of lines and that end are one function,
-  `said`, which its unit tests hold. `lint` makes the same checks of a sweep, so
+  wrote. After either signal the condensed notices print, as v1 prints what it
+  holds once the run has unwound. Once any signal has arrived, a command whose
+  run returned ends after its notices with no answer on stdout
+  (`Interrupt::ends`), since v1 meets a signal between any two steps; each
+  command's choice of lines and that end are one function, `said`, which its
+  unit tests hold. `lint` makes the same checks of a sweep, so
   `wiki_core::sweep` is shared.
 - **`new` makes v1's refusals in v1's order, then writes and sweeps.**
   `wiki_core::new::new` runs three steps a test may run apart. `new::prepare`
@@ -1300,22 +1300,22 @@ full-text table, so a binary whose C code does not work leaves none.
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
   by, the target's mode kept or a new file's taken, then a rename. The temporary
-  file of a target that is there is made under mode 0600, less the umask, as
-  Python's `mkstemp` makes it, and takes its last mode once it holds the bytes
-  and is closed, so no other user reads a file's new text before the file has
-  the mode it keeps; that of a new file is made under a new file's mode, the
-  mode it keeps. A target that goes between the look that chose the mode and the
-  write takes a new file's mode, read from a file made to be asked and then
-  removed. The close is checked before the rename, as v1 closes the file before
-  it, so a failure reported only at the close leaves the target as it was. It is
-  a guard that removes itself on every path that leaves before the rename, an
-  interrupt among them. Nothing is synced, as v1 syncs nothing, and a target
-  that is a link becomes a plain file with the mode of the file the link led to,
-  as v1's `os.replace` leaves it. A failure reads as Python's `OSError` of the
-  step that failed (`WriteAtomicError`): with the temporary file where it cannot
-  be made or given its mode, with the target where that cannot be asked for its
-  mode, with no file where the bytes cannot be written or the file closed, and
-  with both where the rename fails. The function opens the temporary file itself
+  file of a target that is there is made under mode 0600, less the umask, as v1
+  makes it, and takes its last mode once it holds the bytes and is closed, so no
+  other user reads a file's new text before the file has the mode it keeps; that
+  of a new file is made under a new file's mode, the mode it keeps. A target
+  that goes between the look that chose the mode and the write takes a new
+  file's mode, read from a file made to be asked and then removed. The close is
+  checked before the rename, as v1 closes the file before it, so a failure
+  reported only at the close leaves the target as it was. It is a guard that
+  removes itself on every path that leaves before the rename, an interrupt among
+  them. Nothing is synced, as v1 syncs nothing, and a target that is a link
+  becomes a plain file with the mode of the file the link led to, as v1's
+  `os.replace` leaves it. A failure reads as Python's `OSError` of the step that
+  failed (`WriteAtomicError`): with the temporary file where it cannot be made
+  or given its mode, with the target where that cannot be asked for its mode,
+  with no file where the bytes cannot be written or the file closed, and with
+  both where the rename fails. The function opens the temporary file itself
   (`Builder::make_in`), since `tempfile`'s own open wraps the error and loses
   its number. The random part of the name is `tempfile`'s, of Python's length
   and not its alphabet. `clippy.toml` disallows `std::fs::write`; a seed or test

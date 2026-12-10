@@ -158,11 +158,11 @@ fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
 }
 
 /// Checks that a signal once the index is written stops the sweep, the
-/// index left whole and no temporary file left: after SIGINT the run prints
-/// the notices it holds and `Interrupted.` and exits 130, and SIGTERM ends it
-/// by the signal with nothing but the clock's notice on stderr. Nothing
-/// reaches stdout. The signal is sent while the sweep's `git status` runs,
-/// which starts only once the index is written.
+/// index left whole and no temporary file left: either signal prints the
+/// notices the run holds, and then SIGINT prints `Interrupted.` and exits
+/// 130, and SIGTERM ends it by the signal. Nothing reaches stdout. The
+/// signal is sent while the sweep's `git status` runs, which starts only
+/// once the index is written.
 #[test_case("INT", Some(130), None ; "sigint")]
 #[test_case("TERM", None, Some(signal::SIGTERM) ; "sigterm")]
 fn a_signal_in_the_sweep_leaves_the_index_written(
@@ -173,6 +173,11 @@ fn a_signal_in_the_sweep_leaves_the_index_written(
     let real = git::real_git()?;
     let sandbox = Sandbox::new()?;
     let root = many_pages(&sandbox)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the settings of the tree it builds"
+    )]
+    fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
     sandbox.git(&root, &["init", "-q"])?;
     let bin = sandbox.work().join("bin");
     let started = sandbox.work().join("started");
@@ -211,9 +216,9 @@ fn a_signal_in_the_sweep_leaves_the_index_written(
     assert_eq!(String::from_utf8(output.stdout)?, "");
     let stderr = String::from_utf8(output.stderr)?;
     let ending = if code.is_some() {
-        "Interrupted.\n"
+        "unknown key 'bogus' (ignored)\nInterrupted.\n"
     } else {
-        "the clock.\n"
+        "unknown key 'bogus' (ignored)\n"
     };
     assert!(stderr.ends_with(ending), "{stderr}");
     assert!(fs::read(&index)?.ends_with(b"***\n\nIts content.\n"));

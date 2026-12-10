@@ -536,6 +536,67 @@ fn a_listed_file_is_restamped_only_where_it_is_an_edit() -> TestResult {
     Ok(())
 }
 
+/// A root index whose block the plan reports as malformed, its keys not
+/// column-0 `key: value` lines, which a stamp, an order and a strip would
+/// make one the next run repairs.
+const MALFORMED_INDEX: &str = "\u{feff}---\nupdated: ~\nname: a/page\n? complex\n: v\ntags: []\nupdated: {a: 1,\n  b: 2}\nname: a/page\ncreated:\n...\n\n---\nupdated: 1\n---\n\n- [x](x.md) - gone\n\n***\n\nauthored\n";
+
+/// Checks that one write settles a hand edit, so the next writes nothing,
+/// as v1's `update_settles_a_hand_edit_in_one_run` checks: a page saved
+/// with CRLF line ends within the grace after its stamp is no write of the
+/// tool, which leaves no carriage return, so the write stamps it as it
+/// takes them out; and an index whose block the plan reports as malformed
+/// is left as written, neither stamped, ordered nor stripped.
+#[test_case("notes/edited.md", None ; "crlf edit within the grace")]
+#[test_case("_index.md", Some(MALFORMED_INDEX) ; "malformed block")]
+fn a_hand_edit_is_settled_in_one_write(path: &str, malformed: Option<&str>) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
+    let target = sandbox.path(path);
+    if let Some(text) = malformed {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test writes the index of the tree it builds"
+        )]
+        fs::write(&target, text)?;
+    }
+    sandbox.commit()?;
+    let mut edited = fs::read(&target)?;
+    edited.extend_from_slice(b"\nEdited by hand.\n");
+    if malformed.is_none() {
+        edited = String::from_utf8(edited)?
+            .replace('\n', "\r\n")
+            .into_bytes();
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test edits a file of the tree it builds"
+    )]
+    fs::write(&target, &edited)?;
+    let moment = UNIX_EPOCH + Duration::from_secs(NOW_SECONDS + 5);
+    fs::File::options()
+        .write(true)
+        .open(&target)?
+        .set_times(FileTimes::new().set_modified(moment))?;
+
+    let written = sandbox.write("").result?;
+    let after = fs::read(&target)?;
+    if malformed.is_some() {
+        assert!(!texts(&written).contains(&path), "{written:?}");
+        assert_eq!(after, edited);
+    } else {
+        assert!(texts(&written).contains(&path), "{written:?}");
+        let after = String::from_utf8(after)?;
+        assert!(
+            after.contains("\nupdated: 2026-01-03T03:04:05Z\n"),
+            "{after}"
+        );
+        assert!(!after.contains('\r'));
+    }
+    let Run { result, .. } = sandbox.write("");
+    assert!(result?.is_empty());
+    Ok(())
+}
+
 /// Checks that a run asked to stop ends with the interrupt at each step
 /// that checks for it first: the resolution of a scope, the ask of git
 /// whether it holds a missing settings file, and the walk.
@@ -1294,8 +1355,8 @@ fn an_index_linked_to_a_page_is_refused_before_any_write() -> TestResult {
 }
 
 /// Checks that a new index in a folder with a default ACL takes the mode the
-/// ACL gives an ordinary create, where v1 sets `0o666 & ~umask` over it
-/// (D23): `u::rwx,g::rwx,o::---` gives 0660 whatever the umask.
+/// ACL gives an ordinary create, as v1's does: `u::rwx,g::rwx,o::---` gives
+/// 0660 whatever the umask.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(

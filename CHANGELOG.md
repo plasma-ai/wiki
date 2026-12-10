@@ -10,6 +10,21 @@ releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- `wiki update` stamps a tracked file saved with CRLF line ends that differs
+  from the last commit as edited, however soon after its `updated:` stamp it was
+  saved, and writes it once. Before, an edit saved within a minute of the stamp
+  was rewritten for its line ends alone, and the next run stamped it and wrote
+  it again.
+- `wiki update` leaves a frontmatter block it reports as malformed as written,
+  even in a file edited since its stamp. Before, it stamped the block, put it in
+  order and stripped its blank lines, which could leave a block the next run
+  repaired and wrote again.
+- After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
+  hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
+  the same way.
+
 ## [2.0.0rc1] - 2026-12-10
 
 The first release candidate of wiki 2.0. The `wiki` command is a native binary,

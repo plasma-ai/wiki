@@ -253,9 +253,9 @@ fn a_closed_stream_leaves_the_files_written_and_ends_the_run_silently(
 
 /// Checks that a signal while the files are written stops the run between
 /// two files, every file whole, either as it was or as the run writes it,
-/// with no temporary file left: after SIGINT the run prints the notices it
-/// holds and `Interrupted.` and exits 130, and SIGTERM ends it by the signal
-/// with nothing but the clock's notice on stderr. Nothing reaches stdout.
+/// with no temporary file left: either signal prints the notices the run
+/// holds, and then SIGINT prints `Interrupted.` and exits 130, and SIGTERM
+/// ends it by the signal. Nothing reaches stdout.
 #[test_case("INT", Some(130), None ; "sigint")]
 #[test_case("TERM", None, Some(signal::SIGTERM) ; "sigterm")]
 fn a_signal_while_the_files_are_written_leaves_each_file_whole(
@@ -312,12 +312,12 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
     assert_eq!(output.status.signal(), killed);
     assert_eq!(String::from_utf8(output.stdout)?, "");
     let stderr = String::from_utf8(output.stderr)?;
-    let ending = if code.is_some() {
-        "Interrupted.\n"
-    } else {
-        "the clock.\n"
-    };
-    assert!(stderr.ends_with(ending), "{stderr}");
+    assert!(stderr.contains("\nAdopted 1200 bare pages"), "{stderr}");
+    assert_eq!(
+        stderr.ends_with("Interrupted.\n"),
+        code.is_some(),
+        "{stderr}"
+    );
     let mut written = 0;
     let mut kept = 0;
     for folder in 0..FOLDERS {
@@ -504,9 +504,8 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
 
 /// Checks that a signal while `git status` is still running stops the run
 /// long before git would end, with nothing on stdout, as v1 is stopped:
-/// after SIGINT the run prints the notice it holds and `Interrupted.` and
-/// exits 130, and SIGTERM, which ends v1 before it prints what it holds,
-/// ends the run by the signal with nothing on stderr.
+/// either signal prints the notice the run holds, and then SIGINT prints
+/// `Interrupted.` and exits 130, and SIGTERM ends the run by the signal.
 #[test_case(
     "INT",
     Some(130),
@@ -514,7 +513,13 @@ fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
     ".wiki/settings.json: unknown key 'bogus' (ignored)\nInterrupted.\n" ;
     "sigint"
 )]
-#[test_case("TERM", None, Some(signal::SIGTERM), "" ; "sigterm")]
+#[test_case(
+    "TERM",
+    None,
+    Some(signal::SIGTERM),
+    ".wiki/settings.json: unknown key 'bogus' (ignored)\n" ;
+    "sigterm"
+)]
 fn a_signal_while_git_status_runs_stops_the_run_as_it_stops_v1(
     name: &str,
     code: Option<i32>,

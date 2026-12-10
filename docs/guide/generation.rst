@@ -862,7 +862,10 @@ Both commands are safe to run at any time, as often as you like:
   date-only format — and a file last modified within its stamp's period, or
   within a minute after the stamp, counts as stamped: a write in that period
   leaves the same stamp, and a run takes its stamp as it starts, its writes
-  landing moments later. A
+  landing moments later. A file whose bytes hold a carriage return is an edit
+  whenever it was modified, since update never writes one, and the run that
+  rewrites its line ends stamps it. A file whose frontmatter update reports as
+  malformed is never re-stamped: update leaves its block as written. A
   stamp that already moved stands, so the first run after an edit sets it
   and later runs leave it until the next commit. Untracked files and files
   the wiki does not index are never judged, and a file with no ``updated:``

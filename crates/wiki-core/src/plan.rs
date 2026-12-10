@@ -331,6 +331,11 @@ impl Kept {
         matches!(self.texts, Texts::Rewritten { .. })
     }
 
+    /// Returns whether the bytes the plan read hold a carriage return.
+    pub fn crlf(&self) -> bool {
+        self.crlf
+    }
+
     /// Returns whether a write changes the file: it is rewritten, or its
     /// line ends are.
     pub fn changes(&self) -> bool {
