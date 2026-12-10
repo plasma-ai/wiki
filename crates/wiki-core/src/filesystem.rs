@@ -97,17 +97,17 @@ pub struct MakeFoldersError {
 /// temporary file in the same folder, which then takes the file's place, so
 /// a reader sees the old file or the new one and never a part of either.
 ///
-/// The temporary file's name opens with a dot and the file's name, so a
-/// walk of the wiki passes it by. Where the file is there, the temporary
-/// file is made under mode 0600, less the umask, as v1 makes one, so no
-/// other user reads the new text before it takes the file's mode. Where the file is not there, it is made under the mode a
-/// new file is made with, the mode it keeps, so it shows no other user
-/// more than the new file does. It is closed before it takes its last mode
-/// and the file's place, as v1 closes it, so a failure the system reports
-/// only at the close, as a network file system may, leaves the file as it
-/// was. Whatever step fails, and where `context` asks the run to stop
-/// before the file is replaced, the temporary file is removed and the file
-/// is left as it was.
+/// The temporary file's name opens with a dot and the file's name, so a walk
+/// of the wiki passes it by. Where the file is there, the temporary file is
+/// made under mode 0600, less the umask, as v1 makes one, so no other user
+/// reads the new text before it takes the file's mode. Where the file is not
+/// there, it is made under the mode a new file is made with, the mode it
+/// keeps, so it shows no other user more than the new file does. It is
+/// closed before it takes its last mode and the file's place, as v1 closes
+/// it, so a failure the system reports only at the close, as a network file
+/// system may, leaves the file as it was. Whatever step fails, and where
+/// `context` asks the run to stop before the file is replaced, the temporary
+/// file is removed and the file is left as it was.
 ///
 /// Nothing is synced to the disk, as v1 syncs nothing: a process that dies
 /// at any step leaves the old file or the new one, but a system that stops
@@ -320,8 +320,8 @@ fn kept_mode(
 }
 
 /// Makes a file in `folder` whose name is `prefix` and random characters,
-/// as v1 names one, under `mode` less the umask, which is
-/// removed when it is dropped.
+/// as v1 names one, under `mode` less the umask, which is removed when it is
+/// dropped.
 ///
 /// The file is opened here, so a failure keeps the number of its error and
 /// the name it asked for.
@@ -386,8 +386,7 @@ mod tests {
 
     /// Checks that the temporary file of a file that is there is made under
     /// mode 0600, before a byte of the new text is written, as v1 makes it,
-    /// and that of a new file under a new file's mode,
-    /// which it returns.
+    /// and that of a new file under a new file's mode, which it returns.
     #[test]
     fn a_staged_file_shows_no_other_user_more_than_the_file_does() -> anyhow::Result<()> {
         let top = TempDir::new()?;
