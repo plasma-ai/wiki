@@ -1,8 +1,9 @@
 //! Tests for `search` and the SQLite built into the binary: the index kept
 //! level with the pages as they change, in a file of 2.0's own, a page that
-//! cannot be read, a corrupt index and others filled again, the fields a
-//! page is found by, each failure of a search, the order and the limit of
-//! what is found, the scope, and the queries refused.
+//! cannot be read or is swapped for a FIFO after the walk, a corrupt index
+//! and others filled again, the fields a page is found by, each failure of
+//! a search, the order and the limit of what is found, the scope, and the
+//! queries refused.
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -13,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
+use wiki_core::RelativePath;
 use wiki_core::git::Git;
 use wiki_core::notice::Notice;
 use wiki_core::search;
@@ -207,6 +209,47 @@ fn a_page_that_cannot_be_read_is_told_once_until_it_changes() -> TestResult {
     fs::remove_file(sandbox.root.join("bad.md"))?;
     let gone = sandbox.search("walrus", "", None)?;
     assert_eq!((gone.found.len(), gone.notices.len()), (1, 0));
+    Ok(())
+}
+
+/// Checks that a page swapped for a FIFO after the walk lists it is skipped
+/// with the read notice, as a page that cannot be read is, and that the
+/// pages beside it are found: a read of the FIFO would hold the search
+/// until a writer came.
+///
+/// The listing keeps the folder as the first walk read it, so the search's
+/// walk lists the page the FIFO took the place of.
+#[test]
+fn a_page_swapped_for_a_fifo_after_the_walk_is_skipped() -> TestResult {
+    let sandbox = Sandbox::new(&[
+        ("core/keep.md", b"walrus\n"),
+        ("core/swapped.md", b"walrus\n"),
+    ])?;
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Settings(&settings),
+        &sandbox.git,
+    );
+    let context = support::running();
+    listing.walk(&RelativePath::root(), context).result?;
+    let swapped = sandbox.root.join("core/swapped.md");
+    fs::remove_file(&swapped)?;
+    support::fifo(&swapped)?;
+    let query = Query {
+        text: "walrus",
+        tag: None,
+        prefix: false,
+        raw: false,
+    };
+    let run = search::search(&mut listing, &settings, &query, "", None, context);
+    let found: Vec<String> = run.result?.into_iter().map(|page| page.path).collect();
+    assert_eq!(found, ["core/keep.md"]);
+    let notices: Vec<String> = run.notices.iter().map(Notice::description).collect();
+    assert_eq!(
+        notices,
+        ["Skipping core/swapped.md: unreadable, or not valid UTF-8"]
+    );
     Ok(())
 }
 
