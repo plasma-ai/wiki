@@ -246,7 +246,10 @@ may include breaking changes, each listed under a Breaking heading.
   write LaTeX in single quotes or a block scalar, or to double each backslash.
   Before, it said to quote a value that was already quoted. The reason it gives
   for a bad `\x` or `\u` number spells `hexadecimal` correctly, where it read
-  `hexdecimal`.
+  `hexdecimal`. On a PyYAML build without libyaml, an escape past U+10FFFF, such
+  as `"\U00110000"`, gets the same finding as with libyaml, on the escape's
+  line. Before, it was reported on the block's first line with the reason
+  `ValueError`.
 - `wiki update --check --full` says what would change:
   `Would adopt bare page: notes/draft.md`, `Would add link: ...`,
   `Would prune link: ...`, `Would create index: ...`, `Would restamp ...` and
