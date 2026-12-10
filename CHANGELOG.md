@@ -16,10 +16,9 @@ The first release candidate of wiki 2.0. The `wiki` command is a native binary,
 written in Rust, in place of the Python package. It reads and writes the same
 files as 1.11, merges with the same git merge driver, and exits with the same
 codes, so a wiki needs no change to move unless a breaking change below names
-it: a settings key no setting has, or a named time zone. It is much faster: on
-large wikis `wiki update` runs about 7 times faster than 1.10, `wiki lint` about
-12 times, and `wiki map` and `wiki match` 3 to 6 times. The differences from 1.x
-are listed below.
+it. It is much faster: on large wikis `wiki update` runs about 7 times faster
+than 1.10, `wiki lint` about 12 times, and `wiki map` and `wiki match` 3 to 6
+times. The differences from 1.x are listed below.
 
 Install it as a tool, with uv or pipx:
 
@@ -84,7 +83,11 @@ it needs:
 - `WIKI_CONFIG_DIR` is ignored. The folders never taken for a wiki's root are
   the home directory and, where `~/.wiki` is a link, the folder that holds the
   link's target. 1.x exempts the folder that holds the one `WIKI_CONFIG_DIR`
-  names in place of the second.
+  names in place of the second, so where that folder is a `.wiki` that holds
+  1.x's `settings.json`, 2.0 reads the folder above it as a wiki root, which
+  `wiki update` run below it would fill with indexes and frontmatter. Delete
+  that `settings.json`, which 2.0 does not read, or make `~/.wiki` a link to the
+  folder.
 - The command line is read one argument at a time. A help option or `--version`
   before an argument 1.x refuses (an unknown option, a flag given a value, a
   missing option value at the end) prints the page or the version where 1.x

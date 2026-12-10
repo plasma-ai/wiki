@@ -384,11 +384,12 @@ fn the_notes_print_before_the_error() -> TestResult {
     let path = root.display().to_string();
     fs::write(
         root.join(".wiki/settings.json"),
-        "{\"exclude\": {\"patterns\": [\" a\"]}, \"links\": {\"external\": [\"../absent\", \"../gone\"]}}\n",
+        "{\"bogus\": 1, \"exclude\": {\"patterns\": [\" a\"]}, \"links\": {\"external\": [\"../absent\", \"../gone\"]}}\n",
     )?;
     fs::write(root.join("notes/delta.md"), b"\xff\n")?;
     assert_snapshot!(sandbox.run(&["lint", "--path", &path])?, @"
     ------- stderr -------
+    .wiki/settings.json: unknown key 'bogus' (ignored)
     .wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)
     2 links.external entries name no folder on this machine; links into them are not checked
     Run with --full to list each note.
@@ -397,6 +398,7 @@ fn the_notes_print_before_the_error() -> TestResult {
     ");
     assert_snapshot!(sandbox.run(&["lint", "--path", &path, "--full"])?, @"
     ------- stderr -------
+    .wiki/settings.json: unknown key 'bogus' (ignored)
     .wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)
     links.external entry '../absent' names no folder on this machine; links into it are not checked
     links.external entry '../gone' names no folder on this machine; links into it are not checked
@@ -428,7 +430,7 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
             "INT",
             Some(130),
             None,
-            ".wiki/settings.json: exclude.patterns entry ' a' starts or ends with a space (the space is part of the pattern)\n.wiki/settings.json: exclude.patterns entry 'b ' starts or ends with a space (the space is part of the pattern)\nInterrupted.\n",
+            ".wiki/settings.json: unknown key 'bogus' (ignored)\n.wiki/settings.json: unknown key 'other' (ignored)\nInterrupted.\n",
         ),
         ("TERM", None, Some(signal::SIGTERM), ""),
     ] {
@@ -436,7 +438,7 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
         let root = wiki(&sandbox)?;
         fs::write(
             root.join(".wiki/settings.json"),
-            "{\"exclude\": {\"patterns\": [\" a\", \"b \"]}}\n",
+            "{\"bogus\": 1, \"other\": 2}\n",
         )?;
         sandbox.git(&root, &["init", "-q"])?;
         let bin = sandbox.work().join("bin");

@@ -365,7 +365,7 @@ unresolved wiki, or an index that cannot be used exits 2. The last prints
 ``cannot use the search index`` with SQLite's reason, such as a database
 another process holds locked for more than 30 seconds. The binary carries its
 own SQLite, built with FTS5. With ``--json``, no match still
-prints a document on stdout, the empty list ``[]``.
+prints a document on stdout, the object with an empty ``results`` list.
 
 .. list-table::
    :header-rows: 1

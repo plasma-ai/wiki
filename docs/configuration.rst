@@ -686,7 +686,12 @@ another folder for it, which 2.0 ignores. Both the config home and your home
 directory are exempt from root resolution, so a ``settings.json`` in either
 never declares a wiki root — where ``~/.wiki`` is a link, the folder that
 holds its target is exempt too. ``wiki init`` refuses to scaffold a wiki at
-the home directory for the same reason.
+the home directory for the same reason. A folder ``WIKI_CONFIG_DIR`` names is
+not exempt, so where it is a ``.wiki`` that holds 1.x's ``settings.json``,
+2.0 reads the folder above it as a wiki root, and ``wiki update`` run below
+that folder would fill it with indexes and frontmatter: delete that
+``settings.json``, which 2.0 does not read, or make ``~/.wiki`` a link to the
+folder.
 
 Environment variables
 ---------------------

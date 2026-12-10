@@ -1531,60 +1531,61 @@ full-text table, so a binary whose C code does not work leaves none.
 - **`lint` reports issues as data.** `wiki_core::lint::Issue` is v1's `Issue`:
   the line v1 prints, the kind, the path, and the other fields in v1's order,
   with the row `lint --json` writes; `IssueKind` holds every issue kind of v1's,
-  which the v1 comparison holds it to, and a test holds the list in the order of
-  the kinds' names. The check of one file is a function of a `lint::CheckedFile`
-  and the settings that returns a `Run<Vec<Issue>, _>`: the issues and the
-  notices each in v1's order, the notices kept where the check fails. It runs in
-  the stage that holds the file's text, a page's in stage A and an index's in
-  stage B, where its rows and the fields of its files are at hand, and it reads
-  the `Frontmatter` the planner read, so `lint` reads no file twice and composes
-  no text again. The checks of a file's own text are v1's helpers of the same
-  names, less the underscore (`_diff` is `diff`): each reads what the plan hands
-  on, the six checks of a block run as one, `lint_block`, and the pass places
-  the checks between them that read more than the file. A check that asks the
-  file system about a link's target reads no other file's text, so it runs there
-  too: `LinkCheck` is v1's `_lint_stale_links`, which asks the file system v1's
-  questions as each link is read, so its verdicts follow the volume's rules of
-  case and normal form, and the probe's `lint_stale_links` holds it to v1's on
-  the fixture families and on files of each corpus, on each host. A fence, the
-  wiki's or a guest's, is drawn once a run, and v1 notices one git cannot draw
-  where a question first asks it, while workers ask in any order: a
-  `link::SharedFence` is drawn by the first question that needs it, under its
-  lock, and a check returns what it noticed as a `link::Noticed`, which keeps
-  every question that asked such a fence; `lint::pass` places each file's
-  `Findings`' `Noticed` in v1's order of files, with one set of placed fences
-  for the run, which puts `git_fence_unavailable` at the first, and
-  `CheckedLinks::place` places the check of one file. A fence is keyed by its
-  wiki as v1 holds one (`link::FenceOwner`): the host, or a guest by the folder
-  it was judged at, so two folders that lead to one root notice twice. A guest
-  whose settings fail is judged again by each question that needs it, since v1
-  keeps no failed verdict, so every file that needs it fails, and the pass ends
-  the run at the first failed file in v1's order.
+  which the v1 comparison holds it to, and 2.0's `unknown_settings_key`, and a
+  test holds the list in the order of the kinds' names. The check of one file is
+  a function of a `lint::CheckedFile` and the settings that returns a
+  `Run<Vec<Issue>, _>`: the issues and the notices each in v1's order, the
+  notices kept where the check fails. It runs in the stage that holds the file's
+  text, a page's in stage A and an index's in stage B, where its rows and the
+  fields of its files are at hand, and it reads the `Frontmatter` the planner
+  read, so `lint` reads no file twice and composes no text again. The checks of
+  a file's own text are v1's helpers of the same names, less the underscore
+  (`_diff` is `diff`): each reads what the plan hands on, the six checks of a
+  block run as one, `lint_block`, and the pass places the checks between them
+  that read more than the file. A check that asks the file system about a link's
+  target reads no other file's text, so it runs there too: `LinkCheck` is v1's
+  `_lint_stale_links`, which asks the file system v1's questions as each link is
+  read, so its verdicts follow the volume's rules of case and normal form, and
+  the probe's `lint_stale_links` holds it to v1's on the fixture families and on
+  files of each corpus, on each host. A fence, the wiki's or a guest's, is drawn
+  once a run, and v1 notices one git cannot draw where a question first asks it,
+  while workers ask in any order: a `link::SharedFence` is drawn by the first
+  question that needs it, under its lock, and a check returns what it noticed as
+  a `link::Noticed`, which keeps every question that asked such a fence;
+  `lint::pass` places each file's `Findings`' `Noticed` in v1's order of files,
+  with one set of placed fences for the run, which puts `git_fence_unavailable`
+  at the first, and `CheckedLinks::place` places the check of one file. A fence
+  is keyed by its wiki as v1 holds one (`link::FenceOwner`): the host, or a
+  guest by the folder it was judged at, so two folders that lead to one root
+  notice twice. A guest whose settings fail is judged again by each question
+  that needs it, since v1 keeps no failed verdict, so every file that needs it
+  fails, and the pass ends the run at the first failed file in v1's order.
 - **`lint` runs v1's steps, and its checks in the stages of the plan.**
-  `wiki_core::lint::lint` checks the settings, says their warnings and refuses a
-  link folder an alias leads into the wiki; resolves the scope and makes the
-  three refusals of `update --check`; notes a merge driver half wired (an index
-  map with no driver, or no page map, asked of `git check-attr` for the root's
-  index and `page.md`); walks and runs the untrackable check inside a
-  repository; notes the missing link folders; reads the clock; and plans, the
-  walk outside a repository coming after the notes, where v1's plan walks. The
-  checks run in the stages: `plan::stage_checked_pages` and
-  `plan::stage_checked_index_rows` are the plan's stages with a check run in
-  each worker while the file's texts are in hand, `lint::Checks` is that check
-  (a page's own, and a folder's with its index's and its files' names), and its
-  answer is a `lint::Findings`: the issues, what was noticed, and the failure
-  that ended the check. `lint::check_pages` and `lint::check_folders` run the
-  two stages with the checks, the steps both `lint` and the race tests that
-  change the tree between them run. The plan's own notices are no notes of
-  `lint`, and a failure of the plan comes before any check's. `lint::pass` then
-  takes the findings folder by folder in the walk's order, the folder's own and
-  its index's, then each file's name and its page's, placing each fence's notice
-  where v1 first asks it and ending the run at the first failed finding. A page
-  stage A found gone is no file of its folder for the checks, as v1 lists the
-  folder again after the plan. The command prints the notes before the issues:
-  condensed by `lint`'s own table of kinds (`condense::condense_notes`), each
-  under `--full`, and none under `--count` or `--json`; the JSON document lists
-  the resolution's notices and the run's as its notes.
+  `wiki_core::lint::lint` checks the settings, says their warnings (an unknown
+  key becomes an issue once the run finishes) and refuses a link folder an alias
+  leads into the wiki; resolves the scope and makes the three refusals of
+  `update --check`; notes a merge driver half wired (an index map with no
+  driver, or no page map, asked of `git check-attr` for the root's index and
+  `page.md`); walks and runs the untrackable check inside a repository; notes
+  the missing link folders; reads the clock; and plans, the walk outside a
+  repository coming after the notes, where v1's plan walks. The checks run in
+  the stages: `plan::stage_checked_pages` and `plan::stage_checked_index_rows`
+  are the plan's stages with a check run in each worker while the file's texts
+  are in hand, `lint::Checks` is that check (a page's own, and a folder's with
+  its index's and its files' names), and its answer is a `lint::Findings`: the
+  issues, what was noticed, and the failure that ended the check.
+  `lint::check_pages` and `lint::check_folders` run the two stages with the
+  checks, the steps both `lint` and the race tests that change the tree between
+  them run. The plan's own notices are no notes of `lint`, and a failure of the
+  plan comes before any check's. `lint::pass` then takes the findings folder by
+  folder in the walk's order, the folder's own and its index's, then each file's
+  name and its page's, placing each fence's notice where v1 first asks it and
+  ending the run at the first failed finding. A page stage A found gone is no
+  file of its folder for the checks, as v1 lists the folder again after the
+  plan. The command prints the notes before the issues: condensed by `lint`'s
+  own table of kinds (`condense::condense_notes`), each under `--full`, and none
+  under `--count` or `--json`; the JSON document lists the resolution's notices
+  and the run's as its notes.
 - **`WIKI_TIMINGS` is a test seam.** Under `WIKI_TIMINGS=<path>` the binary
   appends one line of JSON to the file for each stage of the run, in the order
   the stages end, once the command has ended: its name (`walk`, `git`, `read`,
