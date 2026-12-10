@@ -17,6 +17,7 @@ use wiki_core::read::ReadEntryError;
 use wiki_core::root::RefuseInitError;
 use wiki_core::root::ResolveRootError;
 use wiki_core::root::ResolveWikiError;
+use wiki_core::search::SearchError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 use wiki_core::update::UpdateError;
@@ -143,6 +144,9 @@ pub(crate) enum CommandError {
     /// The issues `lint` reports cannot be found.
     #[error(transparent)]
     Lint(LintError),
+    /// The pages `search` ranks cannot be found.
+    #[error(transparent)]
+    Search(SearchError),
     /// An argument that lands in a file is not UTF-8, which v1 refuses as a
     /// value its parser takes and its command does not, in its parser's
     /// words.
@@ -276,6 +280,16 @@ impl From<NewError> for CommandError {
         match error {
             NewError::Interrupted(_) => Self::Interrupted,
             error => Self::New(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<SearchError> for CommandError {
+    fn from(error: SearchError) -> Self {
+        match error {
+            SearchError::Interrupted(_) => Self::Interrupted,
+            error => Self::Search(error),
         }
     }
 }

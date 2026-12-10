@@ -60,7 +60,7 @@ pub const COUNTS: &str = "word_counts.v2.json";
 
 /// The text of the cache folder's `.gitignore`, which keeps git off every
 /// file in it.
-const GITIGNORE: &str = "*\n";
+pub(crate) const GITIGNORE: &str = "*\n";
 
 /// The word count of each Markdown file of a wiki, by its path below the
 /// root in NFC, as v1's `_load_counts` returns them.

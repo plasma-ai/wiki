@@ -245,7 +245,7 @@ pub(crate) fn run(
 ///
 /// Returns a usage error of `command` that holds [`NotAnIntegerError`] for
 /// a value that is no number of the form.
-fn number(
+pub(crate) fn number(
     command: &mut clap::Command,
     option: &str,
     value: Option<&OsStr>,
