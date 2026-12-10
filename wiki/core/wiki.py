@@ -77,6 +77,12 @@ _PINNED_YEARS = (1001, 9998)
 # offset or a percent sign, alike on every platform
 _STAMP_DIRECTIVES = ('%Y', '%m', '%d', '%H', '%M', '%S', '%z', '%%')
 
+# the longest timestamp.format, in characters: far above any real format, and
+# far below the size at which a regex engine with a smaller limit than
+# Python's refuses the pattern built to read a stamp back, so every reader of
+# the wiki takes it (documented, so a change here is a breaking change)
+_STAMP_FORMAT_MAX = 1_024
+
 # what opens on a digit: a parser takes two digits straight after %z for the
 # offset's seconds wherever the rest still parses, so none of these follows it
 _STAMP_DIGITS = ('%Y', '%m', '%d', '%H', '%M', '%S', *'0123456789')
@@ -449,6 +455,11 @@ class Wiki:
             raise ValueError(
                 f'timestamp.format must be a string, got'
                 f' {_as_json(format)} in {WIKI_SETTINGS}.'
+            )
+        if len(format) > _STAMP_FORMAT_MAX:
+            raise ValueError(
+                f'timestamp.format must be {_STAMP_FORMAT_MAX} characters or fewer,'
+                f' got {_as_json(format)} in {WIKI_SETTINGS}.'
             )
         # a blank or multi-line value would corrupt the YAML frontmatter -- reject
         # an empty/whitespace format and literal line breaks, the only ways
@@ -2033,7 +2044,8 @@ class Wiki:
                 outside it, missing its indexed parent, reached through a
                 symlinked segment, excluded from indexing (a pattern or
                 the repo's gitignore fence), already a file or an
-                indexed folder, or named against the naming policy.
+                indexed folder, or named blank, with white space at an
+                end, or against the naming policy.
             ValueError: If the wiring sweep would refuse -- merge
                 conflict markers in the authored input or the parent
                 scope, a nested declared wiki within it, or a missing
@@ -2067,9 +2079,16 @@ class Wiki:
             raise self._outside_root(name)
         self._refuse_enclosing_wiki(folder)
         # refuse names the policy rejects and paths indexing cannot reach --
-        # an index written there would be junk no later walk sees or repairs
+        # an index written there would be junk no later walk sees or repairs;
+        # white space at an end of a name is lost wherever the name is typed
+        # (read refuses a blank one), so it is refused before any policy
         for part in folder.relative_to(self._root).parts:
-            violation = self._name_violation(part)
+            if not part.strip():
+                violation = 'a blank name'
+            elif part.strip() != part:
+                violation = 'opens or ends with white space'
+            else:
+                violation = self._name_violation(part)
             if violation is not None:
                 raise ValueError(f'Invalid folder name {part!r}: {violation}')
         # a symlinked segment is excluded from every walk and may point outside
@@ -4857,9 +4876,14 @@ class Wiki:
         Reads ``.wiki/cache/word_counts.json`` under the wiki root, recomputes
         entries whose cached mtime/size no longer match the file's, drops
         entries for files that are gone, and rewrites the cache when anything
-        changed. A corrupt or unreadable cache is discarded and fully
-        recomputed, and a failed cache write is swallowed -- the cache can
-        never break a command, the worst case is a full recompute.
+        changed. An entry whose count no file of its size can hold (below
+        0, or more words than bytes) is recomputed too. A corrupt or
+        unreadable cache, one nested past the bound or holding a lone
+        surrogate included (see :func:`wiki.util.json.bounded_loads`), is
+        discarded and fully recomputed, and a failed cache write is
+        swallowed. Only a cache holding an integer past the interpreter's
+        digit limit breaks a command, with the ``ValueError`` its parse
+        raises.
         ``update`` calls this after writing, so the cache tracks the tree.
 
         Args:
@@ -4884,7 +4908,8 @@ class Wiki:
         # load the existing cache, tolerating absence or corruption
         cache_path = self._root / WIKI_CACHE / 'word_counts.json'
         try:
-            cached = json.loads(cache_path.read_text(encoding='utf-8'))
+            text = cache_path.read_text(encoding='utf-8')
+            cached = wiki.util.json.bounded_loads(text)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             cached = {}
         if not isinstance(cached, dict):
@@ -4939,6 +4964,11 @@ class Wiki:
                     same_size = entry.get('size') == stat.st_size
                     counted = isinstance(count, int) and not isinstance(count, bool)
                     fresh = same_mtime and same_size and counted
+                    if fresh:
+                        # a word takes a byte at least, so no file holds more
+                        # words than bytes: a count outside that range is one
+                        # no run wrote
+                        fresh = 0 <= count <= stat.st_size
                 if not fresh:
                     # an undecodable page has no countable body; one vanishing
                     # before the read (a concurrent delete) drops out of the

@@ -87,6 +87,7 @@ _DAYLIGHT_FIRST = (
 )
 _SET_BACK = 'a transition sets the clock back past the one before it'
 _SET_BACKS = 'two transitions in a row set the clock back over the same local times'
+_SKIPPED_AND_REPEATED = 'a local time is both skipped and repeated'
 _DAYLIGHT_DAY = 'a daylight time type is a day or more from standard time'
 _READ_PAST = (
     'its last transition is to a daylight time type this Python reads past;'
@@ -786,11 +787,16 @@ def _check_walls(block: _Block) -> None:
     clock back past the one before puts a table out of order; and where two
     in a row set it back, a local time the first repeats is looked up in
     the table of the second fold if it reaches the second's smaller
-    wall-clock time, which finds the type of the second.
+    wall-clock time, which finds the type of the second. A local time that
+    one transition skips and another repeats is refused too: RFC 8536's
+    instants give it no one offset, and the tables give it one. With the
+    tables in order, two such transitions are next to each other, so each
+    transition is checked against the one before it.
     """
     last = None
     previous = 0
     set_back = False
+    set_forward = False
     for time, index in zip(block.times, block.indices):
         one, other = block.offsets[previous], block.offsets[index]
         walls = (time + max(one, other), time + min(one, other))
@@ -799,9 +805,14 @@ def _check_walls(block: _Block) -> None:
         sets_back = one > other
         if set_back and sets_back and (last is not None) and (last[0] > walls[1]):
             raise _Unusable(_SET_BACKS)
+        sets_forward = one < other
+        turns = (set_forward and sets_back) or (set_back and sets_forward)
+        if turns and (last is not None) and (walls[1] < last[0]):
+            raise _Unusable(_SKIPPED_AND_REPEATED)
         last = walls
         previous = index
         set_back = sets_back
+        set_forward = sets_forward
 
 
 def _daylight_offsets(block: _Block) -> list[int]:

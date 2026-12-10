@@ -257,6 +257,38 @@ def _cut_in_second_header(data: bytes) -> bytes:
         ),
         (
             _tzif(
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 1, 2)],
+                types=[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            'a local time is both skipped and repeated',
+        ),
+        (
+            _tzif(
+                transitions=[(_MARCH_6, 1), (_MARCH_6, 2)],
+                types=[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            'a local time is both skipped and repeated',
+        ),
+        (
+            _tzif(
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 3_599, 2)],
+                types=[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            'a local time is both skipped and repeated',
+        ),
+        (
+            _tzif(
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 1, 2)],
+                types=[(3_600, 0, 0), (0, 0, 4), (3_600, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            'a local time is both skipped and repeated',
+        ),
+        (
+            _tzif(
                 transitions=[
                     (_MARCH_6, 0),
                     (_MARCH_6 + 30 * _DAY, 1),
@@ -460,6 +492,10 @@ def _cut_in_second_header(data: bytes) -> bytes:
         'set-back-past-the-larger-wall-clock-time',
         'set-backs-that-meet',
         'set-backs',
+        'skipped-and-repeated',
+        'skipped-and-repeated-at-one-instant',
+        'skipped-and-repeated-for-a-second',
+        'repeated-and-skipped',
         'daylight-day',
         'daylight-day-from-the-type-after',
         'read-past-from-standard-time',
@@ -674,6 +710,15 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
         ),
         (
             _tzif(
+                transitions=[(_MARCH_6, 1), (_MARCH_6 + 3_600, 2)],
+                types=[(0, 0, 0), (3_600, 0, 4), (0, 0, 8)],
+                chars=b'AAA\0BBB\0CCC\0',
+            ),
+            '2020-03-06T00:30:00Z',
+            '2020-03-06 01:30+0100',
+        ),
+        (
+            _tzif(
                 transitions=[(_LAST_TRANSITION, 1)],
                 types=[(0, 0, 0), (-3_600, 0, 4)],
                 chars=b'AAA\0BBB\0',
@@ -830,6 +875,7 @@ def test_key_that_names_no_zone_file_is_an_unknown_zone(
         'quoted-rule',
         'transitions-at-one-instant',
         'set-backs-that-do-not-overlap',
+        'skip-and-repeat-that-only-meet',
         'transition-at-the-last-instant',
         'first-transition-at-the-first-instant',
         'offset-a-second-short-of-a-day',

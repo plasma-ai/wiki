@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import errno
 import fcntl
 import json
 import os
@@ -63,6 +64,8 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
+    'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
+    'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
     'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
@@ -974,6 +977,157 @@ def test_interrupt_reports_and_exits_130() -> None:
     )
     assert result.returncode == 130, result.stderr
     assert result.stderr == 'Interrupted.\n'
+
+
+# a wrapped command that may say a line on stderr and then ends one way,
+# run as the CLI runs one: under the stderr guard, through typer
+_ENDING = """
+import io
+import os
+import signal
+import sys
+
+import typer
+
+from wiki.cli.utils import command, guard_stderr
+
+name, says, ending = sys.argv[1:]
+app = typer.Typer()
+
+
+# a root callback keeps the command a subcommand, as the CLI's are
+@app.callback()
+def root() -> None:
+    pass
+
+
+@command(app, name)
+def body() -> None:
+    if says == 'says':
+        typer.echo('A notice.', err=True)
+    if ending == 'exit-1':
+        raise typer.Exit(1)
+    if ending == 'error':
+        raise ValueError('failed')
+    if ending == 'interrupt':
+        os.kill(os.getpid(), signal.SIGINT)
+    if ending == 'closes-stream':
+        sys.stdout.close()
+        raise ValueError('failed')
+    if ending == 'closes-buffer':
+        # a second wrapper closes the buffer it shares when it is collected
+        wrapper = io.TextIOWrapper(sys.stdout.buffer)
+        del wrapper
+        raise ValueError('failed')
+    if ending == 'closes-descriptor':
+        sys.stdout.flush()
+        os.close(sys.stdout.fileno())
+        typer.echo('A line.')
+
+
+guard_stderr()
+app([name])
+"""
+
+
+@pytest.mark.parametrize(
+    argnames=('name', 'says', 'ending', 'code'),
+    argvalues=[
+        ('public', 'says', 'return', 0),
+        ('public', 'says', 'exit-1', 0),
+        ('public', 'says', 'error', 0),
+        ('public', 'says', 'interrupt', 1),
+        ('public', 'says', 'closes-stream', 0),
+        ('public', 'says', 'closes-buffer', 0),
+        ('public', 'says', 'closes-descriptor', 0),
+        ('public', 'silent', 'error', 1),
+        ('public', 'silent', 'interrupt', 1),
+        ('_private', 'says', 'exit-1', 1),
+        ('_private', 'says', 'interrupt', 1),
+    ],
+    ids=[
+        'public-returns',
+        'public-exits-1',
+        'public-fails',
+        'public-interrupted',
+        'public-closes-stream',
+        'public-closes-buffer',
+        'public-closes-descriptor',
+        'public-fails-silently-before',
+        'public-interrupted-silently-before',
+        'private-exits-1',
+        'private-interrupted',
+    ],
+)
+def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
+    name: str,
+    says: str,
+    ending: str,
+    code: int,
+) -> None:
+    """A command whose stderr reader has gone ends its run as the reader's loss decides.
+
+    A public command that said a line into the closed pipe runs to its
+    end and exits 0 whatever its outcome, even one that closed its own
+    stdout, save an interrupt, whose own line meets the closed pipe and
+    exits 1; so does an ``Error:`` line that is the first write to meet
+    it. A private command keeps its own exit code, which its caller
+    reads.
+    """
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # stdin open, so a descriptor the body closes is the lowest free one
+        result = subprocess.run(
+            [sys.executable, '-c', _ENDING, name, says, ending],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            text=True,
+            env=_env(),
+            timeout=60,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == code, result.stdout
+    assert result.stdout == ''
+
+
+@pytest.mark.parametrize(
+    argnames=('ending', 'line'),
+    argvalues=[
+        ('closes-stream', 'Error: failed\n'),
+        ('closes-buffer', 'Error: failed\n'),
+        (
+            'closes-descriptor',
+            f'Error: [Errno {errno.EBADF}] {os.strerror(errno.EBADF)}\n',
+        ),
+    ],
+    ids=['closes-stream', 'closes-buffer', 'closes-descriptor'],
+)
+def test_command_that_loses_its_stdout_fails_on_one_line(
+    ending: str,
+    line: str,
+) -> None:
+    """A command that closes its own stdout and then fails prints one ``Error:`` line.
+
+    The stream it closed, directly or through a second wrapper around its
+    buffer, holds nothing to flush, so the run ends as any command error
+    does: one line and exit 2. A descriptor it closed refuses its next
+    write, and the null device that takes the descriptor's number stays
+    open for the interpreter's flush at exit.
+    """
+    # stdin open, so a descriptor the body closes is the lowest free one
+    result = subprocess.run(
+        [sys.executable, '-c', _ENDING, 'public', 'silent', ending],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=_env(),
+        timeout=60,
+    )
+    assert result.returncode == 2, result.stderr
+    assert result.stderr == line
 
 
 # ------ pattern_hints

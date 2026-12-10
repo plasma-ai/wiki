@@ -6,7 +6,7 @@ import json
 import math
 import re
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Optional
 
 __all__ = []
 
@@ -19,6 +19,13 @@ _DEPTH_LIMIT = 128
 _NESTING_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"?|[\[\]{}]', re.DOTALL)
 # a surrogate code point, which no string of a JSON text holds unpaired
 _SURROGATE = re.compile('[\ud800-\udfff]')
+# the deepest nesting bounded_loads reads, counted in arrays and objects open at
+# once (unlike _DEPTH_LIMIT, the first level refused): a fixed bound, well short
+# of where any interpreter's stack runs out
+_BOUNDED_DEPTH_LIMIT = 512
+# a surrogate's escape, or a surrogate itself: no string of a text without one
+# holds a surrogate
+_SURROGATE_SOURCE = re.compile(r'\\u[dD][89a-fA-F]|[\ud800-\udfff]')
 
 
 def strict_loads(text: str, /) -> Any:
@@ -83,6 +90,64 @@ def strict_loads(text: str, /) -> Any:
     return result
 
 
+def bounded_loads(text: str, /) -> Any:
+    r"""Parse ``text`` as ``json.loads`` does, within a fixed depth and with no lone surrogate.
+
+    ``json.loads`` reads a lone surrogate escape, and nests as deep as the
+    interpreter's stack allows before it raises a ``RecursionError``. A
+    text nested past a fixed bound, or holding a lone surrogate, is
+    refused here with the ``json.JSONDecodeError`` a syntax error raises,
+    so the verdict never depends on the interpreter's stack and a caller
+    that reads nothing from a broken text reads nothing from these. Each
+    refusal comes where the parser meets it: the nesting at the bracket
+    that opens one level too many, after any error before it (an integer
+    past the interpreter's digit limit among them), and a lone surrogate
+    at the end of the text, once the whole text has parsed. An object
+    that names a key twice keeps the later value: nesting in the dropped
+    one counts, since nesting is counted on the text, and a surrogate in
+    it does not, since surrogates are looked for in the parsed value.
+
+    >>> bounded_loads('{"a": [1, 2.5, "x"]}')
+    {'a': [1, 2.5, 'x']}
+    >>> bounded_loads('[' * 513 + ']' * 513)  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    json.decoder.JSONDecodeError: nested more than 512 levels deep: ...(char 512)
+    >>> bounded_loads('{"a": "\\ud800"}')  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    json.decoder.JSONDecodeError: lone surrogate '\ud800' in a string: ...(char 15)
+    """
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        raise
+    except (ValueError, RecursionError):
+        # an integer past the digit limit, or nesting past the stack: the
+        # nesting fails the text instead where its breach comes first, which
+        # a parse of the text before the breach tells
+        breach = _nesting_breach(text)
+        if breach is None:
+            raise
+        try:
+            json.loads(text[:breach])
+        except json.JSONDecodeError:
+            pass
+        raise _too_deep_error(text, breach) from None
+    # refuse nesting past the bound, which the parser meets before a surrogate
+    breach = _nesting_breach(text)
+    if breach is not None:
+        raise _too_deep_error(text, breach)
+    # refuse a surrogate no escape paired, the first in text order
+    if _SURROGATE_SOURCE.search(text):
+        for string in _strings(result):
+            if surrogate := _SURROGATE.search(string):
+                raise json.JSONDecodeError(
+                    f'lone surrogate {surrogate.group()!r} in a string', text, len(text)
+                )
+    return result
+
+
 # ------ helper functions
 
 
@@ -128,3 +193,28 @@ def _strings(value: Any, /) -> Iterator[str]:
     elif isinstance(value, list):
         for item in value:
             yield from _strings(item)
+
+
+def _nesting_breach(text: str, /) -> Optional[int]:
+    """Return the offset of the bracket that opens one level past the bound, if any.
+
+    The count is the one :func:`strict_loads` takes, which on a text that
+    parses up to the bracket is the parser's own.
+    """
+    depth = 0
+    for match in _NESTING_TOKEN.finditer(text):
+        token = match.group()
+        if token in ('[', '{'):
+            depth += 1
+            if depth > _BOUNDED_DEPTH_LIMIT:
+                return match.start()
+        elif token in (']', '}'):
+            depth -= 1
+    return None
+
+
+def _too_deep_error(text: str, breach: int, /) -> json.JSONDecodeError:
+    """Build the refusal of a text nested past the bound at offset ``breach``."""
+    return json.JSONDecodeError(
+        f'nested more than {_BOUNDED_DEPTH_LIMIT} levels deep', text, breach
+    )

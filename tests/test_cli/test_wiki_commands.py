@@ -18,6 +18,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from typing import Optional
 
 import pytest
@@ -26,6 +27,7 @@ from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged, _tz
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
+from wiki.core.wiki import _STAMP_FORMAT_MAX, _VALUE_CHARS
 
 from .conftest import _git_repo, _needs_wiki, _wiki
 
@@ -73,6 +75,7 @@ __all__ = [
     'test_update_condenses_batch_adoption',
     'test_new_requires_authored_desc_and_content',
     'test_new_refuses_an_argument_that_is_not_utf8',
+    'test_new_refuses_a_folder_name_with_white_space_at_an_end',
     'test_update_counts_files_with_malformed_frontmatter',
     'test_update_names_a_lone_skip_and_counts_a_repeated_kind',
     'test_update_counts_paths_git_ignores_as_lint_does',
@@ -108,6 +111,7 @@ __all__ = [
     'test_map_empty_wiki_reports_empty',
     'test_map_says_no_entries_match_when_narrowed_to_nothing',
     'test_map_stat_and_desc_limit_bounds',
+    'test_map_shows_a_cached_count_only_where_its_entry_is_fresh',
     'test_match_output_modes',
     'test_match_field_and_ignore_case',
     'test_match_all_includes_non_markdown',
@@ -354,6 +358,17 @@ _LOST_SETTINGS_ERROR = (
     ' from git and rerun: the file is recreated with default settings only'
     ' when git does not hold it.\n'
 )
+
+# the count a planted counts cache entry holds, unlike the page's own, so a
+# map shows which of the two it read
+_PLANTED = 7
+# arrays that, inside a counts cache's top-level object, nest to the bound the
+# cache is read to, one level short of passing it
+_NESTED_TO_THE_BOUND = '[' * 511 + ']' * 511
+# arrays nested past where the interpreter's stack runs out
+_NESTED_PAST_THE_STACK = '[' * 100_000 + ']' * 100_000
+# an integer of more digits than Python's int reads from a text by default
+_MANY_DIGITS = '1' * 5_000
 
 # one run of each command that reads policy, each with something to do in
 # the wiki the settings tests build
@@ -1189,6 +1204,10 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
     assert settings.read_text(encoding='utf-8') == '{}\n'
 
 
+# a timestamp.format one character past its length limit
+_LONG_FORMAT = '%Y' + 'x' * (_STAMP_FORMAT_MAX - 1)
+
+
 @pytest.mark.parametrize(
     argnames=('settings', 'message'),
     argvalues=[
@@ -1204,6 +1223,11 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
             {'timestamp': {'format': '%Y %Y'}},
             "timestamp.format must read back the stamp it writes ('2023 2023'"
             ' does not), got "%Y %Y"',
+        ),
+        (
+            {'timestamp': {'format': _LONG_FORMAT}},
+            'timestamp.format must be 1024 characters or fewer, got'
+            f' {json.dumps(_LONG_FORMAT)[:_VALUE_CHARS]}...',
         ),
         (
             {'map': {'desc_limit': 'ten'}},
@@ -1227,6 +1251,7 @@ def test_missing_settings_file_that_git_does_not_hold_is_recreated(
         'naming',
         'timestamp',
         'timestamp-format',
+        'timestamp-format-past-its-length-limit',
         'map',
         'titles',
         'lint',
@@ -2054,6 +2079,62 @@ def test_new_refuses_an_argument_that_is_not_utf8(
     assert not (root / 'latin').exists()
     if command == 'init':
         assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    argnames=('name', 'refused', 'reason'),
+    argvalues=[
+        (' ', ' ', 'a blank name'),
+        ('tools/  ', '  ', 'a blank name'),
+        ('tools/backup ', 'backup ', 'opens or ends with white space'),
+        (' tools/backup', ' tools', 'opens or ends with white space'),
+        ('tools /backup', 'tools ', 'opens or ends with white space'),
+        ('tools/a b', 'a b', None),
+        ('\t', '\t', 'a blank name'),
+        ('tools /bad#name', 'tools ', 'opens or ends with white space'),
+        ('bad#name/backup ', 'bad#name', 'contains a denied character'),
+    ],
+    ids=[
+        'blank',
+        'blank-below-a-folder',
+        'trailing',
+        'leading-in-a-parent',
+        'trailing-in-a-parent',
+        'inner-space-taken',
+        'blank-and-non-printable',
+        'white-space-before-a-later-denied-character',
+        'denied-character-before-a-later-white-space',
+    ],
+)
+def test_new_refuses_a_folder_name_with_white_space_at_an_end(
+    tmp_path: pathlib.Path,
+    name: str,
+    refused: str,
+    reason: Optional[str],
+) -> None:
+    """A folder name ``new`` creates or names that is blank, or has white space at an end, is refused.
+
+    Each segment of the path is checked in turn, from the root down, and
+    within a segment the white space comes before the naming policy, so
+    the refusal names the first segment that breaks either, and a blank
+    segment is called blank whatever policy it also breaks. Nothing is
+    written. White space inside a name is the policy's to judge.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'tools' / '_index.md', _index('Tools', 'The tools.', 'Text.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    before = _tree(root)
+
+    args = ['new', name, '--desc', 'A desc.', '--content', 'Body.']
+    result = _wiki(tmp_path, *args, '--path', str(root))
+    if reason is None:
+        assert result.returncode == 0, result.stderr
+        return
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr == f'Error: Invalid folder name {refused!r}: {reason}\n'
+    assert result.stdout == ''
+    assert _tree(root) == before
 
 
 def test_update_counts_files_with_malformed_frontmatter(tmp_path: pathlib.Path) -> None:
@@ -3351,6 +3432,91 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
     below = _wiki(wiki, 'map', '--path', str(wiki), '--desc-limit', '-2')
     assert below.returncode != 0
     assert '-1' in below.stdout + below.stderr
+
+
+@pytest.mark.parametrize(
+    argnames=('before', 'words', 'kept'),
+    argvalues=[
+        # an entry's count is shown while its file is unchanged, up to the size
+        ('', lambda size: _PLANTED, True),
+        ('', lambda size: size, True),
+        # a count no file of the size holds
+        ('', lambda size: -1, False),
+        ('', lambda size: size + 1, False),
+        ('', lambda size: 2**64, False),
+        # a surrogate no escape pairs, beside a pair that is one character
+        ('"\\ud800": 1, ', lambda size: _PLANTED, False),
+        ('"\\ud83d\\ude00": 1, ', lambda size: _PLANTED, True),
+        # nesting to the bound and one level past it, also past the
+        # interpreter's stack and ahead of an integer past its digit limit
+        ('"deep": ' + _NESTED_TO_THE_BOUND + ', ', lambda size: _PLANTED, True),
+        ('"deep": [' + _NESTED_TO_THE_BOUND + '], ', lambda size: _PLANTED, False),
+        ('"deep": ' + _NESTED_PAST_THE_STACK + ', ', lambda size: _PLANTED, False),
+        (
+            '"deep": [' + _NESTED_TO_THE_BOUND + ', ' + _MANY_DIGITS + '], ',
+            lambda size: _PLANTED,
+            False,
+        ),
+        # a key named twice keeps its later value, though the earlier one's
+        # nesting counts
+        (
+            '"deep": [' + _NESTED_TO_THE_BOUND + '], "deep": [], ',
+            lambda size: _PLANTED,
+            False,
+        ),
+        ('"x": "\\ud800", "x": "a", ', lambda size: _PLANTED, True),
+        ('"x": "a", "x": "\\ud800", ', lambda size: _PLANTED, False),
+    ],
+    ids=[
+        'fresh',
+        'as-many-words-as-bytes',
+        'below-zero',
+        'past-the-size',
+        'past-64-bits',
+        'lone-surrogate',
+        'surrogate-pair',
+        'nested-to-the-bound',
+        'nested-past-the-bound',
+        'nested-past-the-stack',
+        'nested-past-the-bound-before-many-digits',
+        'nested-past-the-bound-in-a-dropped-value',
+        'lone-surrogate-in-a-dropped-value',
+        'lone-surrogate-in-a-kept-value',
+    ],
+)
+def test_map_shows_a_cached_count_only_where_its_entry_is_fresh(
+    tmp_path: pathlib.Path,
+    before: str,
+    words: Callable[[int], int],
+    kept: bool,
+) -> None:
+    """A counts cache entry's count is shown only where a run could have written it.
+
+    A fresh entry's count stands unless no file of its size holds it: a
+    word takes a byte at least. A cache holding a lone surrogate, or
+    nested past the bound the reader holds on every interpreter, holds no
+    entry at all, and the page is counted again. A key named twice keeps
+    its later value, but the nesting of the earlier one counts.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'note.md', _page('Note', 'A note.', 'one two three'))
+    assert _wiki(root, 'update').returncode == 0
+    counted = re.search(r'^note \((\d+)\)', _wiki(root, 'map').stdout, re.MULTILINE)
+    assert counted is not None
+    assert int(counted.group(1)) != _PLANTED
+
+    # plant the cache, its note entry keyed to the page's mtime and size after
+    # the members the case places before it
+    stat = (root / 'note.md').stat()
+    entry = {'mtime': stat.st_mtime, 'size': stat.st_size, 'words': words(stat.st_size)}
+    cache = '{' + before + '"note.md": ' + json.dumps(entry) + '}'
+    _write(root / '.wiki' / 'cache' / 'word_counts.json', cache)
+
+    result = _wiki(root, 'map')
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = entry['words'] if kept else counted.group(1)
+    assert re.search(rf'^note \({shown}\)', result.stdout, re.MULTILINE), result.stdout
 
 
 # ------ match

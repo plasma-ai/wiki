@@ -18,6 +18,7 @@ import unicodedata
 
 import pytest
 
+import wiki.core.wiki
 from wiki.constants import WIKI_FREEZE_TIME
 from wiki.core.wiki import Wiki
 
@@ -44,6 +45,7 @@ __all__ = [
     'test_timestamp_zone_swaps_default_z_for_offset',
     'test_timestamp_format_rejects_blank_or_multiline',
     'test_timestamp_format_rejects_a_nul_character',
+    'test_timestamp_format_rejects_a_format_past_its_length_limit',
     'test_timestamp_format_stamps_parse_back',
     'test_timestamp_format_rejects_an_unsupported_directive',
     'test_timestamp_format_rejects_a_digit_after_the_offset',
@@ -756,6 +758,55 @@ def test_timestamp_format_rejects_a_nul_character(
             operation()
         assert str(excinfo.value) == message
     assert (tmp_path / 'page.md').read_text(encoding='utf-8') == 'Body.\n'
+
+
+# the longest timestamp.format, in characters
+_FORMAT_MAX = wiki.core.wiki._STAMP_FORMAT_MAX
+
+
+@pytest.mark.parametrize(
+    argnames=('format', 'refused'),
+    argvalues=[
+        ('%Y' + 'x' * (_FORMAT_MAX - 2), False),
+        ('\N{GRINNING FACE}' * _FORMAT_MAX, False),
+        ('%Y' + 'x' * (_FORMAT_MAX - 1), True),
+        ('\N{GRINNING FACE}' * (_FORMAT_MAX + 1), True),
+        ('%Y\n' * (_FORMAT_MAX // 3 + 1), True),
+    ],
+    ids=[
+        'at-the-limit',
+        'at-the-limit-in-characters-past-one-byte',
+        'past-the-limit',
+        'past-the-limit-in-characters-past-one-byte',
+        'past-the-limit-and-multi-line',
+    ],
+)
+def test_timestamp_format_rejects_a_format_past_its_length_limit(
+    tmp_path: pathlib.Path,
+    format: str,
+    refused: bool,
+) -> None:
+    """A ``timestamp.format`` longer than its length limit is a settings error.
+
+    The length is counted in characters, whatever bytes each takes, and
+    is checked before any other rule of the format, so a long format
+    that also breaks another rule is refused for its length. The message
+    spells the limit out, as the documented error does.
+    """
+    _make_wiki(tmp_path, folders={'core': ['design']})
+    path = tmp_path / '.wiki' / 'settings.json'
+    path.write_text(json.dumps({'timestamp': {'format': format}}), encoding='utf-8')
+    if not refused:
+        assert Wiki(tmp_path)._utc_now()
+        return
+    message = (
+        'timestamp.format must be 1024 characters or fewer, got'
+        f' {json.dumps(format)[: wiki.core.wiki._VALUE_CHARS]}... in'
+        ' .wiki/settings.json.'
+    )
+    with pytest.raises(ValueError) as excinfo:
+        Wiki(tmp_path).lint()
+    assert str(excinfo.value) == message
 
 
 @pytest.mark.parametrize(
