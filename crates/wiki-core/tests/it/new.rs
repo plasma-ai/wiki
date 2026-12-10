@@ -393,6 +393,34 @@ fn an_index_above_the_target_that_is_no_file_is_refused_first(
     Ok(())
 }
 
+/// Checks that `new` refuses, before it writes, a FIFO its sweep would read
+/// and wait on: an index beside the parent's scope, which the refresh of
+/// the counts would meet after the write, and an attributes file
+/// `git status` reads for the parent's scope, from the repository's top
+/// folder down to a folder below the scope.
+#[test_case("wiki/other/_index.md", "other/_index.md" ; "an index beside the scope")]
+#[test_case("wiki/other/deep/_index.md", "other/deep/_index.md" ; "an index below one beside the scope")]
+#[test_case(".gitattributes", "../.gitattributes" ; "the top's attributes")]
+#[test_case("wiki/.gitattributes", ".gitattributes" ; "the root's attributes")]
+#[test_case("wiki/notes/raw/.gitattributes", "notes/raw/.gitattributes" ; "attributes below the scope")]
+fn a_fifo_the_sweep_reads_is_refused_first(fifo: &str, shown: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::create_dir_all(sandbox.path("other/deep"))?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["add", "-A"])?;
+    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
+    let index = fs::read(sandbox.path("notes/_index.md"))?;
+    support::fifo(&sandbox.top.join(fifo))?;
+    let Run { result, .. } = sandbox.create("notes/new", "D.", "C.");
+    assert_eq!(
+        result.err().map(|error| error.to_string()),
+        Some(format!("Cannot read {shown} (not a regular file)."))
+    );
+    assert!(!sandbox.path("notes/new").exists());
+    assert_eq!(fs::read(sandbox.path("notes/_index.md"))?, index);
+    Ok(())
+}
+
 /// Checks that a failure after the checks of the target ends the run in
 /// v1's words, with the index written only where the failure comes after
 /// its write: a folder of the parent's scope that the walk cannot list, a

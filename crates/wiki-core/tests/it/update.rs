@@ -807,6 +807,43 @@ fn a_failed_walk_gives_up_git_status() -> TestResult {
     Ok(())
 }
 
+/// Checks that a write of one folder refuses, before it writes, a FIFO it
+/// would read and wait on: an index beside the scope, which the refresh of
+/// the counts would meet after the writes, and an attributes file
+/// `git status` reads for the scope, from the repository's top folder down
+/// to a folder below the scope.
+#[test_case("wiki/other/_index.md", "other/_index.md" ; "an index beside the scope")]
+#[test_case(".gitattributes", "../.gitattributes" ; "the top's attributes")]
+#[test_case("wiki/.gitattributes", ".gitattributes" ; "the root's attributes")]
+#[test_case("wiki/notes/.gitattributes", "notes/.gitattributes" ; "the scope's attributes")]
+#[test_case("wiki/notes/deep/.gitattributes", "notes/deep/.gitattributes" ; "attributes below the scope")]
+fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[
+        ("notes", &["alpha"]),
+        ("notes/deep", &["beta"]),
+        ("other", &["gamma"]),
+    ])?;
+    sandbox.commit()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a page of the tree it builds"
+    )]
+    fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
+    let index = fs::read(sandbox.path("notes/_index.md"))?;
+    if fifo.ends_with("_index.md") {
+        fs::remove_file(sandbox.top.join(fifo))?;
+    }
+    support::fifo(&sandbox.top.join(fifo))?;
+    let result = sandbox.write("notes").result;
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(format!("Cannot read {shown} (not a regular file)."))
+    );
+    assert_eq!(fs::read(sandbox.path("notes/_index.md"))?, index);
+    assert!(!sandbox.path(counts::CACHE).exists());
+    Ok(())
+}
+
 /// Checks that a file the user's own excludes file ignores is noted where a
 /// check walks it, and that a tracked file the same pattern ignores is not,
 /// as git would commit it.

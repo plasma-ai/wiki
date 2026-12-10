@@ -365,7 +365,7 @@ fn updated(
         }
         let source = staged.join(&name);
         let shown = name.to_string_lossy();
-        let bytes = fs::read(&source).map_err(naming(&source))?;
+        let bytes = read_regular(&source)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: format!("{STAGED}/{shown}"),
             reason: invalid_utf8(error.start()),
@@ -579,8 +579,8 @@ fn copy_tree(source: &Path, target: &Path, context: Context<'_>) -> Result<(), C
     Ok(())
 }
 
-/// Reads the file `path`, as v1 reads a file of a staged plugin through its
-/// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
+/// Reads the file `path` of the staged config or the vault, as v1 reads
+/// one through its `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
 /// FIFO waits for a writer, and the file is judged on the open handle, which
 /// no later swap of its name changes. `O_NONBLOCK` changes no read of a
 /// regular file, so the flag stays.
@@ -629,7 +629,8 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::Io`] where it cannot be read, and
+/// Returns [`ConfigError::NotFile`] for a file that is not regular,
+/// [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
 fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
@@ -637,7 +638,7 @@ fn read_vault_json(path: &Path) -> Result<Value, ConfigError> {
         "{VAULT}/{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
-    let bytes = fs::read(path).map_err(naming(path))?;
+    let bytes = read_regular(path)?;
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),
         reason: invalid_utf8(error.start()),

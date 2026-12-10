@@ -166,21 +166,27 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
 }
 
 /// Checks that an attributes file git reads for a wiki that is a FIFO, at
-/// the repository's top, in a folder between, or in the wiki's root, is
-/// refused, named relative to the wiki's root, also where the root is not
+/// the repository's top, in a folder between, in the wiki's root, or in a
+/// folder below it that the caller names, is refused, named relative to the wiki's root, also where the root is not
 /// made yet; and that a wiki outside a repository, or one whose files are
 /// all regular, passes.
 #[test_case(".gitattributes", "wiki", "../.gitattributes" ; "the top's")]
 #[test_case("wiki/.gitattributes", "wiki/sub", "../.gitattributes" ; "one between")]
 #[test_case("wiki/.gitattributes", "wiki", ".gitattributes" ; "the root's")]
 #[test_case("wiki/.gitattributes", "wiki/new/deeper", "../../.gitattributes" ; "above a root not made")]
+#[test_case("wiki/sub/.gitattributes", "wiki", "sub/.gitattributes" ; "a folder below")]
 fn an_attributes_file_that_is_a_fifo_is_refused(fifo: &str, root: &str, shown: &str) -> TestResult {
     let (_guard, top, git) = repository()?;
     fs::create_dir_all(top.join("wiki/sub"))?;
     write(top.join(".gitattributes"), "*.png binary\n")?;
     let refuse = || {
-        merge_driver::refuse_irregular_attributes(&git, &top.join(root), support::running())
-            .map_err(|error| error.to_string())
+        merge_driver::refuse_irregular_attributes(
+            &git,
+            &top.join(root),
+            &["", "sub"],
+            support::running(),
+        )
+        .map_err(|error| error.to_string())
     };
     assert_eq!(refuse(), Ok(()));
     fs::remove_file(top.join(".gitattributes"))?;

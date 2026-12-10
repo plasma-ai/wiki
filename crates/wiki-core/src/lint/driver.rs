@@ -604,7 +604,7 @@ fn warn_merge_wiring(
     let git = listing.git();
     // An attributes file that is not regular, such as a FIFO, would hold
     // check-attr until a writer came.
-    merge_driver::refuse_irregular_attributes(git, &root, context)?;
+    merge_driver::refuse_irregular_attributes(git, &root, &[], context)?;
     let args = [
         "--no-optional-locks",
         "check-attr",

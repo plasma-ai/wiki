@@ -16,9 +16,11 @@
 //! clock's first read, so authored input that holds a conflict marker is
 //! refused at once. The sweep's own refusals are then made against the
 //! parent's scope as it is walked: the legacy layout, a settings file git
-//! still holds, a wiki of its own below the parent, a name that is not UTF-8
-//! anywhere in the wiki (D4), and a file that holds a conflict marker, found
-//! by a plan that is thrown away with its notices.
+//! still holds, a wiki of its own below the parent, an attributes file git
+//! reads for the parent's scope that is not a regular file, a name that is
+//! not UTF-8 (D4) or an index that is no file of its own anywhere in the
+//! wiki, and a file that holds a conflict marker, found by a plan that is
+//! thrown away with its notices.
 //! Only then is the folder made, where it is missing, and the index written
 //! ([`write_index`]) by a step that refuses a name another run or an editor
 //! took meanwhile. `update` then sweeps the parent's scope, the whole
@@ -47,6 +49,7 @@ use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::link;
 use crate::marker::DELIMITER;
+use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::notice::Notice;
@@ -182,6 +185,10 @@ pub enum NewError {
     /// The walk of the parent's scope fails.
     #[error(transparent)]
     Walk(WalkError),
+    /// An attributes file git reads for the parent's scope is not a regular
+    /// file, or git cannot be run to find them.
+    #[error(transparent)]
+    Attributes(MergeDriverError),
     /// The plan of the parent's scope fails.
     #[error(transparent)]
     Plan(PlanError),
@@ -200,6 +207,17 @@ pub enum NewError {
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<MergeDriverError> for NewError {
+    fn from(error: MergeDriverError) -> Self {
+        match error {
+            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Attributes(error),
+        }
+    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
@@ -594,10 +612,11 @@ fn prepared(
 /// Makes the sweep's refusals against the scope `scope` before anything is
 /// written, as v1's `new` does, and pushes each notice onto `notices` as it
 /// is emitted: the legacy layout, a settings file git still holds, a wiki of
-/// its own that the walk of the scope reaches, a name that is not UTF-8
-/// anywhere in the wiki where the scope is a folder below the root (D4),
-/// and a file that holds a conflict marker, as a plan under the stamp `now`
-/// finds it. The plan is thrown away, its notices with it. Returns what git
+/// its own that the walk of the scope reaches, an attributes file git reads
+/// for the scope that is not a regular file, a name that is not UTF-8 (D4)
+/// or an index that is no file of its own anywhere in the wiki where the
+/// scope is a folder below the root, and a file that holds a conflict
+/// marker, as a plan under the stamp `now` finds it. The plan is thrown away, its notices with it. Returns what git
 /// was heard to say about a missing settings file, for the sweep.
 fn preflight(
     listing: &mut Listing<'_>,
@@ -619,10 +638,12 @@ fn preflight(
     notices.extend(walked);
     let tree = result?;
     name::refuse_enclosed_wiki(&root, &tree)?;
-    // Refuse a name that is not UTF-8 anywhere in the wiki, which a walk of
-    // a folder below the root does not reach (D4). The fence is drawn first,
-    // where the walk of the scope has not drawn it, so its notice is said
-    // here: the sweep shares the fence and draws it no more.
+    update::refuse_irregular_attributes(listing.git(), &root, scope, &tree, context)?;
+    // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
+    // own anywhere in the wiki, which a walk of a folder below the root does
+    // not reach. The fence is drawn first, where the walk of the scope has
+    // not drawn it, so its notice is said here: the sweep shares the fence
+    // and draws it no more.
     if !scope.is_root() {
         let Run {
             result,
@@ -630,7 +651,7 @@ fn preflight(
         } = listing.fence(context);
         notices.extend(fenced);
         result?;
-        context.time(|| Stage::Walk, || listing.refuse_not_utf8(context))?;
+        context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
     let titles_required = settings.titles_required().map_err(NewError::Settings)?;
     let Run {

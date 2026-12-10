@@ -1315,24 +1315,24 @@ full-text table, so a binary whose C code does not work leaves none.
   the sweep's refusals against the parent's scope with a plan it throws away,
   the plan's notices with it and the walk's and the fence's kept. For a parent
   below the root it also draws the fence, where the walk did not, and walks the
-  whole wiki on its listing for a name that is not UTF-8
-  (`Listing::refuse_not_utf8`, D4), as `update` does before a write of one
-  folder, since the counts refresh walks the whole wiki only after the writes.
-  The `Draft` it returns has private fields and carries the root it was cleared
-  against, so `new::write_index` writes only a draft `prepare` made: it makes
-  the folder without its parents (`filesystem::make_folder`) and writes the
-  index with `filesystem::write_new`, refusing a name any entry holds, a
-  dangling link among them (`NewError::IndexExists`). `update::write_warned`
-  then sweeps the scope on the caller's listing, relisted, which keeps the
-  fence: it reads the clock again, says no settings warning, makes no second
-  walk for D4, and asks git nothing about the settings file that the pre-flight
-  asked. A cause that lands after the pre-flight fails the sweep with the index
-  written, as in v1. The command refuses an argument that is not UTF-8 in v1's
-  words after the empty `--path`, so `NAME`, `--desc` and `--content` are taken
-  as bytes; refuses a `--path` inside a wiki (`Inside::Refuse`); and condenses
-  the sweep's notices as a write's, closed by the line that names
-  `wiki update --check --full`, which a count of `write_skip` alone does not
-  draw.
+  whole wiki on its listing for a name that is not UTF-8 (D4) or an index that
+  is no file of its own (`Listing::refuse_unwalkable`), as `update` does before
+  a write of one folder, since the counts refresh walks the whole wiki only
+  after the writes. The `Draft` it returns has private fields and carries the
+  root it was cleared against, so `new::write_index` writes only a draft
+  `prepare` made: it makes the folder without its parents
+  (`filesystem::make_folder`) and writes the index with `filesystem::write_new`,
+  refusing a name any entry holds, a dangling link among them
+  (`NewError::IndexExists`). `update::write_warned` then sweeps the scope on the
+  caller's listing, relisted, which keeps the fence: it reads the clock again,
+  says no settings warning, makes no second walk for D4, and asks git nothing
+  about the settings file that the pre-flight asked. A cause that lands after
+  the pre-flight fails the sweep with the index written, as in v1. The command
+  refuses an argument that is not UTF-8 in v1's words after the empty `--path`,
+  so `NAME`, `--desc` and `--content` are taken as bytes; refuses a `--path`
+  inside a wiki (`Inside::Refuse`); and condenses the sweep's notices as a
+  write's, closed by the line that names `wiki update --check --full`, which a
+  count of `write_skip` alone does not draw.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it

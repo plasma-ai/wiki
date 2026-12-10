@@ -54,6 +54,40 @@ releases.
   these waited for a writer to open the FIFO, past the first SIGINT, and a page
   swapped for a folder failed with `[Errno 21] Is a directory`. 1.x now refuses
   the same way.
+- The Obsidian template that `wiki init` and `wiki config` copy into
+  `.wiki/obsidian/`, and the staged plugin settings `wiki config` copies into
+  `.obsidian/plugins/`, folders included, take the mode a new file or folder
+  gets: the umask, or the folder's default ACL. A file that already exists keeps
+  its mode, and a copied file that stands in the vault as a symbolic link is
+  replaced by a regular file, its target left as it was. Before, the template
+  kept the modes it has in the package, each copied file took the mode and
+  modification time of the file it was copied from, and `config` wrote through a
+  link. 1.x now copies them the same way.
+- `wiki init` and `wiki config` pass over a dot-named file or folder in
+  `.wiki/obsidian/`, such as the `._<name>` AppleDouble files macOS keeps on an
+  exFAT or SMB volume, and `.DS_Store`: none is read or copied into
+  `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
+  malformed JSON error, and a dot-named file in a staged plugin's folder was
+  copied into the vault. A staged plugin file, or a JSON file `config` reads in
+  `.wiki/obsidian/` or `.obsidian/`, that is not a regular file, such as a FIFO
+  or a folder, is refused with `Not a regular file: <path>` and exit 2. Before,
+  `config` waited for a writer to open such a JSON file that is a FIFO, and
+  failed with `[Errno 21] Is a directory` for a folder. 1.x now does the same.
+- `wiki new`, and `wiki update` of a folder below the root, refuse an
+  `_index.md` anywhere in the wiki that is not a regular file, or is the same
+  file as another file of the walk, before they write anything, with exit 2.
+  Before, each wrote the new index or the folder's files first, and then stopped
+  with exit 2. 1.x now refuses one from the wiki root down to the new folder's
+  parent the same way.
+- `wiki init`, `wiki config` and `wiki lint` refuse a `.gitattributes` that is
+  not a regular file, such as a FIFO, in the repository's top folder, the wiki
+  root or any folder between, with `Cannot read <path> (not a regular file).`,
+  the path relative to the wiki root, and exit 2, before they write anything.
+  `wiki update` and `wiki new` refuse one there too, and in each folder from the
+  wiki root down to the folder they sweep and each folder below it that the walk
+  lists. Before, `config` waited for a writer to open the FIFO, `lint` waited
+  inside `git check-attr`, and `update` and `new` waited inside `git status`,
+  `new` with its new index written. 1.x now refuses the same way.
 
 ## [2.0.0rc1] - 2026-12-10
 

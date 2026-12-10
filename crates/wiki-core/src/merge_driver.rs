@@ -161,9 +161,12 @@ pub fn configure(
 /// attributes file of the repository's top folder and of each folder down
 /// to `path` for a file there, and its read of a FIFO waits for a writer, so
 /// `git check-attr` would hang, as would [`configure`], which reads the
-/// files itself. `path` may not exist yet, as at `init`: the folders that
-/// do are judged, from the nearest one up. Outside a repository nothing is
-/// judged, and a file that cannot be looked at is left to git.
+/// files itself. The attributes file of each folder in `below`, relative to
+/// `path`, is judged after them: `git status` reads those of the folders of
+/// each file it looks into. `path` may not exist yet, as at `init`: the
+/// folders that do are judged, from the nearest one up. Outside a
+/// repository nothing is judged, and a file that cannot be looked at is
+/// left to git.
 ///
 /// # Errors
 ///
@@ -173,6 +176,7 @@ pub fn configure(
 pub fn refuse_irregular_attributes(
     git: &Git,
     path: &Path,
+    below: &[&str],
     context: Context<'_>,
 ) -> Result<(), MergeDriverError> {
     // The nearest folder that is there answers for a path not yet made.
@@ -199,6 +203,13 @@ pub fn refuse_irregular_attributes(
             return Err(MergeDriverError::NotFile {
                 shown: format!("{lead}{name}"),
             });
+        }
+    }
+    // The root's own file is judged above.
+    for folder in below.iter().filter(|folder| !folder.is_empty()) {
+        let name = format!("{folder}/{ATTRIBUTES}");
+        if fs::metadata(path.join(&name)).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err(MergeDriverError::NotFile { shown: name });
         }
     }
     Ok(())
