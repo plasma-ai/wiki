@@ -7,6 +7,9 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
+
+use test_case::test_case;
 
 use crate::support::RunOutput;
 use crate::support::Sandbox;
@@ -34,12 +37,31 @@ fn index(updated: &str, rows: &[&str]) -> String {
     format!("---\nname: w\nupdated: {updated}\n---\n\n# w\n\n{rows}***\n\nNotes.\n")
 }
 
+/// Writes a wiki at `w` in the working folder, then `files` over it, and
+/// the three copies of a merge in the working folder.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files a merge starts from"
+)]
+fn lay_out(sandbox: &Sandbox, files: &[(&str, &str)], sides: [&[u8]; 3]) -> TestResult {
+    let work = sandbox.work();
+    fs::create_dir_all(work.join("w/.wiki"))?;
+    fs::write(work.join("w/.wiki/settings.json"), "{}\n")?;
+    for (path, text) in files {
+        fs::write(work.join(path), text)?;
+    }
+    for (name, bytes) in [".base", ".ours", ".theirs"].iter().zip(sides) {
+        fs::write(work.join(name), bytes)?;
+    }
+    Ok(())
+}
+
 /// Writes a wiki at `w` in the working folder, and the three copies of a
 /// merge, then runs the driver on them for `pathname` with the marker size
 /// `size`, and returns the run and the merged text.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test writes the files a merge starts from, and reads the merged bytes as they are"
+    reason = "the test reads the merged bytes as they are"
 )]
 fn merge(
     sandbox: &Sandbox,
@@ -48,29 +70,39 @@ fn merge(
     size: &str,
     pathname: &str,
 ) -> TestResult<(RunOutput, String)> {
-    let work = sandbox.work();
-    fs::create_dir_all(work.join("w/.wiki"))?;
-    fs::write(work.join("w/.wiki/settings.json"), "{}\n")?;
-    for (path, text) in files {
-        fs::write(work.join(path), text)?;
-    }
-    for (name, text) in [".base", ".ours", ".theirs"].iter().zip(sides) {
-        fs::write(work.join(name), text)?;
-    }
+    lay_out(sandbox, files, sides.map(str::as_bytes))?;
     let run = sandbox.run(&["_merge", ".base", ".ours", ".theirs", size, pathname])?;
-    Ok((run, fs::read_to_string(work.join(".ours"))?))
+    Ok((run, fs::read_to_string(sandbox.work().join(".ours"))?))
+}
+
+/// Writes to the sandbox's home a stand-in `git` that runs the shell
+/// `script`, and returns the `PATH` that finds it first.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the stand-in it runs"
+)]
+fn stub_git(sandbox: &Sandbox, script: &str) -> TestResult<String> {
+    let bin = sandbox.home().join("bin");
+    fs::create_dir_all(&bin)?;
+    let program = bin.join("git");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    Ok(format!("{}:/usr/bin:/bin", bin.display()))
 }
 
 /// Checks that a page the wiki manages takes the later `updated` stamp on
 /// both sides before git's text merge, so two edits in different lines
-/// merge clean.
-#[test]
-fn a_managed_page_merges_over_settled_stamps() -> TestResult {
+/// merge clean, whether or not the repository ignores the whole wiki.
+#[test_case("w/p.md", &[]; "a pathname")]
+#[test_case("./w/p.md", &[]; "a pathname that opens with a dot folder")]
+#[test_case("w/p.md", &[(".gitignore", "w/\n")]; "a wiki the repository ignores")]
+fn a_managed_page_merges_over_settled_stamps(pathname: &str, files: &[(&str, &str)]) -> TestResult {
     let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
     let base = page("2025-01-01T00:00:00Z", &[]);
     let ours = page("2025-02-01T00:00:00Z", &[(0, "ours")]);
     let theirs = page("2025-03-01T00:00:00Z", &[(5, "theirs")]);
-    let (run, merged) = merge(&sandbox, &[], [&base, &ours, &theirs], "7", "w/p.md")?;
+    let (run, merged) = merge(&sandbox, files, [&base, &ours, &theirs], "7", pathname)?;
     assert_eq!(run.status.code(), Some(0));
     assert_eq!(
         merged,
@@ -158,24 +190,195 @@ fn a_wiki_with_a_hook_takes_the_text_merge() -> TestResult {
     Ok(())
 }
 
+/// Checks that a file the wiki does not manage, and a merge whose stamps
+/// cannot be read, keep their stamps as they are, so two stamps conflict:
+/// a file that is not Markdown, a name that opens with a dot, an excluded
+/// page, a page the repository ignores, and a base whose block fails a
+/// read of its fields.
+#[test_case("w/f.txt", &[], ""; "a file that is not markdown")]
+#[test_case("w/.d/p.md", &[], ""; "a name that opens with a dot")]
+#[test_case("w/x.md", &[("w/.wiki/settings.json", r#"{"exclude": {"patterns": ["x.md"]}}"#)], ""; "an excluded page")]
+#[test_case("w/ignored.md", &[(".gitignore", "ignored.md\n")], ""; "an ignored page")]
+#[test_case("w/p.md", &[], "\u{feff}\u{feff}a: b\n# c\ncreated: [x]\n"; "a base whose block fails a read")]
+fn stamps_are_left_to_the_text_merge(
+    pathname: &str,
+    files: &[(&str, &str)],
+    base_block: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    let mut base = page("2025-01-01T00:00:00Z", &[]);
+    if !base_block.is_empty() {
+        base = base.replace("title: P\n", base_block);
+    }
+    let ours = page("2025-02-01T00:00:00Z", &[(0, "ours")]);
+    let theirs = page("2025-03-01T00:00:00Z", &[(5, "theirs")]);
+    let (run, merged) = merge(&sandbox, files, [&base, &ours, &theirs], "7", pathname)?;
+    assert_eq!(run.status.code(), Some(1), "{run}");
+    let conflict = "<<<<<<< ours\nupdated: 2025-02-01T00:00:00Z\n=======\nupdated: 2025-03-01T00:00:00Z\n>>>>>>> theirs\n";
+    assert_eq!(
+        merged,
+        page("2025-02-01T00:00:00Z", &[(0, "ours"), (5, "theirs")])
+            .replace("updated: 2025-02-01T00:00:00Z\n", conflict)
+    );
+    Ok(())
+}
+
+/// Checks that a side that cannot be rewritten in place keeps its stamp,
+/// and the merge runs on the sides as they are.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the sides in a folder it then locks, and reads the merged bytes"
+)]
+#[test]
+fn a_side_that_cannot_be_restamped_is_merged_as_it_is() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, &[], [b"", b"", b""])?;
+    let sides = sandbox.work().join("sides");
+    fs::create_dir(&sides)?;
+    let base = page("2025-01-01T00:00:00Z", &[]);
+    let ours = page("2025-02-01T00:00:00Z", &[(0, "ours")]);
+    let theirs = page("2025-03-01T00:00:00Z", &[(5, "theirs")]);
+    for (name, text) in [("base", &base), ("ours", &ours), ("theirs", &theirs)] {
+        fs::write(sides.join(name), text)?;
+    }
+    fs::set_permissions(&sides, fs::Permissions::from_mode(0o555))?;
+    let run = sandbox.run(&[
+        "_merge",
+        "sides/base",
+        "sides/ours",
+        "sides/theirs",
+        "7",
+        "w/p.md",
+    ]);
+    fs::set_permissions(&sides, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(run?.status.code(), Some(1));
+    assert!(
+        fs::read_to_string(sides.join("ours"))?
+            .contains("<<<<<<< ours\nupdated: 2025-02-01T00:00:00Z\n")
+    );
+    Ok(())
+}
+
+/// The rows of the ours side of the index merges below: a row past theirs'.
+const OURS_ROWS: &[&str] = &["[[a|a]]: a", "[[z|z]]: z"];
+
+/// The rows of the theirs side of the index merges below, which the index
+/// merge appends below ours' rows.
+const THEIRS_ROWS: &[&str] = &["[[a|a]]: a", "[[b|b]]: b"];
+
+/// Checks what the driver leaves of an index merge as the script merged
+/// it, as v1 leaves it: a side that is not UTF-8 is neither restamped nor
+/// brought to form, nor is an index of a wiki with a hook; a timestamp
+/// policy the settings refuse leaves the stamps, while the rows take
+/// update's order; and a merge already in form is kept.
+#[test_case(&[], OURS_ROWS, THEIRS_ROWS, [b"Notes.", b"N\xff", b"Notes."], "2025-02-01T00:00:00Z", &["[[a|a]]: a", "[[z|z]]: z", "[[b|b]]: b"], b"N\xff"; "ours not utf-8")]
+#[test_case(&[], OURS_ROWS, THEIRS_ROWS, [b"Notes.", b"Notes.", b"N\xff"], "2025-02-01T00:00:00Z", &["[[a|a]]: a", "[[z|z]]: z", "[[b|b]]: b"], b"N\xff"; "theirs not utf-8")]
+#[test_case(&[("w/.wiki/wiki.py", "raise SystemExit(3)\n")], OURS_ROWS, THEIRS_ROWS, [b"Notes."; 3], "2025-02-01T00:00:00Z", &["[[a|a]]: a", "[[z|z]]: z", "[[b|b]]: b"], b"Notes."; "a wiki with a hook")]
+#[test_case(&[("w/.wiki/settings.json", r#"{"timestamp": {"timezone": "No/Such_Zone"}}"#)], OURS_ROWS, THEIRS_ROWS, [b"Notes."; 3], "2025-02-01T00:00:00Z", &["[[a|a]]: a", "[[b|b]]: b", "[[z|z]]: z"], b"Notes."; "a refused timestamp policy")]
+#[test_case(&[], THEIRS_ROWS, OURS_ROWS, [b"Notes.", b"Notes.", b"Theirs."], "2025-03-01T00:00:00Z", &["[[a|a]]: a", "[[b|b]]: b", "[[z|z]]: z"], b"Theirs."; "a merge in form")]
+fn an_index_merge_keeps_what_the_driver_cannot_settle(
+    files: &[(&str, &str)],
+    ours_rows: &[&str],
+    theirs_rows: &[&str],
+    notes: [&[u8]; 3],
+    updated: &str,
+    rows: &[&str],
+    merged_notes: &[u8],
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let side = |updated: &str, rows: &[&str], notes: &[u8]| {
+        let mut bytes = index(updated, rows).replace("Notes.\n", "").into_bytes();
+        bytes.extend_from_slice(notes);
+        bytes.push(b'\n');
+        bytes
+    };
+    let base = side("2025-01-01T00:00:00Z", &["[[a|a]]: a"], notes[0]);
+    let ours = side("2025-02-01T00:00:00Z", ours_rows, notes[1]);
+    let theirs = side("2025-03-01T00:00:00Z", theirs_rows, notes[2]);
+    lay_out(&sandbox, files, [&base, &ours, &theirs])?;
+    let run = sandbox.run(&["_merge", ".base", ".ours", ".theirs", "7", "w/_index.md"])?;
+    assert_eq!(run.status.code(), Some(0), "{run}");
+    assert_eq!(
+        fs::read(sandbox.work().join(".ours"))?,
+        side(updated, rows, merged_notes)
+    );
+    Ok(())
+}
+
+/// Checks that the exit code of the merge program reaches git as it is, as
+/// v1 passes it on: a merge a signal ended exits 256 less the signal, and
+/// a merge that prints to stdout keeps its code when the reader closed
+/// stdout. The program is a stand-in `git`.
+#[test]
+fn the_merge_programs_exit_code_reaches_git() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
+    let args = ["_merge", ".base", ".ours", ".theirs", "7", "f.md"];
+    let mut command = sandbox.command(&args);
+    command.env("PATH", stub_git(&sandbox, "kill -TERM $$")?);
+    assert_eq!(sandbox.observe(command)?.status.code(), Some(241));
+    let path = stub_git(&sandbox, "echo merged\nexit 1")?;
+    let mut command = sandbox.command(&args);
+    command.env("PATH", &path);
+    let open = sandbox.observe(command)?;
+    assert_eq!(
+        (open.status.code(), open.stdout.as_str()),
+        (Some(1), "merged\n")
+    );
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let mut command = sandbox.command(&args);
+    command.env("PATH", &path).stdout(writer);
+    assert_eq!(command.output()?.status.code(), Some(1));
+    Ok(())
+}
+
+/// Checks that a merge program that cannot be started fails the run, and
+/// that Ctrl-C while git runs stops the merge with nothing written, each
+/// as v1 ends it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the merged bytes as they are"
+)]
+#[test]
+fn a_merge_that_cannot_finish_fails_the_run() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
+    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "f.md"]);
+    command.env("PATH", sandbox.home());
+    assert_eq!(
+        sandbox.observe(command)?.to_string(),
+        "------- stderr -------\nError: [Errno 2] No such file or directory: 'git'\n[exit status: 2]\n"
+    );
+    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "w/p.md"]);
+    command.env("PATH", stub_git(&sandbox, "kill -INT $PPID\nsleep 5")?);
+    assert_eq!(
+        sandbox.observe(command)?.to_string(),
+        "------- stderr -------\nInterrupted.\n[exit status: 130]\n"
+    );
+    assert_eq!(fs::read_to_string(sandbox.work().join(".ours"))?, "b\n");
+    Ok(())
+}
+
+/// Checks that a `--` before the arguments is dropped, as click drops the
+/// first one, so the merge runs on the five arguments after it.
+#[test]
+fn a_double_dash_before_the_arguments_is_dropped() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
+    let run = sandbox.run(&["_merge", "--", ".base", ".ours", ".theirs", "7", "f.md"])?;
+    assert_eq!(run.status.code(), Some(1), "{run}");
+    Ok(())
+}
+
 /// Checks that a reader that closed stderr leaves the merge's exit code as
 /// it is: git's text merge refuses a binary file with a line on stderr and
 /// a failure, which must never become a clean merge.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the three copies of a binary file"
-)]
 #[test]
 fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let work = sandbox.work();
-    for (name, bytes) in [
-        (".base", b"a\0\n"),
-        (".ours", b"b\0\n"),
-        (".theirs", b"c\0\n"),
-    ] {
-        fs::write(work.join(name), bytes)?;
-    }
+    lay_out(&sandbox, &[], [b"a\0\n", b"b\0\n", b"c\0\n"])?;
     let args = ["_merge", ".base", ".ours", ".theirs", "7", "f.bin"];
     let open = sandbox.run(&args)?;
     assert!(open.stderr.contains("Cannot merge binary files"), "{open}");
@@ -184,8 +387,7 @@ fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
     drop(reader);
     let mut command = sandbox.command(&args);
     command.stderr(writer);
-    let closed = command.output()?;
-    assert_eq!(closed.status.code(), open.status.code());
+    assert_eq!(command.output()?.status.code(), open.status.code());
     Ok(())
 }
 
@@ -193,23 +395,20 @@ fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
 /// command refuses still lets the merge run and pass its exit code on.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test writes the files a merge starts from, and reads the merged bytes as they are"
+    reason = "the test reads the merged bytes as they are"
 )]
 #[test]
 fn the_merge_reads_no_thread_count() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let work = sandbox.work();
     for value in ["0", "abc"] {
-        for (name, text) in [(".base", "a\n"), (".ours", "b\n"), (".theirs", "c\n")] {
-            fs::write(work.join(name), text)?;
-        }
+        lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
         let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "f.md"]);
         command.env("WIKI_THREADS", value);
         let run = sandbox.observe(command)?;
         assert_eq!(run.status.code(), Some(1), "{value:?}: {run}");
         assert_eq!(run.stderr, "", "{value:?}");
         assert_eq!(
-            fs::read_to_string(work.join(".ours"))?,
+            fs::read_to_string(sandbox.work().join(".ours"))?,
             "<<<<<<< ours\nb\n=======\nc\n>>>>>>> theirs\n",
             "{value:?}"
         );
