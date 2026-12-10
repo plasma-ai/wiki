@@ -33,15 +33,15 @@ use crate::config::Config;
 /// The arguments of `map`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Print a compact tree overview of the wiki.",
-    long_about = "Print a compact tree overview of the wiki.\n\n\
+    about = "Print a compact tree overview of the wiki",
+    long_about = "Print a compact tree overview of the wiki\n\n\
         --stat sizes the dump instead of printing it -- the cheap probe before \
         dumping a large wiki."
 )]
 pub(crate) struct MapArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it (D16).
-    #[arg(help = "Restrict scope to named subtree (relative path).")]
+    #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
@@ -50,7 +50,7 @@ pub(crate) struct MapArgs {
         value_parser = OsStringValueParser::new().map(PathBuf::from),
         help = "Wiki root directory. Defaults to the enclosing wiki root (the \
             ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/."
+            chain), else {cwd}/wiki/"
     )]
     path: Option<PathBuf>,
     // Each number is read once the parse has kept the last value given, as
@@ -59,7 +59,7 @@ pub(crate) struct MapArgs {
         long,
         allow_hyphen_values = true,
         value_name = "INTEGER",
-        help = "Maximum tree depth (0 means top-level only)."
+        help = "Maximum tree depth (0 means top-level only)"
     )]
     depth: Option<OsString>,
     #[arg(skip)]
@@ -77,7 +77,7 @@ pub(crate) struct MapArgs {
     #[arg(
         long,
         overrides_with = "desc",
-        help = "Show descriptions from parent index."
+        help = "Show descriptions from parent index"
     )]
     no_desc: bool,
     #[arg(
@@ -85,7 +85,7 @@ pub(crate) struct MapArgs {
         allow_hyphen_values = true,
         value_name = "INTEGER",
         help = "Max characters per description (defaults to the map.desc_limit \
-            setting, else untruncated); -1 disables truncation."
+            setting, else untruncated); -1 disables truncation"
     )]
     desc_limit: Option<OsString>,
     #[arg(skip)]
@@ -93,19 +93,19 @@ pub(crate) struct MapArgs {
     #[arg(
         long,
         allow_hyphen_values = true,
-        help = "Comma-separated categories (empty string for uncategorized only)."
+        help = "Comma-separated categories (empty string for uncategorized only)"
     )]
     category: Option<OsString>,
     #[arg(
         long,
         overrides_with = "no_markdown",
-        help = "Show only markdown or non-markdown entries (folders always shown)."
+        help = "Show only markdown or non-markdown entries (folders always shown)"
     )]
     markdown: bool,
     #[arg(
         long,
         overrides_with = "markdown",
-        help = "Show only markdown or non-markdown entries (folders always shown)."
+        help = "Show only markdown or non-markdown entries (folders always shown)"
     )]
     no_markdown: bool,
     #[arg(
@@ -121,13 +121,13 @@ pub(crate) struct MapArgs {
         overrides_with = "words",
         help = "Show word counts -- \"(page)\" for a page, \"(page/tree)\" for a \
             folder (its index and its whole subtree), k/m-abbreviated past a \
-            thousand; cached under .wiki/cache/."
+            thousand; cached under .wiki/cache/"
     )]
     no_words: bool,
     #[arg(
         long,
         help = "Print a one-line size summary of the rendered tree (lines, chars, \
-            words) instead of the tree itself."
+            words) instead of the tree itself"
     )]
     stat: bool,
 }
@@ -214,8 +214,8 @@ pub(crate) fn run(
     );
     let name = args.name.as_deref().unwrap_or_default();
     let Run { result, notices } = map::map(&mut listing, &settings, name, &options, context);
-    for notice in notices {
-        output.notice(&notice.description())?;
+    for notice in &notices {
+        output.event(notice)?;
     }
     let map = result?;
     if args.stat {

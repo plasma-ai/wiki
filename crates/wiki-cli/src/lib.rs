@@ -8,7 +8,6 @@
 // run's children on a second signal (`interrupt::kill_children_again`).
 #![deny(unsafe_code)]
 
-use std::ffi::c_int;
 use std::io;
 use std::io::Write as _;
 use std::panic;
@@ -16,7 +15,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGXFSZ;
 use signal_hook::flag;
 use wiki_core::timing::Timings;
@@ -40,12 +38,11 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 /// Runs the command line and returns the status the process exits with.
 ///
 /// A positive outcome exits 0 and a negative one 1. A failure prints
-/// `Error: <message>` and exits 2, as a usage error does; a reader that
+/// `error: <message>` and exits 2, as a usage error does; a reader that
 /// closed stdout early is not a failure and exits 0, or, for the merge
-/// driver, with the merge's code, and a command runs to its end past one
-/// that closed stderr, and then exits 0. A run that received SIGINT prints
-/// `Interrupted.` and exits 130, and one that received SIGTERM ends by that
-/// signal. A panic exits 101.
+/// driver, with the merge's code. A write to stderr that fails changes no
+/// exit code. A run that received SIGINT or SIGTERM ends by that signal. A
+/// panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     catch_file_size_signal();
@@ -66,19 +63,13 @@ pub fn main() -> ExitCode {
     if let (Some(path), Some(timings)) = (&config.timings, timings) {
         timings::append(path, &timings.into_timings());
     }
+    // Ctrl-C reaches the whole process group, so a child killed by it
+    // surfaces as an ordinary failure: once a signal has arrived, the run
+    // ends by it, whatever the command and the last flush returned.
     if let Some(signal) = interrupt.signal() {
-        return interrupted(&mut output, signal);
-    }
-    // A public command that ran on past a stderr whose reader had gone ends
-    // with 0 however it ended, as after a closed stdout.
-    if output.dropped_stderr() {
-        return ExitCode::SUCCESS;
+        return interrupt::terminate(signal);
     }
     let result = match result {
-        // NOTE: v1's parser ends with 1, silently, a run whose help or
-        // version meets a failed write, and so does a write of the line that
-        // reports a failure. The flush above fails again on the same bytes.
-        Err(CommandError::Answer(_)) => return ExitCode::from(1),
         // The merge driver's code is git's protocol: a reader that closed
         // stdout leaves its bytes in the buffer, and the flush above fails
         // on them, but the run still exits with the merge's code.
@@ -96,26 +87,11 @@ pub fn main() -> ExitCode {
         Ok(CommandOutcome::Negative) => ExitCode::from(1),
         Ok(CommandOutcome::Exit(code)) => ExitCode::from(code),
         Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
-        Err(error) => match output.error(&error) {
-            Ok(()) => ExitCode::from(2),
-            Err(_) => ExitCode::from(1),
-        },
+        Err(error) => {
+            output.error(&error);
+            ExitCode::from(2)
+        }
     }
-}
-
-/// Ends a run that `signal` asked to stop, once the command has unwound,
-/// whatever it and the last flush of stdout returned: Ctrl-C reaches the
-/// whole process group, so a child killed by it surfaces as an ordinary
-/// failure. After SIGINT the run prints `Interrupted.` and exits 130, as v1
-/// does, and after SIGTERM it ends by the signal.
-fn interrupted(output: &mut Output, signal: c_int) -> ExitCode {
-    if signal == SIGINT {
-        return match output.final_notice("Interrupted.") {
-            Ok(()) => ExitCode::from(130),
-            Err(_) => ExitCode::from(1),
-        };
-    }
-    interrupt::terminate(signal)
 }
 
 /// Keeps SIGXFSZ from ending the process, as Python ignores it, so a write

@@ -4,15 +4,22 @@ use clap::Args;
 use clap::CommandFactory as _;
 use clap_complete::Shell;
 
-use crate::cli::Cli;
-use crate::command::CommandError;
-use crate::command::CommandOutcome;
-use crate::output::Output;
+use crate::app::args::Cli;
+use crate::app::outcome::CommandError;
+use crate::app::outcome::CommandOutcome;
+use crate::app::output::Output;
 
-/// Print a shell completion script
+/// The arguments of `completion`.
 #[derive(Debug, Args)]
+#[command(
+    about = "Print a shell completion script",
+    long_about = "Print a shell completion script\n\n\
+        Writes the script for SHELL to stdout. It completes the public commands \
+        and their options; load it from the shell's startup file, as \
+        `source <(wiki completion bash)` does in ~/.bashrc."
+)]
 pub(crate) struct CompletionArgs {
-    /// Shell to write the script for
+    #[arg(help = "Shell to write the script for")]
     shell: Shell,
 }
 
@@ -28,9 +35,7 @@ pub(crate) fn run(
     let mut script = Vec::new();
     clap_complete::generate(args.shell, &mut command, name, &mut script);
     let script = String::from_utf8(script).expect("clap_complete should write UTF-8 text");
-    for line in script.lines() {
-        output.data(line)?;
-    }
+    output.data_text(&script)?;
     Ok(CommandOutcome::Success)
 }
 

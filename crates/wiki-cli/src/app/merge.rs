@@ -29,15 +29,15 @@ use crate::config::Config;
 // clean merge.
 #[derive(Debug, Args)]
 pub(crate) struct MergeArgs {
-    #[arg(help = "Common ancestor version (%O).")]
+    #[arg(help = "Common ancestor version (%O)")]
     base: OsString,
-    #[arg(help = "Current branch version (%A); receives the merged result.")]
+    #[arg(help = "Current branch version (%A); receives the merged result")]
     ours: OsString,
-    #[arg(help = "Other branch version (%B).")]
+    #[arg(help = "Other branch version (%B)")]
     theirs: OsString,
-    #[arg(help = "Conflict-marker size (%L).")]
+    #[arg(help = "Conflict-marker size (%L)")]
     marker_size: OsString,
-    #[arg(help = "Repo-relative pathname of the merging file (%P).")]
+    #[arg(help = "Repo-relative pathname of the merging file (%P)")]
     pathname: OsString,
 }
 

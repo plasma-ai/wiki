@@ -9,11 +9,12 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks that the skill lands in both agent directories of the home
-/// directory, and that each place is named on stdout, as v1 names it.
+/// directory, and that each place is named on stderr, in v1's words.
 #[test]
-fn install_names_each_skill_it_places_on_stdout() -> TestResult {
+fn install_names_each_skill_it_places_on_stderr() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["install"])?, @"
+    ------- stderr -------
     Installed wiki -> [ROOT]/home/.claude/skills/wiki.
     Installed wiki -> [ROOT]/home/.agents/skills/wiki.
     ");
@@ -50,6 +51,7 @@ fn install_writes_the_package_modes_under_any_umask() -> TestResult {
 fn link_points_the_agents_at_the_development_clone() -> TestResult {
     let sandbox = Sandbox::new()?;
     assert_snapshot!(sandbox.run(&["install", "--project", "--link"])?, @"
+    ------- stderr -------
     Linked wiki -> [ROOT]/work/.claude/skills/wiki.
     Linked wiki -> [ROOT]/work/.agents/skills/wiki.
     ");
@@ -63,8 +65,8 @@ fn link_points_the_agents_at_the_development_clone() -> TestResult {
     Ok(())
 }
 
-/// Checks that a failure prints one `Error:` line, with the message of each
-/// cause after it, and exits 2.
+/// Checks that a failure prints one `error:` line, with the message of each
+/// cause after it, as v1 prints a failure of `install`, and exits 2.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -78,15 +80,15 @@ fn a_failure_prints_one_error_line() -> TestResult {
     )?;
     assert_snapshot!(sandbox.run(&["install"])?, @r#"
     ------- stderr -------
-    Error: cannot prepare the skills directory: cannot access "[ROOT]/home/.claude/skills": Not a directory (os error 20)
+    error: cannot prepare the skills directory: cannot access "[ROOT]/home/.claude/skills": Not a directory (os error 20)
     [exit status: 2]
     "#);
     Ok(())
 }
 
-/// Checks that `install` with no `HOME` fails before it writes anything, and
-/// reads no home from anywhere else, which would be the real one of whoever
-/// runs it.
+/// Checks that `install` with no `HOME` fails before it writes anything,
+/// with the hint of its remedy, and reads no home from anywhere else, which
+/// would be the real one of whoever runs it.
 #[test]
 fn install_without_a_home_fails_and_writes_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -94,7 +96,8 @@ fn install_without_a_home_fails_and_writes_nothing() -> TestResult {
     command.env_remove("HOME");
     assert_snapshot!(sandbox.observe(command)?, @"
     ------- stderr -------
-    Error: cannot find the home directory, because `HOME` is not set
+    error: cannot find the home directory, because `HOME` is not set
+    hint: pass `--project` to install into the current directory
     [exit status: 2]
     ");
     for folder in [sandbox.home(), sandbox.work()] {
