@@ -576,11 +576,6 @@ fn planned(
             .expect("a file edited since its stamp should hold a stamped block");
         let restamped = block.restamp_updated(&now).map_err(StampError::from)?;
         let text = format!("{}{}", restamped.as_str(), &text[block.as_str().len()..]);
-        // A stamp that reads as it did, a date stamp restamped on its own
-        // day, is no restamp to report.
-        if text == kept.text() {
-            continue;
-        }
         kept.stage(text);
         plan.emit(Notice::Restamp {
             path: path.as_str().to_owned(),
