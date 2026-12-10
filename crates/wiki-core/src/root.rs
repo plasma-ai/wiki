@@ -305,6 +305,65 @@ pub fn enclosing_wiki_root(
     places.wiki_roots(path.ancestors().skip(1), &exempt)
 }
 
+/// The refusal of [`refuse_nested_init`], in v1's words.
+#[derive(Debug, thiserror::Error)]
+pub enum RefuseInitError {
+    /// The path is the home directory, whose settings file is the user's
+    /// own config file.
+    #[error(
+        "Cannot initialize a wiki at the home directory: {} ({SETTINGS} there is the user-global trust store).",
+        path::py_display(.path)
+    )]
+    Home {
+        /// The path, as given.
+        path: PathBuf,
+    },
+    /// The path is inside a wiki.
+    #[error(
+        "Cannot initialize inside the wiki at: {} (nested wikis are not supported).",
+        path::py_display(.enclosing)
+    )]
+    Inside {
+        /// The root of the wiki the path is inside.
+        enclosing: PathBuf,
+    },
+    /// The home directory cannot be found, a path holds a NUL, or two
+    /// ancestors of the path declare a root.
+    #[error(transparent)]
+    Root(#[from] ResolveRootError),
+}
+
+/// Refuses to make a wiki at `path`, as v1's `refuse_nested_init` does,
+/// where it is the home directory, whose settings file is the user's own
+/// config file, or where it lies inside a wiki: below a declared root, or,
+/// unless it declares a root itself, below an indexed folder, whose chain
+/// of indexed folders is that wiki. A wiki has no boundary inside another,
+/// whose update would take in its pages.
+///
+/// # Errors
+///
+/// Returns the refusal, each described at [`RefuseInitError`].
+pub fn refuse_nested_init(path: &Path, places: &Places<'_>) -> Result<(), RefuseInitError> {
+    let home = places.home()?;
+    if places.realpath(path)? == places.realpath(&home)? {
+        return Err(RefuseInitError::Home {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut enclosing = enclosing_wiki_root(path, places)?;
+    if enclosing.is_none() && !path.join(SETTINGS).is_file() {
+        enclosing = path
+            .ancestors()
+            .skip(1)
+            .find(|ancestor| ancestor.join(INDEX).is_file())
+            .map(topmost);
+    }
+    match enclosing {
+        Some(enclosing) => Err(RefuseInitError::Inside { enclosing }),
+        None => Ok(()),
+    }
+}
+
 /// Resolves the root as [`resolve_wiki`] does, and pushes each notice onto
 /// `notices` as it is emitted.
 fn resolve(

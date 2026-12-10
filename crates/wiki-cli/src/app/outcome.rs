@@ -6,11 +6,16 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use wiki_core::Interrupted;
 use wiki_core::child::RunChildError;
+use wiki_core::init::InitError;
 use wiki_core::lint::LintError;
 use wiki_core::map::MapError;
 use wiki_core::matching::MatchError;
+use wiki_core::merge_driver::MergeDriverError;
 use wiki_core::new::NewError;
+use wiki_core::obsidian::ConfigError;
 use wiki_core::read::ReadEntryError;
+use wiki_core::root::RefuseInitError;
+use wiki_core::root::ResolveRootError;
 use wiki_core::root::ResolveWikiError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
@@ -97,6 +102,32 @@ pub(crate) enum CommandError {
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
+    /// The root `init` is given cannot be resolved.
+    #[error(transparent)]
+    ResolveRoot(ResolveRootError),
+    /// `init` is given a root inside a wiki, or the home directory.
+    #[error(transparent)]
+    RefuseInit(#[from] RefuseInitError),
+    /// `--settings` is no JSON a settings file may hold, which v1 refuses in
+    /// its parser's words.
+    #[error("Invalid value: --settings must be valid JSON ({reason}).")]
+    InvalidSettings {
+        /// Why the strict reader refuses it.
+        reason: String,
+    },
+    /// `--settings` is JSON that is no object, which v1 refuses in its
+    /// parser's words.
+    #[error("Invalid value: --settings must be a JSON object.")]
+    SettingsNotObject,
+    /// The wiki `init` makes cannot be made.
+    #[error(transparent)]
+    Init(InitError),
+    /// The Obsidian config cannot be installed.
+    #[error(transparent)]
+    Config(ConfigError),
+    /// git's merge driver cannot be wired.
+    #[error(transparent)]
+    MergeDriver(MergeDriverError),
     /// The entry `read` is given is not found, or cannot be read.
     #[error(transparent)]
     ReadEntry(ReadEntryError),
@@ -146,6 +177,46 @@ pub(crate) enum CommandError {
 impl From<Interrupted> for CommandError {
     fn from(_: Interrupted) -> Self {
         Self::Interrupted
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ResolveRootError> for CommandError {
+    fn from(error: ResolveRootError) -> Self {
+        match error {
+            ResolveRootError::Interrupted(_) => Self::Interrupted,
+            error => Self::ResolveRoot(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<InitError> for CommandError {
+    fn from(error: InitError) -> Self {
+        match error {
+            InitError::Interrupted(_) => Self::Interrupted,
+            error => Self::Init(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ConfigError> for CommandError {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Interrupted(_) => Self::Interrupted,
+            error => Self::Config(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<MergeDriverError> for CommandError {
+    fn from(error: MergeDriverError) -> Self {
+        match error {
+            MergeDriverError::Interrupted(_) => Self::Interrupted,
+            error => Self::MergeDriver(error),
+        }
     }
 }
 
@@ -226,5 +297,45 @@ impl From<LintError> for CommandError {
             LintError::Interrupted(_) => Self::Interrupted,
             error => Self::Lint(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wiki_core::sweep::SweepError;
+
+    use super::*;
+
+    /// Checks that an interrupt from the engine's steps of `init` and
+    /// `config` becomes the run's own, which exits 130, and that any other
+    /// failure keeps its step's variant.
+    #[test]
+    fn an_interrupt_from_the_setup_steps_is_the_runs_own() {
+        let stopped = [
+            CommandError::from(ResolveRootError::Interrupted(Interrupted)),
+            CommandError::from(InitError::Interrupted(Interrupted)),
+            CommandError::from(ConfigError::Interrupted(Interrupted)),
+            CommandError::from(MergeDriverError::Interrupted(Interrupted)),
+        ];
+        for error in stopped {
+            assert!(matches!(error, CommandError::Interrupted), "{error:?}");
+        }
+        assert!(matches!(
+            CommandError::from(ResolveRootError::NotFound),
+            CommandError::ResolveRoot(_)
+        ));
+        assert!(matches!(
+            CommandError::from(InitError::Sweep(SweepError::LegacyLayout)),
+            CommandError::Init(_)
+        ));
+        assert!(matches!(
+            CommandError::from(ConfigError::Settings(SweepError::LegacyLayout)),
+            CommandError::Config(_)
+        ));
+        let failed = RunChildError::Io(io::Error::other("no git"));
+        assert!(matches!(
+            CommandError::from(MergeDriverError::Git(failed)),
+            CommandError::MergeDriver(_)
+        ));
     }
 }
