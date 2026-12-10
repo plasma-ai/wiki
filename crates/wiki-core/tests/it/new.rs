@@ -405,6 +405,21 @@ fn an_index_down_to_the_target_that_is_no_file_is_refused_first(
     Ok(())
 }
 
+/// Checks that an index above the parent that is a folder is taken as the
+/// walk takes it: only one that is neither a file nor a folder stops the
+/// run.
+#[test]
+fn an_index_above_the_parent_that_is_a_folder_is_taken_as_the_walk_takes_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, "deep index")?;
+    fs::remove_file(sandbox.path("notes/_index.md"))?;
+    fs::create_dir(sandbox.path("notes/_index.md"))?;
+    let Run { result, .. } = sandbox.create("notes/deep/new", "D.", "C.");
+    result?;
+    assert!(sandbox.path("notes/deep/new/_index.md").is_file());
+    Ok(())
+}
+
 /// Checks that `new` refuses, before it writes, a FIFO its sweep would read
 /// and wait on: an index beside the parent's scope, which the refresh of
 /// the counts would meet after the write, and an attributes file

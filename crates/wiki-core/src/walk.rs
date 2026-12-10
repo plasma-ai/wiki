@@ -177,9 +177,9 @@ pub enum WalkError {
         /// The index, relative to the wiki's root.
         path: PathBuf,
     },
-    /// A folder's index is a link that reaches no file (see
-    /// [`is_broken_link`]), which a run would sweep into a placeholder
-    /// index.
+    /// A folder's index is a link that reaches no file, because its target
+    /// is missing, it loops or its path runs through a file, which a run
+    /// would sweep into a placeholder index.
     #[error("Cannot read {} (a broken link).", path::py_display(.path))]
     IndexBrokenLink {
         /// The index, relative to the wiki's root.

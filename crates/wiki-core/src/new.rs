@@ -580,15 +580,16 @@ fn prepared(
             parent: shown(&scope),
         });
     }
-    // An index from the root down to the parent that is not a regular file,
-    // such as a FIFO, or one down to the target that is a link reaching no
-    // file, stops any run that reads it: it is refused here, before the
-    // write, and not in the sweep with the index written.
+    // An index from the root down to the parent that is neither a file nor
+    // a folder, such as a FIFO, or one down to the target that is a link
+    // reaching no file, stops any run that reads it, as it stops the walk:
+    // it is refused here, before the write, and not in the sweep with the
+    // index written.
     for end in 0..=parts.len() {
         let index = Path::new(&parts[..end].join("/")).join(INDEX);
         let absolute = root.join(&index);
         match fs::metadata(&absolute) {
-            Ok(metadata) if end < parts.len() && !metadata.is_file() => {
+            Ok(metadata) if end < parts.len() && !(metadata.is_file() || metadata.is_dir()) => {
                 return Err(NewError::IndexNotFile { path: index });
             }
             Err(error) if walk::is_broken_link(&absolute, &error) => {

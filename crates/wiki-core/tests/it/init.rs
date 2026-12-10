@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
@@ -125,6 +126,22 @@ fn a_settings_file_and_root_index_that_stand_are_kept() -> TestResult {
         result.map_err(|error| error.to_string()),
         Err("Cannot read .wiki/settings.json (Not a directory).".to_owned())
     );
+    Ok(())
+}
+
+/// Checks that a root index that is a link reaching no file is refused,
+/// naming it, before anything is written, not replaced by a fresh index.
+#[test]
+fn a_root_index_that_is_a_broken_link_is_refused_before_anything_is_written() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    unix::fs::symlink("gone.md", root.join("_index.md"))?;
+    let Run { result, .. } = run(&root, "Notes", None);
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("Cannot read _index.md (a broken link).".to_owned())
+    );
+    assert!(fs::symlink_metadata(root.join("_index.md"))?.is_symlink());
+    assert!(!root.join(".wiki").exists());
     Ok(())
 }
 
