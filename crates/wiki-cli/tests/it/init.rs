@@ -4,17 +4,19 @@
 //! written trees holds the bytes of every file they write.
 
 use std::fs;
+use std::process::Command;
 
 use insta::assert_snapshot;
 
+use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks that `init` makes the wiki at `wiki` in the working folder, names
-/// it on stdout, and warns on stderr that it downloaded no plugin; that a
+/// it, and warns that it downloaded no plugin, all on stderr; that a
 /// second run leaves the wiki as it stands and says so; that `--settings`
 /// other than what the wiki holds is named as not applied; and that
-/// `--quiet` keeps stdout empty.
+/// `--quiet` on a wiki that stands prints nothing.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -152,6 +154,38 @@ fn config_installs_the_vault_and_names_a_broken_file() -> TestResult {
     error: Malformed JSON in .obsidian/app.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
     [exit status: 2]
     ");
+    Ok(())
+}
+
+/// Checks that `config` names the one manual step in Obsidian on a terminal
+/// alone, as a hint: a pipe and `--quiet` leave it out.
+#[test]
+fn config_names_the_manual_step_on_a_terminal_alone() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let offline = |mut command: Command| -> TestResult<RunOutput> {
+        command.env("OFFLINE_MODE", "true");
+        sandbox.observe(command)
+    };
+    let made = offline(sandbox.command(&["init"]))?;
+    assert!(made.status.success(), "{made}");
+    // With no staged plugin to download, the setup has no warning.
+    fs::remove_dir_all(
+        sandbox
+            .work()
+            .join("wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin"),
+    )?;
+    let hint = "hint: In Obsidian: Settings -> Community plugins -> turn off Restricted Mode";
+    let shown = offline(sandbox.terminal(&["config", "--path", "wiki"]))?;
+    assert!(shown.status.success(), "{shown}");
+    assert!(
+        shown.stdout.contains("Updated Obsidian config.") && shown.stdout.contains(hint),
+        "{shown}"
+    );
+    let piped = offline(sandbox.command(&["config", "--path", "wiki"]))?;
+    assert_eq!(piped.stderr, "Updated Obsidian config.\n", "{piped}");
+    let quiet = offline(sandbox.terminal(&["--quiet", "config", "--path", "wiki"]))?;
+    assert!(quiet.status.success(), "{quiet}");
+    assert!(!quiet.stdout.contains("hint:"), "{quiet}");
     Ok(())
 }
 
