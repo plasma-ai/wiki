@@ -283,6 +283,11 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - A `wiki install` failure names the step in its own words, such as
   `cannot prepare the skills directory: ...`, where 1.x prints Python's
   `[Errno 17] File exists: '...'`.
+- A write that finds every temporary file name it draws already taken gives up
+  after 65,536 names with `too many temporary files exist` and the folder, where
+  1.x gives up after 238,328 with
+  `[Errno 17] No usable temporary file name found`. Both leave the file
+  unchanged and exit 2.
 - A bug in wiki prints Rust's panic message and exits 101, where a 1.x bug
   prints a Python traceback.
 
