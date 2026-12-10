@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use insta::assert_snapshot;
 
+use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
@@ -60,28 +61,28 @@ fn the_text_form_prints_score_path_and_snippet() -> TestResult {
 fn the_json_form_lists_the_pages() -> TestResult {
     let sandbox = Sandbox::new()?;
     let path = wiki(&sandbox)?.display().to_string();
-    assert_snapshot!(sandbox.run(&["search", "walrus", "--json", "--path", &path])?, @r##"
+    assert_snapshot!(cut_scores(sandbox.run(&["search", "walrus", "--json", "--path", &path])?), @r##"
     [
       {
         "path": "keep.md",
         "snippet": "# keep The >>walrus<< sleeps.",
-        "score": 1.9568733153638813e-06
+        "score": 1.956873315363…e-06
       },
       {
         "path": "notes/other.md",
         "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
-        "score": 1.3407202216066483e-06
+        "score": 1.340720221606…e-06
       }
     ]
     ------- stderr -------
     Skipping notes/bad.md: unreadable, or not valid UTF-8
     "##);
-    assert_snapshot!(sandbox.run(&["search", "walrus", "notes", "--json", "--path", &path])?, @r##"
+    assert_snapshot!(cut_scores(sandbox.run(&["search", "walrus", "notes", "--json", "--path", &path])?), @r##"
     [
       {
         "path": "notes/other.md",
         "snippet": "# other A >>walrus<<, a >>walrus<<, and a seal.",
-        "score": 1.3407202216066483e-06
+        "score": 1.340720221606…e-06
       }
     ]
     "##);
@@ -128,6 +129,29 @@ fn refusals_exit_2() -> TestResult {
     [exit status: 2]
     "#);
     Ok(())
+}
+
+/// Cuts the mantissa of each JSON score in `output` to 12 decimals, keeping
+/// the exponent as printed: SQLite's BM25 takes the platform's `log`, whose
+/// last bit differs between macOS and Linux.
+fn cut_scores(mut output: RunOutput) -> RunOutput {
+    output.stdout = output
+        .stdout
+        .split_inclusive('\n')
+        .map(|line| {
+            let cut = line.split_once("\"score\": ").and_then(|(head, score)| {
+                let (mantissa, exponent) = score.split_once('e')?;
+                Some((head, mantissa.get(..14).unwrap_or(mantissa), exponent))
+            });
+            match cut {
+                Some((head, mantissa, exponent)) => {
+                    format!("{head}\"score\": {mantissa}…e{exponent}")
+                }
+                None => line.to_owned(),
+            }
+        })
+        .collect();
+    output
 }
 
 /// Writes the wiki of [`PAGES`] in the sandbox's working folder and returns
