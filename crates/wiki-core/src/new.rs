@@ -4,11 +4,13 @@
 //! The run keeps v1's order, and so the first refusal a tree trips is v1's.
 //! The settings are checked and their warnings said; the desc and the
 //! content are refused where blank or the `...` placeholder; the target is
-//! read from the name as text alone, and refused where it is the root, lies
-//! outside it or below a wiki of its own, holds a name the naming policy
-//! refuses, crosses a link, is excluded by a pattern or by the repository's
-//! ignore rules, or is a file; then its parent must be a folder, and an
-//! indexed one below the root, and the folder must hold no index yet.
+//! read from the name as text, the part of it that is there then spelled as
+//! the disk spells it where only the case differs, and refused where it is
+//! the root, lies outside it or below a wiki of its own, holds a name the
+//! naming policy refuses, crosses a link, is excluded by a pattern or by the
+//! repository's ignore rules, or is a file; then its parent must be a
+//! folder, and an indexed one below the root, and the folder must hold no
+//! index yet.
 //!
 //! The index is rendered before anything is written, under the stamp of the
 //! clock's first read, so authored input that holds a conflict marker is
@@ -18,7 +20,8 @@
 //! anywhere in the wiki (D4), and a file that holds a conflict marker, found
 //! by a plan that is thrown away with its notices.
 //! Only then is the folder made, where it is missing, and the index written
-//! ([`write_index`]). `update` then sweeps the parent's scope, the whole
+//! ([`write_index`]) by a step that refuses a name another run or an editor
+//! took meanwhile. `update` then sweeps the parent's scope, the whole
 //! wiki for a folder in the root, and reads the clock again: the index
 //! gains its rows there, so its `updated` is the sweep's stamp and its
 //! `created` the first. A cause that lands between the pre-flight and the
@@ -372,21 +375,29 @@ pub fn prepare(
 
 /// Makes the folder of `draft` below the root it was cleared against where
 /// it is missing, as Python's `Path.mkdir` makes it with `exist_ok` set, and
-/// writes its index atomically.
+/// writes its index with a step that fails where the name is taken, so an
+/// index another run or an editor wrote since [`prepare`] looked is never
+/// replaced.
 ///
 /// # Errors
 ///
 /// Returns [`NewError::Folder`] where the folder cannot be made,
+/// [`NewError::IndexExists`] where an entry holds the index's name,
 /// [`NewError::Write`] where the index cannot be written, and
 /// [`NewError::Interrupted`] where `context` asks the run to stop before
 /// the index takes its place.
 pub fn write_index(draft: &Draft, context: Context<'_>) -> Result<(), NewError> {
     filesystem::make_folder(&draft.root.join(draft.folder.as_str())).map_err(NewError::Folder)?;
-    filesystem::write_atomic(
+    let written = filesystem::write_new(
         &draft.root.join(draft.index.as_str()),
         draft.text.as_bytes(),
         context,
     )?;
+    if !written {
+        return Err(NewError::IndexExists {
+            index: draft.index.clone(),
+        });
+    }
     Ok(())
 }
 
@@ -460,6 +471,9 @@ fn prepared(
     }
     let root = listing.root().to_path_buf();
     let folder = target(&root, name)?;
+    // Spell the part of the target that is there as the disk spells it, so
+    // the checks below, the pre-flight and the sweep judge one spelling.
+    let folder = true_cased(listing, &root, &folder, context)?;
     let parts: Vec<&str> = folder.split('/').collect();
     refuse_enclosing_wiki(&root, &parts)?;
     // Refuse a name the policy rejects, and a path no walk reaches: an
@@ -532,9 +546,11 @@ fn prepared(
             parent: shown(&scope),
         });
     }
+    // Any entry at the index's name counts as one, a link that leads
+    // nowhere too.
     let index = RelativePath::new(format!("{folder}/{INDEX}"))
         .expect("the index of a folder below a root should be a path below it");
-    if fs::metadata(root.join(index.as_str())).is_ok() {
+    if fs::symlink_metadata(root.join(index.as_str())).is_ok() {
         return Err(NewError::IndexExists { index });
     }
     // Render the index before anything is written, so authored input that
@@ -621,6 +637,43 @@ fn preflight(
     let plan = result?;
     conflict::refuse_conflicted(plan.conflicted())?;
     Ok(asked)
+}
+
+/// Returns the target `folder`, below the wiki's root `root`, with each name
+/// of its longest part that is a folder on disk spelled as
+/// [`name::true_case`] spells a scope's, and each name past that part as
+/// typed.
+///
+/// # Errors
+///
+/// Returns [`NewError::Walk`] where a folder above that part cannot be
+/// listed, and [`NewError::Interrupted`] where `context` asks the run to
+/// stop.
+fn true_cased(
+    listing: &mut Listing<'_>,
+    root: &Path,
+    folder: &str,
+    context: Context<'_>,
+) -> Result<String, NewError> {
+    let parts: Vec<&str> = folder.split('/').collect();
+    let mut end = parts.len();
+    while (end > 0)
+        && !fs::metadata(root.join(parts[..end].join("/"))).is_ok_and(|metadata| metadata.is_dir())
+    {
+        end -= 1;
+    }
+    let cased = name::true_case(listing, parts[..end].join("/").as_bytes(), context)?;
+    // NOTE: A name takes the disk's spelling only where both fold alike, and
+    // a name that is not UTF-8 folds to a surrogate no text holds.
+    let mut cased =
+        String::from_utf8(cased).expect("a name that folds as a name of text does should be text");
+    for part in &parts[end..] {
+        if !cased.is_empty() {
+            cased.push('/');
+        }
+        cased.push_str(part);
+    }
+    Ok(cased)
 }
 
 /// Returns the target `name` names below the wiki's root `root`, as v1

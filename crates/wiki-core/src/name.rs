@@ -617,11 +617,11 @@ fn is_scope(
 /// A name the folder above it holds as spelled is kept. Otherwise the one
 /// name of that folder that is the same once both are case-folded takes its
 /// place; where none is, or several are, it is kept as typed.
-fn true_case(
+pub(crate) fn true_case(
     listing: &mut Listing<'_>,
     relative: &[u8],
     context: Context<'_>,
-) -> Result<Vec<u8>, ResolveNameError> {
+) -> Result<Vec<u8>, WalkError> {
     let mut current = Vec::new();
     if relative.is_empty() {
         return Ok(current);

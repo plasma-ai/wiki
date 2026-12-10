@@ -24,6 +24,18 @@ releases.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
+- `wiki new` never replaces an `_index.md` that appears while it checks the
+  parent folder, such as one another `wiki new` run or an editor writes. It
+  refuses with `Index already exists: <path>` and exits 2, as it does for an
+  index that was there from the start. An `_index.md` that is a dangling symlink
+  counts as an index too and is refused; 1.x replaced it with a file. 1.x now
+  refuses both the same way.
+- On a case-insensitive file system, `wiki new` reads a target typed in another
+  case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
+  it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
+  index's path and `name` all use that spelling. Before,
+  `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`. 1.x now reads
+  the target the same way.
 
 ## [2.0.0rc1] - 2026-12-10
 

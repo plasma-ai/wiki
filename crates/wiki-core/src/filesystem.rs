@@ -129,6 +129,56 @@ pub fn write_atomic(
     write_staged(path, bytes)?.replace(context)
 }
 
+/// Writes `bytes` to the new file `path`, a name no entry may hold yet, and
+/// returns whether it was written: `false` where an entry holds the name,
+/// which is left as it was.
+///
+/// The bytes are staged as [`write_atomic`] stages a new file, under the
+/// mode a new file is made with, then hard-linked to `path`: the link fails
+/// where any entry holds the name, a link that leads nowhere among them, so
+/// a file another writer puts there after the caller looked is never
+/// replaced. Where the file system makes no hard link, the name is looked
+/// at again just before the rename, which narrows that window but cannot
+/// close it. The temporary file is removed whatever happens.
+///
+/// # Errors
+///
+/// Returns the failure of the step that fails, each described at
+/// [`WriteAtomicError`], and [`WriteAtomicError::Interrupted`] where the run
+/// is asked to stop before the file takes its place.
+pub fn write_new(
+    path: &Path,
+    bytes: &[u8],
+    context: Context<'_>,
+) -> Result<bool, WriteAtomicError> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let prefix = prefix_of(path);
+    // The guard removes the temporary file when it is dropped, on every
+    // path out, the link's among them.
+    let (file, staged) = make(folder, &prefix, NEW_FILE_MODE)?.into_parts();
+    let written = (&file).write_all(bytes).and(close(file));
+    written.map_err(|error| WriteAtomicError::Write { error })?;
+    context.check_interrupt()?;
+    match fs::hard_link(&staged, path) {
+        Ok(()) => return Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        // No hard link on this file system, or a failure the rename reports
+        // too: the name is looked at again just before the rename.
+        Err(_) => {}
+    }
+    if fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    staged
+        .persist(path)
+        .map_err(|failed| WriteAtomicError::Replace {
+            from: failed.path.to_path_buf(),
+            to: path.to_path_buf(),
+            error: failed.error,
+        })?;
+    Ok(true)
+}
+
 /// The new bytes of a file, written to its temporary file by
 /// [`write_staged`], which takes the file's place at [`Staged::replace`] and
 /// is removed where it is dropped before.
@@ -154,9 +204,7 @@ pub(crate) struct Staged {
 /// [`WriteAtomicError`]; the temporary file is then removed.
 pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
-    let mut prefix = OsString::from(".");
-    prefix.push(path.file_name().unwrap_or_default());
-    prefix.push(".");
+    let prefix = prefix_of(path);
     // The guard removes the temporary file when it is dropped, on every
     // path that leaves before the rename.
     let (staged, created) = stage(path, folder, &prefix)?;
@@ -272,6 +320,15 @@ pub(crate) fn make_folder(folder: &Path) -> Result<(), MakeFoldersError> {
             error,
         }),
     }
+}
+
+/// Returns the name the temporary file of a write to the file `path` opens
+/// with: a dot, the file's name and a dot, as v1 names one.
+fn prefix_of(path: &Path) -> OsString {
+    let mut prefix = OsString::from(".");
+    prefix.push(path.file_name().unwrap_or_default());
+    prefix.push(".");
+    prefix
 }
 
 /// Makes the temporary file of a write to the file `path` in its folder

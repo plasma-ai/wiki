@@ -287,6 +287,20 @@ fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
             fs::write(sandbox.path("_config/settings.json"), "{}\n")?;
         }
         "conflict" => fs::write(sandbox.path("notes/alpha.md"), CONFLICTED)?,
+        "another writer" => fs::write(sandbox.path("notes/raw/_index.md"), "another writer\n")?,
+        "dangling index" => {
+            unix::fs::symlink(
+                sandbox.top.join("missing"),
+                sandbox.path("notes/raw/_index.md"),
+            )?;
+        }
+        "excluded conflict" => {
+            lay_out(sandbox, "conflict")?;
+            fs::write(
+                sandbox.path(".wiki/settings.json"),
+                r#"{"exclude": {"patterns": ["notes"]}}"#,
+            )?;
+        }
         _ => anyhow::bail!("no tree {setup:?}"),
     }
     Ok(())
@@ -310,6 +324,7 @@ fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
 #[test_case("ignored file", "ignored", "D.", "C.", "Folder is gitignored, or its _index.md is; gitignored paths are not indexed." ; "the fence before a file")]
 #[test_case("plain", "notes/raw/sub", "D.", MARKED, "Parent folder is not indexed: 'notes/raw'; run `wiki new` on it first (each level carries its own authored index)." ; "an unindexed parent before the input's marker")]
 #[test_case("plain", "notes", "D.", MARKED, "Index already exists: notes/_index.md (edit it; the generator never overwrites)." ; "an index before the input's marker")]
+#[test_case("dangling index", "notes/raw", "D.", MARKED, "Index already exists: notes/raw/_index.md (edit it; the generator never overwrites)." ; "a link that leads nowhere as an index")]
 #[test_case("conflict", "notes/new", "D.", MARKED, "Merge conflict markers in the authored input; resolve them and rerun." ; "the input's marker before a file's")]
 #[test_case("legacy, inner wiki and conflict", "notes/new", "D.", "C.", "Legacy wiki layout. Please perform the following migration:\n  (1) move `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  (2) run `wiki config`\n  (3) run `wiki update`" ; "the legacy layout before a wiki below")]
 #[test_case("inner wiki and conflict", "notes/new", "D.", "C.", "Path encloses the wiki at: [ROOT]/notes/inner; run the command from that declared root." ; "a wiki below before a file's marker")]
@@ -505,6 +520,69 @@ fn a_cause_after_the_preflight_fails_the_sweep_with_the_index_written(setup: &st
     );
     assert_eq!(sandbox.read("notes/raw/_index.md")?, draft.text());
     assert!(!sandbox.read("notes/_index.md")?.contains("raw"));
+    Ok(())
+}
+
+/// Checks that an index another run or an editor puts in place between the
+/// pre-flight and the write, a link that leads nowhere among them, is
+/// refused as the pre-flight refuses one, and left as it was.
+#[test_case("another writer" ; "a file")]
+#[test_case("dangling index" ; "a link that leads nowhere")]
+fn an_index_written_after_the_preflight_is_never_replaced(setup: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let parent = sandbox.read("notes/_index.md")?;
+    let draft = sandbox.prepare("notes/raw").result?;
+    let index = sandbox.path("notes/raw/_index.md");
+    lay_out(&sandbox, setup)?;
+    let refused = new::write_index(&draft, support::running())
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the taken index should be refused"))?;
+    assert_eq!(
+        refused.to_string(),
+        "Index already exists: notes/raw/_index.md (edit it; the generator never overwrites)."
+    );
+    if setup == "another writer" {
+        assert_eq!(sandbox.read("notes/raw/_index.md")?, "another writer\n");
+    } else {
+        assert_eq!(fs::read_link(&index)?, sandbox.top.join("missing"));
+    }
+    let mut names: Vec<_> = fs::read_dir(sandbox.path("notes/raw"))?
+        .map(|entry| Ok(entry?.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    names.sort();
+    assert_eq!(names, ["_index.md", "main.py"]);
+    assert_eq!(sandbox.read("notes/_index.md")?, parent);
+    Ok(())
+}
+
+/// Checks that on a file system that folds case, a target typed in another
+/// case is judged as the disk spells it: an excluded folder is refused for
+/// its pattern under either spelling, before the pre-flight would walk it
+/// and refuse its conflict marker in that refusal's place, and an indexed
+/// parent's index is written and named in the disk's spelling.
+#[cfg(target_os = "macos")]
+#[test_case("notes/x" ; "as on disk")]
+#[test_case("NOTES/x" ; "in another case")]
+fn a_mis_cased_target_is_judged_as_the_disk_spells_it(name: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, "excluded conflict")?;
+    let Run { result, .. } = sandbox.create(name, "D.", "C.");
+    let refused = result
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("{name:?} should be refused"))?;
+    assert_eq!(
+        refused.to_string(),
+        "Folder is excluded from indexing (exclude.patterns 'notes')."
+    );
+    assert!(!sandbox.path("notes/x").exists());
+
+    let sandbox = Sandbox::new()?;
+    let created = sandbox
+        .create(&name.replace('x', "fresh"), "D.", "C.")
+        .result?;
+    assert_eq!(created.as_str(), "notes/fresh/_index.md");
+    let text = sandbox.read("notes/fresh/_index.md")?;
+    assert_eq!(field(&text, "name"), Some("notes/fresh"));
     Ok(())
 }
 
