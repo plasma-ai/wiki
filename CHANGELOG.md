@@ -406,18 +406,20 @@ may include breaking changes, each listed under a Breaking heading.
   `Cannot read notes/_index.md (the same file as notes/page.md).` Before, the
   index and the page overwrote each other on alternate runs, so `wiki update`
   never settled. One that is a broken link, a symlink that reaches no file,
-  gives `Cannot read notes/_index.md (a broken link).`, and `wiki init` refuses
-  a root one the same way before it writes anything. Before, `wiki update` swept
-  such an index into a fresh one, `wiki init` replaced a root one with a fresh
-  index, and `wiki new` refused one as an index to edit. The commands that walk
-  the wiki are `wiki update`, `wiki new`, `wiki lint`, `wiki search`,
+  gives `Cannot read notes/_index.md (a broken link).` Before, `wiki update`
+  swept such an index into a fresh one, `wiki init` replaced a root one with a
+  fresh index, and `wiki new` refused one as an index to edit. The commands that
+  walk the wiki are `wiki update`, `wiki new`, `wiki lint`, `wiki search`,
   `wiki match`, `wiki init` when it sweeps a tree, and `wiki read` of a name it
   does not find. `wiki map` stops only at an index that is not a regular file or
-  is a broken link, as it counts words. A write of one folder, `wiki update` of
-  a subtree or `wiki new`, stops before it writes for such an index anywhere in
-  the wiki; before, it wrote the folder and stopped when it refreshed the word
-  counts. A symlink to a file outside the wiki is read as before. `Wiki` raises
-  the error as a `ValueError`.
+  is a broken link, as it counts words, and `wiki map --no-words` at a root
+  index that is not a regular file, which it reads for the wiki's name; before,
+  it waited on a FIFO. `wiki init` and a write of one folder, `wiki update` of a
+  subtree or `wiki new`, stop before they write for such an index anywhere in
+  the wiki; before, `wiki init` wrote the settings file and the root index, and
+  a write of one folder wrote the folder, before the refusal. A symlink to a
+  file outside the wiki is read as before. `Wiki` raises the error as a
+  `ValueError`.
 
 ## [1.10.0] - 2026-11-27
 

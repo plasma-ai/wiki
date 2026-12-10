@@ -237,6 +237,9 @@ class Wiki:
         # whether an enclosing operation has refused an index the walk of the
         # root refuses, so the operation it runs inside walks for none
         self._unwalkable_refused = False
+        # the notices of a walk taken before the run may say them, held for
+        # it to say later; None says each as it comes
+        self._held_notices: Optional[list[Event]] = None
 
     @functools.cached_property
     def _root_name(self: Wiki) -> str:
@@ -252,6 +255,10 @@ class Wiki:
         """
         root_index = self._root / WIKI_INDEX
         if root_index.exists():
+            # a read of a FIFO waits for a writer, so a root index that is not
+            # a regular file is refused before the read
+            if not root_index.is_file():
+                raise _unreadable_index_error(WIKI_INDEX, 'not a regular file')
             text = self._read_text(root_index)
         else:
             return self._root.name
@@ -958,7 +965,10 @@ class Wiki:
             # not an unfenced tree: indexing is about to adopt files that
             # repository keeps untracked, so say so rather than degrade mute
             if self._in_repository():
-                self.on_git_fence_unavailable()
+                if self._held_notices is None:
+                    self.on_git_fence_unavailable()
+                else:
+                    self._held_notices.append(GitFenceUnavailableEvent())
             return None
         return {
             os.fsdecode(entry).removeprefix('./')
@@ -1568,16 +1578,17 @@ class Wiki:
         violation = self._name_violation(name)
         if violation is not None:
             raise ValueError(f'Invalid wiki name {name!r}: {violation}')
-        # a root index that is a broken link is refused as the sweep refuses
-        # it, not replaced by a fresh one
-        root_index = self._root / WIKI_INDEX
+        # walk the tree before the first write, so an index the walk refuses,
+        # a root one that is a broken link among them, leaves the tree as it
+        # was (a root not made yet holds no tree); the notice of a fence the
+        # walk cannot draw waits for the settings warnings, which lead
+        walk = None
+        held = self._held_notices = []
         try:
-            os.stat(root_index)
-        except OSError as e:
-            if _is_broken_link(root_index, e):
-                raise _unreadable_index_error(
-                    self._relpath(root_index), 'a broken link'
-                ) from e
+            if self._root.is_dir():
+                walk = self._walk(self._root)
+        finally:
+            self._held_notices = None
         # alias current timestamp
         now = self._utc_now()
         # initialize wiki root
@@ -1589,9 +1600,12 @@ class Wiki:
             wiki.util.fs.write_atomic(settings_path, content + '\n')
         # the settings file stands now, so its warnings name a file on disk
         self._warn_settings()
+        for event in held:
+            self._dispatch_notice(event)
         # seed .wiki/obsidian from stock template
         _obsidian.seed_template(self._root)
         # create root index
+        root_index = self._root / WIKI_INDEX
         if not root_index.exists():
             frontmatter = format.build_frontmatter(
                 name=name,
@@ -1609,7 +1623,7 @@ class Wiki:
         # update all indexes (reuse this run's timestamp); a re-init sweeps
         # an existing tree like update, so it refuses over merge conflict
         # markers rather than bake one conflict side into the rewrite
-        overlay, baseline, _ = self._plan(self._root, now=now)
+        overlay, baseline, _ = self._plan(self._root, now=now, walk=walk)
         self._refuse_conflicted(baseline)
         self._apply_plan(overlay, baseline, now)
         # materialize the self-ignoring counts cache

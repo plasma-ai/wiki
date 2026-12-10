@@ -41,11 +41,14 @@ __all__ = [
     'test_json_file_that_is_not_utf8_is_malformed_at_the_byte',
     'test_index_that_is_no_regular_file_stops_every_policy_command',
     'test_index_that_is_a_page_of_the_walk_stops_every_walking_command',
+    'test_map_without_counts_refuses_a_root_index_that_is_no_regular_file',
     'test_init_creates_root_index',
     'test_init_guards_existing_wiki',
     'test_init_seeds_settings',
     'test_init_says_when_settings_are_not_applied',
     'test_init_refuses_nested_wiki',
+    'test_init_refuses_an_index_the_walk_refuses_before_writing',
+    'test_init_says_its_settings_warnings_before_an_unavailable_fence',
     'test_home_directory_is_never_a_wiki',
     'test_init_quiet_suppresses_chatter',
     'test_settings_file_refuses_text_that_is_not_strict_json',
@@ -793,6 +796,32 @@ def test_index_that_is_a_page_of_the_walk_stops_every_walking_command(
         assert _tree(root) == before, args
 
 
+def test_map_without_counts_refuses_a_root_index_that_is_no_regular_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``map --no-words`` stops at a root ``_index.md`` that is a FIFO.
+
+    The map walks nothing without counts, but it reads the root index for
+    the wiki's name, and a read of a FIFO waits for a writer. It names the
+    index, exits 2 and writes nothing, as ``map`` with counts does.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    (root / '_index.md').unlink()
+    os.mkfifo(root / '_index.md')
+    before = _tree(root)
+
+    # each form of the map says the refusal last and writes nothing
+    error = 'Error: Cannot read _index.md (not a regular file).'
+    for args in (('map', '--no-words'), ('map', '--no-words', '--stat')):
+        result = _wiki(root, *args, '--path', str(root))
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr.splitlines()[-1] == error, args
+        assert _tree(root) == before, args
+
+
 # ------ init
 
 
@@ -938,6 +967,84 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     assert result.returncode == 2
     assert str(outer) in result.stdout + result.stderr
     assert not (outer / 'newsub').exists()
+
+
+@pytest.mark.parametrize(
+    argnames=('fault', 'error'),
+    argvalues=[
+        ('fifo', 'Cannot read core/_index.md (not a regular file).'),
+        ('symlink-to-nothing', 'Cannot read core/_index.md (a broken link).'),
+        (
+            'symlink-to-a-page',
+            'Cannot read core/_index.md (the same file as core/design.md).',
+        ),
+        ('root-fifo', 'Cannot read _index.md (not a regular file).'),
+        ('root-symlink-to-nothing', 'Cannot read _index.md (a broken link).'),
+    ],
+    ids=[
+        'fifo',
+        'symlink-to-nothing',
+        'symlink-to-a-page',
+        'root-fifo',
+        'root-symlink-to-nothing',
+    ],
+)
+def test_init_refuses_an_index_the_walk_refuses_before_writing(
+    tmp_path: pathlib.Path,
+    fault: str,
+    error: str,
+) -> None:
+    """``init`` refuses an index its sweep would refuse, before any write.
+
+    The sweep walks the tree, and the walk refuses an ``_index.md`` that is
+    no file of its own, so ``init`` walks before it writes the settings
+    file and the root index: a refused run leaves the tree as it was.
+    """
+    root = tmp_path / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    if fault == 'fifo':
+        os.mkfifo(root / 'core' / '_index.md')
+    elif fault == 'symlink-to-nothing':
+        (root / 'core' / '_index.md').symlink_to('gone.md')
+    elif fault == 'symlink-to-a-page':
+        (root / 'core' / '_index.md').symlink_to('design.md')
+    elif fault == 'root-fifo':
+        os.mkfifo(root / '_index.md')
+    else:
+        (root / '_index.md').symlink_to('gone.md')
+    before = _tree(root)
+
+    # the run says the one line and writes nothing
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _tree(root) == before
+    assert not (root / '.wiki').exists()
+
+
+@_needs_git
+def test_init_says_its_settings_warnings_before_an_unavailable_fence(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``init`` says its settings warnings ahead of its walk's fence notice.
+
+    The walk runs before the settings file is written, and the warnings
+    wait until it stands; the notice of a gitignore fence git cannot draw,
+    in a repository git cannot read, still follows them.
+    """
+    _git_repo(tmp_path)
+    _write(tmp_path / '.git' / 'HEAD', 'not a ref\n')
+    root = tmp_path / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    settings = '{"nameing": {}}'
+    result = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr.startswith(
+        ".wiki/settings.json: unknown key 'nameing' (ignored)\n"
+        'Gitignore fence unavailable: `git check-ignore` failed inside the'
+        ' enclosing repository (is git installed?); indexing proceeds'
+        ' unfenced, so paths the repository ignores are adopted\n'
+    )
 
 
 def test_home_directory_is_never_a_wiki(tmp_path: pathlib.Path) -> None:
