@@ -5,8 +5,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -153,8 +155,8 @@ fn the_write_appends_to_the_file_as_it_stands_then() -> TestResult {
 
 /// Checks that a driver git cannot register, its config locked by another
 /// writer, is refused with git's status and words, and that an attributes
-/// file that is no regular file, a folder here, or that cannot be read is
-/// refused, naming it, the first from the wiki's root.
+/// file that is no regular file, a folder or a socket here, or that cannot
+/// be read is refused, naming it, the first from the wiki's root.
 #[test]
 fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let (_guard, top, git) = repository()?;
@@ -176,6 +178,13 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
         Err("Cannot read .gitattributes (not a regular file).".to_owned())
     );
     fs::remove_dir(&shown)?;
+    UnixListener::bind(&shown)?;
+    let refused = merge_driver::configure(&git, &top, support::running());
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err("Cannot read .gitattributes (not a regular file).".to_owned())
+    );
+    fs::remove_file(&shown)?;
     write(&shown, "*.png binary\n")?;
     fs::set_permissions(&shown, fs::Permissions::from_mode(0o000))?;
     let refused = merge_driver::configure(&git, &top, support::running());
@@ -250,6 +259,51 @@ fn a_git_input_that_is_a_fifo_is_refused(
     fs::remove_dir_all(top.join(".git"))?;
     let outside = Git::new(support::vars(&home, support::path()));
     assert_eq!(refuse(&outside, true)?, Ok(()));
+    Ok(())
+}
+
+/// Checks that a file git reads for a wiki that is the null device or a
+/// folder passes: a global file set to the null device, which switches it
+/// off, the repository's own file linked to it, and a folder in a file's
+/// place below the root. git reads the null device as empty and a folder as
+/// no rules; only a FIFO, whose read waits for a writer, is refused.
+#[test_case(Input::Ignores, "global" ; "a global ignore file")]
+#[test_case(Input::Attributes, "global" ; "a global attributes file")]
+#[test_case(Input::Ignores, "linked" ; "the repository's ignore file")]
+#[test_case(Input::Attributes, "linked" ; "the repository's attributes file")]
+#[test_case(Input::Ignores, "folder" ; "a folder at an ignore file")]
+#[test_case(Input::Attributes, "folder" ; "a folder at an attributes file")]
+fn a_git_input_that_is_the_null_device_or_a_folder_passes(kind: Input, setup: &str) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let home = top
+        .parent()
+        .map(|parent| parent.join(".home"))
+        .unwrap_or_default();
+    fs::create_dir_all(top.join("wiki/sub"))?;
+    fs::create_dir_all(&home)?;
+    let (key, private, filename) = match kind {
+        Input::Attributes => ("attributesFile", "attributes", ".gitattributes"),
+        Input::Ignores => ("excludesFile", "exclude", ".gitignore"),
+    };
+    match setup {
+        "global" => write(
+            home.join(".gitconfig"),
+            &format!("[core]\n\t{key} = /dev/null\n"),
+        )?,
+        "linked" => {
+            let file = top.join(".git/info").join(private);
+            fs::create_dir_all(top.join(".git/info"))?;
+            fs::remove_file(&file).or_else(|error| match error.kind() {
+                io::ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            })?;
+            unix::fs::symlink("/dev/null", &file)?;
+        }
+        _ => fs::create_dir(top.join("wiki/sub").join(filename))?,
+    }
+    let inputs = GitInputs::resolve(&git, &top.join("wiki"), support::running())?;
+    inputs.resolve_personal(&git, support::running())?;
+    assert_eq!(inputs.refuse(kind, &[b"sub"], true), Ok(()));
     Ok(())
 }
 

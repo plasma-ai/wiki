@@ -87,7 +87,7 @@ pub enum MergeDriverError {
     Interrupted(#[from] Interrupted),
 }
 
-/// A file git reads that is not regular is refused in this error's words.
+/// A file git reads that is a FIFO is refused in this error's words.
 impl From<IrregularInput> for MergeDriverError {
     fn from(irregular: IrregularInput) -> Self {
         Self::NotFile {
@@ -262,8 +262,8 @@ pub fn write_wiring(
     Ok(skipped)
 }
 
-/// Refuses an attributes file git reads for the wiki at `path` that is not a
-/// regular file, as v1's `GitInputs.refuse` judges them: git reads the
+/// Refuses an attributes file git reads for the wiki at `path` that is a
+/// FIFO, as v1's `GitInputs.refuse` judges them: git reads the
 /// attributes file of the repository's top folder and of each folder down
 /// to `path` for a file there, the repository's `info/attributes` and the
 /// user's global file, and its read of a FIFO waits for a writer, so `git
@@ -286,8 +286,8 @@ pub fn refuse_irregular_attributes(
     refuse_irregular(git, path, Input::Attributes, context)
 }
 
-/// Refuses an ignore file git reads for the wiki at `path` that is not a
-/// regular file, as [`refuse_irregular_attributes`] refuses an attributes
+/// Refuses an ignore file git reads for the wiki at `path` that is a FIFO,
+/// as [`refuse_irregular_attributes`] refuses an attributes
 /// file: [`configure`]'s read of whether an attributes file has changes
 /// reads the ignore files of the repository's top folder and of each folder
 /// down to the file's, the repository's `info/exclude` and the user's
@@ -305,7 +305,7 @@ pub fn refuse_irregular_ignores(
 }
 
 /// Refuses a file of the kind `kind` git reads for the wiki at `path` that is
-/// not a regular file.
+/// a FIFO.
 fn refuse_irregular(
     git: &Git,
     path: &Path,
@@ -441,8 +441,9 @@ fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError
 
 /// Reads the attributes file `path`, as v1 reads one through its
 /// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
-/// FIFO waits for a writer, and the file is judged on the open handle.
-/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+/// FIFO waits for a writer, and the file is judged on the open handle, or
+/// as a socket where the open fails as a socket's does. `O_NONBLOCK`
+/// changes no read of a regular file, so the flag stays.
 ///
 /// # Errors
 ///
@@ -454,15 +455,24 @@ fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
         path: path.to_path_buf(),
         error,
     };
-    let mut file = OpenOptions::new()
+    let not_file = || MergeDriverError::NotFile {
+        shown: shown.to_owned(),
+    };
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(failed)?;
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        // A socket is never opened: its open fails, with `ENXIO` on Linux and
+        // `EOPNOTSUPP` on macOS.
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
+            return Err(not_file());
+        }
+        Err(error) => return Err(failed(error)),
+    };
     if !file.metadata().map_err(failed)?.file_type().is_file() {
-        return Err(MergeDriverError::NotFile {
-            shown: shown.to_owned(),
-        });
+        return Err(not_file());
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(failed)?;

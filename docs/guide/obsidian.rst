@@ -93,14 +93,17 @@ The install is safe on a vault you already use:
 
 - Each staged plugin directory is copied over the matching
   ``.obsidian/plugins/`` directory. Other installed plugins are untouched.
-  A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
-  file or ``.DS_Store``, is not copied.
 - Each staged top-level ``.json`` file (like ``community-plugins.json``) is
   created when absent; otherwise it is merged — arrays are union-merged
   (staged items appended when missing) and objects deep-merged with the
   staged side winning, so your own enabled plugins and settings survive.
   Malformed JSON in an existing ``.obsidian/*.json`` file fails the command
   with an error naming the file.
+- A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
+  file or ``.DS_Store``, is neither read nor copied, at the top level or
+  inside a staged plugin.
+- A vault file the install writes that is a symbolic link is replaced by a
+  regular file; the link's target is left as it was.
 - The install checks every folder it makes and every file it writes, and
   reads and merges every top-level ``.json`` file, before its first write. A
   path of the wrong kind is refused with ``Cannot install the Obsidian

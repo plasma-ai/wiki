@@ -41,8 +41,9 @@ releases.
   the same way.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
-  refuses with `Index already exists: <path>` and exits 2, as it does for an
-  index that was there from the start.
+  refuses with
+  `Index already exists: <path> (edit it; the generator never overwrites).` and
+  exits 2, as it does for an index that was there from the start.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
   it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
@@ -70,21 +71,27 @@ releases.
   `.wiki/obsidian/`, and the staged plugin settings `wiki config` copies into
   `.obsidian/plugins/`, folders included, take the mode a new file or folder
   gets: the umask, or the folder's default ACL. A file that already exists keeps
-  its mode, and a copied file that stands in the vault as a symbolic link is
-  replaced by a regular file, its target left as it was. Before, the template
-  kept the modes it has in the package, each copied file took the mode and
-  modification time of the file it was copied from, and `config` wrote through a
-  link. 1.x now copies them the same way.
+  its mode. Before, the template kept the modes it has in the package, and each
+  copied file took the mode of the file it was copied from. 1.x now copies them
+  the same way.
+- `wiki init` and `wiki config` replace a file they copy into `.obsidian/` that
+  stands there as a symbolic link with a regular file, and leave the link's
+  target as it was. Each file they copy, into `.obsidian/` or `.wiki/obsidian/`,
+  takes the time of its copy. Before, `config` wrote through the link, and each
+  copy kept the source file's modification time. 1.x now copies them the same
+  way.
 - `wiki init` and `wiki config` pass over a dot-named file or folder in
   `.wiki/obsidian/`, such as the `._<name>` AppleDouble files macOS keeps on an
   exFAT or SMB volume, and `.DS_Store`: none is read or copied into
   `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
   malformed JSON error, and a dot-named file in a staged plugin's folder was
-  copied into the vault. A staged plugin file, or a JSON file `config` reads in
-  `.wiki/obsidian/` or `.obsidian/`, that is not a regular file, such as a FIFO
-  or a folder, is refused with `Not a regular file: <path>` and exit 2. Before,
-  `config` waited for a writer to open such a JSON file that is a FIFO, and
-  failed with `[Errno 21] Is a directory` for a folder. 1.x now does the same.
+  copied into the vault. 1.x now passes over them the same way.
+- `wiki config` and `wiki init` refuse a JSON file `config` reads in
+  `.wiki/obsidian/` or `.obsidian/` that is not a regular file, such as a FIFO
+  or a folder, with `Cannot read <path> (not a regular file).`, the path
+  relative to the wiki root, and exit 2. Before, `config` waited for a writer to
+  open such a JSON file that is a FIFO, and failed with
+  `[Errno 21] Is a directory` for a folder. 1.x now does the same.
 - `wiki init`, `wiki new`, and `wiki update` of a folder below the root, refuse
   an `_index.md` anywhere in the wiki that is neither a regular file nor a
   folder, such as a FIFO, is a broken link or is the same file as another file
@@ -125,22 +132,25 @@ releases.
   to edit. 1.x now does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
-  that their git calls read and that is not a regular file, such as a FIFO, with
+  that their git calls read and that is a FIFO, or a link to one, with
   `Cannot read <path> (not a regular file).` and exit 2, before they write
-  anything. git reads the `.gitattributes` and `.gitignore` of the repository's
-  top folder and of each folder down to each path it looks at, the
+  anything. Another kind of file there is left to git, which reads the null
+  device, such as a `core.excludesFile` set to `/dev/null`, as empty and a
+  folder as no rules. git reads the `.gitattributes` and `.gitignore` of the
+  repository's top folder and of each folder down to each path it looks at, the
   `info/attributes` and `info/exclude` files of the repository's git folder, and
   the user's global attributes and ignore files (`core.attributesFile` and
-  `core.excludesFile`, by default `attributes` and `ignore` in
-  `~/.config/git/`). A folder the walk leaves out, such as an excluded,
-  gitignored or dot folder, counts for `update` and `new` when it holds a
-  tracked file, since `git status` reads its attributes. The path is relative to
-  the wiki root, or in full for a global file or a git folder outside the
-  repository's folder. Before, `config` waited for a writer to open a FIFO
-  `.gitattributes`, `lint` waited inside `git check-attr`, `update` and `new`
-  inside `git status`, `new` with its new index written, and every command that
-  walks the wiki inside `git check-ignore`, `init` with its first files written.
-  1.x now refuses the same way.
+  `core.excludesFile`, by default `git/attributes` and `git/ignore` under
+  `$XDG_CONFIG_HOME`, or under `~/.config/` when it is unset or empty). A folder
+  the walk leaves out, such as an excluded, gitignored or dot folder, counts for
+  `update` and `new` when it holds a tracked file, since `git status` reads its
+  attributes. The path is relative to the wiki root, or in full for a global
+  file or a git folder outside the repository's folder. Before, `config` waited
+  for a writer to open a FIFO `.gitattributes`, `lint` waited inside
+  `git check-attr`, `update` and `new` inside `git status`, `new` with its new
+  index written, and every command that walks the wiki inside
+  `git check-ignore`, `init` with its first files written. 1.x now refuses the
+  same way.
 
 ## [2.0.0rc1] - 2026-12-10
 

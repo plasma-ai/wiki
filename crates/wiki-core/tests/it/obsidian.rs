@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -180,7 +181,7 @@ fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> Test
 #[test_case(
     ".obsidian/app.json",
     None,
-    "Not a regular file: [ROOT]/.obsidian/app.json" ;
+    "Cannot read .obsidian/app.json (not a regular file)." ;
     "a vault file a folder"
 )]
 #[test_case(
@@ -342,42 +343,52 @@ fn a_dot_named_entry_of_the_staged_config_is_passed_over() -> TestResult {
 }
 
 /// Checks that a file of the staged config or the vault that the install
-/// reads and that is a FIFO is refused, never read, in v1's words: a read
-/// of a FIFO waits for a writer.
-#[test_case(".wiki/obsidian/plugins/notes/data.json" ; "a staged plugin's file")]
-#[test_case(".wiki/obsidian/app.json" ; "a staged JSON file")]
-#[test_case(".obsidian/app.json" ; "the vault's app settings")]
-#[test_case(".obsidian/community-plugins.json" ; "the vault's list of plugins")]
-fn a_file_that_is_no_regular_file_is_refused(fifo: &str) -> TestResult {
+/// reads and that is a FIFO or a socket is refused, never read, in v1's
+/// words: a read of a FIFO waits for a writer, and a socket's open fails.
+#[test_case(".wiki/obsidian/plugins/notes/data.json", "fifo" ; "a staged plugin's file")]
+#[test_case(".wiki/obsidian/app.json", "fifo" ; "a staged JSON file")]
+#[test_case(".obsidian/app.json", "fifo" ; "the vault's app settings")]
+#[test_case(".obsidian/community-plugins.json", "fifo" ; "the vault's list of plugins")]
+#[test_case(".wiki/obsidian/app.json", "socket" ; "a staged JSON file a socket")]
+#[test_case(".obsidian/app.json", "socket" ; "the vault's app settings a socket")]
+#[test_case(".obsidian/community-plugins.json", "socket" ; "the vault's list of plugins a socket")]
+fn a_file_that_is_no_regular_file_is_refused(odd: &str, kind: &str) -> TestResult {
     let (_guard, root) = temp_root()?;
-    fifo_config(&root, fifo)?;
+    odd_config(&root, odd, kind)?;
     let Run { result, .. } = install(&root, None, OsString::new())?;
     assert_eq!(
         result.map_err(|error| error.to_string()),
-        Err(format!("Not a regular file: {}", root.join(fifo).display()))
+        Err(format!("Cannot read {odd} (not a regular file)."))
     );
-    if fifo.starts_with(".wiki/obsidian/plugins/") {
+    if odd.starts_with(".wiki/obsidian/plugins/") {
         assert!(!root.join(".obsidian/plugins/notes/data.json").exists());
     }
     Ok(())
 }
 
 /// Builds a wiki at `root` whose staged config holds a plugin `notes`, with
-/// an empty vault, and puts a FIFO at `fifo`, below `root`.
+/// an empty vault, and puts a file of the kind `kind`, a FIFO or a socket,
+/// at `odd`, below `root`. The socket is bound at a short path and moved
+/// into place, as a socket's path has a length limit.
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the staged config it builds"
 )]
-fn fifo_config(root: &Path, fifo: &str) -> TestResult {
+fn odd_config(root: &Path, odd: &str, kind: &str) -> TestResult {
     fs::create_dir_all(root.join(".wiki/obsidian/plugins/notes"))?;
     fs::create_dir_all(root.join(".obsidian"))?;
     fs::write(root.join("_index.md"), "x\n")?;
     fs::write(root.join(".wiki/settings.json"), "{}\n")?;
     let plugin = ".wiki/obsidian/plugins/notes/data.json";
-    if fifo != plugin {
+    if odd != plugin {
         fs::write(root.join(plugin), "{}\n")?;
     }
-    support::fifo(&root.join(fifo))
+    if kind == "fifo" {
+        return support::fifo(&root.join(odd));
+    }
+    UnixListener::bind(root.join("socket"))?;
+    fs::rename(root.join("socket"), root.join(odd))?;
+    Ok(())
 }
 
 /// Checks that the new-link format is seeded only where the vault holds

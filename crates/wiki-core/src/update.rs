@@ -8,8 +8,8 @@
 //! own, a wiki of the legacy layout and a settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
 //! a walk that reaches a wiki of its own is refused, and so is an
-//! attributes file `git status` reads for the scope that is not a regular
-//! file; the clock is read. A writing run of one folder then refuses a name
+//! attributes file `git status` reads for the scope that is a FIFO; the
+//! clock is read. A writing run of one folder then refuses a name
 //! that is not UTF-8 (D4) or an index that is no file of its own anywhere
 //! in the wiki, which the refresh would meet only after the writes, unless
 //! the run is the sweep of `new`, whose pre-flight has refused it. A
@@ -111,8 +111,8 @@ pub enum UpdateError {
     /// The walk of the scope fails.
     #[error(transparent)]
     Walk(WalkError),
-    /// A file `git status` reads for the scope is not a regular file, or
-    /// git cannot be run to find them.
+    /// A file `git status` reads for the scope is a FIFO, or git cannot be
+    /// run to find them.
     #[error(transparent)]
     Attributes(MergeDriverError),
     /// The plan fails.
@@ -500,9 +500,9 @@ fn planned(
     };
     let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
-    // A file `git status` reads for the scope that is not regular, such as
-    // a FIFO, would hold the read of the edits until a writer came, so it is
-    // refused before that read starts.
+    // A file `git status` reads for the scope that is a FIFO would hold the
+    // read of the edits until a writer came, so it is refused before that
+    // read starts.
     refuse_irregular_status_inputs(git, &root, &scope, context)?;
     // Read the files that differ from HEAD beside the walk, and give the
     // read up where the walk fails, as v1 never starts it on that path.
@@ -634,8 +634,8 @@ fn walk(
     Ok(tree)
 }
 
-/// Refuses a file that is not a regular file, such as a FIFO, that `git
-/// status` reads for the scope `scope`, as v1's
+/// Refuses a file that is a FIFO, or a link to one, that `git status`
+/// reads for the scope `scope`, as v1's
 /// `_refuse_irregular_status_inputs` does: the `.gitattributes` from the
 /// repository's top folder down to the folder of each tracked file of the
 /// scope, the repository's `info/attributes` and `info/exclude`, and the
