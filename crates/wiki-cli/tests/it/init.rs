@@ -4,6 +4,7 @@
 //! they write. The comparison with v1 on
 //! written trees holds the bytes of every file they write.
 
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::fs::Permissions;
@@ -346,18 +347,21 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
 /// staged config makes and the vault files it merges, and the attributes
 /// files the wiring of the merge driver reads. The tree stays as it was: no
 /// settings file, root index, staged config, vault file, attributes line or
-/// git config.
+/// git config. Each run is online, so the paths a plugin's download writes
+/// are checked, with a stand-in `curl` that fails, so no download leaves the
+/// machine.
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` from its own `PATH`, and writes the files of the tree it builds"
+    reason = "the test runs `mkfifo` and the binary from its own `PATH`, and writes the files of \
+        the tree it builds and a stand-in curl"
 )]
 fn init_refuses_before_its_first_write() -> TestResult {
     const CONFLICT: &[u8] =
         b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
     let cache = format!(r#"{{"core/design.md": {{"words": {}}}}}"#, "9".repeat(5000));
-    let rows: [(&str, &str, &[u8], String); 33] = [
+    let rows: [(&str, &str, &[u8], String); 36] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -539,6 +543,24 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin/data.json is a folder.".to_owned(),
         ),
         (
+            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
+            "folder",
+            b"",
+            "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
+            "fifo",
+            b"",
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is not a regular file.".to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
+            "unreadable",
+            b"{}\n",
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json cannot be read (Permission denied).".to_owned(),
+        ),
+        (
             "wiki/.wiki/obsidian",
             "write",
             b"x\n",
@@ -566,6 +588,19 @@ fn init_refuses_before_its_first_write() -> TestResult {
     for (planted, fault, data, error) in rows {
         let sandbox = Sandbox::new()?;
         let work = sandbox.work();
+        let bin = sandbox.home().join("bin");
+        fs::create_dir(&bin)?;
+        let curl = bin.join("curl");
+        fs::write(
+            &curl,
+            "#!/bin/sh\necho 'curl: (7) Failed to connect' >&2\nexit 7\n",
+        )?;
+        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
+        let mut search = bin.into_os_string();
+        if let Some(inherited) = env::var_os("PATH") {
+            search.push(":");
+            search.push(inherited);
+        }
         sandbox.git(&work, &["init", "-q"])?;
         fs::create_dir_all(work.join("wiki/core"))?;
         fs::write(work.join("wiki/core/design.md"), "# Design\n\nBody.\n")?;
@@ -602,7 +637,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
         }
         let before = tree(&work)?;
         let mut run = sandbox.command(&["init", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "true");
+        run.env("OFFLINE_MODE", "false").env("PATH", search);
         let output = sandbox.observe(run)?;
         assert_eq!(output.status.code(), Some(2), "{planted} {fault}: {output}");
         assert_eq!(

@@ -129,9 +129,16 @@ impl StagedConfig<'_> {
             .collect())
     }
 
-    /// Refuses a path of the wrong kind where the copy of each staged plugin
-    /// into the vault's plugins folder `plugins` writes.
-    fn refuse_plugin_kinds(&self, root: &Path, plugins: &Path) -> Result<(), ConfigError> {
+    /// Refuses what stops the copy of each staged plugin into the vault's
+    /// plugins folder `plugins` part way ([`refuse_copy_kinds`]), and, where
+    /// `online`, a path of the wrong kind where a pinned plugin's download
+    /// writes.
+    fn refuse_plugin_kinds(
+        &self,
+        root: &Path,
+        plugins: &Path,
+        online: bool,
+    ) -> Result<(), ConfigError> {
         match self {
             Self::Folder(folder) => {
                 let source = folder.join("plugins");
@@ -141,7 +148,11 @@ impl StagedConfig<'_> {
                 for name in sorted_names(&source)? {
                     let from = source.join(&name);
                     if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-                        refuse_copy_kinds(root, &from, &plugins.join(&name))?;
+                        let target = plugins.join(&name);
+                        refuse_copy_kinds(root, &from, &target)?;
+                        if online {
+                            refuse_download_kinds(root, &name, &target)?;
+                        }
                     }
                 }
             }
@@ -151,7 +162,11 @@ impl StagedConfig<'_> {
                     .expect("the template should hold its plugins");
                 for (name, entry) in visible(source.entries()) {
                     if let DirEntry::Dir(child) = entry {
-                        refuse_template_kinds(root, child, &plugins.join(name))?;
+                        let target = plugins.join(name);
+                        refuse_template_kinds(root, child, &target)?;
+                        if online {
+                            refuse_download_kinds(root, name, &target)?;
+                        }
                     }
                 }
             }
@@ -208,6 +223,28 @@ pub enum ConfigError {
     NotFile {
         /// The file.
         path: PathBuf,
+    },
+    /// A file of a staged plugin the install copies is not a regular file,
+    /// found before the install writes.
+    #[error(
+        "Cannot install the Obsidian config: {} is not a regular file.",
+        path::py_display(.path)
+    )]
+    NotRegular {
+        /// The file, below the root.
+        path: PathBuf,
+    },
+    /// A file of a staged plugin the install copies cannot be read, found
+    /// before the install writes.
+    #[error(
+        "Cannot install the Obsidian config: {} cannot be read ({reason}).",
+        path::py_display(.path)
+    )]
+    Unreadable {
+        /// The file, below the root.
+        path: PathBuf,
+        /// Why it cannot be read, as Python's `strerror` gives it.
+        reason: String,
     },
     /// A folder the install makes stands as something else, such as a file
     /// or a broken link.
@@ -397,16 +434,22 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 /// before its first write, so an install ([`update_config`]) that would
 /// stop part way is refused with the tree as it was. Each folder the install
 /// makes must be missing or a folder, each file it writes must be no folder,
-/// and each vault file it merges must read and merge. Where no staged config
-/// stands, the bundled template the install seeds is read in its place. A
-/// plugin's downloaded code is not checked, as only a run online writes it.
+/// and each vault file it merges must read and merge. Each file of a staged
+/// plugin it copies must be a regular file it can read, and, where `offline`,
+/// the value of `OFFLINE_MODE`, leaves the run online, each file a pinned
+/// plugin's download writes must be no folder. Where no staged config stands,
+/// the bundled template the install seeds is read in its place.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`] for a
-/// path of the wrong kind, and the failure [`update_config`] returns for a
-/// file it reads or merges, or a folder of the staged config it lists.
-pub fn check_vault(root: &Path) -> Result<(), ConfigError> {
+/// Returns [`ConfigError::Offline`] for a value of `OFFLINE_MODE` other than
+/// `true` or `false`, [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`]
+/// for a path of the wrong kind, [`ConfigError::NotRegular`] and
+/// [`ConfigError::Unreadable`] for a staged plugin's file the copy cannot
+/// read, and the failure [`update_config`] returns for a file it reads or
+/// merges, or a folder of the staged config it lists.
+pub fn check_vault(root: &Path, offline: Option<&OsStr>) -> Result<(), ConfigError> {
+    let online = !is_offline(offline)?;
     let staged = root.join(STAGED);
     let plugins = root.join(VAULT).join("plugins");
     // The folders the install makes, then the files it writes in each
@@ -419,7 +462,7 @@ pub fn check_vault(root: &Path) -> Result<(), ConfigError> {
     };
     refuse_not_folder(root, &root.join(VAULT))?;
     refuse_not_folder(root, &plugins)?;
-    source.refuse_plugin_kinds(root, &plugins)?;
+    source.refuse_plugin_kinds(root, &plugins, online)?;
     for id in BUNDLED {
         let target = plugins.join(id);
         refuse_not_folder(root, &target)?;
@@ -733,8 +776,9 @@ fn copy_tree(source: &Path, target: &Path, context: Context<'_>) -> Result<(), C
     Ok(())
 }
 
-/// Refuses a path of the wrong kind where [`copy_tree`] of the folder
-/// `source` into `target` writes.
+/// Refuses what stops [`copy_tree`] of the folder `source` into `target`
+/// part way: a path it writes of the wrong kind, or a file of `source` it
+/// reads that is not a regular file or cannot be read.
 fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
     refuse_not_folder(root, target)?;
     for name in sorted_names(source)? {
@@ -743,9 +787,48 @@ fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), Co
         if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
             refuse_copy_kinds(root, &from, &to)?;
         } else {
+            refuse_unreadable(root, &from)?;
             refuse_folder(root, &to)?;
         }
     }
+    Ok(())
+}
+
+/// Refuses a path of the wrong kind where the download of the plugin `name`
+/// into its vault folder `target` writes, where `name` is a pinned plugin.
+fn refuse_download_kinds(root: &Path, name: &OsStr, target: &Path) -> Result<(), ConfigError> {
+    let Some(pinned) = DOWNLOADED
+        .iter()
+        .find(|pinned| OsStr::new(pinned.id) == name)
+    else {
+        return Ok(());
+    };
+    for (asset, _) in pinned.assets {
+        refuse_folder(root, &target.join(asset))?;
+    }
+    Ok(())
+}
+
+/// Refuses the file `path` below `root`, a staged file the install copies,
+/// where it is not a regular file or cannot be opened to be read. The open
+/// does not wait (`O_NONBLOCK`), as an open of a FIFO waits for a writer.
+fn refuse_unreadable(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    let unreadable = |error: io::Error| ConfigError::Unreadable {
+        path: below(root, path),
+        reason: error
+            .raw_os_error()
+            .map_or_else(|| error.to_string(), codec::strerror),
+    };
+    if !fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(ConfigError::NotRegular {
+            path: below(root, path),
+        });
+    }
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
     Ok(())
 }
 
@@ -1080,15 +1163,15 @@ mod tests {
         for path in ["note.txt", ".hidden", "p/.x.json/y"] {
             fs::create_dir_all(vault.join(path))?;
         }
-        check_vault(root)?;
+        check_vault(root, None)?;
         fs::create_dir_all(vault.join("p/sub/x.json"))?;
-        let refused = check_vault(root).map_err(|error| error.to_string());
+        let refused = check_vault(root, None).map_err(|error| error.to_string());
         let shown =
             "Cannot install the Obsidian config: .obsidian/plugins/p/sub/x.json is a folder.";
         assert_eq!(refused, Err(shown.to_owned()));
         fs::remove_dir_all(vault.join("p/sub"))?;
         fs::write(vault.join("p/sub"), "")?;
-        let refused = check_vault(root).map_err(|error| error.to_string());
+        let refused = check_vault(root, None).map_err(|error| error.to_string());
         let shown = "Cannot install the Obsidian config: .obsidian/plugins/p/sub is not a folder.";
         assert_eq!(refused, Err(shown.to_owned()));
         Ok(())

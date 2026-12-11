@@ -86,6 +86,10 @@ releases.
   wrong kind, such as a file at `.obsidian/plugins` or a folder at a plugin's
   `main.js`, refused with
   `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`; a
+  folder where a run online writes a downloaded plugin's `main.js`, and a file
+  under `.wiki/obsidian/plugins/` that is not a regular file, such as a FIFO, or
+  that it may not read, are refused the same way, with
+  `... is not a regular file.` or `... cannot be read (Permission denied).`; a
   `.wiki/obsidian` that is a file is refused the same way. Before, it wrote
   `.wiki/` and the root `_index.md` first, and for the files it read later also
   the swept indexes, the Obsidian config and git's merge config. A root
