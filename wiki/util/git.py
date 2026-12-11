@@ -151,10 +151,7 @@ class GitInputs:
             name = '../' * depth + filename
             if _irregular(self._start / name):
                 raise _irregular_error(f'{self._lead}{name}')
-        # the path's own file is judged above
         for folder in folders:
-            if folder == self._path:
-                continue
             file = folder / filename
             if _irregular(file):
                 raise _irregular_error(str(file.relative_to(self._path)))
