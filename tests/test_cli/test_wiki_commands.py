@@ -167,6 +167,7 @@ __all__ = [
     'test_config_applies_obsidian',
     'test_config_downloads_plugin',
     'test_config_refuses_before_its_first_write',
+    'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
     'test_config_adopts_undeclared_tree',
     'test_lint_clean_after_update',
@@ -5188,6 +5189,61 @@ def test_config_refuses_before_its_first_write(
     repo = os.path.realpath(tmp_path)
     shown = error.format(root=f'{repo}/wiki', repo=repo)
     assert result.stderr.splitlines() == [f'Error: {shown}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@_needs_unprivileged
+@pytest.mark.parametrize(
+    argnames='mode',
+    argvalues=[
+        pytest.param(0o000, id='unreadable'),
+        pytest.param(0o300, id='unlistable'),
+    ],
+)
+@pytest.mark.parametrize(
+    argnames='held',
+    argvalues=[
+        pytest.param('.obsidian', id='vault'),
+        pytest.param('.obsidian/plugins/wiki-root-links', id='bundled-plugin'),
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin',
+            id='staged-plugin',
+        ),
+    ],
+)
+def test_config_lists_the_staged_config_last(
+    tmp_path: pathlib.Path,
+    mode: int,
+    held: str,
+) -> None:
+    """A staged config the run may not list is refused after every other check.
+
+    With a file where the install makes a folder as well, ``config``
+    names that file, and the listing of ``.wiki/obsidian`` refuses the
+    run only when nothing else does. A staged plugin is reached through
+    a staged config the run may search but not list, so a file where its
+    vault folder goes is named then, and the listing's refusal stands
+    when the run may not search it either.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    path = root / held
+    shutil.rmtree(path)
+    _write(path, 'Not a folder.\n')
+    os.chmod(root / '.wiki' / 'obsidian', mode)
+    before = _kinds(tmp_path)
+
+    # the run names the one fault it meets first and writes nothing
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    if held.endswith('title-plugin') and (mode == 0o000):
+        staged = os.path.realpath(root / '.wiki' / 'obsidian')
+        error = f"[Errno {errno.EACCES}] {_DENIED}: '{staged}'"
+    else:
+        error = f'Cannot install the Obsidian config: {held} is not a folder.'
+    assert result.stderr.splitlines() == [f'Error: {error}']
     assert _kinds(tmp_path) == before
 
 

@@ -1897,12 +1897,11 @@ class Wiki:
         # plugin's folder, in the order it makes them
         _refuse_wrong_kind(self._root, config_dir, folder=True)
         source = config_dir if config_dir.exists() else _TEMPLATE_DIR
-        # a staged folder the run may not list is refused in the listing's
-        # words, before the probe of its plugins folder fails naming that
-        os.listdir(source)
         _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True)
         _refuse_wrong_kind(self._root, plugins_dir, folder=True)
-        if (source / 'plugins').is_dir():
+        # a staged folder the run may not search holds no plugins folder it
+        # can reach; the listing in _plan_vault, run last, refuses it
+        if os.path.isdir(source / 'plugins'):
             for plugin in sorted((source / 'plugins').iterdir()):
                 # a dot-named entry, such as an AppleDouble file, is no plugin
                 if plugin.name.startswith('.'):
@@ -1951,10 +1950,10 @@ class Wiki:
         # the targets whose planned text is a staged file's as it stands
         staged: set[pathlib.Path] = set()
         # a staged folder the run may not list is refused, never taken for
-        # one with no files; one that is absent holds none
+        # one with no files; one that is absent, or a file, holds none
         try:
             entries = sorted(config_dir.iterdir())
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             entries = []
         for source in entries:
             # a dot-named file, such as the ._<name> AppleDouble file macOS

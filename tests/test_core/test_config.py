@@ -36,6 +36,7 @@ __all__ = [
     'test_update_config_seeds_the_link_format_once',
     'test_update_config_is_idempotent',
     'test_update_config_seeds_missing_config_dir',
+    'test_update_config_takes_a_staged_file_for_no_config',
     'test_init_and_update_config_write_at_a_new_files_mode',
     'test_update_config_passes_over_dot_named_entries',
     'test_update_config_refuses_a_file_that_is_not_regular',
@@ -493,6 +494,33 @@ def test_update_config_seeds_missing_config_dir(tmp_path: pathlib.Path) -> None:
     assert (config_dir / 'plugins' / plugin_id / 'data.json').is_file()
     cp_file = tmp_path / '.obsidian' / 'community-plugins.json'
     assert plugin_id in json.loads(cp_file.read_text(encoding='utf-8'))
+
+
+def test_update_config_takes_a_staged_file_for_no_config(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A file where ``.wiki/obsidian`` goes stages nothing, so the install still runs.
+
+    ``wiki config`` refuses such a file before its first write; a direct
+    call holds no staged plugin and no staged JSON, so it installs the
+    bundled plugin and the vault files built from it alone.
+    """
+    wiki = Wiki(tmp_path)
+    wiki.init()
+    config_dir = tmp_path / '.wiki' / 'obsidian'
+    shutil.rmtree(config_dir)
+    config_dir.write_text('', encoding='utf-8')
+
+    # no staged plugin means no download and no warning
+    assert wiki.update_config() == []
+    obsidian_dir = tmp_path / '.obsidian'
+    plugin = obsidian_dir / 'plugins' / 'wiki-root-links'
+    assert sorted(entry.name for entry in plugin.iterdir()) == sorted(
+        _obsidian._BUNDLED_PLUGIN_ASSETS
+    )
+    cp_file = obsidian_dir / 'community-plugins.json'
+    assert json.loads(cp_file.read_text(encoding='utf-8')) == ['wiki-root-links']
+    assert (obsidian_dir / 'app.json').is_file()
 
 
 @pytest.mark.usefixtures('_stub_download')
