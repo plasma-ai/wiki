@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.resources
 import pathlib
-import shutil
 from typing import Union
 
 import wiki.util
@@ -51,13 +50,37 @@ def seed_template(root: pathlib.Path) -> None:
 
     ``init`` seeds a fresh wiki and ``update_config`` re-seeds an
     adopted tree (or one whose ``.wiki/`` was lost), so both get the
-    full setup. An existing config directory is left untouched.
+    full setup. An existing config directory is left untouched. The
+    template is copied as :func:`copy_folder` copies a folder, so its
+    files take the mode a new file gets in the wiki, never the package's.
     """
     config_dir = root / WIKI_DIR / 'obsidian'
     if not config_dir.exists():
         if _TEMPLATE_DIR.exists():
-            config_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(_TEMPLATE_DIR, config_dir)
+            copy_folder(_TEMPLATE_DIR, config_dir)
+
+
+def copy_folder(source: pathlib.Path, target: pathlib.Path) -> None:
+    """Copy the folder ``source`` into ``target``, as wiki writes a file.
+
+    Each folder is made as ``mkdir`` makes one and each file written by
+    :func:`wiki.util.fs.write_atomic`, so a new file or folder takes the
+    mode an ordinary create gives it (the umask, or the folder's default
+    ACL), and a file that stands keeps its own. A dot-named entry is
+    passed over: macOS keeps a ``._<name>`` AppleDouble file beside each
+    file on an exFAT or SMB volume, and it is no part of the config. A
+    file that is not regular, such as a FIFO, is refused before it is
+    read, since its read would wait for a writer.
+    """
+    target.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(source.iterdir()):
+        if entry.name.startswith('.'):
+            continue
+        if entry.is_dir():
+            copy_folder(entry, target / entry.name)
+            continue
+        data = wiki.util.fs.read_regular(entry)
+        wiki.util.fs.write_atomic(target / entry.name, data)
 
 
 def merge_settings(

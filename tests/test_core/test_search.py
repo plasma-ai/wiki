@@ -6,13 +6,18 @@ import os
 import pathlib
 import shutil
 import sqlite3
-from typing import Optional
 
 import pytest
 
 from wiki.core.wiki import Wiki
+from wiki.util import filesystem
 
-from ._helpers import _capture_notices, _make_wiki, _set_exclude_patterns
+from ._helpers import (
+    _capture_notices,
+    _make_wiki,
+    _require_folding,
+    _set_exclude_patterns,
+)
 
 __all__ = [
     'test_search_ranks_metadata_and_refreshes_incrementally',
@@ -30,6 +35,7 @@ __all__ = [
     'test_search_notices_unreadable_pages_per_read_attempt',
     'test_search_notices_unreadable_pages_in_path_order',
     'test_search_retries_indexed_pages_after_a_transient_read_failure',
+    'test_search_skips_a_page_swapped_for_a_fifo_after_the_walk',
     'test_search_rebuilds_a_corrupt_index',
     'test_search_heals_a_readonly_index_family',
     'test_search_raises_once_for_a_readonly_cache_dir',
@@ -314,14 +320,8 @@ def test_search_and_match_canonicalize_scope_casing(tmp_path: pathlib.Path) -> N
     reported paths in true casing: the spelled form would scope search
     to nothing while match reported paths under the caller's spelling.
     """
-    # scope casing only diverges where the filesystem folds case; probe
-    # the tmp_path filesystem rather than assume the platform
-    case_probe = tmp_path / 'CaseProbe'
-    case_probe.mkdir()
-    insensitive = (tmp_path / 'caseprobe').exists()
-    case_probe.rmdir()
-    if not insensitive:
-        pytest.skip('requires a case-insensitive filesystem')
+    # scope casing only diverges where the filesystem folds case
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
     wiki = _make_wiki(tmp_path, folders={'core': []})
     (tmp_path / 'core' / 'page.md').write_text(
         '# page\n\nScopetoken prose.\n',
@@ -344,21 +344,17 @@ def test_search_does_not_reread_unchanged_unreadable_pages(
     wiki = _make_wiki(tmp_path, folders={'core': []})
     unreadable = tmp_path / 'core' / 'unreadable.md'
     unreadable.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
-    original_read_text = pathlib.Path.read_text
+    original_open_regular = filesystem.open_regular
     attempts = 0
 
-    def read_text(
-        path: pathlib.Path,
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-    ) -> str:
+    def open_regular(path: pathlib.Path) -> int:
         nonlocal attempts
         if path == unreadable:
             attempts += 1
             raise OSError('unreadable')
-        return original_read_text(path, encoding=encoding, errors=errors)
+        return original_open_regular(path)
 
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     assert wiki.search('hidden') == []
     assert wiki.search('hidden') == []
     assert attempts == 1
@@ -376,18 +372,14 @@ def test_search_notices_unreadable_pages_per_read_attempt(
     wiki = _make_wiki(tmp_path, folders={'core': []})
     unreadable = tmp_path / 'core' / 'unreadable.md'
     unreadable.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
-    original_read_text = pathlib.Path.read_text
+    original_open_regular = filesystem.open_regular
 
-    def read_text(
-        path: pathlib.Path,
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-    ) -> str:
+    def open_regular(path: pathlib.Path) -> int:
         if path == unreadable:
             raise OSError('unreadable')
-        return original_read_text(path, encoding=encoding, errors=errors)
+        return original_open_regular(path)
 
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     notices = _capture_notices(wiki)
 
     # the attempted-and-failed read narrates the skip with its path
@@ -449,23 +441,51 @@ def test_search_retries_indexed_pages_after_a_transient_read_failure(
     assert wiki.search('firsttoken')[0][0] == 'core/page.md'
 
     page.write_text('# page\n\nSecondtoken revision.\n', encoding='utf-8')
-    original_read_text = pathlib.Path.read_text
+    original_open_regular = filesystem.open_regular
 
-    def read_text(
-        path: pathlib.Path,
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-    ) -> str:
+    def open_regular(path: pathlib.Path) -> int:
         if path == page:
             raise OSError('transient')
-        return original_read_text(path, encoding=encoding, errors=errors)
+        return original_open_regular(path)
 
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     assert wiki.search('firsttoken')[0][0] == 'core/page.md'
     assert wiki.search('secondtoken') == []
 
     monkeypatch.undo()
     assert wiki.search('secondtoken')[0][0] == 'core/page.md'
+
+
+def test_search_skips_a_page_swapped_for_a_fifo_after_the_walk(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page swapped for a FIFO after the walk is skipped with the read notice.
+
+    A read of a FIFO (a concurrent writer's swap) would hold the search
+    until a writer came, so the refresh refuses a file that is not
+    regular, as it does a page it cannot read.
+    """
+    wiki = _make_wiki(tmp_path, folders={'core': ['keep', 'swapped']})
+    swapped = tmp_path / 'core' / 'swapped.md'
+    real = Wiki._search_files
+
+    def racy(
+        self: Wiki,
+        folder: pathlib.Path,
+        **kwargs: bool,
+    ) -> list[pathlib.Path]:
+        """Swap the page for a FIFO right after the walk lists it."""
+        result = real(self, folder, **kwargs)
+        swapped.unlink()
+        os.mkfifo(swapped)
+        return result
+
+    monkeypatch.setattr(Wiki, '_search_files', racy)
+    notices = _capture_notices(wiki)
+    assert [relpath for relpath, *_ in wiki.search('content')] == ['core/keep.md']
+    skips = [event for event in notices if type(event).__name__ == 'ReadSkipEvent']
+    assert [event.path for event in skips] == ['core/swapped.md']
 
 
 @pytest.mark.parametrize('region', ['header', 'interior'])

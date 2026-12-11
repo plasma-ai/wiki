@@ -6,6 +6,7 @@ with ``read`` slicing and the word counts.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import warnings
@@ -23,6 +24,7 @@ __all__ = [
     'test_all_files_matches_non_markdown_whole',
     'test_match_skips_excluded_paths',
     'test_match_survives_page_deleted_mid_scan',
+    'test_match_refuses_a_page_swapped_for_a_fifo_mid_scan',
     'test_match_names_a_page_it_cannot_decode',
     'test_match_refuses_a_pattern_that_does_not_compile',
     'test_match_raises_no_python_warning',
@@ -228,6 +230,38 @@ def test_match_survives_page_deleted_mid_scan(
     paths = [relpath for relpath, _, _ in hits]
     assert 'core/keep.md' in paths
     assert 'core/doomed.md' not in paths
+
+
+def test_match_refuses_a_page_swapped_for_a_fifo_mid_scan(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page swapped for a FIFO after enumeration stops match, naming it.
+
+    A read of a FIFO (a concurrent writer's swap between the walk and the
+    read) would hold match until a writer came, so the read refuses a
+    file that is not regular.
+    """
+    wiki = _make_wiki(tmp_path, folders={'core': ['keep', 'swapped']})
+    swapped = tmp_path / 'core' / 'swapped.md'
+    real = Wiki._search_files
+
+    def racy(
+        self: Wiki,
+        folder: pathlib.Path,
+        **kwargs: bool,
+    ) -> list[pathlib.Path]:
+        """Swap the page for a FIFO right after the walk lists it."""
+        result = real(self, folder, **kwargs)
+        swapped.unlink()
+        os.mkfifo(swapped)
+        return result
+
+    # the read refuses the FIFO rather than wait for a writer
+    monkeypatch.setattr(Wiki, '_search_files', racy)
+    error = r'Cannot read core/swapped\.md \(not a regular file\)\.'
+    with pytest.raises(ValueError, match=error):
+        wiki.match('Content for')
 
 
 @pytest.mark.parametrize(

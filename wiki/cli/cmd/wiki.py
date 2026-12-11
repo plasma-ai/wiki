@@ -27,6 +27,7 @@ from wiki.cli.utils import (
     pattern_hints,
     read_merge_wiring,
     refuse_empty_path,
+    refuse_irregular_git_inputs,
     refuse_nested_init,
     require_utf8,
     resolve_wiki,
@@ -362,6 +363,8 @@ def init(app: typer.Typer) -> typer.Typer:
                 typer.echo(f'Wiki already initialized at: {path}')
             _echo_unapplied_settings(path, settings)
             return
+        # refuse a git file the merge driver's wiring would wait on
+        refuse_irregular_git_inputs(path)
         # read the merge driver's wiring before anything is written, so an
         # attributes file it cannot read leaves the tree as it was
         wiring = read_merge_wiring(path)
@@ -432,10 +435,13 @@ def config(
         """
         # an empty --path is a usage error, never the default root
         refuse_empty_path(path)
+        # resolve the wiki
+        wiki = resolve(path)
+        # refuse a git file the merge driver's wiring would wait on
+        refuse_irregular_git_inputs(wiki._root)
         # merge Obsidian config, streaming notices (the restored-marker
         # line the help text documents) to stderr; what the install writes
         # is checked first, so a vault it would refuse is left as it was
-        wiki = resolve(path)
         wiki.on_notice = _echo_notice
         wiki._check_vault()
         warnings = wiki.update_config()

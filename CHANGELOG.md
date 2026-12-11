@@ -396,6 +396,108 @@ may include breaking changes, each listed under a Breaking heading.
   entries, and the second was read or, nested past the interpreter's stack,
   stopped a command that reads the counts, such as `wiki map`, with Python's
   error.
+- `wiki update` stamps a tracked file saved with CRLF line ends that differs
+  from the last commit as edited, however soon after its `updated:` stamp it was
+  saved, and writes it once. Before, an edit saved within a minute of the stamp
+  was rewritten for its line ends alone, which moved its modification time, so
+  the next run stamped it and wrote it again.
+- `wiki update` leaves a frontmatter block it reports as malformed as written,
+  even in a file edited since its stamp. Before, it stamped the block, put it in
+  order and stripped its blank lines, which could leave a block the next run
+  repaired and wrote again.
+- A file that `wiki update`, `wiki new`, `wiki init` or `wiki config` writes for
+  the first time takes the mode any new file gets in its folder. On Linux, a
+  folder's default ACL sets that mode in place of the umask: under
+  `u::rwx,g::rwx,o::---` and umask `022` a new `_index.md` is `0660`. Before,
+  wiki set it to `0666` less the umask, `0644`. A file that already exists keeps
+  its mode, as before. The same holds for the Obsidian template that `init` and
+  `config` copy into `.wiki/obsidian/`, and for the staged plugin settings
+  `config` copies into `.obsidian/plugins/`, folders included. Before, the
+  template kept the modes it has in the package, and each copied file took the
+  mode of the file it was copied from.
+- `wiki init` and `wiki config` replace a file they copy into `.obsidian/` that
+  stands there as a symbolic link with a regular file, and leave the link's
+  target as it was. Each file they copy, into `.obsidian/` or `.wiki/obsidian/`,
+  takes the time of its copy. Before, `config` wrote through the link, and each
+  copy kept the source file's modification time.
+- A SIGINT or SIGTERM that arrives while a file is written leaves no
+  `.<name>.XXXXXXXX` temporary file beside it. A SIGTERM now unwinds the run as
+  a SIGINT does, so `update`, `new` and `lint` print their notes, and then ends
+  the process by the signal, with no `Interrupted.` line. Before, a SIGINT that
+  landed just as the temporary file was made, or any SIGTERM during a write,
+  left the temporary file behind.
+- `wiki new` never replaces an `_index.md` that appears while it checks the
+  parent folder, such as one another `wiki new` run or an editor writes. It
+  refuses with
+  `Index already exists: <path> (edit it; the generator never overwrites).` and
+  exits 2, as it does for an index that was there from the start. Before, both
+  runs printed `Created` and one index was lost. An `_index.md` that is a
+  dangling symlink counts as an index too and is refused; before, `wiki new`
+  replaced it with a file.
+- On a case-insensitive file system, `wiki new` reads a target typed in another
+  case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
+  it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
+  index's path and `name` all use that spelling. Before,
+  `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`, the new index
+  was named `notes/x`, and the run checked the excluded folder as its scope.
+- On a file system that also takes a composed and a decomposed accent as one
+  name, such as APFS, a folder or scope typed in another case finds its folder
+  however the accents of either name are composed. Before, `wiki new café/x` or
+  `wiki update café` typed composed, for a folder `Café` stored decomposed,
+  rewrote the `name`, heading and links of the folder's pages as `café`.
+- Every read of a page or an index refuses a file that is not a regular file,
+  such as a FIFO, a socket or a folder, with
+  `Cannot read <path> (not a regular file).` and exit 2, before it reads a byte.
+  A page swapped for a FIFO just before a command reads it, such as between the
+  plan and the write of `wiki update` or after the walk of `wiki match`, stops
+  the command that way, and `wiki update` writes nothing from the page on;
+  `wiki search` skips the page with its note on a page it cannot read. A root
+  `_index.md` that is a FIFO stops `wiki map --no-words`, which reads it for the
+  wiki's name. A word-count cache that is a FIFO is rebuilt, as a corrupt one
+  is, by `wiki map` and `wiki update`. Before, each of these waited for a writer
+  to open the FIFO, and a page swapped for a folder failed with Python's
+  `Is a directory` error.
+- `wiki init` and `wiki config` pass over a dot-named file or folder in
+  `.wiki/obsidian/`, such as the `._<name>` AppleDouble files macOS keeps on an
+  exFAT or SMB volume, and `.DS_Store`: none is read or copied into
+  `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
+  malformed JSON error, and a dot-named file in a staged plugin's folder was
+  copied into the vault.
+- `wiki config` and `wiki init` refuse a staged plugin file that is a FIFO or a
+  socket with
+  `Cannot install the Obsidian config: <path> is not a regular file.`, and a
+  JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/` that is not a
+  regular file, such as a FIFO or a folder, with
+  `Cannot read <path> (not a regular file).`, the path relative to the wiki
+  root, and exit 2, before either writes anything. Before, such a plugin file
+  stopped the install with Python's copy error, `config` waited for a writer to
+  open such a JSON file that is a FIFO, and failed with
+  `[Errno 21] Is a directory` for a folder.
+- `wiki new` refuses an `_index.md` from the wiki root down to the new folder's
+  parent that is neither a regular file nor a folder, such as a FIFO, with
+  `Cannot read <path> (not a regular file).` and exit 2, before it writes
+  anything. Before, a FIFO root index above a parent below the root was left
+  alone, and the new index and its parent's row were written.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
+  `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
+  that their git calls read and that is a FIFO, or a link to one, with
+  `Cannot read <path> (not a regular file).` and exit 2, before they write
+  anything. Another kind of file there is left to git, which reads the null
+  device, such as a `core.excludesFile` set to `/dev/null`, as empty and a
+  folder as no rules. git reads the `.gitattributes` and `.gitignore` of the
+  repository's top folder and of each folder down to each path it looks at, the
+  `info/attributes` and `info/exclude` files of the repository's git folder, and
+  the user's global attributes and ignore files (`core.attributesFile` and
+  `core.excludesFile`, by default `git/attributes` and `git/ignore` under
+  `$XDG_CONFIG_HOME`, or under `~/.config/` when it is unset or empty). A folder
+  the walk leaves out, such as an excluded, gitignored or dot folder, counts for
+  `update` and `new` when it holds a tracked file, since `git status` reads its
+  attributes. The path is relative to the wiki root, or in full for a global
+  file or a git folder outside the repository's folder. Before, `config` waited
+  for a writer to open a FIFO `.gitattributes`, `lint` waited inside
+  `git check-attr`, `update` and `new` inside `git status`, `new` with its new
+  index written, and every command that walks the wiki inside
+  `git check-ignore`, `init` with its first files written.
 - An `_index.md` that is not a file of its own stops every command that walks
   the wiki with an error that names it, and exit 2. One that is not a regular
   file, such as a FIFO, gives

@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 from typing import Any, Optional, Union
 
@@ -28,12 +29,16 @@ __all__ = [
     'test_update_config_installs_bundled_plugin',
     'test_update_config_bundled_plugin_survives_existing_staged_dir',
     'test_update_config_refuses_a_checksum_mismatch',
+    'test_update_config_interrupt_leaves_no_temp_file',
     'test_update_config_offline_warns',
     'test_update_config_keeps_notices_off_warnings',
     'test_update_config_preserves_existing',
     'test_update_config_seeds_the_link_format_once',
     'test_update_config_is_idempotent',
     'test_update_config_seeds_missing_config_dir',
+    'test_init_and_update_config_write_at_a_new_files_mode',
+    'test_update_config_passes_over_dot_named_entries',
+    'test_update_config_refuses_a_file_that_is_not_regular',
     'test_update_config_rejects_type_mismatch',
     'test_update_config_reports_malformed_target_json',
     'test_update_config_reports_malformed_enabled_list',
@@ -232,12 +237,70 @@ def test_update_config_refuses_a_checksum_mismatch(
     plugin_id = 'obsidian-front-matter-title-plugin'
     plugin = tmp_path / '.obsidian' / 'plugins' / plugin_id
     assert not (plugin / 'main.js').exists()
-    assert not list(plugin.glob('*main.js'))
-    assert not list(plugin.glob('*manifest.json'))
+    assert not [path for path in plugin.iterdir() if path.name.startswith('.')]
     # settings and the enabled-plugins list still apply (soft failure)
     assert (plugin / 'data.json').is_file()
     cp_file = tmp_path / '.obsidian' / 'community-plugins.json'
     assert plugin_id in json.loads(cp_file.read_text(encoding='utf-8'))
+
+
+@pytest.mark.usefixtures('_stub_download')
+@pytest.mark.parametrize('step', ['create', 'download', 'swap'])
+def test_update_config_interrupt_leaves_no_temp_file(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    """An interrupt while plugin code is fetched or installed leaves no temp file.
+
+    A Ctrl-C can land as a temp file's create returns, during a fetch,
+    or before the swaps that put the fetched files in place; each temp
+    file is discarded, and no asset is left half installed.
+    """
+    wiki = Wiki(tmp_path)
+    wiki.init()
+    plugin = tmp_path / '.obsidian' / 'plugins' / 'obsidian-front-matter-title-plugin'
+    real_open = os.open
+    real_replace = os.replace
+    real_download = Wiki._download
+    armed = False
+
+    def create(*args: Any, **kwargs: Any) -> int:
+        """Create the file, then raise as a Ctrl-C landing just after, once armed."""
+        fd = real_open(*args, **kwargs)
+        if armed:
+            raise KeyboardInterrupt
+        return fd
+
+    def first(self: Wiki, url: str, target: pathlib.Path) -> None:
+        """Fetch the first asset, and arm the next create's interrupt."""
+        nonlocal armed
+        real_download(self, url, target)
+        armed = True
+
+    def download(self: Wiki, url: str, target: pathlib.Path) -> None:
+        """Fetch each asset, and raise as a Ctrl-C would once the second is fetched."""
+        real_download(self, url, target)
+        if target.name.startswith('.manifest.json.'):
+            raise KeyboardInterrupt
+
+    def swap(src: Any, dst: Any) -> None:
+        """Raise as a Ctrl-C would, before any fetched file is in place."""
+        if pathlib.Path(dst).name in ('main.js', 'manifest.json'):
+            raise KeyboardInterrupt
+        real_replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        if step == 'create':
+            patch.setattr(Wiki, '_download', first)
+            patch.setattr(os, 'open', create)
+        elif step == 'download':
+            patch.setattr(Wiki, '_download', download)
+        else:
+            patch.setattr(os, 'replace', swap)
+        with pytest.raises(KeyboardInterrupt):
+            wiki.update_config()
+    assert sorted(path.name for path in plugin.iterdir()) == ['data.json']
 
 
 def test_update_config_offline_warns(
@@ -430,6 +493,124 @@ def test_update_config_seeds_missing_config_dir(tmp_path: pathlib.Path) -> None:
     assert (config_dir / 'plugins' / plugin_id / 'data.json').is_file()
     cp_file = tmp_path / '.obsidian' / 'community-plugins.json'
     assert plugin_id in json.loads(cp_file.read_text(encoding='utf-8'))
+
+
+@pytest.mark.usefixtures('_stub_download')
+def test_init_and_update_config_write_at_a_new_files_mode(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The template and the staged plugin take a new file's mode, never the package's.
+
+    Every file and folder ``init`` seeds into ``.wiki/obsidian/`` and
+    ``update_config`` copies into ``.obsidian/`` is made as any new one
+    is, under the umask, while a vault file that stands keeps its mode.
+    """
+    # the umask every file and folder is made under
+    creation_mask = 0o027
+    umask = os.umask(creation_mask)
+    try:
+        wiki = Wiki(tmp_path)
+        wiki.init()
+        wiki.update_config()
+        # the seeded template and the copied plugin each hold files and
+        # folders, so the mode of each kind is judged in both
+        seeded = list((tmp_path / '.wiki' / 'obsidian').rglob('*'))
+        copied = list((tmp_path / '.obsidian' / 'plugins').rglob('*'))
+        assert {path.is_dir() for path in seeded} == {True, False}
+        assert {path.is_dir() for path in copied} == {True, False}
+        for path in [*seeded, *copied]:
+            expected = (0o777 if path.is_dir() else 0o666) & ~creation_mask
+            assert path.stat().st_mode & 0o777 == expected, path
+        # the vault's own file keeps its mode under the staged settings
+        plugin = (
+            tmp_path / '.obsidian' / 'plugins' / 'obsidian-front-matter-title-plugin'
+        )
+        (plugin / 'data.json').chmod(0o600)
+        wiki.update_config()
+        assert (plugin / 'data.json').stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(umask)
+
+
+def test_update_config_passes_over_dot_named_entries(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dot-named entry of the staged config is neither read nor copied.
+
+    macOS keeps a ``._<name>`` AppleDouble file of binary metadata beside
+    each file on an exFAT or SMB volume: one beside
+    ``community-plugins.json`` is no JSON, and one beside a plugin's
+    folder is no plugin, so neither stops the install or reaches the vault.
+    """
+    wiki = Wiki(tmp_path)
+    wiki.init()
+    monkeypatch.setenv(OFFLINE_MODE, 'true')
+    appledouble = b'\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X\xff'
+    config_dir = tmp_path / '.wiki' / 'obsidian'
+    plugin_id = 'obsidian-front-matter-title-plugin'
+    for name in (
+        '._community-plugins.json',
+        'plugins/._obsidian-front-matter-title-plugin',
+        f'plugins/{plugin_id}/._data.json',
+        f'plugins/{plugin_id}/.DS_Store',
+    ):
+        (config_dir / name).write_bytes(appledouble)
+    (config_dir / 'plugins' / '.hidden').mkdir()
+    (config_dir / 'plugins' / '.hidden' / 'data.json').write_text(
+        '{}', encoding='utf-8'
+    )
+
+    warnings = wiki.update_config()
+    assert len(warnings) == 1
+    obsidian_dir = tmp_path / '.obsidian'
+    assert sorted(path.name for path in obsidian_dir.iterdir()) == [
+        'app.json',
+        'community-plugins.json',
+        'plugins',
+    ]
+    assert sorted(path.name for path in (obsidian_dir / 'plugins').iterdir()) == [
+        plugin_id,
+        'wiki-root-links',
+    ]
+    assert sorted(
+        path.name for path in (obsidian_dir / 'plugins' / plugin_id).iterdir()
+    ) == ['data.json']
+
+
+@pytest.mark.parametrize(
+    argnames='fifo',
+    argvalues=[
+        pytest.param('.wiki/obsidian/plugins/notes/data.json', id='staged-plugin'),
+        pytest.param('.wiki/obsidian/app.json', id='staged-json'),
+        pytest.param('.obsidian/app.json', id='vault-app'),
+        pytest.param('.obsidian/community-plugins.json', id='vault-plugins'),
+    ],
+)
+def test_update_config_refuses_a_file_that_is_not_regular(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fifo: str,
+) -> None:
+    """A file of the staged config or the vault that is a FIFO is refused, never read.
+
+    A read of a FIFO waits for a writer, so each file the install reads is
+    judged on its open descriptor, and the install stops, naming it
+    relative to the wiki root.
+    """
+    wiki = Wiki(tmp_path)
+    wiki.init()
+    monkeypatch.setenv(OFFLINE_MODE, 'true')
+    staged = tmp_path / '.wiki' / 'obsidian' / 'plugins' / 'notes' / 'data.json'
+    staged.parent.mkdir()
+    staged.write_text('{}\n', encoding='utf-8')
+    wiki.update_config()
+    (tmp_path / fifo).unlink(missing_ok=True)
+    os.mkfifo(tmp_path / fifo)
+
+    message = rf'^Cannot read {re.escape(fifo)} \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
+        wiki.update_config()
 
 
 # ------ config validation

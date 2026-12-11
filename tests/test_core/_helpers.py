@@ -23,6 +23,7 @@ __all__ = [
     '_make_wiki',
     '_make_category_folder',
     '_set_exclude_patterns',
+    '_require_folding',
     '_SEXAGESIMAL_OVERFLOW',
 ]
 
@@ -161,3 +162,18 @@ def _set_exclude_patterns(path: pathlib.Path, patterns: list[str]) -> None:
     data = json.loads(settings.read_text(encoding='utf-8'))
     data['exclude'] = {'patterns': patterns}
     settings.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+
+
+def _require_folding(folder: pathlib.Path, stored: str, typed: str) -> None:
+    """Skip the test unless ``folder``'s filesystem finds ``stored`` as ``typed``.
+
+    Case and normalization folding depend on the filesystem, not the
+    platform, so a folder made as ``stored`` is looked up as ``typed``,
+    then removed.
+    """
+    probe = folder / stored
+    probe.mkdir()
+    folds = (folder / typed).exists()
+    probe.rmdir()
+    if not folds:
+        pytest.skip(f'requires a filesystem that finds {stored!r} as {typed!r}')

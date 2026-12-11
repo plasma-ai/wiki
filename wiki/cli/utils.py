@@ -13,11 +13,14 @@ import json
 import os
 import pathlib
 import re
+import signal
 import stat
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from types import FrameType
 from typing import Any, Literal, Optional, TextIO
 
 import typer
@@ -35,10 +38,13 @@ from wiki.constants import (
 )
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
+from wiki.exceptions import _NotRegularFileError, _Terminated
+from wiki.util.git import GitInputs
 
 __all__ = [
     'command',
     'guard_stderr',
+    'guard_sigterm',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -52,6 +58,7 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
     'read_merge_wiring',
     'write_merge_wiring',
@@ -198,6 +205,35 @@ def guard_stderr() -> None:
         # held open for the whole run, as stderr is
         stream = open(os.devnull, 'w', encoding='utf-8')  # noqa: SIM115
     sys.stderr = _Stderr(stream)
+
+
+@contextlib.contextmanager
+def guard_sigterm() -> Iterator[None]:
+    """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
+
+    Inside the block, SIGTERM raises an exception the command does not
+    catch, so a write in progress removes its temp file on the way out;
+    once the run has unwound, the process ends by the signal, as an
+    unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
+    and so does one after the block. A SIGTERM the process inherited as
+    ignored stays ignored, and off the main thread, where Python sets no
+    signal handler, the block runs unguarded.
+    """
+    # Python sets no signal handler off the main thread
+    off_main = threading.current_thread() is not threading.main_thread()
+    # a handler or an ignore the process inherited stays in force
+    inherited = signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
+    if off_main or inherited:
+        yield
+        return
+    signal.signal(signal.SIGTERM, _terminate)
+    try:
+        yield
+    except _Terminated:
+        # the handler restored the default action, so this ends the process
+        signal.raise_signal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def parse_int(value: str) -> int:
@@ -702,6 +738,23 @@ def refuse_nested_init(path: pathlib.Path) -> None:
         )
 
 
+def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
+    """Refuse a git attributes or ignore file of ``path`` that is a FIFO.
+
+    git reads the attributes files to wire the merge driver, and the
+    ignore files to see whether ``.gitattributes`` has changes; its read
+    of a FIFO in either place would wait for a writer, so such a file is
+    refused before the command writes anything.
+
+    Raises:
+        ValueError: If one of those files is a FIFO.
+
+    """
+    inputs = GitInputs(path)
+    inputs.refuse('attributes')
+    inputs.refuse('ignores')
+
+
 def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     """Wire git's wiki merge driver for the repo holding the wiki.
 
@@ -740,6 +793,10 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
         blocks it maps there and the bytes the file holds; ``None``
         outside a git repo.
 
+    Raises:
+        ValueError: If a ``.gitattributes`` it maps is not a regular
+            file, such as a FIFO, naming it relative to ``path``.
+
     """
     # git answers for a root not made yet from the nearest folder that is
     start = path
@@ -760,19 +817,28 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
     # top level, which would map every page in the repo
     if prefix is None:
         return _MergeWiring(repo=repo, files=[])
+    # each file is named from the wiki root, as git's prefix places it
     if prefix or (start != path):
+        depth = len(pathlib.PurePosixPath(prefix).parts)
+        depth += len(path.relative_to(start).parts)
         files = [
-            (repo / '.gitattributes', [_INDEX_ATTRIBUTES]),
-            (path / '.gitattributes', [_PAGE_ATTRIBUTES]),
+            (repo / '.gitattributes', '../' * depth, [_INDEX_ATTRIBUTES]),
+            (path / '.gitattributes', '', [_PAGE_ATTRIBUTES]),
         ]
     else:
         blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
-        files = [(repo / '.gitattributes', blocks)]
-    # git reads the file as bytes, in any encoding
-    read = [
-        (file, file.read_bytes() if file.exists() else b'', blocks)
-        for file, blocks in files
-    ]
+        files = [(repo / '.gitattributes', '', blocks)]
+    # git reads the file as bytes, in any encoding; a file that is not
+    # regular, such as a FIFO, is refused before the read
+    read = []
+    for file, lead, blocks in files:
+        data = b''
+        if file.exists():
+            try:
+                data = wiki.util.fs.read_regular(file)
+            except _NotRegularFileError:
+                raise wiki.util.fs._not_regular_error(f'{lead}{file.name}') from None
+        read.append((file, data, blocks))
     return _MergeWiring(repo=repo, files=read)
 
 
@@ -907,8 +973,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     The body's lines to such a stderr are dropped. A public command's
     run then exits 0 however the body ended, as after a closed stdout,
     save an interrupt, whose line meets the closed pipe and exits 1, as
-    typer exits on one. A private command keeps the body's outcome, the
-    exit code its caller reads.
+    typer exits on one, and a SIGTERM, which ends the process by the
+    signal (:func:`guard_sigterm`). A private command keeps the body's
+    outcome, the exit code its caller reads.
     """
     stderr = sys.stderr
     if not isinstance(stderr, _Stderr):
@@ -917,7 +984,7 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     stderr.carry_on = True
     try:
         yield
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, _Terminated):
         raise
     except BaseException:
         if private or (not stderr.closed_pipe):
@@ -935,6 +1002,12 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
             except OSError:
                 _point_at_null_device(sys.stdout)
         raise SystemExit(0)
+
+
+def _terminate(signum: int, frame: Optional[FrameType]) -> None:
+    """Unwind the run on the first SIGTERM, and leave the next to end it."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    raise _Terminated
 
 
 def _point_at_null_device(stream: TextIO) -> None:
